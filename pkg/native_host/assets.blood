@@ -82,8 +82,8 @@ pub fn destroy_fallback_textures(gl: gota.gl.Gl, fb: FallbackTextures) needs { s
     gl.delete_texture(fb.black_srgb)
 }
 
-priv fn upload_glb_image(gl: gota.gl.Gl, png_bytes: [u8], srgb: bool) -> u32 needs { std.Unsafe, gota.gl.GlSys } fails { HostError } {
-    let img = decode_png(png_bytes)?
+priv fn upload_glb_image(gl: gota.gl.Gl, img_bytes: [u8], srgb: bool) -> u32 needs { std.Unsafe, gota.gl.GlSys } fails { HostError } {
+    let img = decode_image(img_bytes)?
     let rgba: Vec<u8> = if img.channels == 1u8 {
         expand_r8_to_rgba(img.pixels.view_of())
     } else {

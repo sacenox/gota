@@ -504,7 +504,7 @@ pub fn Renderer2D.upload_texture_png(
     png_bytes: [u8],
     opts: TextureOptions,
 ) needs { std.Unsafe, gota.gl.GlSys } fails { HostError } {
-    let img = decode_png(png_bytes)?
+    let img = decode_image(png_bytes)?
     r.upload_texture_pixels(gl, tex_id, img.width, img.height, img.channels, img.pixels.view_of(), opts)?
 }
 

@@ -474,6 +474,7 @@ pub fn main() -> u8 {
             gota.audio_out.AudioError.MalformedWav { detail } => { std.sys.Stdio.eprintln("native_sandbox: WAV $detail"); 1u8 }
             gota.audio_out.AudioError.InvalidState { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); 1u8 }
             gota.native_host.HostError.MalformedPng { detail } => { std.sys.Stdio.eprintln("native_sandbox: PNG $detail"); 1u8 }
+            gota.native_host.HostError.MalformedJpeg { detail } => { std.sys.Stdio.eprintln("native_sandbox: JPEG $detail"); 1u8 }
             gota.native_host.HostError.InvalidTextureSlot { tex_id } => { std.sys.Stdio.eprintln("native_sandbox: bad texture slot $tex_id"); 1u8 }
             gota.native_host.HostError.Gl { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); 1u8 }
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("native_sandbox: IO error '$path': $kind"); 1u8 }

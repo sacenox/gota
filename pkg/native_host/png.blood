@@ -3,6 +3,7 @@ namespace gota.native_host
 @derive(Show)
 pub enum HostError {
     MalformedPng { detail: str }
+    MalformedJpeg { detail: str }
     InvalidTextureSlot { tex_id: u32 }
     Gl { detail: str }
 }

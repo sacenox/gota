@@ -644,7 +644,7 @@ pub fn Renderer3D.upload_texture_png(
     if idx >= MAX_TEXTURES {
         fail HostError.InvalidTextureSlot { tex_id }
     }
-    let img = decode_png(png_bytes)?
+    let img = decode_image(png_bytes)?
     let premul = !(opts.format is .SdfR8) && !(opts.format is .MaskR8) && opts.premultiply_alpha && !opts.normal
     let gl_tex = if r.textures[idx].gl_tex != 0u32 { r.textures[idx].gl_tex } else { gl.create_texture() }
     r.textures[idx] = TextureSlot { gl_tex, format: opts.format, premultiplied: premul }

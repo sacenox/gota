@@ -477,6 +477,7 @@ pub fn main() -> u8 {
             gota.gltf.GltfError.MalformedJson { detail } => { std.sys.Stdio.eprintln("native_3d: glTF JSON $detail"); 1u8 }
             gota.gltf.GltfError.UnsupportedFeature { detail } => { std.sys.Stdio.eprintln("native_3d: glTF unsupported $detail"); 1u8 }
             gota.native_host.HostError.MalformedPng { detail } => { std.sys.Stdio.eprintln("native_3d: PNG $detail"); 1u8 }
+            gota.native_host.HostError.MalformedJpeg { detail } => { std.sys.Stdio.eprintln("native_3d: JPEG $detail"); 1u8 }
             gota.native_host.HostError.InvalidTextureSlot { tex_id } => { std.sys.Stdio.eprintln("native_3d: bad texture slot $tex_id"); 1u8 }
             gota.native_host.HostError.Gl { detail } => { std.sys.Stdio.eprintln("native_3d: $detail"); 1u8 }
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("native_3d: IO error '$path': $kind"); 1u8 }
