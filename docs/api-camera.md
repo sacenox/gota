@@ -25,7 +25,8 @@ To light a first-person weapon from the player's actual world position and orien
 
 ```blood
 let world_cam = s.cam.pose(aspect, 0.05, 220.0)
-// ... render world pass with world_cam ...
+w.emit_camera(mut cmd, mut data, world_cam.view_proj, world_cam.position, s.elapsed, key_dir, 0.28, 0.03, s.exposure)
+w.emit_draw_mesh(mut cmd, mut data, 1, 0, gota.math.mat4_identity(), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
 
 w.emit_clear_depth(mut cmd)
 let vm_cam = gota.camera.make_viewmodel_camera_world(world_cam, 1.15, aspect, 0.01, 10.0)
@@ -60,7 +61,7 @@ Spring-damped isometric follow camera (`DEFAULT_ISO_FOLLOW_CONFIG`, `EMPTY_ISO_F
 
 ## `ChaseOrbitCamera`
 
-Gravity-aware third-person chase camera (`DEFAULT_CHASE_ORBIT_CONFIG`, `EMPTY_CHASE_ORBIT_CAMERA`, `@repr(C)` mode tags `CHASE_MODE_FOLLOW` / `FINISH_ORBIT` / `FROZEN`):
+Gravity-aware third-person chase camera (`DEFAULT_CHASE_ORBIT_CONFIG`, `EMPTY_CHASE_ORBIT_CAMERA`, `@repr(C)` mode tags `CHASE_MODE_FOLLOW` / `CHASE_MODE_FINISH_ORBIT` / `CHASE_MODE_FROZEN`):
 
 - `ChaseOrbitCamera.new(config, yaw)`, `cam.reset(yaw)`, `cam.look(dx, dy)`, `cam.step(dt, speed)`
 - `cam.set_gravity_up(new_up, instant)` / `cam.set_gravity_rot(target_rot, instant)`

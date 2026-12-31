@@ -15,7 +15,7 @@ Immediate-mode screen-space layout and widgets (pixel coordinates, origin top-le
   - `draw_slider_captured(mut w, mut cmd, mut data, r, widget_id, value, min_val, max_val, ptr, mut drag, theme) -> SliderResult` (persistent off-rect drag capture)
   - `draw_toggle(mut w, mut cmd, mut data, atlas, r, label, value, font_size, ptr, theme) -> ToggleResult`
   - `draw_segmented_bar(mut w, mut cmd, mut data, r, ratio, segments, fill, bg, border)`
-  - `draw_minimap_grid(mut w, mut cmd, mut data, r, cells: [u8], cols, rows, gap)` (`ROOM_HIDDEN`/`SEEN`/`CURRENT`/`BOSS`/`SHOP`/`TREASURE`)
+  - `draw_minimap_grid(mut w, mut cmd, mut data, r, cells: [u8], cols, rows, gap)` (`ROOM_HIDDEN`/`ROOM_SEEN`/`ROOM_CURRENT`/`ROOM_BOSS`/`ROOM_SHOP`/`ROOM_TREASURE`)
   - `draw_banner_toast(mut w, mut cmd, mut data, atlas, r, title, subtitle, font_size, alpha, theme)`
 
 ## `gota.font` (`pkg/font`)
@@ -42,7 +42,7 @@ Zero-heap 2D sprite batching, tilemaps, animation, and decals.
 
 - **`SpriteBatch` (`MAX_SPRITES = 2048`):** `EMPTY_SPRITE_BATCH`, `clear`, `push(item)`, `sort`, `flush(mut w, mut cmd, mut data) -> u32`, `flush_unsorted(...)`. Use `sort_key_layer_y(layer, y)` and `SpriteItem.with_flip(flip_h, flip_v)`.
 - **`Tilemap2D` (`MAX_TILEMAP_CELLS = 4096`):** `EMPTY_TILEMAP_2D`, `new`, `reset`, `get`, `set`, `emit_visible(mut batch, min_x, min_y, max_x, max_y, atlas: TileAtlasDesc)`. Supports packed transforms (`tile_pack`, `tile_id`, `tile_flags`, `TILE_FLIP_*`, `TILE_ROT_*`), `autotile_mask4`/`autotile_mask8`, `autotile4_shape_xform`, and `half_texel_inset`.
-- **`Anim2D`:** `new(frame_count, fps, mode)` (`ANIM_LOOP` / `ONESHOT` / `PINGPONG`), `reset`, `step(dt) -> u32`, `uv_rect(cols, rows, first_cell) -> (u0, v0, u1, v1)`.
+- **`Anim2D`:** `new(frame_count, fps, mode)` (`ANIM_LOOP` / `ANIM_ONESHOT` / `ANIM_PINGPONG`), `reset`, `step(dt) -> u32`, `uv_rect(cols, rows, first_cell) -> (u0, v0, u1, v1)`.
 - **`DecalRing2D` (`MAX_DECALS_2D = 256`):** `new`, `clear`, `push`, `emit(mut batch, sort_key) -> u32`.
 
 ## `gota.audio` (`pkg/audio`)

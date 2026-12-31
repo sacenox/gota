@@ -24,7 +24,7 @@
 | `SPRITE_FLAG_EMISSIVE` | `2` | Skip 2D lighting (fullbright) |
 | `SPRITE_FLAG_ADDITIVE` | `4` | Additive glow blend in 2D sprite pass |
 | `SPRITE_FLAG_PIXEL_SNAP` | `8` | Snap 2D sprite vertices to framebuffer device pixels |
-| `SPRITE_FLAG_FLIP_H` / `FLIP_V` / `TRANSPOSE` | `16` / `32` / `64` | Flip/transpose 2D UVs and tangent-space normal maps |
+| `SPRITE_FLAG_FLIP_H` / `SPRITE_FLAG_FLIP_V` / `SPRITE_FLAG_TRANSPOSE` | `16` / `32` / `64` | Flip/transpose 2D UVs and tangent-space normal maps |
 
 ### Shading IDs
 
@@ -76,7 +76,7 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 - `emit_world_bind_tex(mut cmd, tex_id: u32)` — binds `tex_id` (`1..31`) or unbinds (`0`) for subsequent `emit_draw_mesh` calls.
 - `emit_draw_mesh(mut cmd, mut data, mesh_id, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)` — draws uploaded procedural mesh `0..63`.
 - `emit_draw_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)` — draws static GLB asset (`part_mask = 0xffffffff` draws all parts).
-- `emit_draw_skinned_asset(..., bones: [Mat4], bone_count: u32)` — draws up to `16`-bone GPU-skinned GLB asset.
+- `emit_draw_skinned_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading, bones: [Mat4], bone_count: u32)` — draws up to `16`-bone GPU-skinned GLB asset.
 - `push_instance(mut data, tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost) -> bool` + `emit_draw_asset_instanced(mut cmd, asset_id, instance_count, flags, data_off)` — draws instanced GLB meshes.
 
 ### Procedural `MeshBuilder`
@@ -84,7 +84,7 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 - `MeshBuilder.begin(w) -> MeshBuilder`
 - `mb.has_geometry() -> bool`
 - `mb.vert(mut w, mut data, p, n, r, g, b, shading) -> u32` / `mb.tri(mut w, mut idx, a, b, c)` / `mb.quad(...)` + `mb.finish(mut w, mut cmd, mesh_id)` (10-float stride).
-- `mb.vert_uv(..., u, v) -> u32` / `mb.quad_uv(..., u0, v0, u1, v1)` + `mb.finish_uv(mut w, mut cmd, mesh_id)` (12-float stride with UVs).
+- `mb.vert_uv(mut w, mut data, p, n, r, g, b, shading, u, v) -> u32` / `mb.quad_uv(mut w, mut data, mut idx, p0, p1, p2, p3, n, r, g, b, shading, u0, v0, u1, v1)` + `mb.finish_uv(mut w, mut cmd, mesh_id)` (12-float stride with UVs).
 
 ### 2D World, UI & Audio Commands
 

@@ -19,10 +19,10 @@ Thank you for helping build a code-first, agent-native 3D game engine in Blood.
 ./scripts/test-all.sh
 ```
 
-3. Build the sandbox WASM target and verify zero regressions in a live browser:
+3. Build both example WASM targets and verify zero regressions in a live browser:
 
 ```bash
-blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o examples/sandbox/web/sandbox.wasm
+./scripts/build.sh
 ./scripts/bench.sh --browser chromium --res 1280x720 --frames 30 --shots build/bench-shots
 ```
 
@@ -47,7 +47,7 @@ Every runtime package under `pkg/<name>/` must follow these constraints:
 
 ## Working with AI Coding Agents
 
-Gota welcomes PRs authored with or by AI coding agents. Point your agent at [AGENTS.md](AGENTS.md) before starting work. Key rules enforced in review and CI:
+Gota welcomes PRs authored with or by AI coding agents. Point your agent at [AGENTS.md](AGENTS.md) before starting work. Key rules enforced in review:
 
 - **Blood for everything:** Implement runtime logic, math, rigging, font generation, GLB processing, and audio QA in `.blood`. Avoid Python or external Blender scripts.
 - **Zero comments in code and config:** Omit `//`, `/* */`, and `#` comments in `.blood`, `.js`, shell scripts, and config files (required shebangs `#!/bin/sh` and `#!/usr/bin/env bash` excepted). Express rationale in commit messages, PR descriptions, and `docs/`.
@@ -57,7 +57,7 @@ Gota welcomes PRs authored with or by AI coding agents. Point your agent at [AGE
 ## Pull Request Checklist
 
 - [ ] `./scripts/test-all.sh` passes with zero failures.
-- [ ] `examples/sandbox` builds cleanly for `wasm32-unknown-unknown`.
+- [ ] `./scripts/build.sh` builds both `examples/sandbox` and `examples/fps_starter` cleanly for `wasm32-unknown-unknown`.
 - [ ] `node --check web/*.js` and `bash -n scripts/*.sh` pass.
 - [ ] Zero comments added in `.blood`, `.js`, `.sh`, or `.yml` files (beyond required shebangs).
 - [ ] Visual or renderer changes include live screenshot inspection and/or `scripts/bench.sh` numbers.

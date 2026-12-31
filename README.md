@@ -41,14 +41,14 @@
         <img src="assets/showcase-fibrin.png" alt="Fibrin — 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite with normal-mapped dynamic point lights" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/fibrin">Fibrin</a></strong> (<a href="https://fibrin.xonecas.io"><strong>Play Live</strong></a>) — 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite on <code>gota</code> <code>v0.6.1</code>: 2048&times;2048 smooth-AA premultiplied-alpha sprites, 10 runtime packages (<code>gota.sprite</code>, <code>Camera2D</code>, 2D normal-mapped <code>CMD_POINT_LIGHTS_2D</code>, <code>gota.physics</code> 2D, <code>gota.ui</code>), 164 BPM pure-Blood 1930s Swing Jazz soundtrack, 40/40 Blood tests, and <strong>298 KB</strong> release WASM at <strong>140.1 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/fibrin">Fibrin</a></strong> (<a href="https://fibrin.xonecas.io"><strong>Play Live</strong></a>) — 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite on <code>gota</code> <code>v0.7.0</code>: 2048&times;2048 smooth-AA premultiplied-alpha sprites, 10 runtime packages (<code>gota.sprite</code>, <code>Camera2D</code>, 2D normal-mapped <code>CMD_POINT_LIGHTS_2D</code>, <code>gota.physics</code> 2D, <code>gota.ui</code>), 164 BPM pure-Blood 1930s Swing Jazz soundtrack, 40/40 Blood tests, and <strong>298 KB</strong> release WASM at <strong>140.1 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
     <td width="50%">
       <a href="https://hemorush.xonecas.io">
         <img src="assets/showcase-hemorush.png" alt="Hemorush — QuakeWorld Midair aerial FPS with cel outlines, rocket trails, and midair gibs" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/hemorush">Hemorush</a></strong> (<a href="https://hemorush.xonecas.io"><strong>Play Live</strong></a>) — Clean-room QuakeWorld Midair aerial FPS shipping all 9 <code>gota</code> <code>v0.5.0</code> packages: <code>CapsuleBody</code> QW air-strafe physics, <code>CMD_POINT_LIGHTS</code>, <code>CMD_OUTLINE_CONFIG</code> cel silhouettes, <code>FpsCamera</code>, <code>SoundQueue.push_3d</code>, <code>RibbonTrail</code>, 3 arenas, and rigged <code>R1 // SYRINGE SPRINTER</code> bots in <code>DUEL 1v1</code> &amp; <code>FFA 4P</code> at <strong>76–86 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/hemorush">Hemorush</a></strong> (<a href="https://hemorush.xonecas.io"><strong>Play Live</strong></a>) — Clean-room QuakeWorld Midair aerial FPS shipping 9 <code>gota</code> <code>v0.7.0</code> packages: <code>CapsuleBody</code> QW air-strafe physics, <code>CMD_POINT_LIGHTS</code>, <code>CMD_OUTLINE_CONFIG</code> cel silhouettes, <code>FpsCamera</code>, <code>SoundQueue.push_3d</code>, <code>RibbonTrail</code>, 3 arenas, and rigged <code>R1 // SYRINGE SPRINTER</code> bots in <code>DUEL 1v1</code> &amp; <code>FFA 4P</code> at <strong>76–86 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
   </tr>
   <tr>
@@ -57,14 +57,14 @@
         <img src="assets/showcase-shudama.png" alt="Shudama — sunlit artisanal textured-washi and sumi-ink 120 Hz rolling-marble physics" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/shudama">Shudama (朱玉)</a></strong> (<a href="https://shudama.xonecas.io"><strong>Play Live</strong></a>) — Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax 120 Hz rolling-marble platformer. Ships 8 <code>gota</code> <code>v0.4.0</code> packages and verbatim <code>gota/web/*</code> with multi-texture washi HUD and surface-aligned sumi-ink trails at <strong>&gt; 100 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/shudama">Shudama (朱玉)</a></strong> (<a href="https://shudama.xonecas.io"><strong>Play Live</strong></a>) — Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax 120 Hz rolling-marble platformer. Ships 8 <code>gota</code> <code>v0.7.0</code> packages and verbatim <code>gota/web/*</code> with multi-texture washi HUD and surface-aligned sumi-ink trails at <strong>&gt; 100 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
     <td width="50%">
       <a href="https://yendor.xonecas.io">
-        <img src="assets/showcase-yendor.png" alt="Yendor v0.5.0 — 3D Blood-Moon Monolith Rogue with glowing CMD_POINT_LIGHTS doorways and Gothic Stone 9-slice UI" width="100%">
+        <img src="assets/showcase-yendor.png" alt="Yendor v0.7.0 — 3D Blood-Moon Monolith Rogue with glowing CMD_POINT_LIGHTS doorways and Gothic Stone 9-slice UI" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> (<a href="https://yendor.xonecas.io"><strong>Play Live</strong></a>) — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port upgraded to <code>gota</code> <code>v0.5.0</code> with glowing doorway <code>CMD_POINT_LIGHTS</code>, Gothic Stone 9-slice UI &amp; 12 Mignola item icons, 52 procedural Baku GLBs, and verbatim <code>gota/web/*</code> in a <strong>310 KB</strong> release WASM at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> (<a href="https://yendor.xonecas.io"><strong>Play Live</strong></a>) — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port on <code>gota</code> <code>v0.7.0</code> with glowing doorway <code>CMD_POINT_LIGHTS</code>, Gothic Stone 9-slice UI &amp; 12 Mignola item icons, 52 procedural Baku GLBs, and verbatim <code>gota/web/*</code> in a <strong>310 KB</strong> release WASM at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
   </tr>
 </table>
@@ -105,11 +105,11 @@
 
 | Game | Play Live | Highlights | Gota Stack |
 | :--- | :--- | :--- | :--- |
-| **[Fibrin](https://github.com/sacenox/fibrin)** | **[Play Live](https://fibrin.xonecas.io)** | 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite (2D sprites + normal-mapped dynamic `CMD_POINT_LIGHTS_2D`, `Camera2D`, `gota.physics` 2D, `gota.ui`, 164 BPM pure-Blood 1930s Swing Jazz soundtrack, 40/40 Blood tests, 298 KB release WASM, 140.1 FPS @ 1080p on Intel UHD 770) | 10 `v0.6.0` packages (`gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
-| **[Hemorush](https://github.com/sacenox/hemorush)** | **[Play Live](https://hemorush.xonecas.io)** | Clean-room QuakeWorld Midair aerial FPS (`CapsuleBody` QW air-strafe physics, `CMD_POINT_LIGHTS`, `CMD_OUTLINE_CONFIG`, `FpsCamera`, `SoundQueue.push_3d`, `RibbonTrail`, 3 arenas, `DUEL 1v1` &amp; `FFA 4P` rigged `R1 // SYRINGE SPRINTER` bots, 21/21 Blood tests, 76–86 FPS @ 1080p on Intel UHD 770) | All 9 `v0.5.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
-| **[Shudama (朱玉)](https://github.com/sacenox/shudama)** | **[Play Live](https://shudama.xonecas.io)** | Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax rolling-marble physics platformer (8 handcrafted courses, 120 Hz Marble Blast physics, multi-texture washi HUD, surface-aligned sumi-ink trails, PB ghost replays, 23 procedural Baku GLBs, 20 pure-Blood SFX cues, &gt; 100 FPS @ 1080p on Intel UHD 770) | 8 `v0.4.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
-| **[Yendor](https://github.com/sacenox/yendor)** | **[Play Live](https://yendor.xonecas.io)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port on `gota` `v0.5.0` (glowing doorway `CMD_POINT_LIGHTS`, Gothic Stone 9-slice UI + 12 Mignola item icons, 52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 `v0.5.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + verbatim `gota/web/*` |
-| **[Droplets](https://github.com/sacenox/droplets)** | **[Play Live](https://droplets.xonecas.io)** | 3D tabletop miniature Lemmings-inspired puzzle game (70+ Blood unit tests, 84–109 FPS) | 5 packages &amp; tools (`gota.math`, `gota.camera`, `gota.audio`, `gota.rig`, `gota.glb_tools`) |
+| **[Fibrin](https://github.com/sacenox/fibrin)** | **[Play Live](https://fibrin.xonecas.io)** | 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite (2D sprites + normal-mapped dynamic `CMD_POINT_LIGHTS_2D`, `Camera2D`, `gota.physics` 2D, `gota.ui`, 164 BPM pure-Blood 1930s Swing Jazz soundtrack, 40/40 Blood tests, 298 KB release WASM, 140.1 FPS @ 1080p on Intel UHD 770) | 10 `v0.7.0` packages (`gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
+| **[Hemorush](https://github.com/sacenox/hemorush)** | **[Play Live](https://hemorush.xonecas.io)** | Clean-room QuakeWorld Midair aerial FPS (`CapsuleBody` QW air-strafe physics, `CMD_POINT_LIGHTS`, `CMD_OUTLINE_CONFIG`, `FpsCamera`, `SoundQueue.push_3d`, `RibbonTrail`, 3 arenas, `DUEL 1v1` &amp; `FFA 4P` rigged `R1 // SYRINGE SPRINTER` bots, 21/21 Blood tests, 76–86 FPS @ 1080p on Intel UHD 770) | 9 `v0.7.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
+| **[Shudama (朱玉)](https://github.com/sacenox/shudama)** | **[Play Live](https://shudama.xonecas.io)** | Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax rolling-marble physics platformer (8 handcrafted courses, 120 Hz Marble Blast physics, multi-texture washi HUD, surface-aligned sumi-ink trails, PB ghost replays, 23 procedural Baku GLBs, 20 pure-Blood SFX cues, &gt; 100 FPS @ 1080p on Intel UHD 770) | 8 `v0.7.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
+| **[Yendor](https://github.com/sacenox/yendor)** | **[Play Live](https://yendor.xonecas.io)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port on `gota` `v0.7.0` (glowing doorway `CMD_POINT_LIGHTS`, Gothic Stone 9-slice UI + 12 Mignola item icons, 52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 `v0.7.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + verbatim `gota/web/*` |
+| **[Droplets](https://github.com/sacenox/droplets)** | **[Play Live](https://droplets.xonecas.io)** | 3D tabletop miniature Lemmings-inspired puzzle game (70+ Blood unit tests, 84–109 FPS) | 5 `v0.7.0` packages &amp; tools (`gota.math`, `gota.camera`, `gota.audio`, `gota.rig`, `gota.glb_tools`) |
 
 ---
 
@@ -419,7 +419,8 @@ blood run gota.glb_tools.main -- --help
 | [`web/gpu.js`](web/gpu.js) | WebGL2 command executor: 2D premultiplied-alpha lit sprite/normal-map/dedicated-shadow-prepass/hit-flash/emissive/additive batcher with device-pixel snap, flip/transpose normal transforms, highlight rolloff, and `CMD_AUDIO_MUTE` (`CMD_CAMERA_2D`, `CMD_LIGHT2D_AMBIENT`, `CMD_POINT_LIGHTS_2D` up to 32 lights, `CMD_SPRITE_BATCH`, vintage 2D vignette/grain/chromatic composite), 3D GGX PBR, dynamic multi-light (`CMD_POINT_LIGHTS` + `evalDynamicLights`), optional depth-discontinuity cel outlines (`CMD_OUTLINE_CONFIG`), atmospheric `CMD_SKYBOX`, 2048px PCF directional shadows, 16-bone skinning, instancing, textured + per-vertex alpha VFX meshes (`CMD_WORLD_BIND_TEX`, stride-12 UVs), rotated/9-slice/multiply 2D UI sprites (`CMD_UI_SPRITES`), `CMD_AUDIO_LOOPS`, half-res bloom, ACES + FXAA, context-loss recovery, custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
 | [`web/glb.js`](web/glb.js) | Standalone glTF 2.0 / GLB loader preserving rest TRS, local bounds, optional `TANGENT`, `doubleSided: "gltf" \| true \| false`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
 | [`web/audio.js`](web/audio.js) | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, continuous `updateLoops` with smooth ramp/pitch/pan, mute |
-| [`scripts/test-all.sh`](scripts/test-all.sh) | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
+| [`scripts/test-all.sh`](scripts/test-all.sh) | Runs `blood test` across all workspace packages, tools, and examples |
+| [`scripts/build.sh`](scripts/build.sh) | Builds release `wasm32-unknown-unknown` binaries for `examples/sandbox` and `examples/fps_starter` with `0644` permissions |
 | [`scripts/baku.sh`](scripts/baku.sh) | Baku (`ba`) + Blood toolchain wrapper for procedural 3D modeling |
 | [`scripts/shots.sh`](scripts/shots.sh) | Readiness-polled headless Chromium WebGL2 screenshot harness |
 | [`scripts/bench.sh`](scripts/bench.sh) | Portable WebGL2 GPU/CPU pass-timing profiler for Chromium and Firefox |
@@ -431,7 +432,7 @@ blood run gota.glb_tools.main -- --help
 
 Gota grows toward a complete, modular, agent-native replacement for GUI-heavy 3D engines. Upcoming high-impact milestones include:
 
-- **v0.7 Renderer Upgrades:** RGBA32F instanced pose-texture GPU skinning for crowds, split static/dynamic shadow cascades, and frustum culling in `gota.render`.
+- **v0.8 Renderer Upgrades:** RGBA32F instanced pose-texture GPU skinning for crowds, split static/dynamic shadow cascades, and frustum culling in `gota.render`.
 - **Upcoming Pure-Blood Packages (`caps: []`):** `gota.nav` and `gota.net`.
 
 Explore the full plan and claim a milestone:
