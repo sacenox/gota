@@ -32,7 +32,7 @@ priv struct EmbeddedCapsuleState {
 }
 
 test "capsule body embeds in repr C state and rests cleanly on flat floor" {
-    let st = EmbeddedCapsuleState {
+    let _st = EmbeddedCapsuleState {
         cfg: DEFAULT_QW_CAPSULE_CONFIG
         body: EMPTY_CAPSULE_BODY
         input: EMPTY_CAPSULE_INPUT

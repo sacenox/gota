@@ -489,6 +489,7 @@ pub fn raycast_grid_2d(
     }
 }
 
+@overflow(wrap)
 priv fn spatial_bucket(cx: i32, cy: i32) -> u64 {
     let h = (cx * 73856093) ^ (cy * 19349663)
     (h & 255).to_u64()

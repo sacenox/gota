@@ -134,7 +134,7 @@ priv struct EmbeddedUiState {
 }
 
 test "ui structs embed in repr C state and slider clamps out-of-range values" {
-    let st = EmbeddedUiState {
+    let _st = EmbeddedUiState {
         theme: DEFAULT_UI_THEME
         panel: rect(0.0, 0.0, 320.0, 200.0)
         ptr: EMPTY_UI_POINTER

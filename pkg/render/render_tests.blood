@@ -177,7 +177,7 @@ priv struct EmbeddedLightArray {
 }
 
 test "cmd writer encodes dynamic point lights with clamp and cel outline config" {
-    let holder = EmbeddedLightArray { lights: [EMPTY_POINT_LIGHT; 16] }
+    let _holder = EmbeddedLightArray { lights: [EMPTY_POINT_LIGHT; 16] }
     assert std.mem.size_of<EmbeddedLightArray>() == 16 * 8 * 4
 
     let lights = [EMPTY_POINT_LIGHT; 20]
@@ -243,7 +243,7 @@ priv struct EmbeddedLight2DArray {
 }
 
 test "cmd writer encodes 2d camera, ambient, 32-clamped point lights, and sprite batch" {
-    let holder = EmbeddedLight2DArray { lights: [EMPTY_POINT_LIGHT_2D; 32] }
+    let _holder = EmbeddedLight2DArray { lights: [EMPTY_POINT_LIGHT_2D; 32] }
     assert std.mem.size_of<EmbeddedLight2DArray>() == 32 * 8 * 4
 
     let cmd = [0u32; 64]
@@ -368,4 +368,87 @@ test "cmd writer encodes CMD_ENVIRONMENT, CMD_POST_GRADE, and camera fog/exposur
     assert gota.math.absf(data[grade_off + 5] - 1.0) < 0.0001
     assert gota.math.absf(data[grade_off + 6] - 1.04) < 0.0001
     assert w.data_len == grade_off + 8
+}
+
+test "cmd writer tracks overflowed flag and mesh builder finish_checked reports capacity" {
+    let small_cmd = [0u32; 4]
+    let small_data = [0.0f32; 4]
+    let w = CmdWriter.new()
+    assert !w.overflowed
+    w.emit_clear(mut small_cmd, mut small_data, 0.1, 0.2, 0.3, 1.0)
+    assert !w.overflowed
+    w.emit_clear(mut small_cmd, mut small_data, 0.1, 0.2, 0.3, 1.0)
+    assert w.overflowed
+
+    let tight_cmd = [0u32; 2]
+    let plenty_data = [0.0f32; 16]
+    let w2 = CmdWriter.new()
+    w2.emit_clear(mut tight_cmd, mut plenty_data, 0.0, 0.0, 0.0, 1.0)
+    assert w2.overflowed
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 64]
+    let idx = [0u32; 16]
+    let w3 = CmdWriter.new()
+    let empty_mb = MeshBuilder.begin(w3)
+    assert !empty_mb.finish_checked(mut w3, mut cmd, 1)
+    assert !empty_mb.finish_uv_checked(mut w3, mut cmd, 1)
+
+    let ok_mb = MeshBuilder.begin(w3)
+    let up = gota.math.vec3(0.0, 1.0, 0.0)
+    ok_mb.quad(
+        mut w3, mut data, mut idx,
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(0.0, 0.0, 1.0),
+        up, 1.0, 1.0, 1.0, SHADING_PBR,
+    )
+    assert ok_mb.finish_checked(mut w3, mut cmd, 2)
+    assert !w3.overflowed
+
+    let uv_data = [0.0f32; 64]
+    let uv_idx = [0u32; 16]
+    let w4 = CmdWriter.new()
+    let uv_mb = MeshBuilder.begin(w4)
+    uv_mb.quad_uv(
+        mut w4, mut uv_data, mut uv_idx,
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(0.0, 0.0, 1.0),
+        up, 1.0, 1.0, 1.0, SHADING_PBR,
+        0.0, 0.0, 1.0, 1.0,
+    )
+    assert uv_mb.finish_uv_checked(mut w4, mut cmd, 3)
+    assert !w4.overflowed
+
+    let tiny_data = [0.0f32; 16]
+    let w5 = CmdWriter.new()
+    let ov_mb = MeshBuilder.begin(w5)
+    ov_mb.quad(
+        mut w5, mut tiny_data, mut idx,
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(0.0, 0.0, 1.0),
+        up, 1.0, 1.0, 1.0, SHADING_PBR,
+    )
+    assert w5.overflowed
+    assert ov_mb.overflowed
+    assert !ov_mb.finish_checked(mut w5, mut cmd, 4)
+
+    let tiny_cmd = [0u32; 4]
+    let w6 = CmdWriter.new()
+    let mb6 = MeshBuilder.begin(w6)
+    mb6.quad(
+        mut w6, mut data, mut idx,
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 0.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(0.0, 0.0, 1.0),
+        up, 1.0, 1.0, 1.0, SHADING_PBR,
+    )
+    assert !mb6.finish_checked(mut w6, mut tiny_cmd, 5)
+    assert w6.overflowed
 }
