@@ -105,6 +105,59 @@ done
 find "$VENDOR_DIR" -type d -exec chmod 0755 {} +
 find "$VENDOR_DIR" -type f -exec chmod 0644 {} +
 
+PURE_DEPS_SRC=""
+if [ -n "$TAG" ]; then
+  PURE_DEPS_SRC="git_tag"
+elif [ "$VERSION_STAMP" != "local" ]; then
+  PURE_DEPS_SRC="git_tag"
+  TAG="$VERSION_STAMP"
+else
+  PURE_DEPS_SRC="local_path"
+fi
+
+if [ "$PURE_DEPS_SRC" = "git_tag" ]; then
+  cat <<EOF > "$VENDOR_DIR/native_host/package.blood"
+Package {
+    name: "gota.native_host"
+    src: "."
+    caps: [.Env, .Fs, .Scheduler]
+    test_caps: [.Env, .Fs, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
+        Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
+        Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.gltf", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/gltf" }, caps: [] }
+        Dep { name: "gota.math", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.input", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/input" }, caps: [] }
+        Dep { name: "gota.ui", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/ui" }, caps: [] }
+    ]
+}
+EOF
+else
+  cat <<EOF > "$VENDOR_DIR/native_host/package.blood"
+Package {
+    name: "gota.native_host"
+    src: "."
+    caps: [.Env, .Fs, .Scheduler]
+    test_caps: [.Env, .Fs, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
+        Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
+        Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "gota.render", source: .Path { path: "$SRC_PKG_DIR/render" }, caps: [] }
+        Dep { name: "gota.gltf", source: .Path { path: "$SRC_PKG_DIR/gltf" }, caps: [] }
+        Dep { name: "gota.math", source: .Path { path: "$SRC_PKG_DIR/math" }, caps: [] }
+        Dep { name: "gota.input", source: .Path { path: "$SRC_PKG_DIR/input" }, caps: [] }
+        Dep { name: "gota.ui", source: .Path { path: "$SRC_PKG_DIR/ui" }, caps: [] }
+    ]
+}
+EOF
+fi
+chmod 0644 "$VENDOR_DIR/native_host/package.blood"
+
 cat <<EOF > "$VENDOR_DIR/gota-native.json"
 {
   "version": "$VERSION_STAMP",

@@ -6,7 +6,7 @@
 
 Blood `0.0.28` restricts `std.Unsafe` in `.Git` dependencies, so native launchers vendor `pkg/{window,gl,audio_out,native_host}` under `native/vendor/gota/` while the game simulation package keeps `caps: []` and imports pure runtime packages from git tags.
 
-Sync the four native packages and write `native/vendor/gota/gota-native.json` with `0644` permissions:
+Sync the four native packages into `native/vendor/gota/`, rewrite `native_host/package.blood`'s five pure `caps: []` dependencies to match `--tag` (or local paths when omitted), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
 ./scripts/sync-native.sh /path/to/my_game --tag v0.8.3
@@ -33,24 +33,27 @@ Workspace {
 }
 ```
 
-In `native/package.blood`, declare capabilities `[.Env, .Fs, .Scheduler]` and pass `allow_ffi: true` on `gota.window`, `gota.gl`, and `gota.audio_out`:
+In `native/package.blood`, declare `ffi: Ffi {}`, capabilities `[.Env, .Fs, .Stdio, .Scheduler]`, and `allow_ffi: true` on `gota.window`, `gota.gl`, `gota.audio_out`, and `gota.native_host`:
 
 ```blood
 Package {
     name: "my_game_native"
     src: "."
-    entry: "main"
-    caps: [.Env, .Fs, .Scheduler]
+    entry: "my_game_native.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.3", path: "pkg/render" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.3", path: "pkg/render" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
-        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
     ]
 }
 ```
+
+Run `blood pkg lock && blood check && blood build my_game_native.main --release -o build/my_game_native`. Open `std.Unsafe` and the host services inside `main` with `provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys, gota.audio_out.AudioSys } { ... }`.
 
 ## Dual-Target `State.new()` and `State.init()` Convention
 

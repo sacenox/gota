@@ -5,7 +5,7 @@ All notable changes to `sacenox/gota` appear in this file.
 ## [0.8.3] - 2026-12-31
 
 ### Added
-- `scripts/sync-native.sh` and `scripts/sync-web.sh`: added `scripts/sync-native.sh <dest> [--tag vX.Y.Z]` copying `pkg/{window,gl,audio_out,native_host}` into `<dest>/native/vendor/gota/` with `0644` permissions and a `gota-native.json` version/commit stamp; updated `scripts/sync-web.sh` with `0644` permissions and `--tag vX.Y.Z` support via local `git archive` or GitHub tarball fallback.
+- `scripts/sync-native.sh` and `scripts/sync-web.sh` (#13): added `scripts/sync-native.sh <dest> [--tag vX.Y.Z]` copying `pkg/{window,gl,audio_out,native_host}` into `<dest>/native/vendor/gota/` with `0644` permissions, rewriting `native_host/package.blood`'s pure `caps: []` dependencies to pinned `.Git` tags for external workspaces, and writing a `gota-native.json` version/commit stamp; updated `scripts/sync-web.sh` with `0644` permissions and `--tag vX.Y.Z` support via local `git archive` or GitHub tarball fallback.
 - `pkg/native_host` (`shader_hooks.blood`) and `web/shell.js` / `web/gpu.js`: added `ShaderHooks.load_dir(dir)` loading optional `{world_custom,glb_pre_sample,glb_custom,post_pbr,post_process,sprite2d_custom}.glsl` files, `validate_shader_hooks_3d(hooks)` and `validate_shader_hooks_2d(hooks)` headless EGL GLSL validators, `bootGame({ shadersDir, shaderUrls })` parallel loader in `web/shell.js`, and `sprite2dCustomFs` support in `web/gpu.js`.
 - `pkg/audio_out` (`wav.blood`): added pure-Blood IMA-ADPCM (`0x0011`, mono and stereo) WAV decoding and encoding (`encode_wav_ima_adpcm`) alongside `load_audio_file(path)` with `.mp3` to sibling `.wav` fallback.
 - `pkg/render` (`render.blood`): added backwards-compatible `overflowed: bool = false` on `CmdWriter` and `MeshBuilder` (set on every bounds bailout) plus `MeshBuilder.finish_checked` and `MeshBuilder.finish_uv_checked`.
@@ -18,6 +18,7 @@ All notable changes to `sacenox/gota` appear in this file.
 ### Fixed
 - `pkg/native_host` (`assets.blood`): tracked explicit `id` presence in `parse_asset_manifest` via `el.opt_field("id")` so assets with `id: 0` load cleanly instead of dropping silently.
 - `web/gpu.js` and `pkg/native_host` (`shaders_3d.blood`): scaled `CMD_OUTLINE_CONFIG` depth sample step by `max(1.0, uResolution.y / 720.0)` for resolution-consistent ink outlines across WebGL2 and native.
+- `tools/glb_tools` (`glb.blood`, `collision.blood`, `manifest.blood`, `pivots.blood`, `textures.blood`, #14): replaced `std.sys.Fs.write`, `std.sys.write_text`, and `std.sys.Fs.write_atomic` output writes with atomic `write_readable_bytes` / `write_readable_text` (`0644`) so generated `.blood`, `.gcol`, `manifest.json`, and `.glb` outputs ship world-readable for static web servers.
 - `pkg/physics` (`physics2d.blood`): annotated `spatial_bucket` with `@overflow(wrap)` to clear `unchecked_hash_mul` lint warnings.
 
 ## [0.8.2] - 2026-12-31
