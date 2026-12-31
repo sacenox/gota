@@ -4,4 +4,9 @@ Package {
     entry: "gota.glb_tools.main"
     caps: [.Fs, .Env, .Process, .Stdio]
     test_caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.gltf", caps: [] }
+        Dep { name: "gota.physics", caps: [] }
+    ]
 }

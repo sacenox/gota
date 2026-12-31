@@ -475,3 +475,32 @@ test "fixed clock rejects nan and infinities and bvh export_into_checked detects
     let fail = bvh.export_into_checked(mut tiny_nodes, mut tiny_tris)
     assert fail.truncated && fail.nodes == 0 && fail.tris == 0
 }
+
+test "push_flat_triangles and gcol binary collision round-trip preserve geometry and surface ids" {
+    let coords: [f32; 27] = [
+        -2.0, 0.0, -2.0,  -2.0, 0.0, 2.0,   2.0, 0.0, 2.0,
+        -2.0, 0.0, -2.0,   2.0, 0.0, 2.0,   2.0, 0.0, -2.0,
+         0.0, 0.0,  0.0,   0.0, 0.0, 0.0,   0.0, 0.0,  0.0,
+    ]
+    let tris: Vec<Tri> = []
+    let added = push_flat_triangles(coords, SURFACE_HIGH_GRIP, -1, mut tris)
+    assert added == 2u32
+    assert tris.len() == 2u64
+
+    let bin = encode_collision_bin(tris.view_of())
+    assert bin.len() == GCOL_HEADER_BYTES + 2u64 * GCOL_TRI_BYTES
+
+    let loaded: Vec<Tri> = []
+    let .Some(n) = load_collision_bin(bin.view_of(), mut loaded) else { assert false; return }
+    assert n == 2u32 && loaded.len() == 2u64
+    assert loaded[0u64].surface_id == SURFACE_HIGH_GRIP
+    assert gota.math.absf(loaded[1u64].v2.x - 2.0) < 1.0e-6
+
+    let bvh = Bvh.build(loaded.view_of())
+    let .Some(hit) = bvh.raycast(gota.math.vec3(0.0, 3.0, 0.0), gota.math.vec3(0.0, -1.0, 0.0), 10.0) else { assert false; return }
+    assert gota.math.absf(hit.t - 3.0) < 1.0e-4
+    assert hit.surface_id == SURFACE_HIGH_GRIP
+
+    let bad: [u8; 8] = [0u8; 8]
+    assert load_collision_bin(bad, mut loaded) is .None
+}

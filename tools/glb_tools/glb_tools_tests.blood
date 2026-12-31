@@ -5,11 +5,7 @@ test "pack_glb and read_glb round-trip and pivots-pack deduplicates bufferViews"
         let tmp = std.r#test.TempDir.with_prefix("gota-glb-test-")?
         let dir = tmp.keep()
         defer {
-            try {
-                std.sys.Fs.remove_tree(dir)?
-            } catch {
-                std.sys.IoError { .. } => {}
-            }
+            let _ = try std.sys.Fs.remove_tree(dir)
         }
         let glb_path = "$dir/test.glb"
         let inspect_path = "$dir/inspect.json"
@@ -47,11 +43,7 @@ test "gen-manifest emits manifest.json and Blood bindings from declarative asset
         let tmp = std.r#test.TempDir.with_prefix("gota-manifest-test-")?
         let dir = tmp.keep()
         defer {
-            try {
-                std.sys.Fs.remove_tree(dir)?
-            } catch {
-                std.sys.IoError { .. } => {}
-            }
+            let _ = try std.sys.Fs.remove_tree(dir)
         }
         let rig_path = "$dir/hero_rig.json"
         let spec_path = "$dir/assets.json"
@@ -68,5 +60,74 @@ test "gen-manifest emits manifest.json and Blood bindings from declarative asset
         assert mtxt.contains("\"doubleSided\": true")
         assert btxt.contains("pub const ASSET_HERO: u32 = 0")
         assert btxt.contains("pub const HERO_BONE_COUNT: u32 = 2")
+    }
+}
+
+priv fn resolve_fps_asset(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p1 = "examples/fps_starter/web/assets/$name"
+    if std.sys.Fs.exists(p1)? { return p1 }
+    "../../examples/fps_starter/web/assets/$name"
+}
+
+test "collision pipeline extracts chrome_pillar and grate GLBs into BVH for raycast and capsule stepping" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-col-test-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let pillar_path = resolve_fps_asset("chrome_pillar.glb")?
+        let grate_path = resolve_fps_asset("grate.glb")?
+
+        let scene_path = "$dir/scene.json"
+        let out_blood = "$dir/level_col.blood"
+        let out_bin = "$dir/level_col.gcol"
+        let scene_json = "[{\"glb\":\"$pillar_path\",\"pos\":[0.0,0.0,0.0],\"rot_y\":0.0,\"scale\":[1.0,1.0,1.0],\"surface\":1},{\"glb\":\"$grate_path\",\"pos\":[6.0,0.0,0.0],\"rot_y\":0.0,\"scale\":[1.0,1.0,1.0],\"surface\":2}]"
+        std.sys.write_text(scene_path, scene_json)?
+
+        let (tc, nc) = run_collision(CollisionConfig {
+            input_path: scene_path
+            out_blood: out_blood.clone()
+            out_bin: out_bin.clone()
+            namespace_name: "demo_col"
+            scale: 1.0f32
+            surface_id: 0u32
+        })?
+        assert tc > 10u64 && nc > 0u64
+
+        let blood_txt = std.sys.Fs.read_text(out_blood)?
+        assert blood_txt.contains("namespace demo_col")
+        assert blood_txt.contains("pub fn push_collision_tris(mut tris: Vec<gota.physics.Tri>)")
+        assert !blood_txt.contains("//")
+
+        let gcol_bytes = std.sys.Fs.read(out_bin)?
+        let tris: Vec<gota.physics.Tri> = []
+        let .Some(loaded_n) = gota.physics.load_collision_bin(gcol_bytes.view_of(), mut tris) else { assert false; return }
+        assert loaded_n.to_u64() == tc
+
+        let bvh = gota.physics.Bvh.build(tris.view_of())
+        let .Some(pillar_hit) = bvh.raycast(gota.math.vec3(0.0, 1.0, 4.0), gota.math.vec3(0.0, 0.0, -1.0), 10.0) else { assert false; return }
+        assert pillar_hit.surface_id == 1u32
+        assert pillar_hit.t > 0.5 && pillar_hit.t < 4.5
+
+        let .Some(grate_hit) = bvh.raycast(gota.math.vec3(6.0, 1.0, 4.0), gota.math.vec3(0.0, 0.0, -1.0), 10.0) else { assert false; return }
+        assert grate_hit.surface_id == 2u32
+        assert grate_hit.t > 0.5 && grate_hit.t < 5.0
+
+        assert bvh.raycast(gota.math.vec3(3.0, 1.0, 4.0), gota.math.vec3(0.0, 0.0, -1.0), 10.0) is .None
+
+        let cap_tris = tris
+        cap_tris.push(gota.physics.Tri.new(gota.math.vec3(-20.0, 0.0, -20.0), gota.math.vec3(-20.0, 0.0, 20.0), gota.math.vec3(20.0, 0.0, 20.0), 0u32, -1))
+        cap_tris.push(gota.physics.Tri.new(gota.math.vec3(-20.0, 0.0, -20.0), gota.math.vec3(20.0, 0.0, 20.0), gota.math.vec3(20.0, 0.0, -20.0), 0u32, -1))
+        let cap_bvh = gota.physics.Bvh.build(cap_tris.view_of())
+        let cfg = gota.physics.DEFAULT_QW_CAPSULE_CONFIG
+        let stand_y = cfg.half_height + cfg.radius
+        let body = gota.physics.CapsuleBody.new(gota.math.vec3(0.0, stand_y, 2.5))
+        body.grounded = 1
+        let move_in = gota.physics.CapsuleInput { wish_dir: gota.math.vec3(0.0, 0.0, -1.0), jump: false, jump_held: false }
+        for _ in 0u32..90u32 {
+            let _ = gota.physics.step_capsule_slices(mut body, cap_bvh.nodes, cap_bvh.tris, cfg, move_in, gota.physics.FIXED_DT)
+        }
+        assert body.pos.z > 0.25
     }
 }

@@ -60,3 +60,28 @@ test "parse_glb decodes fps_starter grate, decal_card, chrome_pillar, and viewmo
         assert vm.meshes[0u64].primitives[0u64].indices.len() > 0u64
     }
 }
+
+test "extract_world_triangles transforms GLB hierarchy and preserves winding under negative scale" {
+    provide { std.sys.Host } {
+        let pillar_bytes = read_asset("chrome_pillar.glb")?
+        let pillar = parse_glb(pillar_bytes.view_of())?
+        let tris_id = extract_world_triangles(pillar, identity_mat4())
+        assert tris_id.len() > 0u64
+
+        let shifted = compose_trs([5.0f32, 0.0f32, -3.0f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 1.0f32])
+        let tris_shift = extract_world_triangles(pillar, shifted)
+        assert tris_shift.len() == tris_id.len()
+        assert std.f32.abs(tris_shift[0u64].v0[0u64] - (tris_id[0u64].v0[0u64] + 5.0f32)) < 1.0e-4f32
+        assert std.f32.abs(tris_shift[0u64].v0[2u64] - (tris_id[0u64].v0[2u64] - 3.0f32)) < 1.0e-4f32
+
+        let coords = extract_world_triangle_coords(pillar, shifted)
+        assert coords.len() == tris_shift.len() * 9u64
+        assert std.f32.abs(coords[0u64] - tris_shift[0u64].v0[0u64]) < 1.0e-5f32
+
+        let mirrored = compose_trs([0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], [-1.0f32, 1.0f32, 1.0f32])
+        let tris_flip = extract_world_triangles(pillar, mirrored)
+        assert tris_flip.len() == tris_id.len()
+        assert std.f32.abs(tris_flip[0u64].v1[0u64] + tris_id[0u64].v2[0u64]) < 1.0e-4f32
+        assert std.f32.abs(tris_flip[0u64].v2[0u64] + tris_id[0u64].v1[0u64]) < 1.0e-4f32
+    }
+}

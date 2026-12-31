@@ -1,0 +1,98 @@
+namespace gota.physics
+
+pub const GCOL_MAGIC: u32 = 0x4C4F4347
+pub const GCOL_VERSION: u32 = 1
+pub const GCOL_HEADER_BYTES: u64 = 16
+pub const GCOL_TRI_BYTES: u64 = 40
+
+priv fn gcol_read_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8)
+        | (b[off + 2u64].to_u32() << 16)
+        | (b[off + 3u64].to_u32() << 24)
+}
+
+priv fn gcol_read_f32_le(b: [u8], off: u64) -> f32 {
+    std.f32.from_bits(gcol_read_u32_le(b, off))
+}
+
+priv fn gcol_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8) & 0xFFu32).to_u8())
+    out.push(((v >> 16) & 0xFFu32).to_u8())
+    out.push(((v >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn gcol_push_f32_le(mut out: Vec<u8>, v: f32) {
+    gcol_push_u32_le(mut out, v.to_bits())
+}
+
+pub fn push_flat_triangles(coords: [f32], surface_id: u32, body_id: i32, mut tris: Vec<Tri>) -> u32 {
+    let count: u32 = 0u32
+    let i: u64 = 0u64
+    while i + 8u64 < coords.len {
+        let v0 = gota.math.vec3(coords[i], coords[i + 1u64], coords[i + 2u64])
+        let v1 = gota.math.vec3(coords[i + 3u64], coords[i + 4u64], coords[i + 5u64])
+        let v2 = gota.math.vec3(coords[i + 6u64], coords[i + 7u64], coords[i + 8u64])
+        i += 9u64
+        if v1.sub(v0).cross(v2.sub(v0)).len_sq() > 1.0e-12f32 {
+            tris.push(Tri.new(v0, v1, v2, surface_id, body_id))
+            count += 1u32
+        }
+    }
+    count
+}
+
+pub fn encode_collision_bin(tris: [Tri]) -> Vec<u8> {
+    let total = GCOL_HEADER_BYTES + tris.len * GCOL_TRI_BYTES
+    let out = Vec.with_capacity<u8>(total)
+    gcol_push_u32_le(mut out, GCOL_MAGIC)
+    gcol_push_u32_le(mut out, GCOL_VERSION)
+    gcol_push_u32_le(mut out, tris.len.to_u32())
+    gcol_push_u32_le(mut out, 0u32)
+    for i in 0u64..tris.len {
+        let t = tris[i]
+        gcol_push_f32_le(mut out, t.v0.x)
+        gcol_push_f32_le(mut out, t.v0.y)
+        gcol_push_f32_le(mut out, t.v0.z)
+        gcol_push_f32_le(mut out, t.v1.x)
+        gcol_push_f32_le(mut out, t.v1.y)
+        gcol_push_f32_le(mut out, t.v1.z)
+        gcol_push_f32_le(mut out, t.v2.x)
+        gcol_push_f32_le(mut out, t.v2.y)
+        gcol_push_f32_le(mut out, t.v2.z)
+        gcol_push_u32_le(mut out, t.surface_id)
+    }
+    move out
+}
+
+pub fn load_collision_bin(bytes: [u8], mut tris: Vec<Tri>) -> Option<u32> {
+    if bytes.len < GCOL_HEADER_BYTES { return .None }
+    if gcol_read_u32_le(bytes, 0u64) != GCOL_MAGIC { return .None }
+    if gcol_read_u32_le(bytes, 4u64) != GCOL_VERSION { return .None }
+    let count = gcol_read_u32_le(bytes, 8u64).to_u64()
+    if GCOL_HEADER_BYTES + count * GCOL_TRI_BYTES > bytes.len { return .None }
+    let added: u32 = 0u32
+    for i in 0u64..count {
+        let off = GCOL_HEADER_BYTES + i * GCOL_TRI_BYTES
+        let v0 = gota.math.vec3(
+            gcol_read_f32_le(bytes, off),
+            gcol_read_f32_le(bytes, off + 4u64),
+            gcol_read_f32_le(bytes, off + 8u64),
+        )
+        let v1 = gota.math.vec3(
+            gcol_read_f32_le(bytes, off + 12u64),
+            gcol_read_f32_le(bytes, off + 16u64),
+            gcol_read_f32_le(bytes, off + 20u64),
+        )
+        let v2 = gota.math.vec3(
+            gcol_read_f32_le(bytes, off + 24u64),
+            gcol_read_f32_le(bytes, off + 28u64),
+            gcol_read_f32_le(bytes, off + 32u64),
+        )
+        let surf = gcol_read_u32_le(bytes, off + 36u64)
+        tris.push(Tri.new(v0, v1, v2, surf, -1))
+        added += 1u32
+    }
+    .Some(added)
+}
