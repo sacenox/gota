@@ -12,6 +12,6 @@ Architecture draws inspiration from Godot Engine's unified `EGLManager` (`driver
 
 - `GlContext.create(target: gota.window.NativeSurface, width, height, vsync)`: creates an EGL 1.5 + GLES 3.0 context on Wayland (`EGL_PLATFORM_WAYLAND_KHR`), X11 (`EGL_PLATFORM_X11_KHR`), or Headless (`EGL_PLATFORM_SURFACELESS_MESA`)
 - `GlContext`: `egl_vendor`, `egl_version`, `has_surface`, `set_vsync`, `resize_surface`, `swap_buffers`, `destroy`
-- `Gl`: 90+ dynamic GLES 3.0 entry points covering shaders, programs, uniforms, buffers, vertex arrays, textures, framebuffers, renderbuffers, state control, instanced draw calls, and pixel readback
+- `Gl`: 100+ dynamic GLES 3.0 entry points covering shaders, programs, uniforms, buffers, vertex arrays, 2D/3D textures (`tex_storage_3d`, `tex_sub_image_3d`, `tex_sub_image_3d_rgba8`), `RGBA32F` float uploads (`tex_image_2d_rgba32f`, `tex_sub_image_2d_rgba32f`), sampler objects (`gen_sampler`, `delete_sampler`, `bind_sampler`, `sampler_parameter_i`), framebuffers (`copy_tex_sub_image_2d`, `blit_framebuffer`, `invalidate_framebuffer`), renderbuffers, state control (`color_mask`), instanced draw calls, and pixel readback
 - Helpers: `compile_shader`, `link_program`, `get_gl_string`, `renderer_info`, `read_pixels_rgba`, `check_error`
 - `GlError`: structured failure variants for missing libraries, missing symbols, EGL errors, shader/program logs, incomplete framebuffers, and GL runtime errors

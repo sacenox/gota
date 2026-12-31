@@ -2,6 +2,14 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.8.2] - 2026-12-31
+
+### Added
+- `pkg/gl` (`constants.blood`, `sys.blood`, `gles3.blood`): added 3D texture constants and methods (`GL_TEXTURE_3D`, `GL_TEXTURE_WRAP_R`, `GL_TEXTURE8`..`GL_TEXTURE15`, `Gl.tex_storage_3d`, `Gl.tex_sub_image_3d`, `Gl.tex_sub_image_3d_rgba8`), hardware shadow sampler objects (`GL_TEXTURE_COMPARE_MODE`, `GL_TEXTURE_COMPARE_FUNC`, `GL_COMPARE_REF_TO_TEXTURE`, `Gl.gen_sampler`, `Gl.delete_sampler`, `Gl.bind_sampler`, `Gl.sampler_parameter_i`), float texture uploads (`GL_RGBA32F`, `GL_R32F`, `Gl.tex_image_2d_rgba32f`, `Gl.tex_sub_image_2d_rgba32f`), and mid-frame framebuffer operations (`Gl.copy_tex_sub_image_2d`, `Gl.invalidate_framebuffer`) alongside headless EGL verification of depth `blit_framebuffer` and `Gl.color_mask`.
+- `pkg/gltf` (`types.blood`, `parser.blood`): extended pure `caps: []` `Primitive` parsing with optional `TANGENT` (`VEC4`, `tangents`, `has_tangents`), `POSITION` accessor `min`/`max` bounds (`min`, `max`, `has_bounds`, computing exact bounds from vertex positions when omitted in JSON), and morph target `POSITION`/`NORMAL` deltas (`MorphTarget`, `morph_targets`).
+- `pkg/native_host` (`jpeg.blood`, `png.blood`, `assets.blood`, `executor.blood`, `renderer_3d.blood`): added pure-Blood baseline 8-bit JPEG (`SOF0`) decoder `decode_jpeg` (4:4:4, 4:2:2, 4:2:0 YCbCr, grayscale, DRI restart intervals, Huffman tables, dequantization, integer 8x8 IDCT, RGBA8 output), `HostError.MalformedJpeg`, and unified `decode_image` auto-detecting PNG (`89 50 4E 47`) vs JPEG (`FF D8`) across GLB and texture uploads with zero `libjpeg` dependency.
+- `pkg/window` (`types.blood`, `sys.blood`, `x11.blood`, `wayland_proto.blood`, `wayland.blood`, `headless.blood`, `window.blood`): added `CursorShape` (`Default`, `Pointer`, `Grabbing`), `Window.cursor_shape`, and `Window.set_cursor_shape` using runtime-loaded `XCreateFontCursor` (`XC_left_ptr`/`XC_hand2`/`XC_fleur`) + `XDefineCursor` on X11, optional `wp_cursor_shape_manager_v1` on Wayland, and state tracking on Headless with zero new link-time dependencies.
+
 ## [0.8.1] - 2026-12-31
 
 ### Added

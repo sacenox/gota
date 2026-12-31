@@ -16,6 +16,7 @@ Native Linux 2D, 3D PBR, UI, post-process, and audio `CmdWriter` executor for `g
 ## Modules
 
 - `png.blood`: pure-Blood PNG decoder (`std.compress.deflate.inflate_zlib`), RGBA PNG encoder, CPU premultiplied alpha, and row flip helpers
+- `jpeg.blood`: pure-Blood baseline 8-bit JPEG (`SOF0`) decoder (`decode_jpeg`, supporting 4:4:4, 4:2:2, 4:2:0 YCbCr, grayscale, DRI restart intervals, Huffman, dequantization, integer IDCT, RGBA8 output) and unified `decode_image` PNG/JPEG header dispatcher
 - `shaders.blood`: verbatim `#version 300 es` 2D, bloom, and UI shaders matching `web/gpu.js`
 - `shaders_3d.blood`: verbatim `#version 300 es` 3D PBR, shadow, cutout shadow, skybox, and composite shaders matching `web/gpu.js`
 - `shader_hooks.blood`: `ShaderHooks` struct (`world_custom_fs`, `glb_pre_sample_fs`, `glb_custom_fs`, `post_pbr_hook`, `post_process_fs`, `sprite2d_custom_fs`) and GLSL splice builders mirroring `bootGame({ shaders })`
