@@ -1,0 +1,88 @@
+# `bootGame` Browser Shell Reference (`web/shell.js`)
+
+`web/shell.js` provides a single zero-dependency entry point (`bootGame(config)`) that instantiates a Blood WASM module, allocates command buffers in linear memory, loads fonts/textures/GLBs in parallel, forwards DOM/Pointer Lock/Gamepad input, and drives the `requestAnimationFrame` WebGL2 + Web Audio loop.
+
+## `bootGame(config)` Options
+
+```js
+import { bootGame } from './shell.js';
+
+const api = await bootGame({
+  wasmUrl: 'game.wasm',
+  ffiPrefix: 'game',
+  manifestUrl: 'assets/manifest.json',
+  fontUrl: 'textures/font-sdf.png',
+  textures: [
+    { id: 1, url: 'textures/ui.png' },
+    { id: 2, url: 'textures/tiles.png', filter: 'nearest', wrap: 'clamp' },
+    { id: 3, url: 'textures/tiles-normal.png', normal: true },
+  ],
+  audioCues: [null, 'audio/click.wav'],
+  audioOptions: { masterGain: 0.72, debounceMs: 0, autoPreload: true },
+  shaders: {
+    worldCustomFs: '...',
+    glbPreSampleFs: '...',
+    glbCustomFs: '...',
+    postPbrHook: '...',
+    postProcessFs: '...',
+  },
+  mode2d: false,
+  pointerLock: false,
+  wantsPointerLock: null,
+  assetOptions: null,
+  onInit: null,
+  onFrame: null,
+  persistence: null,
+  debugHooks: null,
+  canvasId: 'view',
+  problemId: 'problem',
+  globalName: '__gota',
+});
+```
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `wasmUrl` | *(required)* | URL of the compiled Blood `.wasm` module |
+| `ffiPrefix` | `'game'` | Prefix for exported WASM symbols (`${ffiPrefix}_init`, `${ffiPrefix}_step`, etc.) |
+| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided? }` GLB entries loaded via `web/glb.js` |
+| `fontUrl` | `null` | R8 SDF font atlas PNG bound to `texId = 0` |
+| `textures` | `null` | Array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or `{ [id]: url \| config }` for `texId = 1..31` |
+| `audioCues` | `[]` | 1-indexed array of WAV/audio URLs (`audioCues[0] = null`; cue ID `1` maps to `audioCues[1]`) |
+| `audioOptions` | `{}` | Forwarded to `createAudioShell`: `{ masterGain?: number, debounceMs?: number, autoPreload?: boolean }` |
+| `shaders` | `{}` | GLSL ES 3.00 hook snippets (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`) — see [docs/shaders.md](shaders.md) |
+| `mode2d` | `false` | Skips 3D shadow texture binding on `CMD_CLEAR` and selects 2D post-processing when no 3D commands run |
+| `pointerLock` | `false` | Requests Pointer Lock on canvas click; queries `${ffiPrefix}_wants_pointer_lock(statePtr)` or `gota_wants_pointer_lock(statePtr)` when exported and releases Pointer Lock after `step` when it returns `0` |
+| `wantsPointerLock` | `null` | Optional `(blood, statePtr) => boolean` override taking priority over `pointerLock` |
+| `assetOptions` | `null` | Optional `(manifestEntry) => { doubleSided: 'gltf' \| true \| false }` passed to `loadGlb` |
+| `onInit` | `null` | Callback `({ blood, statePtr, canvas })` invoked immediately after `${ffiPrefix}_init` and `persistence.load` |
+| `onFrame` | `null` | Callback `({ dt, blood, statePtr, gpu, audio, canvas })` invoked after each GPU frame execution |
+| `persistence` | `null` | `{ load?(blood, statePtr), isDirty?(blood, statePtr) => bool, save?(blood, statePtr) }` |
+| `debugHooks` | `null` | `({ blood, statePtr, gpu, audio, canvas }) => object` merged onto `window[globalName]` |
+| `canvasId` / `problemId` | `'view'` / `'problem'` | DOM element IDs for the WebGL2 `<canvas>` and error alert element |
+| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, audioStats, key, scancode, look, gamepad, pointer, requestPointerLock }` |
+
+## WASM FFI Exports
+
+### Required Exports
+
+- `${ffiPrefix}_state_bytes() -> u32`
+- `${ffiPrefix}_cmd_capacity() -> u32`, `${ffiPrefix}_data_capacity() -> u32`, `${ffiPrefix}_idx_capacity() -> u32`
+- `${ffiPrefix}_init(state_ptr)`
+- `${ffiPrefix}_step(state_ptr, dt, width, height, cmd_ptr, cmd_cap, data_ptr, data_cap, idx_ptr, idx_cap) -> u32`
+
+### Optional Exports
+
+- `${ffiPrefix}_reset_gpu_uploads(state_ptr)` — called automatically after `webglcontextrestored` so Blood re-uploads procedural meshes on the next frame.
+- `${ffiPrefix}_input_key(state_ptr, key_code, mods, down, repeat)` — printable ASCII (`32..126`) + arrows (`256..259`), Enter (`260`), Escape (`261`), Tab (`262`), Backspace (`263`).
+- `${ffiPrefix}_input_scancode(state_ptr, mask, down)` — physical `e.code` bitmask matching `gota.input.KEY_*`; `window.blur` clears all bits (`0xffffffff, 0`).
+- `${ffiPrefix}_input_pointer(state_ptr, kind, x, y, button, wheel)` — `kind`: `1` move, `2` down, `3` up, `4` wheel; coordinates match framebuffer pixels (`canvas.width × canvas.height`).
+- `${ffiPrefix}_input_look(state_ptr, dx, dy)` — raw `movementX`/`movementY` deltas while Pointer Lock stays active.
+- `${ffiPrefix}_input_pointer_lock(state_ptr, locked)` — `1` locked, `0` unlocked.
+- `${ffiPrefix}_input_gamepad(state_ptr, lx, ly, rx, ry, lt, rt, buttons, connected)` — polled each frame from `navigator.getGamepads()`.
+- `${ffiPrefix}_wants_pointer_lock(state_ptr) -> u32` (or `gota_wants_pointer_lock`) — controls dynamic Pointer Lock acquisition and automatic `document.exitPointerLock()` release.
+
+## Lifecycle & Context Loss
+
+- **Resize:** Every frame synchronizes `canvas.width` / `canvas.height` to `Math.round(clientWidth * min(devicePixelRatio, 2))`.
+- **Context loss & recovery:** On `webglcontextlost`, `bootGame` pauses stepping and displays a recovery message in `#problem`. On `webglcontextrestored`, `bootGame` rebuilds `createGpuShell`, reloads `fontUrl`, `textures`, and `manifestUrl` in parallel, calls `${ffiPrefix}_reset_gpu_uploads`, and resumes stepping cleanly.
+- **Audio unlock:** First `keydown` or `pointerdown` unlocks `AudioContext`, while `OfflineAudioContext` pre-decodes all `audioCues` upfront during boot.

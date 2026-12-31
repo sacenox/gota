@@ -2,6 +2,20 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.7.0] - 2026-12-31
+
+### Added
+- **`gota.render` & `web/gpu.js` (`CMD_ENVIRONMENT = 25` & `CMD_SKYBOX` Environment Coupling, #4):** Added `CmdWriter.emit_environment(mut cmd, mut data, key_rgb, sky_ambient_rgb, ground_ambient_rgb, fog_rgb, env_spec_strength)` and wired `uKeyColor`, `uSkyAmbientColor`, `uGroundAmbientColor`, `uFogColorDensity`, `uEnvZenith`, `uEnvHorizon`, `uEnvNadir`, and `uEnvSpecStrength` across `world3d` and `glb*` shaders. `CMD_SKYBOX` now also drives GLB `envRadiance` sky reflections and default fog color when `CMD_ENVIRONMENT` does not override them.
+- **`gota.render` & `web/gpu.js` (`CMD_POST_GRADE = 26` & `postProcessFs` Full-Screen 3D Post Hook, #3):** Added `CmdWriter.emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)` (defaulting to zero-effect identity each frame) and the `bootGame({ shaders: { postProcessFs } })` hook executing in `postComposite` with `color`, `vUv`, `uTime`, `uResolution`, `uExposure`, `uVignette`, `uPostGrade`, `uPostAnalog`, and scene/bloom/depth textures available.
+- **`gota.camera` (`make_viewmodel_camera_world`, `viewmodel_local_to_world`, `FpsCamera.viewmodel_pose`, #7):** Added world-space viewmodel camera and transform helpers so first-person weapons render with identical clip-space framing while evaluating directional, hemisphere, shadow, reflection, and `CMD_POINT_LIGHTS` lighting at the player's actual world position and orientation.
+- **API Reference Docs & `examples/fps_starter/` (#9):** Added code-verified reference pages (`docs/api-render.md`, `docs/api-camera.md`, `docs/api-ui-vfx.md`, `docs/boot-game.md`), `scripts/build.sh`, and runnable `examples/fps_starter/` (with pure-Blood GLB generator `examples/fps_starter/gen_assets`) demonstrating `FpsCamera`, world-lit viewmodels, masked-shadow & matte-blend GLBs, `CMD_SKYBOX` + `CMD_ENVIRONMENT`, exponential fog, `CMD_POST_GRADE` + `postProcessFs`, and `gota.ui` HUD widgets.
+
+### Fixed
+- **`web/gpu.js` (`emit_camera` `fog_density` & `exposure`, #2):** Wired `fog_density` across `world3d` and `glb*` shaders via `applyFog` (`1 - exp(-fog_density * dist)`, untouched when `<= 0.0`) blending toward `CMD_ENVIRONMENT` fog RGB or `CMD_SKYBOX` horizon RGB, and multiplied `camExposure * postExposure` in `postComposite` (`camExposure` defaults to `1.0` when `<= 0.0`).
+- **`web/glb.js` & `web/gpu.js` (GLB `alphaMode: "BLEND"` Standard PBR, #5):** Restricted the transmissive Fresnel glass shader branch to materials declaring `KHR_materials_transmission` (`transmissionFactor > 0.0`); standard glTF 2.0 `alphaMode: "BLEND"` materials now render through full Cook-Torrance GGX PBR honoring `metallicFactor`, `roughnessFactor`, and `baseColorFactor.a` with zero forced Fresnel glass rim.
+- **`web/gpu.js` (GLB `alphaMode: "MASK"` Shadow Pass Cutouts, #6):** Added alpha-tested shadow shaders (`shadowMaskStatic`, `shadowMaskInst`, `shadowMaskSkin`) passing UVs and sampling `uBaseMap` to discard fragments below `alphaCutoff` while preserving the fast unmasked shadow path for opaque geometry and respecting `doubleSided`.
+- **`docs/shaders.md` (Premultiplied Alpha & `v0.7.0` Contract, #8):** Updated `docs/shaders.md` to match the `v0.6.1+` decode-time premultiplied-alpha default (`premultiplyAlpha: 'premultiply'`), document per-texture opt-outs (`premultiplyAlpha: false`, `normal: true`, `fixAlphaEdges`), and document all `v0.7.0` hooks, uniforms, and GLB alpha/shadow behaviors.
+
 ## [0.6.1] - 2026-12-31
 
 ### Added

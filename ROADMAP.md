@@ -10,9 +10,14 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## Shipped (`v0.6.1`)
+## Shipped (`v0.7.0`)
 
 - **11 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
+- **`v0.7.0` 3D Lookdev, GLB Spec Correctness, World-Lit Viewmodels &amp; Docs/Starter Release:**
+  - **3D Atmospheric Fog, Camera Exposure &amp; Environment Lighting (`gota.render`, `web/gpu.js`):** Wired `emit_camera` `fog_density` (`applyFog`) and `exposure` (`camExposure * postExposure`), added `CMD_ENVIRONMENT` (`25`, `CmdWriter.emit_environment`) for directional key RGB, hemisphere ambient RGB, fog RGB, and `env_spec_strength`, and coupled `CMD_SKYBOX` to GLB sky reflection gradients and default fog color.
+  - **3D Full-Screen Post Grading &amp; Shader Hook (`gota.render`, `web/gpu.js`):** Added `CMD_POST_GRADE` (`26`, `CmdWriter.emit_post_grade`) for zero-GLSL film grain, chromatic aberration, saturation, contrast, and color-grade tint, plus the `bootGame({ shaders: { postProcessFs } })` full-screen composite hook.
+  - **glTF 2.0 Alpha-Mode &amp; Shadow Fixes (`web/glb.js`, `web/gpu.js`):** Rendered non-transmissive `alphaMode: "BLEND"` materials through standard Cook-Torrance PBR (reserving glass Fresnel strictly for `KHR_materials_transmission`), and added alpha-tested `alphaMode: "MASK"` shadow cutouts across static, instanced, and skinned GLBs.
+  - **World-Lit Viewmodels, API Reference &amp; FPS Starter (`gota.camera`, `docs/`, `examples/fps_starter/`):** Added `make_viewmodel_camera_world`, `viewmodel_local_to_world`, and `FpsCamera.viewmodel_pose`, shipped complete API reference pages (`docs/api-render.md`, `docs/api-camera.md`, `docs/api-ui-vfx.md`, `docs/boot-game.md`, updated `docs/shaders.md`), and added runnable `examples/fps_starter/`.
 - **`v0.6.1` 2D Sprite Edge Quality, Orientation &amp; Ergonomics:**
   - **Zero-halo 2D sprite/UI rendering (`web/gpu.js`, `web/shell.js`):** Decode-time premultiplied alpha uploads (`premultiplyAlpha: 'premultiply'`) with `ONE, ONE_MINUS_SRC_ALPHA` compositing, straight-alpha `fixAlphaEdgesPixels` edge bleed for `normal: true` / `premultiplyAlpha: false`, framebuffer device-pixel snapping for `SPRITE_FLAG_PIXEL_SNAP`, soft highlight rolloff (`lit / (1.0 + max(lit - 1.0, 0.0) * 0.45)`) in `SPRITE2D_FS`, and a dedicated ground-shadow pre-pass for `SPRITE_FLAG_SHADOW`.
   - **Sprite &amp; tile orientation (`gota.render`, `gota.sprite`, `web/gpu.js`):** `SPRITE_FLAG_FLIP_H` (`16`), `SPRITE_FLAG_FLIP_V` (`32`), `SPRITE_FLAG_TRANSPOSE` (`64`), `SpriteItem.with_flip`, tangent-space normal transforms under flip/transpose/rotation, packed `TILE_FLIP_*`/`TILE_ROT_*` flags, `autotile_mask8`, `autotile4_shape_xform`, `TileAtlasDesc.uv_inset` + `half_texel_inset`, shared exact tile boundaries, and in-place `Tilemap2D.reset`.
@@ -40,7 +45,7 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## v0.7 — 3D Renderer &amp; Crowd Performance Upgrades
+## v0.8 — 3D Renderer &amp; Crowd Performance Upgrades
 
 High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–120 FPS on integrated GPUs.
 

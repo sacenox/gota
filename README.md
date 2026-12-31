@@ -41,7 +41,7 @@
         <img src="assets/showcase-fibrin.png" alt="Fibrin — 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite with normal-mapped dynamic point lights" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/fibrin">Fibrin</a></strong> (<a href="https://fibrin.xonecas.io"><strong>Play Live</strong></a>) — 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite on <code>gota</code> <code>v0.6.0</code>: 10 runtime packages (<code>gota.sprite</code>, <code>Camera2D</code>, 2D normal-mapped <code>CMD_POINT_LIGHTS_2D</code>, <code>gota.physics</code> 2D, <code>gota.ui</code>), 164 BPM pure-Blood 1930s Swing Jazz soundtrack, 40/40 Blood tests, and <strong>298 KB</strong> release WASM at <strong>140.1 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/fibrin">Fibrin</a></strong> (<a href="https://fibrin.xonecas.io"><strong>Play Live</strong></a>) — 1930s Fleischer cartoon bloodstream 2D twin-stick bullet-hell roguelite on <code>gota</code> <code>v0.6.1</code>: 2048&times;2048 smooth-AA premultiplied-alpha sprites, 10 runtime packages (<code>gota.sprite</code>, <code>Camera2D</code>, 2D normal-mapped <code>CMD_POINT_LIGHTS_2D</code>, <code>gota.physics</code> 2D, <code>gota.ui</code>), 164 BPM pure-Blood 1930s Swing Jazz soundtrack, 40/40 Blood tests, and <strong>298 KB</strong> release WASM at <strong>140.1 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
     <td width="50%">
       <a href="https://hemorush.xonecas.io">
@@ -148,23 +148,24 @@ Traditional 3D engines hide game state inside visual editors, binary scene files
 - **Static HTTP server** — `python3 -m http.server`, `npx serve`, or `caddy`.
 - **Node.js 20+ and Chromium/Firefox** *(optional)* — needed only for GPU/CPU benchmarking (`scripts/bench.sh`).
 
-### 1. Run the Sandbox locally
+### 1. Run the Examples locally
 
-Clone Gota, run the full workspace test suite, build the 40 KB release WASM sandbox, and serve it:
+Clone Gota, run the full workspace test suite, build both release WASM examples (`examples/sandbox` and `examples/fps_starter`), and serve them:
 
 ```bash
 git clone https://github.com/sacenox/gota.git
 cd gota
 ./scripts/test-all.sh
-blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o examples/sandbox/web/sandbox.wasm
+./scripts/build.sh
 python3 -m http.server 4190
 ```
 
 *(Or serve with Caddy: `caddy file-server --root . --listen 127.0.0.1:4190`.)*
 
-Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, pan, zoom, and trigger audio cues on the procedural arterial-red drop scene.
+- Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, pan, zoom, and trigger audio cues on the procedural arterial-red drop scene.
+- Open `http://127.0.0.1:4190/examples/fps_starter/web/` to explore the minimal FPS starter exercising `FpsCamera`, world-lit viewmodels (`make_viewmodel_camera_world` + `viewmodel_local_to_world`), `alphaMode: "MASK"` cutout shadows, matte `alphaMode: "BLEND"` GLB PBR, `CMD_SKYBOX` + `CMD_ENVIRONMENT`, exponential distance fog, `CMD_POST_GRADE` + `postProcessFs`, and `gota.ui` HUD widgets.
 
-### 2. Create a new Gota game from scratch (`v0.6.1`)
+### 2. Create a new Gota game from scratch (`v0.7.0`)
 
 Create a fresh game folder:
 
@@ -172,7 +173,7 @@ Create a fresh game folder:
 mkdir -p my_game/web && cd my_game
 ```
 
-Write `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []` and `v0.6.1` Git dependencies:
+Write `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []` and `v0.7.0` Git dependencies:
 
 ```blood
 Package {
@@ -182,30 +183,30 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.1", path: "pkg/math" } }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.1", path: "pkg/render" } }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.1", path: "pkg/camera" } }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.7.0", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.7.0", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.7.0", path: "pkg/camera" } }
     ]
 }
 ```
 
 <details>
-<summary><strong>Add any of the 11 Gota <code>v0.6.1</code> runtime packages with <code>blood pkg add</code></strong></summary>
+<summary><strong>Add any of the 11 Gota <code>v0.7.0</code> runtime packages with <code>blood pkg add</code></strong></summary>
 
 Once `package.blood` exists in your folder, add any extra packages you need:
 
 ```bash
-blood pkg add https://github.com/sacenox/gota.git --name gota.math    --tag v0.6.1 --path pkg/math
-blood pkg add https://github.com/sacenox/gota.git --name gota.render  --tag v0.6.1 --path pkg/render
-blood pkg add https://github.com/sacenox/gota.git --name gota.sprite  --tag v0.6.1 --path pkg/sprite
-blood pkg add https://github.com/sacenox/gota.git --name gota.font    --tag v0.6.1 --path pkg/font
-blood pkg add https://github.com/sacenox/gota.git --name gota.ui      --tag v0.6.1 --path pkg/ui
-blood pkg add https://github.com/sacenox/gota.git --name gota.rig     --tag v0.6.1 --path pkg/rig
-blood pkg add https://github.com/sacenox/gota.git --name gota.camera  --tag v0.6.1 --path pkg/camera
-blood pkg add https://github.com/sacenox/gota.git --name gota.audio   --tag v0.6.1 --path pkg/audio
-blood pkg add https://github.com/sacenox/gota.git --name gota.physics --tag v0.6.1 --path pkg/physics
-blood pkg add https://github.com/sacenox/gota.git --name gota.vfx     --tag v0.6.1 --path pkg/vfx
-blood pkg add https://github.com/sacenox/gota.git --name gota.input   --tag v0.6.1 --path pkg/input
+blood pkg add https://github.com/sacenox/gota.git --name gota.math    --tag v0.7.0 --path pkg/math
+blood pkg add https://github.com/sacenox/gota.git --name gota.render  --tag v0.7.0 --path pkg/render
+blood pkg add https://github.com/sacenox/gota.git --name gota.sprite  --tag v0.7.0 --path pkg/sprite
+blood pkg add https://github.com/sacenox/gota.git --name gota.font    --tag v0.7.0 --path pkg/font
+blood pkg add https://github.com/sacenox/gota.git --name gota.ui      --tag v0.7.0 --path pkg/ui
+blood pkg add https://github.com/sacenox/gota.git --name gota.rig     --tag v0.7.0 --path pkg/rig
+blood pkg add https://github.com/sacenox/gota.git --name gota.camera  --tag v0.7.0 --path pkg/camera
+blood pkg add https://github.com/sacenox/gota.git --name gota.audio   --tag v0.7.0 --path pkg/audio
+blood pkg add https://github.com/sacenox/gota.git --name gota.physics --tag v0.7.0 --path pkg/physics
+blood pkg add https://github.com/sacenox/gota.git --name gota.vfx     --tag v0.7.0 --path pkg/vfx
+blood pkg add https://github.com/sacenox/gota.git --name gota.input   --tag v0.7.0 --path pkg/input
 ```
 
 </details>
@@ -329,11 +330,11 @@ bootGame({
 
 </details>
 
-Pull the 4 zero-dependency web shell modules pinned to `v0.6.1` directly into `web/` (no local `gota` clone needed):
+Pull the 4 zero-dependency web shell modules pinned to `v0.7.0` directly into `web/` (no local `gota` clone needed):
 
 ```bash
 for f in audio.js glb.js gpu.js shell.js; do
-  curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.6.1/web/$f" -o "web/$f"
+  curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.7.0/web/$f" -o "web/$f"
 done
 ```
 
@@ -372,6 +373,18 @@ blood run gota.glb_tools.main -- --help
 
 ---
 
+## Documentation &amp; Examples
+
+- **[docs/api-render.md](docs/api-render.md)** — `gota.render` `CmdWriter`, command ordering rules, units, 3D/2D opcodes, `emit_environment`, and `emit_post_grade`.
+- **[docs/api-camera.md](docs/api-camera.md)** — `gota.camera` (`OrbitCamera`, `IsoFollowCamera`, `ChaseOrbitCamera`, `FpsCamera`, `Camera2D`, and world-lit viewmodel recipe).
+- **[docs/api-ui-vfx.md](docs/api-ui-vfx.md)** — `gota.ui`, `gota.font`, `gota.vfx`, `gota.sprite`, `gota.audio`, `gota.physics`, and `gota.input`.
+- **[docs/boot-game.md](docs/boot-game.md)** — `web/shell.js` `bootGame(...)` option shapes, FFI exports, Pointer Lock, textures, audio, and WebGL context lifecycle.
+- **[docs/shaders.md](docs/shaders.md)** — Custom GLSL shader hooks (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`), premultiplied-alpha texture defaults, GLB alpha modes, and 3D environment/fog rules.
+- **[examples/fps_starter/](examples/fps_starter/)** — Minimal 3D FPS starter with `FpsCamera`, world-lit viewmodel, masked-shadow &amp; matte-blend GLBs, `CMD_SKYBOX` + `CMD_ENVIRONMENT`, exponential fog, `CMD_POST_GRADE`, and `gota.ui` HUD.
+- **[examples/sandbox/](examples/sandbox/)** — Procedural arterial-red drop studio scene with custom `worldCustomFs` shading, orbit spring camera, SDF HUD, and Web Audio cues.
+
+---
+
 ## Package &amp; Tooling Matrix
 
 ### Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
@@ -379,12 +392,12 @@ blood run gota.glb_tools.main -- --help
 | Package | Namespace | Capabilities &amp; Highlights |
 | :--- | :--- | :--- |
 | [`pkg/math`](pkg/math) | `gota.math` | `@repr(C)` `Vec3`, `Quat` (`quat_rotate`, `quat_slerp`, `quat_from_to`), `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` |
-| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (`emit_skybox`, `emit_point_lights`, `emit_outline_config`, `emit_camera_2d`, `emit_light2d_ambient`, `emit_point_lights_2d`, `push_sprite_2d`, `emit_sprite_batch`, `emit_sound_queue`, `emit_loop_bank`, `emit_audio_mute`, `emit_world_bind_tex`, `push_ui_sprite`/`_rot`/`_nine_slice`, `push_ui_quad_rot`, `emit_ui_sprites` with `UI_FLAG_MULTIPLY`), `@repr(C)` `PointLight` / `PointLight2D`, procedural `MeshBuilder` (`has_geometry`, `vert_uv`, `quad_uv`, `finish_uv`), `FLAG_VERTEX_ALPHA`, `FLAG_NO_DEPTH_WRITE`, `SPRITE_FLAG_*` (`FLIP_H`, `FLIP_V`, `TRANSPOSE`), generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
+| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (`emit_skybox`, `emit_environment`, `emit_post_grade`, `emit_point_lights`, `emit_outline_config`, `emit_camera` fog/exposure, `emit_camera_2d`, `emit_light2d_ambient`, `emit_point_lights_2d`, `push_sprite_2d`, `emit_sprite_batch`, `emit_sound_queue`, `emit_loop_bank`, `emit_audio_mute`, `emit_world_bind_tex`, `push_ui_sprite`/`_rot`/`_nine_slice`, `push_ui_quad_rot`, `emit_ui_sprites` with `UI_FLAG_MULTIPLY`), `@repr(C)` `PointLight` / `PointLight2D`, procedural `MeshBuilder` (`has_geometry`, `vert_uv`, `quad_uv`, `finish_uv`), `FLAG_VERTEX_ALPHA`, `FLAG_NO_DEPTH_WRITE`, `SPRITE_FLAG_*` (`FLIP_H`, `FLIP_V`, `TRANSPOSE`), generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
 | [`pkg/sprite`](pkg/sprite) | `gota.sprite` | `@repr(C)` zero-heap 2D sprite/tilemap toolkit: `SpriteItem` (`with_flip`), `SpriteBatch` (stable O(N log N) `sort_key` Y/layer sorting, `flush`), `Tilemap2D` (`reset`, `autotile_mask4`, `autotile_mask8`, `autotile4_shape_xform`, `TILE_FLIP_*`/`TILE_ROT_*`, `uv_inset` + `half_texel_inset`, `emit_visible`), `Anim2D` (loop/oneshot/pingpong + `uv_rect`), persistent `256`-entry `DecalRing2D` |
 | [`pkg/font`](pkg/font) | `gota.font` | Data-driven `FontAtlas` with optical `cap_height_ratio` (`text_cap_h`, `text_y_centered`, `FontAtlas.text_y_centered`), optional `TextStyle` drop shadow, SDF text measurement, axis-aligned and centered rotated (`emit_text_rot`, `emit_text_bytes_rot`) quad emission |
 | [`pkg/ui`](pkg/ui) | `gota.ui` | Pure `caps: []` `@repr(C)` layout &amp; immediate-mode widget toolkit: `UiRect` (`inset`, `inset_xy`, `split_top`/`bottom`/`left`/`right`, `grid_cell`, `align_center`, `contains`), `UiTheme` (`toggle_off_text`), `UiDragState`, `draw_nine_slice_rect`, `draw_button`, `draw_slider`, `draw_slider_captured`, `draw_toggle`, `draw_segmented_bar`, `draw_minimap_grid`, `draw_banner_toast` |
 | [`pkg/rig`](pkg/rig) | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, slice-based `eval_pose_slices` / `blend_pose_slices`, TRS + morph-target clip sampler |
-| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, `@repr(C)` `Camera2D` (exponential follow, bounded aim look-ahead, player-in-bounds clamp, quadratic trauma shake, directional recoil kick, zoom punch, pixel-snap, `screen_to_world`/`screen_to_world_virtual`/`world_to_screen`/`visible_aabb`/`emit`), `OrbitCamera`, `IsoFollowCamera`, `@repr(C)` `ChaseOrbitCamera`, `@repr(C)` `FpsCamera`, `make_viewmodel_camera`, `make_shadow_view` |
+| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, `@repr(C)` `Camera2D` (exponential follow, bounded aim look-ahead, player-in-bounds clamp, quadratic trauma shake, directional recoil kick, zoom punch, pixel-snap, `screen_to_world`/`screen_to_world_virtual`/`world_to_screen`/`visible_aabb`/`emit`), `OrbitCamera`, `IsoFollowCamera`, `@repr(C)` `ChaseOrbitCamera`, `@repr(C)` `FpsCamera` (`viewmodel_pose`), `make_viewmodel_camera_world`, `viewmodel_local_to_world`, `make_viewmodel_camera`, `make_shadow_view` |
 | [`pkg/audio`](pkg/audio) | `gota.audio` | `@derive(Copy)` `SoundQueue` (cooldowns, xorshift32 jitter, clean `merge_into`, stereo pan, 3D spatial `spatialize_3d` / `push_3d` with inverse-distance rolloff and rear damping, mute) + `LoopBank` (`LoopVoice`, up to 8 concurrent pitched/panned continuous loops) |
 | [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz `FixedClock`, 2D top-down `TileGrid2D` (`reset`, `move_and_slide_aabb` with `in_air` chasm/half-wall hopping, knockback decay, DDA `raycast_grid_2d`), fixed-capacity `SpatialHash2D` (`reset`), anti-tunneling `sweep_circle_vs_grid` CCD, `HitstopClock`, plus 3D `Aabb`, flat-array `Bvh` + slice-backed queries, `@repr(C)` `CapsuleBody` FPS controller, `SurfaceTable`, `KinematicBox`, `TriggerVolume`, `GravityFrame`, and `SphereBody` Schornbaum impulse solver |
 | [`pkg/vfx`](pkg/vfx) | `gota.vfx` | Zero-alloc UV-mapped `ParticlePool` (`spawn_uv`, `spawn_burst_uv`, billboard + 3D tumbling quads), ring-buffered camera-facing and surface-aligned (`push_point_normal`, `emit_surface_mesh`) `RibbonTrail`, surface-aligned fading `DecalPool` (`spawn_uv`), batched `emit_to_render` into `gota.render` |
@@ -425,7 +438,7 @@ Explore the full plan and claim a milestone:
 
 - **[ROADMAP.md](ROADMAP.md)** — Detailed architecture targets for upcoming packages and renderer features.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Dev setup, adding a `gota.*` package, working with coding agents via [AGENTS.md](AGENTS.md), and PR checklist.
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.6.1`, `v0.6.0`, `v0.5.0`, `v0.4.0`, `v0.3.1`, `v0.3.0`, `v0.2.0`, `v0.1.0`).
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.7.0`, `v0.6.1`, `v0.6.0`, `v0.5.0`, `v0.4.0`, `v0.3.1`, `v0.3.0`, `v0.2.0`, `v0.1.0`).
 - **[GitHub Discussions](https://github.com/sacenox/gota/discussions)** — Design proposals, showcases, and Blood game-dev Q&amp;A.
 
 ## License

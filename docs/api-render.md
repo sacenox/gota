@@ -1,0 +1,97 @@
+# `gota.render` API Reference
+
+`pkg/render` (`caps: []`) encodes flat linear-memory command, float-data, and index buffers consumed by `web/gpu.js` and `web/audio.js`.
+
+## Buffer Capacities & Constants
+
+- `CMD_CAPACITY: u32 = 16384`, `DATA_CAPACITY: u32 = 262144`, `IDX_CAPACITY: u32 = 131072`
+- `MAX_POINT_LIGHTS: u32 = 16`, `POINT_LIGHT_STRIDE: u64 = 8`
+- `MAX_POINT_LIGHTS_2D: u32 = 32`, `POINT_LIGHT_2D_STRIDE: u64 = 8`, `SPRITE_2D_STRIDE: u64 = 20`
+- `VERT_STRIDE: u64 = 10` (`pos3, norm3, col3, mat1`), `VERT_UV_STRIDE: u64 = 12` (`+ uv2`), `UI_SPRITE_STRIDE: u64 = 16`
+
+### Draw & Blend Flags
+
+| Constant | Value | Meaning |
+| :--- | :--- | :--- |
+| `FLAG_NO_DEPTH` | `1` | Disable depth test and depth write |
+| `FLAG_ALPHA_BLEND` | `2` | Standard alpha blend (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`), disables depth write |
+| `FLAG_DOUBLE_SIDED` | `4` | Disable backface culling |
+| `FLAG_ADDITIVE` | `8` | Additive blend (`ONE, ONE`), disables depth write |
+| `FLAG_VERTEX_ALPHA` | `16` | Read per-vertex alpha from vertex slot 10 (`aMat`) multiplied by `tint_a` |
+| `FLAG_NO_DEPTH_WRITE` | `32` | Disable depth writes while preserving depth testing |
+| `UI_FLAG_NONE` / `UI_FLAG_MULTIPLY` | `0` / `1` | Premultiplied over vs multiply blend for `CMD_UI_SPRITES` |
+| `SPRITE_FLAG_SHADOW` | `1` | Draw ground contact ellipse in dedicated shadow pre-pass |
+| `SPRITE_FLAG_EMISSIVE` | `2` | Skip 2D lighting (fullbright) |
+| `SPRITE_FLAG_ADDITIVE` | `4` | Additive glow blend in 2D sprite pass |
+| `SPRITE_FLAG_PIXEL_SNAP` | `8` | Snap 2D sprite vertices to framebuffer device pixels |
+| `SPRITE_FLAG_FLIP_H` / `FLIP_V` / `TRANSPOSE` | `16` / `32` / `64` | Flip/transpose 2D UVs and tangent-space normal maps |
+
+### Shading IDs
+
+- `SHADING_PBR = 0.0`, `SHADING_UNLIT = 1.0`, `SHADING_CUSTOM_0..7 = 16.0..23.0`, `shading_custom(slot: u32) -> f32`.
+
+## Command Stream Ordering Rules
+
+`web/gpu.js` executes commands strictly in emitted order within each `step(...)` call:
+
+1. **Optional mesh uploads (`MeshBuilder.finish` / `finish_uv`):** Upload static meshes once (`s.uploaded == 0`), or dynamic VFX meshes each frame. Re-upload after `reset_gpu_uploads` on `webglcontextrestored`.
+2. **Optional shadow pass (`emit_shadow_pass`):** Binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_asset` / `emit_draw_asset_instanced` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
+3. **Main scene clear (`emit_clear`):** Ends any active shadow pass, binds the HDR `sceneFbo`, and clears color + depth.
+4. **Camera & environment (`emit_camera`, `emit_skybox`, `emit_environment`, `emit_lights`, `emit_point_lights`):**
+   - Emit `emit_camera` before `emit_skybox` and 3D draws so `uViewProj` and `uInvViewProj` match the active view.
+   - `emit_skybox` and `emit_environment` compose independently of order: `emit_skybox` drives the sky dome and GLB reflection gradient (`zenith`/`horizon`/`nadir`), while `emit_environment` sets directional key light RGB, hemisphere ambient RGB, fog RGB, and `env_spec_strength`.
+5. **Opaque and alpha-blended 3D draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`):** Draw opaque geometry before transparent/VFX meshes.
+6. **Optional world-lit viewmodel pass:** Emit `emit_clear_depth`, then `emit_camera` with `make_viewmodel_camera_world(...)`, then `emit_draw_asset` with `viewmodel_local_to_world(...)`.
+7. **Post-process configuration & composite (`emit_outline_config`, `emit_post_grade`, `emit_post_process`):** Emit `emit_outline_config` and `emit_post_grade` BEFORE `emit_post_process` (or before the first `emit_ui_quads`/`emit_ui_sprites`, which auto-triggers `postComposite` if `emit_post_process` did not run yet).
+8. **2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`):** Executes directly on the swapchain after 3D/2D post-processing in exact emitted order.
+9. **Audio (`emit_audio_mute`, `emit_sound_queue`, `emit_loop_bank`):** Can appear anywhere in the frame; executes on `web/audio.js`.
+
+## Command Reference (`CmdWriter`)
+
+Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u32()` from `step(...)`.
+
+### Frame, Camera & Shadow Commands
+
+- `emit_clear(mut cmd, mut data, r, g, b, a)` — linear/sRGB clear color `[0..1]`; clears color + depth and begins the scene FBO pass.
+- `emit_clear_depth(mut cmd)` — clears depth buffer only (preserves color; ideal before viewmodel draws).
+- `emit_shadow_pass(mut cmd, mut data, light_vp: Mat4, bias: f32, strength: f32)` — enters 2048px directional shadow pass (`bias ~ 0.0010..0.0016`, `strength` in `[0..1]`).
+- `emit_camera(mut cmd, mut data, vp: Mat4, cam: Vec3, time_sec: f32, key_dir: Vec3, ambient: f32, fog_density: f32, exposure: f32)`:
+  - `key_dir`: unit vector pointing **toward** the directional key light.
+  - `ambient`: scalar ambient multiplier (`~0.1..0.35`).
+  - `fog_density`: `0.0` disables distance fog; `0.015..0.15` applies smooth exponential fog (`1 - exp(-fog_density * dist)`).
+  - `exposure`: multiplies with `emit_post_process` `exposure` (`<= 0.0` keeps `1.0` / previous camera exposure).
+- `emit_skybox(mut cmd, mut data, zenith_rgb: Vec3, horizon_rgb: Vec3, nadir_rgb: Vec3, sun_dir: Vec3, sun_rgb: Vec3, mist_strength: f32)` — colors in sRGB `[0..1]`; `mist_strength` in `[0..1]`.
+- `emit_environment(mut cmd, mut data, key_rgb: Vec3, sky_ambient_rgb: Vec3, ground_ambient_rgb: Vec3, fog_rgb: Vec3, env_spec_strength: f32)` — configures directional key RGB (linear, `(1,1,1)` = standard sunlight), sky/ground hemisphere ambient RGB (linear), fog RGB (sRGB `[0..1]` matching `emit_skybox`), and metallic reflection multiplier (`1.0` default).
+
+### 3D Lights & Post-Processing
+
+- `push_light(mut data, x, y, z, radius, r, g, b, intensity) -> bool` + `emit_lights(mut cmd, count, data_off)` — persistent scene point lights (up to `16`).
+- `emit_point_lights(mut cmd, mut data, lights: [PointLight], count: u32)` — per-frame transient dynamic point lights (up to `16`, auto-reset each frame). `PointLight` holds `{ pos: Vec3, radius, r, g, b, intensity }`.
+- `emit_outline_config(mut cmd, mut data, strength: f32, depth_thresh: f32, r, g, b)` — screen-space depth-discontinuity ink outline (`strength = 0.0` disables).
+- `emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)` — 3D full-screen grade/grain (`0, 0, 1, 1, 1, 1, 1` = identity; auto-reset each frame).
+- `emit_post_process(mut cmd, mut data, bloom_threshold, bloom_strength, vignette, exposure)` — runs half-res bloom, FXAA, ACES tonemap, outlines, vignette, `CMD_POST_GRADE`, and `postProcessFs`.
+
+### 3D Geometry & GLB Assets
+
+- `emit_world_bind_tex(mut cmd, tex_id: u32)` — binds `tex_id` (`1..31`) or unbinds (`0`) for subsequent `emit_draw_mesh` calls.
+- `emit_draw_mesh(mut cmd, mut data, mesh_id, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)` — draws uploaded procedural mesh `0..63`.
+- `emit_draw_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)` — draws static GLB asset (`part_mask = 0xffffffff` draws all parts).
+- `emit_draw_skinned_asset(..., bones: [Mat4], bone_count: u32)` — draws up to `16`-bone GPU-skinned GLB asset.
+- `push_instance(mut data, tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost) -> bool` + `emit_draw_asset_instanced(mut cmd, asset_id, instance_count, flags, data_off)` — draws instanced GLB meshes.
+
+### Procedural `MeshBuilder`
+
+- `MeshBuilder.begin(w) -> MeshBuilder`
+- `mb.has_geometry() -> bool`
+- `mb.vert(mut w, mut data, p, n, r, g, b, shading) -> u32` / `mb.tri(mut w, mut idx, a, b, c)` / `mb.quad(...)` + `mb.finish(mut w, mut cmd, mesh_id)` (10-float stride).
+- `mb.vert_uv(..., u, v) -> u32` / `mb.quad_uv(..., u0, v0, u1, v1)` + `mb.finish_uv(mut w, mut cmd, mesh_id)` (12-float stride with UVs).
+
+### 2D World, UI & Audio Commands
+
+- `emit_camera_2d(mut cmd, mut data, center_x, center_y, zoom, rot_rad, virtual_w, virtual_h)` — sets 2D orthographic world projection (`virtual_w/h <= 0` falls back to canvas pixel size).
+- `emit_light2d_ambient(mut cmd, mut data, r, g, b, intensity, vignette, grain, chromatic_split)` — sets 2D ambient lighting and 2D post effects.
+- `emit_point_lights_2d(mut cmd, mut data, lights: [PointLight2D], count)` — uploads up to `32` 2.5D point lights (`{ x, y, z_height, radius, r, g, b, intensity }`).
+- `push_sprite_2d(...) -> bool` + `emit_sprite_batch(mut cmd, sprite_count, data_off)` — emits instanced 2D sprites (normally driven through `gota.sprite.SpriteBatch`).
+- `push_ui_quad(...)` / `push_solid_quad(...)` + `emit_ui_quads(mut cmd, tex_id, quad_count, data_off)` — axis-aligned UI quads and SDF glyphs (`tex_id = 0` for solid/SDF font).
+- `push_ui_sprite(...)` / `push_ui_sprite_rot(...)` / `push_ui_quad_rot(...)` / `push_ui_nine_slice(...)` + `emit_ui_sprites(mut cmd, tex_id, flags, sprite_count, data_off)` — rotated/textured/9-slice UI quads.
+- `emit_sound_queue(mut cmd, mut data, mut q: SoundQueue) -> u32`, `emit_loop_bank(mut cmd, mut data, bank: LoopBank) -> u32`, `emit_audio_mute(mut cmd, muted: bool)`.
