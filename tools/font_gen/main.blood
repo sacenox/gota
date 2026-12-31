@@ -686,84 +686,82 @@ pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sy
     write_readable_bytes(cfg.out_blood, out_bytes.view_of())?
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, FontGenError } {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        let ttf_path = ""
-        let out_png = ""
-        let out_blood = ""
-        let ns_name = "game"
-        let const_name = "FONT_ATLAS"
-        let cell: u32 = 32
-        let cols: u32 = 16
-        let em_px: f64 = 20.0
-        let spread: f64 = 4.5
-        let baseline_override: f64 = -1.0
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, FontGenError } {
+    let args = std.os.args()
+    let ttf_path = ""
+    let out_png = ""
+    let out_blood = ""
+    let ns_name = "game"
+    let const_name = "FONT_ATLAS"
+    let cell: u32 = 32
+    let cols: u32 = 16
+    let em_px: f64 = 20.0
+    let spread: f64 = 4.5
+    let baseline_override: f64 = -1.0
 
-        let i: u64 = 0
-        while i < args.len() {
-            let a = args[i]
-            if a == "-h" || a == "--help" {
-                std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--cols 16] [--em 20] [--spread 4.5] [--baseline <f32>]\n")?
-                return 0
-            } else if a == "--ttf" && i + 1 < args.len() {
-                ttf_path = args[i + 1].clone()
-                i += 2
-            } else if a == "--out-png" && i + 1 < args.len() {
-                out_png = args[i + 1].clone()
-                i += 2
-            } else if a == "--out-blood" && i + 1 < args.len() {
-                out_blood = args[i + 1].clone()
-                i += 2
-            } else if a == "--namespace" && i + 1 < args.len() {
-                ns_name = args[i + 1].clone()
-                i += 2
-            } else if a == "--const" && i + 1 < args.len() {
-                const_name = args[i + 1].clone()
-                i += 2
-            } else if a == "--cell" && i + 1 < args.len() {
-                cell = std.num.parse_u32(args[i + 1])?
-                i += 2
-            } else if a == "--cols" && i + 1 < args.len() {
-                cols = std.num.parse_u32(args[i + 1])?
-                i += 2
-            } else if a == "--em" && i + 1 < args.len() {
-                em_px = std.num.parse_f64(args[i + 1])?
-                i += 2
-            } else if a == "--spread" && i + 1 < args.len() {
-                spread = std.num.parse_f64(args[i + 1])?
-                i += 2
-            } else if a == "--baseline" && i + 1 < args.len() {
-                baseline_override = std.num.parse_f64(args[i + 1])?
-                i += 2
-            } else {
-                fail FontGenError {
-                    message: "Unknown or incomplete argument '$a'. Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--em 20] [--spread 4.5] [--baseline <f32>]"
-                }
-            }
-        }
-
-        if ttf_path.len() == 0 || out_png.len() == 0 || out_blood.len() == 0 {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--cols 16] [--em 20] [--spread 4.5] [--baseline <f32>]\n")?
+            return 0
+        } else if a == "--ttf" && i + 1 < args.len() {
+            ttf_path = args[i + 1].clone()
+            i += 2
+        } else if a == "--out-png" && i + 1 < args.len() {
+            out_png = args[i + 1].clone()
+            i += 2
+        } else if a == "--out-blood" && i + 1 < args.len() {
+            out_blood = args[i + 1].clone()
+            i += 2
+        } else if a == "--namespace" && i + 1 < args.len() {
+            ns_name = args[i + 1].clone()
+            i += 2
+        } else if a == "--const" && i + 1 < args.len() {
+            const_name = args[i + 1].clone()
+            i += 2
+        } else if a == "--cell" && i + 1 < args.len() {
+            cell = std.num.parse_u32(args[i + 1])?
+            i += 2
+        } else if a == "--cols" && i + 1 < args.len() {
+            cols = std.num.parse_u32(args[i + 1])?
+            i += 2
+        } else if a == "--em" && i + 1 < args.len() {
+            em_px = std.num.parse_f64(args[i + 1])?
+            i += 2
+        } else if a == "--spread" && i + 1 < args.len() {
+            spread = std.num.parse_f64(args[i + 1])?
+            i += 2
+        } else if a == "--baseline" && i + 1 < args.len() {
+            baseline_override = std.num.parse_f64(args[i + 1])?
+            i += 2
+        } else {
             fail FontGenError {
-                message: "Missing required flags --ttf, --out-png, and --out-blood."
+                message: "Unknown or incomplete argument '$a'. Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--em 20] [--spread 4.5] [--baseline <f32>]"
             }
         }
-
-        let png_label = out_png.clone()
-        let blood_label = out_blood.clone()
-        generate_sdf_font(FontGenConfig {
-            ttf_path: move ttf_path
-            out_png: move out_png
-            out_blood: move out_blood
-            ns_name: move ns_name
-            const_name: move const_name
-            cell
-            cols
-            em_px
-            spread
-            baseline_override
-        })?
-        std.sys.Stdio.write_out("Generated $png_label and $blood_label\n")?
-        0
     }
+
+    if ttf_path.len() == 0 || out_png.len() == 0 || out_blood.len() == 0 {
+        fail FontGenError {
+            message: "Missing required flags --ttf, --out-png, and --out-blood."
+        }
+    }
+
+    let png_label = out_png.clone()
+    let blood_label = out_blood.clone()
+    generate_sdf_font(FontGenConfig {
+        ttf_path: move ttf_path
+        out_png: move out_png
+        out_blood: move out_blood
+        ns_name: move ns_name
+        const_name: move const_name
+        cell
+        cols
+        em_px
+        spread
+        baseline_override
+    })?
+    std.sys.Stdio.write_out("Generated $png_label and $blood_label\n")?
+    0
 }

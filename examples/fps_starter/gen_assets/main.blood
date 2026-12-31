@@ -199,6 +199,27 @@ priv fn fmt_f(v: f32) -> str {
     s
 }
 
+priv fn pack_glb(json_raw: [u8], bin_raw: [u8]) -> Vec<u8> {
+    let jpad = (4 - (json_raw.len % 4)) % 4
+    let bpad = (4 - (bin_raw.len % 4)) % 4
+    let jlen = json_raw.len + jpad
+    let blen = bin_raw.len + bpad
+    let total = 12 + 8 + jlen + 8 + blen
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x46546c67u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(jlen.to_u32())
+    out.push_u32_le(0x4e4f534au32)
+    out.push_bytes(json_raw)
+    for _ in 0u64..jpad { out.push_byte(32u8) }
+    out.push_u32_le(blen.to_u32())
+    out.push_u32_le(0x004e4942u32)
+    out.push_bytes(bin_raw)
+    for _ in 0u64..bpad { out.push_byte(0u8) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 priv fn build_single_mat_glb(mb: MeshBuf, mat_json: str, png_bytes: [u8]) -> Vec<u8> {
     let bin = std.bytes.Bytes.with_capacity(65536)
 
@@ -264,7 +285,7 @@ priv fn build_single_mat_glb(mb: MeshBuf, mat_json: str, png_bytes: [u8]) -> Vec
 
     let js_bytes = std.text.into_bytes(move js)
     let bin_vec = std.bytes.Bytes.into_vec(move bin)
-    gota.glb_tools.pack_glb(js_bytes.view_of(), bin_vec)
+    pack_glb(js_bytes.view_of(), bin_vec)
 }
 
 priv fn make_grate_png() -> Vec<u8> {

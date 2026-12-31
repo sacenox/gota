@@ -3,7 +3,4 @@ Package {
     src: "."
     entry: "gota_fps_starter_gen.main"
     caps: [.Fs, .Env, .Process, .Stdio]
-    deps: [
-        Dep { name: "gota.glb_tools", caps: [.Fs, .Env, .Process, .Stdio] }
-    ]
 }

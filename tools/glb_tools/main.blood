@@ -1,63 +1,61 @@
 namespace gota.glb_tools
 
-pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
-            std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest> [args...]\n")?
-            return if args.len() < 1 { 1 } else { 0 }
-        }
-        let sub = args[0]
-        if sub == "pivots" || sub == "pivots-pack" {
-            if args.len() < 3 {
-                fail ToolError { message: "Usage: glb_tools $sub <model.glb> <inspect.json>..." }
-            }
-            let model = args[1]
-            let ins: Vec<str> = []
-            for i in 2u64..args.len() { ins.push(args[i].clone()) }
-            run_pivots(model, ins, sub == "pivots-pack")?
-            std.sys.Stdio.write_out("Updated $model ($sub)\n")?
-            return 0
-        }
-        if sub == "optimize-textures" {
-            let cfg = default_tex_opt_config()
-            let files: Vec<str> = []
-            let i: u64 = 1
-            while i < args.len() {
-                let a = args[i]
-                if a == "--max-dim" && i + 1 < args.len() {
-                    let v = std.num.parse_u64(args[i + 1])?
-                    cfg.max_base = v
-                    cfg.max_normal = v
-                    i += 2
-                } else if a == "--max-mr" && i + 1 < args.len() {
-                    cfg.max_mr = std.num.parse_u64(args[i + 1])?
-                    i += 2
-                } else if a == "--quality" && i + 1 < args.len() {
-                    cfg.quality = std.num.parse_u64(args[i + 1])?
-                    i += 2
-                } else {
-                    files.push(a.clone())
-                    i += 1
-                }
-            }
-            if files.len() == 0 {
-                fail ToolError { message: "Usage: glb_tools optimize-textures [--max-dim 1024] [--max-mr 512] [--quality 88] <model.glb>..." }
-            }
-            for f in files {
-                let (d0, d1, v0, v1) = optimize_glb(f, cfg)?
-                std.sys.Stdio.write_out("$f  disk ${d0}->${d1}B  vram ${v0}->${v1}B\n")?
-            }
-            return 0
-        }
-        if sub == "gen-manifest" {
-            if args.len() < 4 {
-                fail ToolError { message: "Usage: glb_tools gen-manifest <assets.json> <manifest.json> <bindings.blood>" }
-            }
-            let (ac, rc) = run_gen_manifest(args[1], args[2], args[3])?
-            std.sys.Stdio.write_out("Generated ${args[2]} ($ac assets) and ${args[3]} ($rc rigs)\n")?
-            return 0
-        }
-        fail ToolError { message: "Unknown subcommand '$sub'." }
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
+    let args = std.os.args()
+    if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
+        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest> [args...]\n")?
+        return if args.len() < 1 { 1 } else { 0 }
     }
+    let sub = args[0]
+    if sub == "pivots" || sub == "pivots-pack" {
+        if args.len() < 3 {
+            fail ToolError { message: "Usage: glb_tools $sub <model.glb> <inspect.json>..." }
+        }
+        let model = args[1]
+        let ins: Vec<str> = []
+        for i in 2u64..args.len() { ins.push(args[i].clone()) }
+        run_pivots(model, ins, sub == "pivots-pack")?
+        std.sys.Stdio.write_out("Updated $model ($sub)\n")?
+        return 0
+    }
+    if sub == "optimize-textures" {
+        let cfg = default_tex_opt_config()
+        let files: Vec<str> = []
+        let i: u64 = 1
+        while i < args.len() {
+            let a = args[i]
+            if a == "--max-dim" && i + 1 < args.len() {
+                let v = std.num.parse_u64(args[i + 1])?
+                cfg.max_base = v
+                cfg.max_normal = v
+                i += 2
+            } else if a == "--max-mr" && i + 1 < args.len() {
+                cfg.max_mr = std.num.parse_u64(args[i + 1])?
+                i += 2
+            } else if a == "--quality" && i + 1 < args.len() {
+                cfg.quality = std.num.parse_u64(args[i + 1])?
+                i += 2
+            } else {
+                files.push(a.clone())
+                i += 1
+            }
+        }
+        if files.len() == 0 {
+            fail ToolError { message: "Usage: glb_tools optimize-textures [--max-dim 1024] [--max-mr 512] [--quality 88] <model.glb>..." }
+        }
+        for f in files {
+            let (d0, d1, v0, v1) = optimize_glb(f, cfg)?
+            std.sys.Stdio.write_out("$f  disk ${d0}->${d1}B  vram ${v0}->${v1}B\n")?
+        }
+        return 0
+    }
+    if sub == "gen-manifest" {
+        if args.len() < 4 {
+            fail ToolError { message: "Usage: glb_tools gen-manifest <assets.json> <manifest.json> <bindings.blood>" }
+        }
+        let (ac, rc) = run_gen_manifest(args[1], args[2], args[3])?
+        std.sys.Stdio.write_out("Generated ${args[2]} ($ac assets) and ${args[3]} ($rc rigs)\n")?
+        return 0
+    }
+    fail ToolError { message: "Unknown subcommand '$sub'." }
 }
