@@ -542,6 +542,25 @@ pub fn format_atlas_blood(
     out
 }
 
+pub const OUTPUT_FILE_MODE: u32 = 0o644
+
+pub fn write_readable_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.path.OsPath.from_str("$path.tmp")
+    if std.sys.Fs.exists_os(tmp)? {
+        std.sys.Fs.remove_os(tmp)?
+    }
+    let fd = std.sys.Fs.open_mode_os(tmp, .Truncate, OUTPUT_FILE_MODE)?
+    let w = try {
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    let c = try {
+        std.sys.Fs.close(move fd)?
+    }
+    w?
+    c?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+}
+
 pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sys.IoError, FontGenError } {
     let ttf = std.sys.Fs.read(cfg.ttf_path)?
     let ft = parse_tables(ttf)?
@@ -631,7 +650,7 @@ pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sy
     if blood_dir.len() > 0 { std.sys.Fs.make_dir_all(blood_dir)? }
 
     let png = encode_gray_png(atlas_w, atlas_h, pixels)
-    std.sys.Fs.write(cfg.out_png, png)?
+    write_readable_bytes(cfg.out_png, png)?
 
     let out = format_atlas_blood(
         cfg.ns_name,
@@ -647,7 +666,8 @@ pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sy
         x_offs,
     )
 
-    std.sys.write_text(cfg.out_blood, out)?
+    let out_bytes = std.text.into_bytes(move out)
+    write_readable_bytes(cfg.out_blood, out_bytes.view_of())?
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, FontGenError } {
