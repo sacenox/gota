@@ -1,0 +1,395 @@
+namespace gota_fps_starter
+
+priv const MESH_FLOOR: u32 = 1
+priv const MESH_PILLAR: u32 = 2
+priv const MESH_WALL: u32 = 3
+
+priv const ASSET_GRATE: u32 = 1
+priv const ASSET_DECAL: u32 = 2
+priv const ASSET_CHROME: u32 = 3
+priv const ASSET_VIEWMODEL: u32 = 4
+
+priv const ENV_OVERCAST: u32 = 0
+priv const ENV_SUNSET: u32 = 1
+
+@repr(C)
+pub struct State {
+    pub cam: gota.camera.FpsCamera
+    pub input: gota.input.InputState
+    pub player_pos: gota.math.Vec3
+    pub player_vel: gota.math.Vec3
+    pub elapsed: f32
+    pub fog_density: f32
+    pub cam_exposure: f32
+    pub env_mode: u32
+    pub grade_enabled: u32
+    pub at_origin: u32
+    pub width: u32
+    pub height: u32
+    pub uploaded: u32
+    pub health: f32
+    pub ammo: u32
+}
+
+priv fn build_floor_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
+    let mb = gota.render.MeshBuilder.begin(w)
+    let r: f32 = 120.0
+    let up = gota.math.vec3(0.0, 1.0, 0.0)
+    mb.quad(
+        mut w, mut data, mut idx,
+        gota.math.vec3(-r, 0.0, -r),
+        gota.math.vec3(-r, 0.0, r),
+        gota.math.vec3(r, 0.0, r),
+        gota.math.vec3(r, 0.0, -r),
+        up,
+        0.58, 0.60, 0.62,
+        gota.render.SHADING_PBR,
+    )
+    mb.finish(mut w, mut cmd, MESH_FLOOR)
+}
+
+priv fn push_box(
+    mut mb: gota.render.MeshBuilder,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    mut idx: [u32],
+    x0: f32, y0: f32, z0: f32,
+    x1: f32, y1: f32, z1: f32,
+    cr: f32, cg: f32, cb: f32,
+) {
+    let s = gota.render.SHADING_PBR
+    let p0 = gota.math.vec3(x0, y0, z0)
+    let p1 = gota.math.vec3(x1, y0, z0)
+    let p2 = gota.math.vec3(x1, y0, z1)
+    let p3 = gota.math.vec3(x0, y0, z1)
+    let q0 = gota.math.vec3(x0, y1, z0)
+    let q1 = gota.math.vec3(x1, y1, z0)
+    let q2 = gota.math.vec3(x1, y1, z1)
+    let q3 = gota.math.vec3(x0, y1, z1)
+    mb.quad(mut w, mut data, mut idx, p1, p0, q0, q1, gota.math.vec3(0.0, 0.0, -1.0), cr, cg, cb, s)
+    mb.quad(mut w, mut data, mut idx, p3, p2, q2, q3, gota.math.vec3(0.0, 0.0, 1.0), cr, cg, cb, s)
+    mb.quad(mut w, mut data, mut idx, p0, p3, q3, q0, gota.math.vec3(-1.0, 0.0, 0.0), cr, cg, cb, s)
+    mb.quad(mut w, mut data, mut idx, p2, p1, q1, q2, gota.math.vec3(1.0, 0.0, 0.0), cr, cg, cb, s)
+    mb.quad(mut w, mut data, mut idx, q0, q3, q2, q1, gota.math.vec3(0.0, 1.0, 0.0), cr, cg, cb, s)
+}
+
+priv fn build_pillar_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
+    let mb = gota.render.MeshBuilder.begin(w)
+    push_box(mut mb, mut w, mut data, mut idx, -0.7, 0.0, -0.7, 0.7, 5.2, 0.7, 0.30, 0.32, 0.36)
+    mb.finish(mut w, mut cmd, MESH_PILLAR)
+}
+
+priv fn build_wall_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
+    let mb = gota.render.MeshBuilder.begin(w)
+    push_box(mut mb, mut w, mut data, mut idx, -1.4, 0.0, -0.2, 1.4, 2.4, 0.2, 0.66, 0.68, 0.70)
+    mb.finish(mut w, mut cmd, MESH_WALL)
+}
+
+pub fn State.init(mut s: State) {
+    let cfg = gota.camera.DEFAULT_FPS_CAMERA_CONFIG
+    s.player_pos = gota.math.vec3(20.0, 1.7, 5.2)
+    s.player_vel = gota.math.ZERO
+    s.cam = gota.camera.FpsCamera.new(s.player_pos, 0.0, cfg)
+    s.cam.pitch = -0.10
+    s.input = gota.input.EMPTY_INPUT_STATE
+    s.elapsed = 0.0
+    s.fog_density = 0.028
+    s.cam_exposure = 1.0
+    s.env_mode = ENV_OVERCAST
+    s.grade_enabled = 1
+    s.at_origin = 0
+    s.width = 1280
+    s.height = 720
+    s.uploaded = 0
+    s.health = 0.85
+    s.ammo = 24
+}
+
+pub fn State.teleport(mut s: State, to_origin: bool) {
+    let x: f32 = if to_origin { 0.0 } else { 20.0 }
+    s.at_origin = if to_origin { 1 } else { 0 }
+    s.player_pos = gota.math.vec3(x, 1.7, 5.2)
+    s.player_vel = gota.math.ZERO
+    s.cam.eye_pos = s.player_pos
+    s.cam.yaw = 0.0
+    s.cam.pitch = -0.10
+}
+
+pub fn State.handle_key(mut s: State, key_code: u32, _mods: u32, down: u32, repeat: u32) {
+    if down == 0 || repeat != 0 { return }
+    if key_code == 101 || key_code == 69 {
+        s.env_mode = if s.env_mode == ENV_OVERCAST { ENV_SUNSET } else { ENV_OVERCAST }
+    } else if key_code == 102 || key_code == 70 {
+        s.fog_density = if s.fog_density > 0.001 { 0.0 } else { 0.045 }
+    } else if key_code == 103 || key_code == 71 {
+        s.grade_enabled = if s.grade_enabled != 0 { 0 } else { 1 }
+    } else if key_code == 116 || key_code == 84 {
+        s.teleport(s.at_origin == 0)
+    } else if key_code == 49 {
+        s.cam_exposure = 0.35
+    } else if key_code == 50 {
+        s.cam_exposure = 1.0
+    } else if key_code == 51 {
+        s.cam_exposure = 2.6
+    } else if key_code == 114 || key_code == 82 {
+        s.init()
+    }
+}
+
+pub fn State.step(
+    mut s: State,
+    dt: f32,
+    width: u32,
+    height: u32,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+) -> u32 {
+    s.width = if width > 0 { width } else { 1280 }
+    s.height = if height > 0 { height } else { 720 }
+    s.elapsed += dt
+
+    let cfg = gota.camera.DEFAULT_FPS_CAMERA_CONFIG
+    let (look_dx, look_dy) = s.input.consume_look()
+    s.cam.look(look_dx, look_dy, cfg)
+
+    let (mx, mz) = s.input.move_axes()
+    let sy = gota.math.sinf(s.cam.yaw)
+    let cy = gota.math.cosf(s.cam.yaw)
+    let fwd_h = gota.math.vec3(sy, 0.0, -cy)
+    let right_h = gota.math.vec3(cy, 0.0, sy)
+    let move_dir = fwd_h.scale(mz).add(right_h.scale(mx))
+    let move_len = move_dir.len()
+    let speed: f32 = 5.5
+    s.player_vel = if move_len > 0.001 { move_dir.scale(speed / move_len) } else { gota.math.ZERO }
+    s.player_pos = s.player_pos.add(s.player_vel.scale(dt))
+    s.cam.step(s.player_pos, s.player_vel, true, cfg, dt)
+
+    let fw = s.width.to_f32()
+    let fh = s.height.to_f32()
+    let aspect = fw / gota.math.maxf(fh, 1.0)
+    let world_cam = s.cam.pose(aspect, 0.05, 220.0)
+
+    let w = gota.render.CmdWriter.new()
+    if s.uploaded == 0 {
+        build_floor_mesh(mut w, mut cmd, mut data, mut idx)
+        build_pillar_mesh(mut w, mut cmd, mut data, mut idx)
+        build_wall_mesh(mut w, mut cmd, mut data, mut idx)
+        s.uploaded = 1
+    }
+
+    let anchor_x: f32 = if s.at_origin != 0 { 0.0 } else { 20.0 }
+    let key_dir = gota.math.vec3(-0.32, 0.72, -0.62).normalize()
+    let light_vp = gota.camera.make_shadow_view(
+        gota.math.vec3(anchor_x, 0.5, 1.0),
+        key_dir,
+        9.0,
+        9.0,
+        18.0,
+        1.0,
+        42.0,
+        2048.0,
+    )
+
+    let grate_model = gota.math.mat4_translation(anchor_x - 1.15, 0.0, 0.8)
+    let decal_model = gota.math.mat4_mul(
+        gota.math.mat4_translation(anchor_x + 1.85, 0.0, 1.2),
+        gota.math.mat4_rotation_y(-0.68),
+    )
+    let chrome_model = gota.math.mat4_translation(anchor_x + 0.35, 0.0, -1.8)
+    let wall_model = gota.math.mat4_translation(anchor_x + 2.35, 0.0, -0.4)
+
+    w.emit_shadow_pass(mut cmd, mut data, light_vp, 0.0012, 0.85)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_GRATE, 0xffffffff, 0, grate_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_CHROME, 0xffffffff, 0, chrome_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_mesh(mut cmd, mut data, MESH_WALL, 0, wall_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+    w.emit_clear(mut cmd, mut data, 0.14, 0.17, 0.21, 1.0)
+    w.emit_camera(mut cmd, mut data, world_cam.view_proj, world_cam.position, s.elapsed, key_dir, 0.28, s.fog_density, s.cam_exposure)
+
+    if s.env_mode == ENV_SUNSET {
+        w.emit_skybox(
+            mut cmd, mut data,
+            gota.math.vec3(0.18, 0.20, 0.38),
+            gota.math.vec3(0.95, 0.56, 0.34),
+            gota.math.vec3(0.24, 0.16, 0.14),
+            key_dir,
+            gota.math.vec3(1.0, 0.72, 0.42),
+            0.42,
+        )
+        w.emit_environment(
+            mut cmd, mut data,
+            gota.math.vec3(1.25, 0.70, 0.38),
+            gota.math.vec3(0.62, 0.38, 0.34),
+            gota.math.vec3(0.24, 0.15, 0.12),
+            gota.math.vec3(0.88, 0.54, 0.36),
+            1.25,
+        )
+    } else {
+        w.emit_skybox(
+            mut cmd, mut data,
+            gota.math.vec3(0.38, 0.44, 0.52),
+            gota.math.vec3(0.66, 0.71, 0.76),
+            gota.math.vec3(0.24, 0.26, 0.29),
+            key_dir,
+            gota.math.vec3(0.82, 0.86, 0.92),
+            0.55,
+        )
+        w.emit_environment(
+            mut cmd, mut data,
+            gota.math.vec3(0.74, 0.80, 0.88),
+            gota.math.vec3(0.46, 0.54, 0.64),
+            gota.math.vec3(0.20, 0.22, 0.24),
+            gota.math.vec3(0.66, 0.71, 0.76),
+            1.15,
+        )
+    }
+
+    let dyn_lights = [gota.render.EMPTY_POINT_LIGHT; 2]
+    dyn_lights[0] = gota.render.PointLight {
+        pos: gota.math.vec3(0.45, 1.65, 4.70)
+        radius: 5.5
+        r: 0.05
+        g: 0.85
+        b: 1.0
+        intensity: 4.5
+    }
+    dyn_lights[1] = gota.render.PointLight {
+        pos: gota.math.vec3(20.45, 1.65, 4.70)
+        radius: 5.5
+        r: 1.0
+        g: 0.26
+        b: 0.04
+        intensity: 4.5
+    }
+    w.emit_point_lights(mut cmd, mut data, dyn_lights, 2)
+
+    w.emit_draw_mesh(mut cmd, mut data, MESH_FLOOR, 0, gota.math.IDENTITY_MAT4, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_mesh(mut cmd, mut data, MESH_WALL, 0, wall_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+    let dists: [f32; 4] = [-10.0, -24.0, -44.0, -72.0]
+    for d in 0u64..4u64 {
+        let pz = dists[d]
+        w.emit_draw_mesh(mut cmd, mut data, MESH_PILLAR, 0, gota.math.mat4_translation(anchor_x - 3.6, 0.0, pz), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+        w.emit_draw_mesh(mut cmd, mut data, MESH_PILLAR, 0, gota.math.mat4_translation(anchor_x + 3.6, 0.0, pz), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    }
+
+    w.emit_draw_asset(mut cmd, mut data, ASSET_GRATE, 0xffffffff, 0, grate_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_CHROME, 0xffffffff, 0, chrome_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_DECAL, 0xffffffff, 0, decal_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+    w.emit_clear_depth(mut cmd)
+    let vm_cam = gota.camera.make_viewmodel_camera_world(world_cam, 1.15, aspect, 0.01, 10.0)
+    w.emit_camera(mut cmd, mut data, vm_cam.view_proj, vm_cam.position, s.elapsed, key_dir, 0.28, 0.0, s.cam_exposure)
+    let sway_y = gota.math.sinf(s.elapsed * 2.2) * 0.004
+    let vm_local = gota.math.mat4_mul(
+        gota.math.mat4_translation(0.24, -0.19 + sway_y, -0.44),
+        gota.math.mat4_rotation_y(-0.08),
+    )
+    let vm_world = gota.camera.viewmodel_local_to_world(world_cam, vm_local)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_VIEWMODEL, 0xffffffff, 0, vm_world, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+    if s.grade_enabled != 0 {
+        w.emit_post_grade(mut cmd, mut data, 0.028, 0.75, 0.94, 1.06, 0.98, 1.0, 1.02)
+    }
+    w.emit_post_process(mut cmd, mut data, 1.05, 0.18, 0.22, 1.0)
+
+    let atlas = FONT_ATLAS
+    let theme = gota.ui.DEFAULT_UI_THEME
+    let header_r = gota.ui.rect(20.0, 18.0, 410.0, 56.0)
+    gota.ui.draw_banner_toast(
+        mut w, mut cmd, mut data, atlas, header_r,
+        "GOTA FPS STARTER",
+        "V0.7.0  |  GLB + WORLD VIEWMODEL + FOG + UI",
+        18.0, 0.92, theme,
+    )
+
+    let hp_r = gota.ui.rect(20.0, fh - 52.0, 220.0, 24.0)
+    gota.ui.draw_segmented_bar(
+        mut w, mut cmd, mut data, hp_r,
+        s.health, 10,
+        gota.ui.rgba(0.84, 0.18, 0.22, 0.96),
+        gota.ui.rgba(0.08, 0.10, 0.14, 0.85),
+        gota.ui.rgba(0.36, 0.42, 0.50, 0.95),
+    )
+
+    let ui_off = w.data_len.to_u32()
+    let quads: u32 = 0
+    let cx = fw * 0.5
+    let cy = fh * 0.5
+    quads += w.push_solid_quad(mut data, cx - 8.0, cy - 1.0, 5.0, 2.0, 0.96, 0.98, 1.0, 0.88)
+    quads += w.push_solid_quad(mut data, cx + 3.0, cy - 1.0, 5.0, 2.0, 0.96, 0.98, 1.0, 0.88)
+    quads += w.push_solid_quad(mut data, cx - 1.0, cy - 8.0, 2.0, 5.0, 0.96, 0.98, 1.0, 0.88)
+    quads += w.push_solid_quad(mut data, cx - 1.0, cy + 3.0, 2.0, 5.0, 0.96, 0.98, 1.0, 0.88)
+
+    let hint = "WASD MOVE  |  CLICK LOOK  |  E SKY/ENV  |  F FOG  |  G GRADE  |  T TELEPORT  |  1/2/3 EXP"
+    let hint_w = gota.font.text_width_str(atlas, hint, 12.0)
+    let bar_w = hint_w + 24.0
+    let bar_x = fw - bar_w - 20.0
+    let bar_y = fh - 48.0
+    quads += w.push_solid_quad(mut data, bar_x, bar_y, bar_w, 24.0, 0.06, 0.08, 0.11, 0.80)
+    quads += gota.font.emit_text(atlas, mut w, mut data, hint, bar_x + 12.0, bar_y + 6.0, gota.font.TextStyle.plain(12.0, 0.86, 0.90, 0.94, 0.94))
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, quads, ui_off)
+
+    w.cmd_len.to_u32()
+}
+
+@export("fps_state_bytes")
+pub fn state_bytes() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("fps_cmd_capacity")
+pub fn cmd_capacity() -> u32 { gota.render.CMD_CAPACITY }
+
+@export("fps_data_capacity")
+pub fn data_capacity() -> u32 { gota.render.DATA_CAPACITY }
+
+@export("fps_idx_capacity")
+pub fn idx_capacity() -> u32 { gota.render.IDX_CAPACITY }
+
+@export("fps_init")
+pub fn init(mut s: State) { s.init() }
+
+@export("fps_reset_gpu_uploads")
+pub fn reset_gpu_uploads(mut s: State) { s.uploaded = 0 }
+
+@export("fps_input_key")
+pub fn input_key(mut s: State, key_code: u32, mods: u32, down: u32, repeat: u32) {
+    s.handle_key(key_code, mods, down, repeat)
+}
+
+@export("fps_input_scancode")
+pub fn input_scancode(mut s: State, mask: u32, down: u32) {
+    s.input.on_scancode(mask, down != 0)
+}
+
+@export("fps_input_look")
+pub fn input_look(mut s: State, dx: f32, dy: f32) {
+    s.input.on_look(dx, dy)
+}
+
+@export("fps_input_pointer_lock")
+pub fn input_pointer_lock(mut s: State, locked: u32) {
+    s.input.pointer_locked = locked != 0
+}
+
+@export("fps_set_params")
+pub fn set_params(mut s: State, fog: f32, exposure: f32, env_mode: u32, grade_on: u32, to_origin: u32) {
+    s.fog_density = fog
+    s.cam_exposure = exposure
+    s.env_mode = env_mode
+    s.grade_enabled = grade_on
+    s.teleport(to_origin != 0)
+}
+
+@export("fps_step")
+pub fn step(
+    mut s: State,
+    dt: f32,
+    width: u32,
+    height: u32,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+) -> u32 {
+    s.step(dt, width, height, mut cmd, mut data, mut idx)
+}

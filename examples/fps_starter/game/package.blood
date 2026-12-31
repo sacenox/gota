@@ -1,0 +1,15 @@
+Package {
+    name: "gota_fps_starter"
+    src: "."
+    entry: "gota_fps_starter"
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.font", caps: [] }
+        Dep { name: "gota.ui", caps: [] }
+        Dep { name: "gota.camera", caps: [] }
+        Dep { name: "gota.input", caps: [] }
+    ]
+    ffi: Ffi { symbols: ["fps_*"] }
+}

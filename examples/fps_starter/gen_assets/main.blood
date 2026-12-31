@@ -1,0 +1,390 @@
+namespace gota_fps_starter_gen
+
+priv const OUTPUT_FILE_MODE: u32 = 0o644
+
+priv fn write_readable(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.path.OsPath.from_str("$path.tmp")
+    if std.sys.Fs.exists_os(tmp)? {
+        std.sys.Fs.remove_os(tmp)?
+    }
+    let fd = std.sys.Fs.open_mode_os(tmp, .Truncate, OUTPUT_FILE_MODE)?
+    let w = try {
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    let c = try {
+        std.sys.Fs.close(move fd)?
+    }
+    w?
+    c?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+}
+
+priv fn crc32_bytes(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFF
+    for i in 0u64..data.len {
+        crc = crc ^ data[i].to_u32()
+        for _ in 0u32..8u32 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+priv fn adler32_bytes(data: [u8]) -> u32 {
+    let s1: u32 = 1
+    let s2: u32 = 0
+    for i in 0u64..data.len {
+        s1 = (s1 + data[i].to_u32()) % 65521
+        s2 = (s2 + s1) % 65521
+    }
+    (s2 << 16) | s1
+}
+
+priv fn push_png_chunk(mut out: std.bytes.Bytes, tag: str, payload: [u8]) {
+    out.push_u32_be(payload.len.to_u32())
+    let crc_buf = std.bytes.Bytes.with_capacity(4 + payload.len)
+    crc_buf.push_str(tag)
+    crc_buf.push_bytes(payload)
+    let crc = crc32_bytes(crc_buf.view_of())
+    out.push_bytes(crc_buf.view_of())
+    out.push_u32_be(crc)
+}
+
+priv fn encode_rgba_png(w: u32, h: u32, pixels: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity((w * h * 4 + 1024).to_u64())
+    let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    out.push_bytes(sig)
+
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(w)
+    ihdr.push_u32_be(h)
+    ihdr.push_byte(8)
+    ihdr.push_byte(6)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    push_png_chunk(mut out, "IHDR", ihdr.view_of())
+
+    let row_bytes = w.to_u64() * 4
+    let raw = std.bytes.Bytes.with_capacity(h.to_u64() * (row_bytes + 1))
+    for y in 0u64..h.to_u64() {
+        raw.push_byte(0)
+        for x in 0u64..row_bytes {
+            raw.push_byte(pixels[y * row_bytes + x])
+        }
+    }
+    let raw_slice = raw.view_of()
+
+    let zbuf = std.bytes.Bytes.with_capacity(raw_slice.len + 256)
+    zbuf.push_byte(0x78)
+    zbuf.push_byte(0x01)
+    let off: u64 = 0
+    while off < raw_slice.len {
+        let rem = raw_slice.len - off
+        let blk = if rem > 65535 { 65535u64 } else { rem }
+        let last: u8 = if off + blk >= raw_slice.len { 1 } else { 0 }
+        zbuf.push_byte(last)
+        let len16 = blk.to_u16()
+        let nlen16 = len16 ^ 0xFFFF
+        zbuf.push_u16_le(len16)
+        zbuf.push_u16_le(nlen16)
+        for k in 0u64..blk {
+            zbuf.push_byte(raw_slice[off + k])
+        }
+        off += blk
+    }
+    zbuf.push_u32_be(adler32_bytes(raw_slice))
+    push_png_chunk(mut out, "IDAT", zbuf.view_of())
+
+    let empty: [u8; 0] = []
+    push_png_chunk(mut out, "IEND", empty)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv struct MeshBuf {
+    pub pos: Vec<f32>
+    pub norm: Vec<f32>
+    pub uv: Vec<f32>
+    pub idx: Vec<u16>
+    pub min_x: f32
+    pub min_y: f32
+    pub min_z: f32
+    pub max_x: f32
+    pub max_y: f32
+    pub max_z: f32
+}
+
+priv fn MeshBuf.new() -> MeshBuf {
+    MeshBuf {
+        pos: []
+        norm: []
+        uv: []
+        idx: []
+        min_x: 1.0e9
+        min_y: 1.0e9
+        min_z: 1.0e9
+        max_x: -1.0e9
+        max_y: -1.0e9
+        max_z: -1.0e9
+    }
+}
+
+priv fn MeshBuf.add_vert(mut mb: MeshBuf, x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32, u: f32, v: f32) -> u16 {
+    let id = (mb.pos.len() / 3).to_u16()
+    mb.pos.push(x)
+    mb.pos.push(y)
+    mb.pos.push(z)
+    mb.norm.push(nx)
+    mb.norm.push(ny)
+    mb.norm.push(nz)
+    mb.uv.push(u)
+    mb.uv.push(v)
+    if x < mb.min_x { mb.min_x = x }
+    if y < mb.min_y { mb.min_y = y }
+    if z < mb.min_z { mb.min_z = z }
+    if x > mb.max_x { mb.max_x = x }
+    if y > mb.max_y { mb.max_y = y }
+    if z > mb.max_z { mb.max_z = z }
+    id
+}
+
+priv fn MeshBuf.add_quad(
+    mut mb: MeshBuf,
+    x0: f32, y0: f32, z0: f32,
+    x1: f32, y1: f32, z1: f32,
+    x2: f32, y2: f32, z2: f32,
+    x3: f32, y3: f32, z3: f32,
+    nx: f32, ny: f32, nz: f32,
+) {
+    let v0 = mb.add_vert(x0, y0, z0, nx, ny, nz, 0.0, 1.0)
+    let v1 = mb.add_vert(x1, y1, z1, nx, ny, nz, 1.0, 1.0)
+    let v2 = mb.add_vert(x2, y2, z2, nx, ny, nz, 1.0, 0.0)
+    let v3 = mb.add_vert(x3, y3, z3, nx, ny, nz, 0.0, 0.0)
+    mb.idx.push(v0)
+    mb.idx.push(v1)
+    mb.idx.push(v2)
+    mb.idx.push(v0)
+    mb.idx.push(v2)
+    mb.idx.push(v3)
+}
+
+priv fn MeshBuf.add_box(mut mb: MeshBuf, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32) {
+    mb.add_quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0.0, 0.0, 1.0)
+    mb.add_quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0.0, 0.0, -1.0)
+    mb.add_quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1.0, 0.0, 0.0)
+    mb.add_quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1.0, 0.0, 0.0)
+    mb.add_quad(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0, 0.0, 1.0, 0.0)
+    mb.add_quad(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, 0.0, -1.0, 0.0)
+}
+
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(std.f32.to_bits(v))
+}
+
+priv fn push_pad4(mut out: std.bytes.Bytes) {
+    let rem = out.len() % 4
+    if rem != 0 {
+        for _ in 0u64..(4 - rem) { out.push_byte(0u8) }
+    }
+}
+
+priv fn fmt_f(v: f32) -> str {
+    let s = ""
+    let clean = if v == 0.0 { 0.0f64 } else { v.to_f64() }
+    std.text.push_f64_shortest(mut s, clean)
+    s
+}
+
+priv fn build_single_mat_glb(mb: MeshBuf, mat_json: str, png_bytes: [u8]) -> Vec<u8> {
+    let bin = std.bytes.Bytes.with_capacity(65536)
+
+    let pos_off = bin.len()
+    for i in 0u64..mb.pos.len() { push_f32_le(mut bin, mb.pos[i]) }
+    let pos_len = bin.len() - pos_off
+    push_pad4(mut bin)
+
+    let norm_off = bin.len()
+    for i in 0u64..mb.norm.len() { push_f32_le(mut bin, mb.norm[i]) }
+    let norm_len = bin.len() - norm_off
+    push_pad4(mut bin)
+
+    let uv_off = bin.len()
+    for i in 0u64..mb.uv.len() { push_f32_le(mut bin, mb.uv[i]) }
+    let uv_len = bin.len() - uv_off
+    push_pad4(mut bin)
+
+    let idx_off = bin.len()
+    for i in 0u64..mb.idx.len() { bin.push_u16_le(mb.idx[i]) }
+    let idx_len = bin.len() - idx_off
+    push_pad4(mut bin)
+
+    let has_img = png_bytes.len > 0
+    let img_off = bin.len()
+    let img_len: u64 = 0
+    if has_img {
+        bin.push_bytes(png_bytes)
+        img_len = bin.len() - img_off
+        push_pad4(mut bin)
+    }
+
+    let vcount = mb.pos.len() / 3
+    let icount = mb.idx.len()
+    let total_bin = bin.len()
+
+    let js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"gota_fps_starter_gen\"},"
+    js.push("\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],")
+    js.push("\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}]}],")
+    js.push("\"materials\":[")
+    js.push(mat_json)
+    js.push("],")
+    if has_img {
+        js.push("\"textures\":[{\"source\":0}],")
+        js.push("\"images\":[{\"bufferView\":4,\"mimeType\":\"image/png\"}],")
+    }
+    js.push("\"accessors\":[")
+    js.push("{\"bufferView\":0,\"componentType\":5126,\"count\":$vcount,\"type\":\"VEC3\",")
+    js.push("\"min\":[${fmt_f(mb.min_x)},${fmt_f(mb.min_y)},${fmt_f(mb.min_z)}],")
+    js.push("\"max\":[${fmt_f(mb.max_x)},${fmt_f(mb.max_y)},${fmt_f(mb.max_z)}]},")
+    js.push("{\"bufferView\":1,\"componentType\":5126,\"count\":$vcount,\"type\":\"VEC3\"},")
+    js.push("{\"bufferView\":2,\"componentType\":5126,\"count\":$vcount,\"type\":\"VEC2\"},")
+    js.push("{\"bufferView\":3,\"componentType\":5123,\"count\":$icount,\"type\":\"SCALAR\"}")
+    js.push("],\"bufferViews\":[")
+    js.push("{\"buffer\":0,\"byteOffset\":$pos_off,\"byteLength\":$pos_len,\"target\":34962},")
+    js.push("{\"buffer\":0,\"byteOffset\":$norm_off,\"byteLength\":$norm_len,\"target\":34962},")
+    js.push("{\"buffer\":0,\"byteOffset\":$uv_off,\"byteLength\":$uv_len,\"target\":34962},")
+    js.push("{\"buffer\":0,\"byteOffset\":$idx_off,\"byteLength\":$idx_len,\"target\":34963}")
+    if has_img {
+        js.push(",{\"buffer\":0,\"byteOffset\":$img_off,\"byteLength\":$img_len}")
+    }
+    js.push("],\"buffers\":[{\"byteLength\":$total_bin}]}")
+
+    let js_bytes = std.text.into_bytes(move js)
+    let bin_vec = std.bytes.Bytes.into_vec(move bin)
+    gota.glb_tools.pack_glb(js_bytes.view_of(), bin_vec)
+}
+
+priv fn make_grate_png() -> Vec<u8> {
+    let sz: u32 = 64
+    let pixels = Vec.filled<u8>((sz * sz * 4).to_u64(), 0u8)
+    for y in 0u32..sz {
+        for x in 0u32..sz {
+            let border = x < 6 || x >= sz - 6 || y < 6 || y >= sz - 6
+            let gx = x % 16
+            let gy = y % 16
+            let bar = gx < 4 || gy < 4
+            let solid = border || bar
+            let off = ((y * sz + x) * 4).to_u64()
+            if solid {
+                pixels[off] = 96
+                pixels[off + 1] = 104
+                pixels[off + 2] = 114
+                pixels[off + 3] = 255
+            } else {
+                pixels[off] = 96
+                pixels[off + 1] = 104
+                pixels[off + 2] = 114
+                pixels[off + 3] = 0
+            }
+        }
+    }
+    encode_rgba_png(sz, sz, pixels)
+}
+
+priv fn make_grate_glb() -> Vec<u8> {
+    let mb = MeshBuf.new()
+    mb.add_quad(-1.2, 0.0, 0.0, 1.2, 0.0, 0.0, 1.2, 2.4, 0.0, -1.2, 2.4, 0.0, 0.0, 0.0, 1.0)
+    let png = make_grate_png()
+    let mat = "{\"name\":\"grate_mask\",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5,\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0.55,\"roughnessFactor\":0.48}}"
+    build_single_mat_glb(mb, mat, png)
+}
+
+priv fn make_decal_card_glb() -> Vec<u8> {
+    let mb = MeshBuf.new()
+    mb.add_quad(-1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.8, 0.0, -1.0, 1.8, 0.0, 0.0, 0.0, 1.0)
+    let empty: [u8; 0] = []
+    let mat = "{\"name\":\"matte_decal_blend\",\"alphaMode\":\"BLEND\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.42,0.44,0.46,0.55],\"metallicFactor\":0.0,\"roughnessFactor\":1.0}}"
+    build_single_mat_glb(mb, mat, empty)
+}
+
+priv fn make_chrome_pillar_glb() -> Vec<u8> {
+    let mb = MeshBuf.new()
+    let segs: u32 = 20
+    let r: f32 = 0.55
+    let h: f32 = 2.8
+    let tau: f32 = 6.28318530
+    for i in 0u32..segs {
+        let a0 = tau * i.to_f32() / segs.to_f32()
+        let a1 = tau * (i + 1).to_f32() / segs.to_f32()
+        let c0 = std.f32.cos(a0)
+        let s0 = std.f32.sin(a0)
+        let c1 = std.f32.cos(a1)
+        let s1 = std.f32.sin(a1)
+        let v0 = mb.add_vert(c0 * r, 0.0, s0 * r, c0, 0.0, s0, i.to_f32() / segs.to_f32(), 1.0)
+        let v1 = mb.add_vert(c1 * r, 0.0, s1 * r, c1, 0.0, s1, (i + 1).to_f32() / segs.to_f32(), 1.0)
+        let v2 = mb.add_vert(c1 * r, h, s1 * r, c1, 0.0, s1, (i + 1).to_f32() / segs.to_f32(), 0.0)
+        let v3 = mb.add_vert(c0 * r, h, s0 * r, c0, 0.0, s0, i.to_f32() / segs.to_f32(), 0.0)
+        mb.idx.push(v0)
+        mb.idx.push(v2)
+        mb.idx.push(v1)
+        mb.idx.push(v0)
+        mb.idx.push(v3)
+        mb.idx.push(v2)
+    }
+    let center = mb.add_vert(0.0, h, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5)
+    for i in 0u32..segs {
+        let a0 = tau * i.to_f32() / segs.to_f32()
+        let a1 = tau * (i + 1).to_f32() / segs.to_f32()
+        let v0 = mb.add_vert(std.f32.cos(a0) * r, h, std.f32.sin(a0) * r, 0.0, 1.0, 0.0, 0.5, 0.5)
+        let v1 = mb.add_vert(std.f32.cos(a1) * r, h, std.f32.sin(a1) * r, 0.0, 1.0, 0.0, 0.5, 0.5)
+        mb.idx.push(center)
+        mb.idx.push(v1)
+        mb.idx.push(v0)
+    }
+    let empty: [u8; 0] = []
+    let mat = "{\"name\":\"chrome_steel\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.86,0.88,0.92,1.0],\"metallicFactor\":0.92,\"roughnessFactor\":0.14}}"
+    build_single_mat_glb(mb, mat, empty)
+}
+
+priv fn make_viewmodel_glb() -> Vec<u8> {
+    let mb = MeshBuf.new()
+    mb.add_box(-0.048, -0.055, -0.34, 0.048, 0.055, 0.12)
+    mb.add_box(-0.024, 0.055, -0.28, 0.024, 0.078, 0.06)
+    mb.add_box(-0.020, 0.005, -0.64, 0.020, 0.042, -0.34)
+    mb.add_box(-0.036, -0.032, -0.50, 0.036, 0.024, -0.34)
+    mb.add_box(-0.028, -0.155, -0.18, 0.028, -0.055, -0.08)
+    mb.add_box(-0.026, -0.165, 0.02, 0.026, -0.055, 0.10)
+    mb.add_box(-0.008, 0.078, -0.26, 0.008, 0.102, -0.22)
+    let empty: [u8; 0] = []
+    let mat = "{\"name\":\"carbine_metal\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.66,0.68,0.72,1.0],\"metallicFactor\":0.32,\"roughnessFactor\":0.42}}"
+    build_single_mat_glb(mb, mat, empty)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let out_dir = "examples/fps_starter/web/assets"
+        std.sys.Fs.make_dir_all(out_dir)?
+
+        let grate = make_grate_glb()
+        write_readable("$out_dir/grate.glb", grate)?
+
+        let decal = make_decal_card_glb()
+        write_readable("$out_dir/decal_card.glb", decal)?
+
+        let pillar = make_chrome_pillar_glb()
+        write_readable("$out_dir/chrome_pillar.glb", pillar)?
+
+        let vm = make_viewmodel_glb()
+        write_readable("$out_dir/viewmodel.glb", vm)?
+
+        let manifest = "[\n  {\"id\":1,\"path\":\"assets/grate.glb\",\"doubleSided\":\"gltf\"},\n  {\"id\":2,\"path\":\"assets/decal_card.glb\",\"doubleSided\":\"gltf\"},\n  {\"id\":3,\"path\":\"assets/chrome_pillar.glb\",\"doubleSided\":false},\n  {\"id\":4,\"path\":\"assets/viewmodel.glb\",\"doubleSided\":false}\n]\n"
+        let manifest_bytes = std.text.into_bytes(move manifest)
+        write_readable("$out_dir/manifest.json", manifest_bytes.view_of())?
+
+        std.sys.Stdio.write_out("Generated examples/fps_starter/web/assets/*.glb and manifest.json\n")?
+        0
+    }
+}

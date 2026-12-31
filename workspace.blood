@@ -3,5 +3,7 @@ Workspace {
         "pkg/*"
         "tools/*"
         "examples/sandbox/game"
+        "examples/fps_starter/game"
+        "examples/fps_starter/gen_assets"
     ]
 }
