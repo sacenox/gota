@@ -319,6 +319,10 @@ priv fn parent_dir(path: str) -> str {
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, SfxError } {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() >= 1 && (args[0] == "-h" || args[0] == "--help") {
+            std.sys.Stdio.write_out("Usage: sfx_qa check <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]\n")?
+            return 0
+        }
         if args.len() < 2 {
             fail SfxError {
                 message: "Usage: sfx_qa check <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]"

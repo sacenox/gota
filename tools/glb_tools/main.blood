@@ -3,10 +3,9 @@ namespace gota.glb_tools
 pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() < 1 {
-            fail ToolError {
-                message: "Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest> [args...]"
-            }
+        if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
+            std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest> [args...]\n")?
+            return if args.len() < 1 { 1 } else { 0 }
         }
         let sub = args[0]
         if sub == "pivots" || sub == "pivots-pack" {

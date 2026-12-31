@@ -687,7 +687,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, FontGe
         let i: u64 = 0
         while i < args.len() {
             let a = args[i]
-            if a == "--ttf" && i + 1 < args.len() {
+            if a == "-h" || a == "--help" {
+                std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--cols 16] [--em 20] [--spread 4.5] [--baseline <f32>]\n")?
+                return 0
+            } else if a == "--ttf" && i + 1 < args.len() {
                 ttf_path = args[i + 1].clone()
                 i += 2
             } else if a == "--out-png" && i + 1 < args.len() {
