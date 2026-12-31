@@ -1,0 +1,99 @@
+namespace gota_coop_lobby
+
+priv fn pump_pair(mut sim: gota.net.LoopbackNet, slot: u32, mut st: State, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
+    let i = slot.to_u64()
+    sim.peers[i].inbox.copy_into(mut st.net_in)
+    sim.peers[i].inbox.startup_invite = gota.net.EMPTY_BYTES192
+    let _ = st.step(0.016, 1280u32, 720u32, mut cmd, mut data, mut idx)
+    st.net_out.drain_into(mut sim.peers[i].outbox)
+}
+
+test "coop_lobby four player loopback host, joins, cosmetic sync, movement with drop, resync, and host disconnect" {
+    let cfg = gota.net.LoopbackConfig {
+        latency_ms: 15u32
+        jitter_ms: 8u32
+        drop_pct_x10: 100u16
+        reorder_pct_x10: 100u16
+        seed: 4242u64
+    }
+    let sim = gota.net.LoopbackNet.new(cfg)
+    let s0 = match sim.add_peer() { .Some(v) => v, .None => { assert false; 0u32 } }
+    let s1 = match sim.add_peer() { .Some(v) => v, .None => { assert false; 0u32 } }
+    let s2 = match sim.add_peer() { .Some(v) => v, .None => { assert false; 0u32 } }
+    let s3 = match sim.add_peer() { .Some(v) => v, .None => { assert false; 0u32 } }
+
+    let p0 = State.new()
+    let p1 = State.new()
+    let p2 = State.new()
+    let p3 = State.new()
+    p0.set_identity("Alpha", 2u8, 1u8, 1u8)
+    p1.set_identity("Bravo", 3u8, 2u8, 0u8)
+    p2.set_identity("Charlie", 1u8, 3u8, 2u8)
+    p3.set_identity("Delta", 0u8, 0u8, 1u8)
+
+    let cmd = [0u32; 2048]
+    let data = [0.0f32; 16384]
+    let idx = [0u32; 4096]
+
+    p0.request_host()
+    pump_pair(mut sim, s0, mut p0, mut cmd, mut data, mut idx)
+    sim.step(16u32)
+    pump_pair(mut sim, s0, mut p0, mut cmd, mut data, mut idx)
+
+    assert p0.net_in.state() is .Hosting
+    let code = p0.net_in.room_code
+    let url = p0.net_in.invite_url
+    assert !code.is_empty()
+
+    let host_start_x = p0.local_pos.x
+    p1.request_join(url)
+    p2.request_join(gota.net.FixedBytes192.from_bytes(code.data, code.len.to_u64()))
+    p0.handle_scancode(gota.input.KEY_D, 1u32)
+    p1.handle_scancode(gota.input.KEY_W, 1u32)
+
+    for _ in 0u32..40u32 {
+        pump_pair(mut sim, s0, mut p0, mut cmd, mut data, mut idx)
+        pump_pair(mut sim, s1, mut p1, mut cmd, mut data, mut idx)
+        pump_pair(mut sim, s2, mut p2, mut cmd, mut data, mut idx)
+        sim.step(16u32)
+    }
+
+    assert p0.active_peer_count() == 3u32
+    assert p1.active_peer_count() == 3u32
+    assert p2.active_peer_count() == 3u32
+    assert sim.dropped_packets > 0u32
+
+    let p1_host_slot = p1.find_peer_slot(p0.net_in.local_peer_id)
+    assert p1_host_slot >= 0
+    assert p1.peers[p1_host_slot.to_u64()].helmet_id == 2u8
+    assert p1.peers[p1_host_slot.to_u64()].color_id == 1u8
+    assert p1.peers[p1_host_slot.to_u64()].pos.x > host_start_x + 2.0
+    assert p1.peers[p1_host_slot.to_u64()].rtt_ms == 30u16
+
+    sim.peers[s3.to_u64()].inbox.startup_invite = url
+    for _ in 0u32..16u32 {
+        pump_pair(mut sim, s0, mut p0, mut cmd, mut data, mut idx)
+        pump_pair(mut sim, s1, mut p1, mut cmd, mut data, mut idx)
+        pump_pair(mut sim, s2, mut p2, mut cmd, mut data, mut idx)
+        pump_pair(mut sim, s3, mut p3, mut cmd, mut data, mut idx)
+        sim.step(16u32)
+    }
+
+    assert p3.net_in.state() is .Connected
+    assert p3.resync_rx_count >= 1u32
+    assert p3.active_peer_count() == 4u32
+    let p3_host_slot = p3.find_peer_slot(p0.net_in.local_peer_id)
+    assert p3_host_slot >= 0
+    assert p3.peers[p3_host_slot.to_u64()].helmet_id == 2u8
+    assert p3.peers[p3_host_slot.to_u64()].pos.x > host_start_x + 3.0
+
+    p0.request_leave()
+    pump_pair(mut sim, s0, mut p0, mut cmd, mut data, mut idx)
+    sim.step(16u32)
+    pump_pair(mut sim, s1, mut p1, mut cmd, mut data, mut idx)
+    pump_pair(mut sim, s3, mut p3, mut cmd, mut data, mut idx)
+
+    assert p1.host_dropped
+    assert p3.host_dropped
+    assert p3.active_peer_count() == 0u32
+}

@@ -1,0 +1,273 @@
+namespace gota_native_coop_lobby
+
+priv fn sleep_frame_ns(dur_ns: u64) {
+    let start = std.perf.now_ns()
+    while std.perf.now_ns() - start < dur_ns {}
+}
+
+priv fn map_keycode(keycode: u32) -> u32 {
+    if keycode == gota.window.KEY_UP { 256u32 }
+    else if keycode == gota.window.KEY_DOWN { 257u32 }
+    else if keycode == gota.window.KEY_LEFT { 258u32 }
+    else if keycode == gota.window.KEY_RIGHT { 259u32 }
+    else if keycode == gota.window.KEY_RETURN { 260u32 }
+    else if keycode == gota.window.KEY_ESCAPE { 261u32 }
+    else if keycode == gota.window.KEY_TAB { 262u32 }
+    else if keycode == gota.window.KEY_BACKSPACE { 263u32 }
+    else { keycode }
+}
+
+priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
+    std.Unsafe,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Net,
+    std.sys.Stdio,
+    gota.window.Dl,
+    gota.window.WindowSys,
+    gota.gl.GlSys,
+} fails {
+    gota.window.WindowError,
+    gota.gl.GlError,
+    gota.native_host.HostError,
+    gota.native_host.HostUtilError,
+    std.sys.IoError,
+} {
+    let win = gota.window.Window.open(gota.window.WindowDesc {
+        title: "Gota Co-op Lobby"
+        width: cli.width
+        height: cli.height
+        resizable: true
+        vsync: cli.vsync
+        backend: cli.display
+    })?
+    defer win.close()
+
+    let is_headless = win.backend() == .Headless
+    let fb_w = win.fb_width()
+    let fb_h = win.fb_height()
+    let ctx = gota.gl.GlContext.create(win.native_surface(), fb_w, fb_h, win.vsync())?
+    defer ctx.destroy()
+
+    let r3d = gota.native_host.Renderer3D.create(ctx.gl, fb_w, fb_h)?
+    defer r3d.destroy(ctx.gl)
+
+    let font_dir = gota.native_host.resolve_asset_dir(
+        "textures/font-sdf.png",
+        [cli.asset_dir.clone(), "examples/sandbox/web", "../../sandbox/web", "../web"],
+    )?
+    let font_bytes = std.sys.Fs.read(std.path.join(font_dir, "textures/font-sdf.png"))?
+    r3d.upload_texture_png(ctx.gl, 0u32, font_bytes.view_of(), gota.native_host.TextureOptions { format: .SdfR8, premultiply_alpha: false })?
+
+    let offscreen_fbo: u32 = 0u32
+    let offscreen_tex: u32 = 0u32
+    if !ctx.has_surface() {
+        offscreen_fbo = ctx.gl.create_framebuffer()
+        offscreen_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, offscreen_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), fb_w.to_i32(), fb_h.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, offscreen_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, offscreen_tex, 0)
+    }
+
+    let state = gota_coop_lobby.State.new()
+    if cli.player_name.len() > 0u64 {
+        state.set_identity(cli.player_name, if cli.host { 2u8 } else { 3u8 }, if cli.host { 1u8 } else { 2u8 }, 1u8)
+    } else if cli.host {
+        state.set_identity("HostRunner", 2u8, 1u8, 1u8)
+    } else {
+        state.set_identity("JoinRunner", 3u8, 2u8, 0u8)
+    }
+
+    let lan_cfg = if is_headless {
+        gota.native_host.LanConfig.localhost(cli.bind_port)
+    } else {
+        gota.native_host.LanConfig.lan_default(cli.bind_port)
+    }
+    let transport = gota.native_host.NetTransport.new_lan(lan_cfg)
+    defer gota.native_host.NetTransport.close(move transport)
+    if cli.join.len() > 0u64 {
+        transport.set_startup_invite(cli.startup_invite())
+    }
+    if cli.host {
+        state.request_host()
+        state.handle_scancode(gota.input.KEY_D, 1u32)
+    } else if cli.join.len() > 0u64 {
+        state.handle_scancode(gota.input.KEY_W, 1u32)
+    }
+
+    let cmd: Vec<u32> = Vec.filled(gota.render.CMD_CAPACITY.to_u64(), 0u32)
+    let data: Vec<f32> = Vec.filled(gota.render.DATA_CAPACITY.to_u64(), 0.0f32)
+    let idx: Vec<u32> = Vec.filled(gota.render.IDX_CAPACITY.to_u64(), 0u32)
+
+    let max_frames = if cli.frames > 0u64 { cli.frames } else if is_headless { 120u64 } else { 0u64 }
+    let rendered: u64 = 0u64
+    let printed_code = false
+    let peak_peers: u32 = 0u32
+    let peak_rtt: u16 = 0u16
+    let last_ns = std.perf.now_ns()
+
+    while !win.should_close() {
+        let evs: Vec<gota.window.Event> = []
+        win.poll_events(mut evs)
+        for ei in 0u64..evs.len() {
+            match evs[ei] {
+                .Resize { fb_width, fb_height, .. } => {
+                    if !is_headless && fb_width > 0u32 && fb_height > 0u32 {
+                        r3d.resize(ctx.gl, fb_width, fb_height)
+                    }
+                }
+                .KeyDown { keycode, mods, .. } => {
+                    let kc = map_keycode(keycode)
+                    if kc == 261u32 && !state.code_input.focused {
+                        win.request_close()
+                    } else {
+                        state.handle_key(kc, mods, 1u32, 0u32)
+                    }
+                }
+                .MouseMove { x, y } => {
+                    state.handle_pointer(1u32, x, y, 0u32, 0.0f32)
+                }
+                .MouseButton { button, down } => {
+                    let btn = if button == gota.window.MOUSE_LEFT { 0u32 } else { 1u32 }
+                    state.handle_pointer(if down { 2u32 } else { 3u32 }, state.ptr.x, state.ptr.y, btn, 0.0f32)
+                }
+                _ => {}
+            }
+        }
+
+        transport.poll(mut state.net_in)
+        if !printed_code && cli.host && (state.net_in.state() is .Hosting) {
+            let code = transport.room_code()
+            let ep = transport.endpoint()
+            std.sys.Stdio.write_out("ROOM_CODE=$code\nENDPOINT=$ep\n")?
+            printed_code = true
+        }
+
+        let now_ns = std.perf.now_ns()
+        let dt_raw = (now_ns - last_ns).to_f64() / 1_000_000_000.0
+        last_ns = now_ns
+        let dt = if is_headless { 0.016f32 } else { gota.math.clampf(dt_raw.to_f32(), 0.001f32, 0.05f32) }
+
+        let cmd_len = state.step(
+            dt,
+            r3d.width,
+            r3d.height,
+            mut cmd.slice_mut(0u64, cmd.len()),
+            mut data.slice_mut(0u64, data.len()),
+            mut idx.slice_mut(0u64, idx.len()),
+        )
+        transport.flush_with_window(state.net_out, mut win)
+        state.net_out.clear()
+
+        let ap = state.active_peer_count()
+        if ap > peak_peers { peak_peers = ap }
+        for pi in 0u64..gota_coop_lobby.MAX_COOP_PEERS {
+            if state.peers[pi].active && state.peers[pi].rtt_ms > peak_rtt {
+                peak_rtt = state.peers[pi].rtt_ms
+            }
+        }
+
+        r3d.execute(
+            ctx.gl,
+            cmd.view_of(),
+            cmd_len.to_u64(),
+            data.view_of(),
+            data.len(),
+            idx.view_of(),
+            offscreen_fbo,
+        )
+        rendered += 1u64
+
+        if is_headless {
+            sleep_frame_ns(8_000_000u64)
+        } else {
+            ctx.swap_buffers()?
+        }
+
+        if max_frames > 0u64 && rendered >= max_frames {
+            if cli.dump_png.len() > 0u64 {
+                gota.native_host.dump_framebuffer_png(ctx.gl, offscreen_fbo, r3d.width, r3d.height, cli.dump_png)?
+            }
+            break
+        }
+    }
+
+    let role_str = if cli.host { "host" } else { "client" }
+    let rel_rx = state.reliable_rx_count
+    let unrel_rx = state.unreliable_rx_count
+    let resync_rx = state.resync_rx_count
+    let hdrop = if state.host_dropped { 1u32 } else { 0u32 }
+
+    if offscreen_fbo != 0u32 {
+        ctx.gl.delete_framebuffer(offscreen_fbo)
+        ctx.gl.delete_texture(offscreen_tex)
+    }
+
+    std.sys.Stdio.write_out("SUMMARY role=$role_str frames=$rendered peak_peers=$peak_peers rel_rx=$rel_rx unrel_rx=$unrel_rx resync_rx=$resync_rx peak_rtt_ms=$peak_rtt host_dropped=$hdrop\n")?
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys } {
+        let args = std.os.args()
+        let cli = try { gota.native_host.HostCli.parse(args.view_of())? } catch {
+            gota.native_host.HostUtilError { message } => {
+                std.sys.Stdio.eprintln("coop_lobby: $message")
+                return 2u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("coop_lobby: malformed numeric argument")
+                return 2u8
+            }
+            std.Overflow {} => {
+                std.sys.Stdio.eprintln("coop_lobby: numeric overflow")
+                return 2u8
+            }
+            gota.window.WindowError.UnsupportedBackend { name } => {
+                std.sys.Stdio.eprintln("coop_lobby: unsupported display '$name'")
+                return 2u8
+            }
+            gota.audio_out.AudioError.UnsupportedBackend { name } => {
+                std.sys.Stdio.eprintln("coop_lobby: unsupported audio '$name'")
+                return 2u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("coop_lobby: invalid arguments")
+                return 2u8
+            }
+        }
+        if cli.show_help {
+            return try {
+                std.sys.Stdio.write_out(gota.native_host.HostCli.usage("coop_lobby"))?
+                0u8
+            } catch {
+                std.sys.IoError { .. } => 1u8
+            }
+        }
+        try {
+            run_app(cli)?
+        } catch {
+            gota.window.WindowError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("coop_lobby: $name: $detail"); 1u8 }
+            gota.window.WindowError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("coop_lobby: $library missing $symbol"); 1u8 }
+            gota.window.WindowError.DisplayConnectFailed { backend, detail } => { std.sys.Stdio.eprintln("coop_lobby: $backend: $detail"); 1u8 }
+            gota.window.WindowError.WindowCreateFailed { backend, detail } => { std.sys.Stdio.eprintln("coop_lobby: $backend: $detail"); 1u8 }
+            gota.window.WindowError.UnsupportedBackend { name } => { std.sys.Stdio.eprintln("coop_lobby: unsupported display '$name'"); 1u8 }
+            gota.window.WindowError.InvalidState { detail } => { std.sys.Stdio.eprintln("coop_lobby: $detail"); 1u8 }
+            gota.gl.GlError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("coop_lobby: $name: $detail"); 1u8 }
+            gota.gl.GlError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("coop_lobby: $library missing $symbol"); 1u8 }
+            gota.gl.GlError.EglFailed { step, code } => { std.sys.Stdio.eprintln("coop_lobby: EGL $step ($code)"); 1u8 }
+            gota.gl.GlError.ShaderCompileFailed { stage, log } => { std.sys.Stdio.eprintln("coop_lobby: $stage shader:\n$log"); 1u8 }
+            gota.gl.GlError.ProgramLinkFailed { log } => { std.sys.Stdio.eprintln("coop_lobby: link:\n$log"); 1u8 }
+            gota.gl.GlError.FramebufferIncomplete { status } => { std.sys.Stdio.eprintln("coop_lobby: FBO incomplete ($status)"); 1u8 }
+            gota.gl.GlError.GlRuntimeError { label, code } => { std.sys.Stdio.eprintln("coop_lobby: GL $label ($code)"); 1u8 }
+            gota.gl.GlError.InvalidState { detail } => { std.sys.Stdio.eprintln("coop_lobby: $detail"); 1u8 }
+            gota.native_host.HostError.MalformedPng { detail } => { std.sys.Stdio.eprintln("coop_lobby: PNG $detail"); 1u8 }
+            gota.native_host.HostError.MalformedJpeg { detail } => { std.sys.Stdio.eprintln("coop_lobby: JPEG $detail"); 1u8 }
+            gota.native_host.HostError.InvalidTextureSlot { tex_id } => { std.sys.Stdio.eprintln("coop_lobby: bad texture slot $tex_id"); 1u8 }
+            gota.native_host.HostError.Gl { detail } => { std.sys.Stdio.eprintln("coop_lobby: $detail"); 1u8 }
+            gota.native_host.HostUtilError { message } => { std.sys.Stdio.eprintln("coop_lobby: $message"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("coop_lobby: IO '$path': $kind"); 1u8 }
+        }
+    }
+}

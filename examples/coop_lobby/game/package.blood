@@ -1,0 +1,16 @@
+Package {
+    name: "gota_coop_lobby"
+    src: "."
+    entry: "gota_coop_lobby"
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.font", caps: [] }
+        Dep { name: "gota.ui", caps: [] }
+        Dep { name: "gota.camera", caps: [] }
+        Dep { name: "gota.input", caps: [] }
+        Dep { name: "gota.net", caps: [] }
+    ]
+    ffi: Ffi { symbols: ["coop_*"] }
+}

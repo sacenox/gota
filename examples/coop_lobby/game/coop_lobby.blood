@@ -1,0 +1,870 @@
+namespace gota_coop_lobby
+
+pub const MAX_COOP_PEERS: u64 = 4
+pub const PKT_COSMETIC: u8 = 1
+pub const PKT_TRANSFORM: u8 = 2
+pub const PKT_RESYNC: u8 = 3
+pub const RESYNC_RECORD_STRIDE: u64 = 20
+
+priv const MESH_FLOOR: u32 = 1
+priv const MESH_AVATAR: u32 = 2
+priv const MESH_VISOR: u32 = 3
+
+priv const ARENA_MIN: gota.math.Vec3 = gota.math.Vec3 { x: -32.0, y: -4.0, z: -32.0 }
+priv const ARENA_MAX: gota.math.Vec3 = gota.math.Vec3 { x: 32.0, y: 12.0, z: 32.0 }
+
+@repr(C)
+@derive(Copy)
+pub struct CoopPeer {
+    pub active: bool
+    pub peer_id: u32
+    pub is_host: bool
+    pub display_name: gota.net.FixedBytes32
+    pub helmet_id: u8
+    pub color_id: u8
+    pub emote_id: u8
+    pub pos: gota.math.Vec3
+    pub yaw: f32
+    pub pitch: f32
+    pub rtt_ms: u16
+    pub last_tick: u32
+}
+
+pub const EMPTY_COOP_PEER: CoopPeer = CoopPeer {
+    active: false
+    peer_id: 0
+    is_host: false
+    display_name: gota.net.EMPTY_BYTES32
+    helmet_id: 0
+    color_id: 0
+    emote_id: 0
+    pos: gota.math.ZERO
+    yaw: 0.0
+    pitch: 0.0
+    rtt_ms: 0
+    last_tick: 0
+}
+
+@repr(C)
+pub struct State {
+    pub cam: gota.camera.OrbitCamera
+    pub input: gota.input.InputState
+    pub net_in: gota.net.NetInbox
+    pub net_out: gota.net.NetOutbox
+    pub code_input: gota.ui.TextInputState
+    pub ptr: gota.ui.UiPointer
+    pub peers: [CoopPeer; 4]
+    pub local_name: gota.net.FixedBytes32
+    pub local_helmet: u8
+    pub local_color: u8
+    pub local_emote: u8
+    pub local_pos: gota.math.Vec3
+    pub local_yaw: f32
+    pub local_pitch: f32
+    pub in_arena: bool
+    pub tick: u32
+    pub snap_seq: u16
+    pub send_accum: f32
+    pub elapsed: f32
+    pub width: u32
+    pub height: u32
+    pub uploaded: u32
+    pub reliable_rx_count: u32
+    pub unreliable_rx_count: u32
+    pub resync_rx_count: u32
+    pub host_dropped: bool
+    pub cosmetic_dirty: bool
+    pub ack: gota.net.AckTracker
+}
+
+priv fn make_camera() -> gota.camera.OrbitCamera {
+    let cfg = gota.camera.default_orbit_config(gota.math.vec3(0.0, 0.8, 0.0), 11.5)
+    cfg.base_elev = 0.45
+    cfg.base_yaw = 0.55
+    cfg.focal = 44.0
+    gota.camera.OrbitCamera.new(cfg)
+}
+
+pub fn State.new() -> State {
+    let s = State {
+        cam: make_camera()
+        input: gota.input.InputState.new()
+        net_in: gota.net.NetInbox.new()
+        net_out: gota.net.NetOutbox.new()
+        code_input: gota.ui.TextInputState.for_room_code()
+        ptr: gota.ui.EMPTY_UI_POINTER
+        peers: [EMPTY_COOP_PEER; 4]
+        local_name: gota.net.FixedBytes32.from_str("Runner")
+        local_helmet: 0
+        local_color: 0
+        local_emote: 0
+        local_pos: gota.math.vec3(0.0, 0.0, 0.0)
+        local_yaw: 0.0
+        local_pitch: 0.0
+        in_arena: false
+        tick: 0
+        snap_seq: 0
+        send_accum: 0.0
+        elapsed: 0.0
+        width: 1280
+        height: 720
+        uploaded: 0
+        reliable_rx_count: 0
+        unreliable_rx_count: 0
+        resync_rx_count: 0
+        host_dropped: false
+        cosmetic_dirty: false
+        ack: gota.net.AckTracker.new()
+    }
+    s.init()
+    s
+}
+
+pub fn State.init(mut s: State) {
+    s.cam = make_camera()
+    s.input = gota.input.InputState.new()
+    s.net_in.reset()
+    s.net_out.clear()
+    s.code_input = gota.ui.TextInputState.for_room_code()
+    s.ptr = gota.ui.EMPTY_UI_POINTER
+    for i in 0u64..MAX_COOP_PEERS {
+        s.peers[i] = EMPTY_COOP_PEER
+    }
+    s.local_name = gota.net.FixedBytes32.from_str("Runner")
+    s.local_helmet = 0
+    s.local_color = 0
+    s.local_emote = 0
+    s.local_pos = gota.math.vec3(0.0, 0.0, 0.0)
+    s.local_yaw = 0.0
+    s.local_pitch = 0.0
+    s.in_arena = false
+    s.tick = 0
+    s.snap_seq = 0
+    s.send_accum = 0.0
+    s.elapsed = 0.0
+    s.width = 1280
+    s.height = 720
+    s.uploaded = 0
+    s.reliable_rx_count = 0
+    s.unreliable_rx_count = 0
+    s.resync_rx_count = 0
+    s.host_dropped = false
+    s.cosmetic_dirty = false
+    s.ack = gota.net.AckTracker.new()
+}
+
+pub fn State.set_identity(mut s: State, name: str, helmet: u8, color: u8, emote: u8) {
+    if name.len() > 0u64 {
+        s.local_name = gota.net.FixedBytes32.from_str(name)
+    }
+    s.local_helmet = helmet % 4u8
+    s.local_color = color % 4u8
+    s.local_emote = emote % 3u8
+    s.cosmetic_dirty = true
+}
+
+pub fn State.request_host(mut s: State) {
+    s.host_dropped = false
+    let meta = gota.net.FixedBytes128.from_str(if s.in_arena { "arena" } else { "hub" })
+    s.net_out.host_lobby(4u8, s.local_name, meta)
+    s.cosmetic_dirty = true
+}
+
+pub fn State.request_join(mut s: State, code_or_url: gota.net.FixedBytes192) {
+    s.host_dropped = false
+    s.net_out.join_lobby(code_or_url, s.local_name)
+    s.cosmetic_dirty = true
+}
+
+pub fn State.request_leave(mut s: State) {
+    s.net_out.leave_lobby()
+    for i in 0u64..MAX_COOP_PEERS {
+        s.peers[i] = EMPTY_COOP_PEER
+    }
+}
+
+pub fn State.active_peer_count(s: State) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..MAX_COOP_PEERS {
+        if s.peers[i].active { n += 1u32 }
+    }
+    n
+}
+
+pub fn State.find_peer_slot(s: State, peer_id: u32) -> i32 {
+    for i in 0u64..MAX_COOP_PEERS {
+        if s.peers[i].active && s.peers[i].peer_id == peer_id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+priv fn State.upsert_peer(mut s: State, peer_id: u32, is_host: bool, display_name: gota.net.FixedBytes32) -> i32 {
+    let existing = s.find_peer_slot(peer_id)
+    if existing >= 0 {
+        let idx = existing.to_u64()
+        s.peers[idx].is_host = is_host
+        if !display_name.is_empty() {
+            s.peers[idx].display_name = display_name
+        }
+        return existing
+    }
+    for i in 0u64..MAX_COOP_PEERS {
+        if !s.peers[i].active {
+            let spawn_x = (i.to_f32() - 1.5) * 2.4
+            s.peers[i] = CoopPeer {
+                active: true
+                peer_id
+                is_host
+                display_name
+                helmet_id: (i % 4u64).to_u8()
+                color_id: (i % 4u64).to_u8()
+                emote_id: 0u8
+                pos: gota.math.vec3(spawn_x, 0.0, 0.0)
+                yaw: 0.0
+                pitch: 0.0
+                rtt_ms: 0u16
+                last_tick: 0u32
+            }
+            if peer_id == s.net_in.local_peer_id {
+                s.local_pos = s.peers[i].pos
+                s.peers[i].helmet_id = s.local_helmet
+                s.peers[i].color_id = s.local_color
+                s.peers[i].emote_id = s.local_emote
+            }
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+priv fn State.remove_peer(mut s: State, peer_id: u32) {
+    let slot = s.find_peer_slot(peer_id)
+    if slot >= 0 {
+        s.peers[slot.to_u64()] = EMPTY_COOP_PEER
+    }
+}
+
+priv fn State.send_cosmetic_reliable(mut s: State) {
+    if s.net_in.local_peer_id == 0u32 { return }
+    let buf = [0u8; 64]
+    let w = gota.net.ByteWriter.new()
+    w.write_u8(mut buf, PKT_COSMETIC)
+    w.write_u32(mut buf, s.net_in.local_peer_id)
+    w.write_u8(mut buf, s.local_helmet)
+    w.write_u8(mut buf, s.local_color)
+    w.write_u8(mut buf, s.local_emote)
+    let nlen = if s.local_name.len > 32u32 { 32u32 } else { s.local_name.len }
+    w.write_u8(mut buf, nlen.to_u8())
+    w.write_bytes(mut buf, s.local_name.data, nlen.to_u64())
+    if !w.overflowed {
+        s.net_out.send_packet(.Broadcast, .Reliable, buf, w.pos)
+    }
+    let my_slot = s.find_peer_slot(s.net_in.local_peer_id)
+    if my_slot >= 0 {
+        let idx = my_slot.to_u64()
+        s.peers[idx].helmet_id = s.local_helmet
+        s.peers[idx].color_id = s.local_color
+        s.peers[idx].emote_id = s.local_emote
+        s.peers[idx].display_name = s.local_name
+    }
+    s.cosmetic_dirty = false
+}
+
+priv fn State.send_transform_unreliable(mut s: State) {
+    if s.net_in.local_peer_id == 0u32 { return }
+    let buf = [0u8; 32]
+    let w = gota.net.ByteWriter.new()
+    w.write_u8(mut buf, PKT_TRANSFORM)
+    w.write_u32(mut buf, s.net_in.local_peer_id)
+    w.write_u32(mut buf, s.tick)
+    w.write_vec3_quant(mut buf, s.local_pos, ARENA_MIN, ARENA_MAX)
+    w.write_yaw_pitch(mut buf, s.local_yaw, s.local_pitch)
+    if !w.overflowed {
+        s.net_out.send_packet(.Broadcast, .Unreliable, buf, w.pos)
+    }
+}
+
+priv fn State.encode_world_records(s: State, mut records: [u8]) {
+    for i in 0u64..MAX_COOP_PEERS {
+        let off = i * RESYNC_RECORD_STRIDE
+        let rec = [0u8; 20]
+        let w = gota.net.ByteWriter.new()
+        let p = s.peers[i]
+        w.write_bool(mut rec, p.active)
+        w.write_u32(mut rec, p.peer_id)
+        w.write_bool(mut rec, p.is_host)
+        w.write_u8(mut rec, p.helmet_id)
+        w.write_u8(mut rec, p.color_id)
+        w.write_u8(mut rec, p.emote_id)
+        w.write_vec3_quant(mut rec, p.pos, ARENA_MIN, ARENA_MAX)
+        w.write_yaw_pitch(mut rec, p.yaw, p.pitch)
+        w.write_u8(mut rec, if s.in_arena { 1u8 } else { 0u8 })
+        for j in 0u64..RESYNC_RECORD_STRIDE {
+            records[off + j] = rec[j]
+        }
+    }
+}
+
+priv fn State.apply_world_records(mut s: State, records: [u8]) {
+    for i in 0u64..MAX_COOP_PEERS {
+        let off = i * RESYNC_RECORD_STRIDE
+        let rec = [0u8; 20]
+        for j in 0u64..RESYNC_RECORD_STRIDE {
+            rec[j] = records[off + j]
+        }
+        let r = gota.net.ByteReader.new(RESYNC_RECORD_STRIDE)
+        let active = r.read_bool(rec)
+        let pid = r.read_u32(rec)
+        let ih = r.read_bool(rec)
+        let helmet = r.read_u8(rec)
+        let color = r.read_u8(rec)
+        let emote = r.read_u8(rec)
+        let pos = r.read_vec3_quant(rec, ARENA_MIN, ARENA_MAX)
+        let (yaw, pitch) = r.read_yaw_pitch(rec)
+        let arena_flag = r.read_u8(rec)
+        if i == 0u64 {
+            s.in_arena = arena_flag != 0u8
+        }
+        if active && pid != 0u32 && pid != s.net_in.local_peer_id {
+            let slot = s.upsert_peer(pid, ih, s.peers[i].display_name)
+            if slot >= 0 {
+                let idx = slot.to_u64()
+                s.peers[idx].helmet_id = helmet
+                s.peers[idx].color_id = color
+                s.peers[idx].emote_id = emote
+                s.peers[idx].pos = pos
+                s.peers[idx].yaw = yaw
+                s.peers[idx].pitch = pitch
+            }
+        }
+    }
+}
+
+priv fn State.send_resync_to(mut s: State, target_peer: u32) {
+    let records = [0u8; 80]
+    s.encode_world_records(mut records)
+    s.snap_seq = s.snap_seq.wrapping_add(1u16)
+    let snap = [0u8; 160]
+    let (slen, sover) = gota.net.encode_resync_snapshot(
+        s.tick,
+        s.snap_seq,
+        s.ack.remote_seq,
+        s.ack.ack_bits,
+        MAX_COOP_PEERS.to_u16(),
+        records,
+        RESYNC_RECORD_STRIDE,
+        mut snap,
+    )
+    if sover { return }
+    let pkt = [0u8; 176]
+    pkt[0] = PKT_RESYNC
+    for i in 0u64..slen.to_u64() {
+        pkt[1u64 + i] = snap[i]
+    }
+    s.net_out.send_packet(.Peer { id: target_peer }, .Reliable, pkt, 1u64 + slen.to_u64())
+}
+
+priv fn State.process_net_inbox(mut s: State) {
+    if !s.net_in.startup_invite.is_empty() && (s.net_in.state() is .Idle) {
+        let inv = s.net_in.consume_startup_invite()
+        let _ = s.code_input.paste_bytes(inv.data, inv.len.to_u64())
+        s.request_join(inv)
+    }
+
+    let ec = s.net_in.event_count.to_u64()
+    for i in 0u64..ec {
+        match s.net_in.event(i) {
+            .PeerJoined { peer_id, is_host, display_name } => {
+                let _ = s.upsert_peer(peer_id, is_host, display_name)
+                if peer_id == s.net_in.local_peer_id {
+                    s.cosmetic_dirty = true
+                } else if s.net_in.is_host {
+                    s.send_resync_to(peer_id)
+                    s.cosmetic_dirty = true
+                }
+            }
+            .PeerLeft { peer_id, .. } => {
+                s.remove_peer(peer_id)
+            }
+            .HostDisconnected => {
+                s.host_dropped = true
+                for j in 0u64..MAX_COOP_PEERS {
+                    s.peers[j] = EMPTY_COOP_PEER
+                }
+            }
+            .LobbyMetaUpdated { meta, .. } => {
+                if meta.len >= 5u32 && meta.data[0] == 97u8 {
+                    s.in_arena = true
+                } else if meta.len >= 3u32 && meta.data[0] == 104u8 {
+                    s.in_arena = false
+                }
+            }
+            .ClipboardText { text } => {
+                s.code_input.clear()
+                let _ = s.code_input.paste_bytes(text.data, text.len.to_u64())
+            }
+            _ => {}
+        }
+    }
+
+    let pc = s.net_in.packet_count.to_u64()
+    for i in 0u64..pc {
+        let pkt = s.net_in.packets[i]
+        let buf = [0u8; 256]
+        let n = s.net_in.read_packet(pkt, mut buf).to_u64()
+        if n == 0u64 { continue }
+        let kind = buf[0]
+        if pkt.channel() is .Reliable {
+            s.reliable_rx_count += 1u32
+        } else {
+            s.unreliable_rx_count += 1u32
+        }
+        if kind == PKT_COSMETIC && n >= 9u64 {
+            let r = gota.net.ByteReader.new(n)
+            let _ = r.read_u8(buf)
+            let pid = r.read_u32(buf)
+            let helmet = r.read_u8(buf)
+            let color = r.read_u8(buf)
+            let emote = r.read_u8(buf)
+            let nlen = r.read_u8(buf).to_u64()
+            let dn = gota.net.EMPTY_BYTES32
+            dn.len = r.read_bytes(buf, mut dn.data, if nlen < 32u64 { nlen } else { 32u64 }).to_u32()
+            let slot = s.upsert_peer(pid, pid == s.net_in.host_peer_id, dn)
+            if slot >= 0 {
+                let idx = slot.to_u64()
+                s.peers[idx].helmet_id = helmet
+                s.peers[idx].color_id = color
+                s.peers[idx].emote_id = emote
+            }
+        } else if kind == PKT_TRANSFORM && n >= 19u64 {
+            let r = gota.net.ByteReader.new(n)
+            let _ = r.read_u8(buf)
+            let pid = r.read_u32(buf)
+            let p_tick = r.read_u32(buf)
+            let pos = r.read_vec3_quant(buf, ARENA_MIN, ARENA_MAX)
+            let (yaw, pitch) = r.read_yaw_pitch(buf)
+            let slot = s.find_peer_slot(pid)
+            if slot >= 0 {
+                let idx = slot.to_u64()
+                if p_tick >= s.peers[idx].last_tick {
+                    s.peers[idx].pos = pos
+                    s.peers[idx].yaw = yaw
+                    s.peers[idx].pitch = pitch
+                    s.peers[idx].last_tick = p_tick
+                }
+            }
+        } else if kind == PKT_RESYNC && n > 2u64 {
+            let payload = [0u8; 256]
+            for j in 0u64..(n - 1u64) {
+                payload[j] = buf[1u64 + j]
+            }
+            let records = [0u8; 80]
+            let (hdr, _, ok) = gota.net.apply_delta_snapshot(payload, n - 1u64, mut records)
+            if ok {
+                let _ = s.ack.observe(hdr.seq)
+                s.apply_world_records(records)
+                s.resync_rx_count += 1u32
+            }
+        }
+    }
+
+    for i in 0u64..MAX_COOP_PEERS {
+        if s.peers[i].active {
+            s.peers[i].rtt_ms = s.net_in.peer_rtt_ms(s.peers[i].peer_id)
+        }
+    }
+}
+
+pub fn State.handle_key(mut s: State, key_code: u32, mods: u32, down: u32, repeat: u32) {
+    if down == 0u32 || repeat != 0u32 { return }
+    if s.code_input.focused {
+        let _ = s.code_input.handle_key(key_code, mods, true)
+        return
+    }
+    if key_code == 104u32 || key_code == 72u32 {
+        s.local_helmet = (s.local_helmet + 1u8) % 4u8
+        s.cosmetic_dirty = true
+    } else if key_code == 99u32 || key_code == 67u32 {
+        s.local_color = (s.local_color + 1u8) % 4u8
+        s.cosmetic_dirty = true
+    } else if key_code == 101u32 || key_code == 69u32 {
+        s.local_emote = (s.local_emote + 1u8) % 3u8
+        s.cosmetic_dirty = true
+    }
+}
+
+pub fn State.handle_scancode(mut s: State, mask: u32, down: u32) {
+    s.input.on_scancode(mask, down != 0u32)
+}
+
+pub fn State.handle_pointer(mut s: State, kind: u32, x: f32, y: f32, button: u32, _wheel: f32) {
+    s.ptr.x = x
+    s.ptr.y = y
+    if kind == 2u32 && button == 0u32 {
+        s.ptr.down = true
+        s.ptr.pressed = true
+    } else if kind == 3u32 && button == 0u32 {
+        s.ptr.down = false
+        s.ptr.released = true
+    }
+}
+
+priv fn push_box_mesh(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    mesh_id: u32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) {
+    let mb = gota.render.MeshBuilder.begin(w)
+    let y0: f32 = 0.0
+    let y1: f32 = hy * 2.0
+    let nz = gota.math.vec3(0.0, 0.0, 1.0)
+    let v0 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y0, hz), nz, r, g, b, gota.render.SHADING_PBR)
+    let v1 = mb.vert(mut w, mut data, gota.math.vec3(hx, y0, hz), nz, r, g, b, gota.render.SHADING_PBR)
+    let v2 = mb.vert(mut w, mut data, gota.math.vec3(hx, y1, hz), nz, r, g, b, gota.render.SHADING_PBR)
+    let v3 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y1, hz), nz, r, g, b, gota.render.SHADING_PBR)
+    mb.tri(mut w, mut idx, v0, v1, v2)
+    mb.tri(mut w, mut idx, v0, v2, v3)
+    let nb = gota.math.vec3(0.0, 0.0, -1.0)
+    let b0 = mb.vert(mut w, mut data, gota.math.vec3(hx, y0, -hz), nb, r, g, b, gota.render.SHADING_PBR)
+    let b1 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y0, -hz), nb, r, g, b, gota.render.SHADING_PBR)
+    let b2 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y1, -hz), nb, r, g, b, gota.render.SHADING_PBR)
+    let b3 = mb.vert(mut w, mut data, gota.math.vec3(hx, y1, -hz), nb, r, g, b, gota.render.SHADING_PBR)
+    mb.tri(mut w, mut idx, b0, b1, b2)
+    mb.tri(mut w, mut idx, b0, b2, b3)
+    let nt = gota.math.vec3(0.0, 1.0, 0.0)
+    let t0 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y1, hz), nt, r, g, b, gota.render.SHADING_PBR)
+    let t1 = mb.vert(mut w, mut data, gota.math.vec3(hx, y1, hz), nt, r, g, b, gota.render.SHADING_PBR)
+    let t2 = mb.vert(mut w, mut data, gota.math.vec3(hx, y1, -hz), nt, r, g, b, gota.render.SHADING_PBR)
+    let t3 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y1, -hz), nt, r, g, b, gota.render.SHADING_PBR)
+    mb.tri(mut w, mut idx, t0, t1, t2)
+    mb.tri(mut w, mut idx, t0, t2, t3)
+    let nl = gota.math.vec3(-1.0, 0.0, 0.0)
+    let l0 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y0, -hz), nl, r, g, b, gota.render.SHADING_PBR)
+    let l1 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y0, hz), nl, r, g, b, gota.render.SHADING_PBR)
+    let l2 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y1, hz), nl, r, g, b, gota.render.SHADING_PBR)
+    let l3 = mb.vert(mut w, mut data, gota.math.vec3(-hx, y1, -hz), nl, r, g, b, gota.render.SHADING_PBR)
+    mb.tri(mut w, mut idx, l0, l1, l2)
+    mb.tri(mut w, mut idx, l0, l2, l3)
+    let nr = gota.math.vec3(1.0, 0.0, 0.0)
+    let r0 = mb.vert(mut w, mut data, gota.math.vec3(hx, y0, hz), nr, r, g, b, gota.render.SHADING_PBR)
+    let r1 = mb.vert(mut w, mut data, gota.math.vec3(hx, y0, -hz), nr, r, g, b, gota.render.SHADING_PBR)
+    let r2 = mb.vert(mut w, mut data, gota.math.vec3(hx, y1, -hz), nr, r, g, b, gota.render.SHADING_PBR)
+    let r3 = mb.vert(mut w, mut data, gota.math.vec3(hx, y1, hz), nr, r, g, b, gota.render.SHADING_PBR)
+    mb.tri(mut w, mut idx, r0, r1, r2)
+    mb.tri(mut w, mut idx, r0, r2, r3)
+    mb.finish(mut w, mut cmd, mesh_id)
+}
+
+priv fn peer_rgb(color_id: u8) -> (f32, f32, f32) {
+    let c = color_id % 4u8
+    if c == 0u8 { (0.86, 0.24, 0.26) }
+    else if c == 1u8 { (0.24, 0.68, 0.88) }
+    else if c == 2u8 { (0.28, 0.80, 0.44) }
+    else { (0.94, 0.74, 0.24) }
+}
+
+priv fn format_peer_row(p: CoopPeer, mut out: [u8]) -> u64 {
+    let pos: u64 = 0u64
+    let tag = if p.is_host { "HOST " } else { "PEER " }
+    for i in 0u64..tag.len() {
+        out[pos] = tag.byte(i)
+        pos += 1u64
+    }
+    let nlen = if p.display_name.len > 12u32 { 12u64 } else { p.display_name.len.to_u64() }
+    for i in 0u64..nlen {
+        out[pos] = p.display_name.data[i]
+        pos += 1u64
+    }
+    let sep = " H"
+    for i in 0u64..sep.len() { out[pos] = sep.byte(i); pos += 1u64 }
+    out[pos] = 48u8 + (p.helmet_id % 10u8)
+    pos += 1u64
+    let ms = " "
+    out[pos] = ms.byte(0)
+    pos += 1u64
+    let rtt = p.rtt_ms
+    if rtt >= 100u16 {
+        out[pos] = (48u16 + ((rtt / 100u16) % 10u16)).to_u8(); pos += 1u64
+    }
+    if rtt >= 10u16 {
+        out[pos] = (48u16 + ((rtt / 10u16) % 10u16)).to_u8(); pos += 1u64
+    }
+    out[pos] = (48u16 + (rtt % 10u16)).to_u8(); pos += 1u64
+    out[pos] = 109u8; pos += 1u64
+    out[pos] = 115u8; pos += 1u64
+    pos
+}
+
+pub fn State.step(
+    mut s: State,
+    dt: f32,
+    width: u32,
+    height: u32,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+) -> u32 {
+    s.width = if width > 0u32 { width } else { 1280u32 }
+    s.height = if height > 0u32 { height } else { 720u32 }
+    let step_dt = gota.math.clampf(dt, 0.0, 0.05)
+    s.elapsed += step_dt
+    s.tick += 1u32
+
+    s.process_net_inbox()
+
+    let mx: f32 = 0.0
+    let mz: f32 = 0.0
+    if !s.code_input.focused {
+        if (s.input.keys & gota.input.KEY_A) != 0u32 { mx -= 1.0 }
+        if (s.input.keys & gota.input.KEY_D) != 0u32 { mx += 1.0 }
+        if (s.input.keys & gota.input.KEY_W) != 0u32 { mz -= 1.0 }
+        if (s.input.keys & gota.input.KEY_S) != 0u32 { mz += 1.0 }
+    }
+    let speed: f32 = 4.5
+    s.local_pos.x = gota.math.clampf(s.local_pos.x + mx * speed * step_dt, -12.0, 12.0)
+    s.local_pos.z = gota.math.clampf(s.local_pos.z + mz * speed * step_dt, -12.0, 12.0)
+    if mx != 0.0 || mz != 0.0 {
+        s.local_yaw = gota.math.atan2f(mx, mz)
+    }
+
+    let in_session = (s.net_in.state() is .Hosting) || (s.net_in.state() is .Connected)
+    if in_session && s.net_in.local_peer_id != 0u32 {
+        let my_slot = s.find_peer_slot(s.net_in.local_peer_id)
+        if my_slot >= 0 {
+            let idx_p = my_slot.to_u64()
+            s.peers[idx_p].pos = s.local_pos
+            s.peers[idx_p].yaw = s.local_yaw
+            s.peers[idx_p].pitch = s.local_pitch
+            s.peers[idx_p].helmet_id = s.local_helmet
+            s.peers[idx_p].color_id = s.local_color
+            s.peers[idx_p].emote_id = s.local_emote
+        }
+        if s.cosmetic_dirty {
+            s.send_cosmetic_reliable()
+        }
+        s.send_accum += step_dt
+        if s.send_accum >= 0.05 {
+            s.send_accum = 0.0
+            s.send_transform_unreliable()
+        }
+    }
+
+    let w = gota.render.CmdWriter.new()
+    if s.uploaded == 0u32 {
+        push_box_mesh(mut w, mut cmd, mut data, mut idx, MESH_FLOOR, 14.0, 0.12, 14.0, 0.14, 0.16, 0.22)
+        push_box_mesh(mut w, mut cmd, mut data, mut idx, MESH_AVATAR, 0.42, 0.72, 0.42, 0.90, 0.92, 0.96)
+        push_box_mesh(mut w, mut cmd, mut data, mut idx, MESH_VISOR, 0.34, 0.16, 0.24, 0.98, 0.85, 0.25)
+        s.uploaded = 1u32
+    }
+
+    let bg_r: f32 = if s.in_arena { 0.12 } else { 0.06 }
+    let bg_g: f32 = if s.in_arena { 0.06 } else { 0.08 }
+    let bg_b: f32 = if s.in_arena { 0.08 } else { 0.13 }
+    w.emit_clear(mut cmd, mut data, bg_r, bg_g, bg_b, 1.0)
+
+    let aspect = s.width.to_f32() / gota.math.maxf(s.height.to_f32(), 1.0)
+    let _ = s.cam.step(step_dt, 0.0, 0.0, 0.0)
+    let co = s.cam.compute(aspect)
+    let key_dir = gota.math.vec3(-0.5, 0.85, 0.45).normalize()
+    w.emit_camera(mut cmd, mut data, co.view_proj, co.position, s.elapsed, key_dir, 0.28, 0.0, 1.04)
+    let loff = w.data_len.to_u32()
+    let lcnt: u32 = 0u32
+    if w.push_light(mut data, 0.0, 4.5, 2.0, 14.0, 0.96, 0.92, 0.88, 1.15) { lcnt += 1u32 }
+    w.emit_lights(mut cmd, lcnt, loff)
+
+    w.emit_draw_mesh(mut cmd, mut data, MESH_FLOOR, 0u32, gota.math.IDENTITY_MAT4, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+    for i in 0u64..MAX_COOP_PEERS {
+        if !s.peers[i].active { continue }
+        let p = s.peers[i]
+        let (cr, cg, cb) = peer_rgb(p.color_id)
+        let bob = if p.emote_id == 1u8 {
+            gota.math.absf(gota.math.sinf(s.elapsed * 6.0)) * 0.45
+        } else if p.emote_id == 2u8 {
+            0.25 + 0.15 * gota.math.sinf(s.elapsed * 9.0)
+        } else {
+            0.0
+        }
+        let body_m = gota.math.mat4_trs(
+            gota.math.vec3(p.pos.x, p.pos.y + 0.24 + bob, p.pos.z),
+            p.yaw,
+            gota.math.ONE,
+        )
+        w.emit_draw_mesh(mut cmd, mut data, MESH_AVATAR, 0u32, body_m, cr, cg, cb, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+        let visor_scale = 0.85 + p.helmet_id.to_f32() * 0.16
+        let visor_m = gota.math.mat4_trs(
+            gota.math.vec3(p.pos.x, p.pos.y + 1.32 + bob, p.pos.z),
+            p.yaw,
+            gota.math.vec3(visor_scale, 1.0, 1.0),
+        )
+        w.emit_draw_mesh(mut cmd, mut data, MESH_VISOR, 0u32, visor_m, 1.0, 0.90, 0.32, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    }
+
+    let theme = gota.ui.DEFAULT_UI_THEME
+    let panel = gota.ui.rect(18.0, 18.0, 320.0, 330.0)
+    let off = w.data_len.to_u32()
+    let pq = w.push_solid_quad(mut data, panel.x, panel.y, panel.w, panel.h, theme.panel_bg.r, theme.panel_bg.g, theme.panel_bg.b, theme.panel_bg.a)
+    let title = if s.net_in.state() is .Hosting {
+        "CO-OP LOBBY (HOST)"
+    } else if s.net_in.state() is .Connected {
+        "CO-OP LOBBY (CLIENT)"
+    } else if s.net_in.state() is .Joining {
+        "JOINING LOBBY..."
+    } else {
+        "CO-OP LOBBY (IDLE)"
+    }
+    let tstyle = gota.font.TextStyle.with_shadow(18.0, theme.text.r, theme.text.g, theme.text.b, 1.0)
+    pq += gota.font.emit_text(FONT_ATLAS, mut w, mut data, title, panel.x + 14.0, panel.y + 14.0, tstyle)
+    if !s.net_in.room_code.is_empty() {
+        let cstyle = gota.font.TextStyle.plain(15.0, theme.accent.r, theme.accent.g, theme.accent.b, 1.0)
+        pq += gota.font.emit_text_bytes(FONT_ATLAS, mut w, mut data, s.net_in.room_code.data, s.net_in.room_code.len.to_u64(), panel.x + 14.0, panel.y + 42.0, cstyle)
+    }
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, pq, off)
+
+    let input_rect = gota.ui.rect(panel.x + 14.0, panel.y + 72.0, panel.w - 28.0, 36.0)
+    let ti_res = gota.ui.render_text_input(
+        mut w, mut cmd, mut data, FONT_ATLAS,
+        input_rect, mut s.code_input, "ROOM CODE OR URL", 16.0, s.ptr, s.elapsed, theme,
+    )
+    if ti_res.submitted && s.code_input.len > 0u32 {
+        let code = gota.net.FixedBytes192.from_bytes(s.code_input.buf, s.code_input.len.to_u64())
+        s.request_join(code)
+    }
+
+    let b_host = gota.ui.draw_button(mut w, mut cmd, mut data, FONT_ATLAS, gota.ui.rect(panel.x + 14.0, panel.y + 118.0, 92.0, 32.0), "HOST", 14.0, s.ptr, theme)
+    let b_join = gota.ui.draw_button(mut w, mut cmd, mut data, FONT_ATLAS, gota.ui.rect(panel.x + 114.0, panel.y + 118.0, 92.0, 32.0), "JOIN", 14.0, s.ptr, theme)
+    let b_copy = gota.ui.draw_button(mut w, mut cmd, mut data, FONT_ATLAS, gota.ui.rect(panel.x + 214.0, panel.y + 118.0, 92.0, 32.0), "COPY", 14.0, s.ptr, theme)
+    if b_host.clicked { s.request_host() }
+    if b_join.clicked && s.code_input.len > 0u32 {
+        s.request_join(gota.net.FixedBytes192.from_bytes(s.code_input.buf, s.code_input.len.to_u64()))
+    }
+    if b_copy.clicked && !s.net_in.room_code.is_empty() {
+        let txt = gota.net.FixedBytes192.from_bytes(s.net_in.room_code.data, s.net_in.room_code.len.to_u64())
+        s.net_out.copy_to_clipboard(txt)
+    }
+
+    let b_helm = gota.ui.draw_button(mut w, mut cmd, mut data, FONT_ATLAS, gota.ui.rect(panel.x + 14.0, panel.y + 158.0, 92.0, 30.0), "HELMET", 13.0, s.ptr, theme)
+    let b_col = gota.ui.draw_button(mut w, mut cmd, mut data, FONT_ATLAS, gota.ui.rect(panel.x + 114.0, panel.y + 158.0, 92.0, 30.0), "COLOR", 13.0, s.ptr, theme)
+    let b_leave = gota.ui.draw_button(mut w, mut cmd, mut data, FONT_ATLAS, gota.ui.rect(panel.x + 214.0, panel.y + 158.0, 92.0, 30.0), "LEAVE", 13.0, s.ptr, theme)
+    if b_helm.clicked {
+        s.local_helmet = (s.local_helmet + 1u8) % 4u8
+        s.cosmetic_dirty = true
+    }
+    if b_col.clicked {
+        s.local_color = (s.local_color + 1u8) % 4u8
+        s.cosmetic_dirty = true
+    }
+    if b_leave.clicked {
+        s.request_leave()
+    }
+
+    let p_off = w.data_len.to_u32()
+    let p_quads: u32 = 0u32
+    let row_y = panel.y + 202.0
+    let rstyle = gota.font.TextStyle.plain(14.0, theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, 1.0)
+    for i in 0u64..MAX_COOP_PEERS {
+        if !s.peers[i].active { continue }
+        let line = [0u8; 48]
+        let llen = format_peer_row(s.peers[i], mut line)
+        p_quads += gota.font.emit_text_bytes(FONT_ATLAS, mut w, mut data, line, llen, panel.x + 14.0, row_y, rstyle)
+        row_y += 24.0
+    }
+    if p_quads > 0u32 {
+        w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, p_quads, p_off)
+    }
+
+    s.ptr.pressed = false
+    s.ptr.released = false
+    w.cmd_len.to_u32()
+}
+
+@export("coop_state_bytes")
+pub fn coop_state_bytes() -> u32 {
+    std.mem.size_of<State>().to_u32()
+}
+
+@export("coop_cmd_capacity")
+pub fn coop_cmd_capacity() -> u32 {
+    gota.render.CMD_CAPACITY
+}
+
+@export("coop_data_capacity")
+pub fn coop_data_capacity() -> u32 {
+    gota.render.DATA_CAPACITY
+}
+
+@export("coop_idx_capacity")
+pub fn coop_idx_capacity() -> u32 {
+    gota.render.IDX_CAPACITY
+}
+
+@export("coop_net_in_capacity")
+pub fn coop_net_in_capacity() -> u32 {
+    gota.net.NET_WIRE_IN_CAP
+}
+
+@export("coop_net_out_capacity")
+pub fn coop_net_out_capacity() -> u32 {
+    gota.net.NET_WIRE_OUT_CAP
+}
+
+@export("coop_init")
+pub fn coop_init(mut s: State) {
+    s.init()
+}
+
+@export("coop_reset_gpu_uploads")
+pub fn coop_reset_gpu_uploads(mut s: State) {
+    s.uploaded = 0u32
+}
+
+@export("coop_input_key")
+pub fn coop_input_key(mut s: State, key_code: u32, mods: u32, down: u32, repeat: u32) {
+    s.handle_key(key_code, mods, down, repeat)
+}
+
+@export("coop_input_scancode")
+pub fn coop_input_scancode(mut s: State, mask: u32, down: u32) {
+    s.handle_scancode(mask, down)
+}
+
+@export("coop_input_pointer")
+pub fn coop_input_pointer(mut s: State, kind: u32, x: f32, y: f32, button: u32, wheel: f32) {
+    s.handle_pointer(kind, x, y, button, wheel)
+}
+
+@export("coop_net_apply")
+pub fn coop_net_apply(mut s: State, in_buf: [u8]) {
+    let _ = s.net_in.decode_wire(in_buf, in_buf.len)
+}
+
+@export("coop_net_drain")
+pub fn coop_net_drain(mut s: State, mut out_buf: [u8]) -> u32 {
+    let (n, _) = s.net_out.encode_wire(mut out_buf)
+    s.net_out.clear()
+    n
+}
+
+@export("coop_step")
+pub fn coop_step(
+    mut s: State,
+    dt: f32,
+    width: u32,
+    height: u32,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+) -> u32 {
+    s.step(dt, width, height, mut cmd, mut data, mut idx)
+}

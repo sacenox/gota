@@ -6,6 +6,8 @@ Workspace {
         "examples/sandbox/native"
         "examples/fps_starter/game"
         "examples/fps_starter/gen_assets"
+        "examples/coop_lobby/game"
+        "examples/coop_lobby/native"
         "examples/native_triangle"
         "examples/native_2d"
         "examples/native_3d"
