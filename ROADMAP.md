@@ -10,9 +10,15 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## Shipped (`v0.5.0`)
+## Shipped (`v0.6.0`)
 
-- **9 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
+- **11 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
+- **`v0.6.0` Flagship 2D Engine + `gota.ui` pillars:**
+  - **`gota.sprite` (`pkg/sprite`) + `gota.render` + `web/gpu.js`:** New 2D GPU opcodes `CMD_CAMERA_2D` (`20`), `CMD_LIGHT2D_AMBIENT` (`21`, ambient + vintage vignette/grain/chromatic split), `CMD_POINT_LIGHTS_2D` (`22`, up to 32 colored 2.5D point lights with normal-atlas `dot(N, L)` lighting and quadratic falloff), and `CMD_SPRITE_BATCH` (`23`, 20-float instanced sprite buffer supporting flipX/flipY, squash-and-stretch, Z-hop `y - z_hop`, soft ellipse drop-shadows `SPRITE_FLAG_SHADOW`, white hit-flash `flash_mix`, unlit `SPRITE_FLAG_EMISSIVE`, and `SPRITE_FLAG_ADDITIVE`). Pure `@repr(C)` `SpriteBatch` (stable O(N log N) Y/layer sorting + `flush`), `Tilemap2D` (`autotile_mask4` + frustum-culled `emit_visible`), `Anim2D` (`loop`/`oneshot`/`pingpong`), and persistent `256`-entry `DecalRing2D`.
+  - **`gota.camera` (`camera2d.blood`):** `@repr(C)` `Camera2D` + `Camera2DConfig` + `EMPTY_CAMERA_2D` with exponential player follow, bounded cursor look-ahead, player-in-bounds clamp, quadratic trauma shake, directional recoil kick (`push`), `zoom_punch`, optional `pixel_snap`, exact `screen_to_world`/`world_to_screen`/`visible_aabb`, and `emit`.
+  - **`gota.physics` (`physics2d.blood`):** `@repr(C)` top-down `TileGrid2D` (`TILE_EMPTY`/`SOLID`/`HALF_WALL`/`CHASM`/`SLIP`/`HAZARD`) with axis-separated `move_and_slide_aabb` (`in_air` chasm/half-wall hopping + knockback decay), exact DDA `raycast_grid_2d`, zero-heap `SpatialHash2D`, anti-tunneling `sweep_circle_vs_grid` CCD with corner/wall bounce normals, and `HitstopClock`.
+  - **`gota.ui` (`pkg/ui`) + Optical `gota.font`:** Backwards-compatible `cap_height_ratio: f32 = 0.715` on `FontAtlas` (measured from glyph outlines in `gota.font_gen`), `text_cap_h`, `text_y_centered`, `FontAtlas.text_y_centered` for `±0.5px` optical alignment, plus pure `@repr(C)` `UiRect` layout combinators and immediate-mode `draw_nine_slice_rect`, `draw_button`, `draw_slider`, `draw_toggle`, `draw_segmented_bar`, `draw_minimap_grid`, and `draw_banner_toast`.
+  - **`v0.5.1` backlog polish:** Safe async `Promise.resolve(canvas.requestPointerLock?.()).catch(() => {})` in `web/shell.js`, `MeshBuilder.has_geometry()` in `gota.render`, and `bootGame({ mode2d })` + automatic 2D/3D pass selection in `web/gpu.js`.
 - **`v0.5.0` 3D FPS &amp; Stylized Action pillars:**
   - **`gota.physics` (`capsule.blood`):** Flat `@repr(C)` zero-alloc `CapsuleBody` FPS character controller (`DEFAULT_QW_CAPSULE_CONFIG`, `bvh_cast_capsule_slices`, `step_capsule_slices` with QuakeWorld `air_wish_cap` air-strafe acceleration, coyote + auto-bunnyhop jumping, 4-plane slide-move, and `step_height` stair climbing), `ground_trace_height_slices`, `apply_radial_impulse`, and exact swept `cast_segment_capsule`.
   - **`gota.render` + `web/gpu.js`:** `CMD_POINT_LIGHTS` (`18`) dynamic 16-light arrays (`PointLight`, `CmdWriter.emit_point_lights`, shared `evalDynamicLights` GLSL helper across `world3d` and `glb*`) and `CMD_OUTLINE_CONFIG` (`19`) screen-space depth-discontinuity cel-ink silhouettes backed by a `DEPTH_COMPONENT24` HDR scene depth texture.
@@ -29,7 +35,7 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## v0.6 — Renderer &amp; Crowd Performance Upgrades
+## v0.7 — 3D Renderer &amp; Crowd Performance Upgrades
 
 High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–120 FPS on integrated GPUs.
 

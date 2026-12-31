@@ -2,6 +2,19 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.6.0] - 2026-12-31
+
+### Added
+- **`gota.render` & `web/gpu.js` (2D World Sprite & Lighting Opcodes):** Added `CMD_CAMERA_2D` (`20`), `CMD_LIGHT2D_AMBIENT` (`21`, ambient + vintage vignette/grain/chromatic split), `CMD_POINT_LIGHTS_2D` (`22`, up to `32` colored 2.5D point lights with normal-atlas `dot(N, L)` and flat `(0,0,1)` fallback), `CMD_SPRITE_BATCH` (`23`, 20-float instanced sprite buffer supporting flipX/flipY, squash-and-stretch, Z-hop `y - z_hop`, soft ellipse drop-shadows `SPRITE_FLAG_SHADOW`, white hit-flash `flash_mix`, `SPRITE_FLAG_EMISSIVE`, `SPRITE_FLAG_ADDITIVE`, `SPRITE_FLAG_PIXEL_SNAP`), `@repr(C)` `PointLight2D`, `CmdWriter.emit_camera_2d`, `emit_light2d_ambient`, `emit_point_lights_2d`, `push_sprite_2d`, `emit_sprite_batch`, and `MeshBuilder.has_geometry`. Added automatic 2D/3D pass execution and `bootGame({ mode2d })` in `web/gpu.js` and `web/shell.js`.
+- **`gota.sprite` (`pkg/sprite`, `caps: []`):** Added `@repr(C)` zero-heap `SpriteItem`, `SpriteBatch` (stable O(N log N) `sort_key` sorting, `sort_key_layer_y`, `flush`, `flush_unsorted`), `Tilemap2D` (`autotile_mask4`, `emit_visible`, `emit_tilemap_visible`), `Anim2D` (`ANIM_LOOP`, `ANIM_ONESHOT`, `ANIM_PINGPONG`, `step`, `uv_rect`), and `256`-entry persistent `DecalRing2D`.
+- **`gota.camera` (`camera2d.blood`):** Added `@repr(C)` `Camera2D`, `Camera2DConfig`, `DEFAULT_CAMERA_2D_CONFIG`, `EMPTY_CAMERA_2D`, and `Aabb2D` with exponential player follow, bounded aim look-ahead, player-in-bounds padding clamp, quadratic noise trauma shake (`add_trauma`), directional recoil kick (`push`), `zoom_punch`, optional `pixel_snap`, exact `screen_to_world` / `world_to_screen` / `visible_aabb`, and `emit`.
+- **`gota.physics` (`physics2d.blood`):** Added `@repr(C)` 2D top-down `TileGrid2D` (`TILE_EMPTY`, `TILE_SOLID`, `TILE_HALF_WALL`, `TILE_CHASM`, `TILE_SLIP`, `TILE_HAZARD`), `Body2D`, `Move2DResult`, axis-separated `move_and_slide_aabb` (`in_air` chasm/half-wall hopping + knockback decay), DDA `raycast_grid_2d`, zero-heap `SpatialHash2D` (`clear`, `insert`, `query_circle`, `query_aabb`), anti-tunneling `sweep_circle_vs_grid` CCD with flat/corner bounce normals, and `HitstopClock`.
+- **`gota.font` & `gota.font_gen`:** Added backwards-compatible `cap_height_ratio: f32 = 0.715` to `FontAtlas` (measured from uppercase glyph outlines in `tools/font_gen/main.blood`), plus `text_cap_h`, `text_y_centered`, `FontAtlas.text_cap_h`, and `FontAtlas.text_y_centered` for `±0.5px` optical alignment.
+- **`gota.ui` (`pkg/ui`, `caps: []`):** Added `@repr(C)` `UiColor`, `UiRect` (`inset`, `inset_xy`, `split_top`, `split_bottom`, `split_left`, `split_right`, `grid_cell`, `align_center`, `contains`), `UiPointer`, `UiTheme`, `DEFAULT_UI_THEME`, and immediate-mode helpers `draw_nine_slice_rect`, `draw_button`, `draw_slider`, `draw_toggle`, `draw_segmented_bar`, `draw_minimap_grid` (`ROOM_HIDDEN`/`SEEN`/`CURRENT`/`BOSS`/`SHOP`/`TREASURE`), and `draw_banner_toast`.
+
+### Fixed
+- **`web/shell.js`:** Wrapped every `canvas.requestPointerLock?.()` invocation in `Promise.resolve(...).catch(() => {})` so rapid re-clicks after `Escape` never emit unhandled `SecurityError` promise rejections.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added
