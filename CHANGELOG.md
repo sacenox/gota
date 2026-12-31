@@ -2,6 +2,18 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.6.1] - 2026-12-31
+
+### Added
+- **`gota.render` & `web/gpu.js` (`CMD_AUDIO_MUTE` & 2D Sprite Orientation Flags):** Added `CMD_AUDIO_MUTE` (`24`) and `CmdWriter.emit_audio_mute(mut cmd, muted)` wired directly to idempotent `audio.setMuted(muted)` in `web/gpu.js` / `web/audio.js` so `[M]` immediately silences active SFX and loops with zero custom JS glue. Added `SPRITE_FLAG_FLIP_H` (`16`), `SPRITE_FLAG_FLIP_V` (`32`), and `SPRITE_FLAG_TRANSPOSE` (`64`) across `gota.render`, `gota.sprite`, and `web/gpu.js`.
+- **`gota.sprite` (`pkg/sprite`):** Added declarative `SpriteItem.with_flip(flip_h, flip_v)`, packed tile orientation constants (`TILE_ID_MASK`, `TILE_FLIP_H`, `TILE_FLIP_V`, `TILE_TRANSPOSE`, `TILE_ROT_90`, `TILE_ROT_180`, `TILE_ROT_270`) and helpers (`tile_pack`, `tile_id`, `tile_flags`, `tile_xform_to_sprite_flags`), 8-bit autotiling (`AUTOTILE_NE`/`SE`/`SW`/`NW`, `autotile_mask8`), 4-bit canonical shape + rotation solver (`TILE_SHAPE_*`, `autotile4_shape_xform`), backwards-compatible `TileAtlasDesc.uv_inset: f32 = 0.0` + `half_texel_inset`, exact shared tile edge coordinates in `emit_tilemap_visible`, and in-place `Tilemap2D.reset`.
+- **`gota.camera` (`camera2d.blood`):** Added `Camera2D.screen_to_world_virtual(sx, sy, vp_w, vp_h, virt_w, virt_h)` to map physical canvas pointer coordinates cleanly into virtual 2D viewports with zero aim drift.
+- **`gota.physics` (`physics2d.blood`):** Added in-place `TileGrid2D.reset` and `SpatialHash2D.reset` avoiding large stack copies.
+- **`gota.ui` (`pkg/ui`):** Added `@repr(C)` `UiDragState` (`EMPTY_UI_DRAG_STATE`, `new`, `clear`, `is_active`, `update`) + `draw_slider_captured` for persistent off-rect slider dragging, and backwards-compatible `UiTheme.toggle_off_text: UiColor = DEFAULT_TOGGLE_OFF_TEXT` for crisp high-contrast `OFF` toggle badges.
+
+### Fixed
+- **`web/gpu.js` & `web/shell.js` (Zero-Halo Premultiplied Alpha, Device-Pixel Snap, Highlight Rolloff, Shadow Pre-Pass):** Switched default RGBA texture uploads to decode-time premultiplied alpha (`createImageBitmap({ premultiplyAlpha: 'premultiply' })`) with `ONE, ONE_MINUS_SRC_ALPHA` blending in `SPRITE2D_FS`, `SPRITE2D_SHADOW_FS`, and `UI2D_FS`, plus straight-alpha edge-bleed cleanup (`fixAlphaEdgesPixels`) when `premultiplyAlpha: false` or `normal: true` runs, eliminating green/cyan and dark bilinear/mipmap halos. Updated `SPRITE_FLAG_PIXEL_SNAP` to snap vertices in framebuffer device pixels, transformed tangent-space 2D normals cleanly under flip/transpose/rotation in `SPRITE2D_FS`, added soft highlight rolloff (`lit / (1.0 + max(lit - 1.0, 0.0) * 0.45)`) to prevent multi-light washout, and consolidated `SPRITE_FLAG_SHADOW` ellipses into a dedicated pre-pass so higher-layer projectile/orbiter shadows never draw over bosses or props.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

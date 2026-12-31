@@ -10,9 +10,13 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## Shipped (`v0.6.0`)
+## Shipped (`v0.6.1`)
 
 - **11 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
+- **`v0.6.1` 2D Sprite Edge Quality, Orientation &amp; Ergonomics:**
+  - **Zero-halo 2D sprite/UI rendering (`web/gpu.js`, `web/shell.js`):** Decode-time premultiplied alpha uploads (`premultiplyAlpha: 'premultiply'`) with `ONE, ONE_MINUS_SRC_ALPHA` compositing, straight-alpha `fixAlphaEdgesPixels` edge bleed for `normal: true` / `premultiplyAlpha: false`, framebuffer device-pixel snapping for `SPRITE_FLAG_PIXEL_SNAP`, soft highlight rolloff (`lit / (1.0 + max(lit - 1.0, 0.0) * 0.45)`) in `SPRITE2D_FS`, and a dedicated ground-shadow pre-pass for `SPRITE_FLAG_SHADOW`.
+  - **Sprite &amp; tile orientation (`gota.render`, `gota.sprite`, `web/gpu.js`):** `SPRITE_FLAG_FLIP_H` (`16`), `SPRITE_FLAG_FLIP_V` (`32`), `SPRITE_FLAG_TRANSPOSE` (`64`), `SpriteItem.with_flip`, tangent-space normal transforms under flip/transpose/rotation, packed `TILE_FLIP_*`/`TILE_ROT_*` flags, `autotile_mask8`, `autotile4_shape_xform`, `TileAtlasDesc.uv_inset` + `half_texel_inset`, shared exact tile boundaries, and in-place `Tilemap2D.reset`.
+  - **Fibrin QA ergonomics (`gota.camera`, `gota.physics`, `gota.render`, `gota.ui`):** `Camera2D.screen_to_world_virtual`, in-place `TileGrid2D.reset` &amp; `SpatialHash2D.reset`, `CMD_AUDIO_MUTE` (`24`, `CmdWriter.emit_audio_mute` &rarr; idempotent `audio.setMuted`), persistent `UiDragState` + `draw_slider_captured`, and high-contrast `UiTheme.toggle_off_text`.
 - **`v0.6.0` Flagship 2D Engine + `gota.ui` pillars:**
   - **`gota.sprite` (`pkg/sprite`) + `gota.render` + `web/gpu.js`:** New 2D GPU opcodes `CMD_CAMERA_2D` (`20`), `CMD_LIGHT2D_AMBIENT` (`21`, ambient + vintage vignette/grain/chromatic split), `CMD_POINT_LIGHTS_2D` (`22`, up to 32 colored 2.5D point lights with normal-atlas `dot(N, L)` lighting and quadratic falloff), and `CMD_SPRITE_BATCH` (`23`, 20-float instanced sprite buffer supporting flipX/flipY, squash-and-stretch, Z-hop `y - z_hop`, soft ellipse drop-shadows `SPRITE_FLAG_SHADOW`, white hit-flash `flash_mix`, unlit `SPRITE_FLAG_EMISSIVE`, and `SPRITE_FLAG_ADDITIVE`). Pure `@repr(C)` `SpriteBatch` (stable O(N log N) Y/layer sorting + `flush`), `Tilemap2D` (`autotile_mask4` + frustum-culled `emit_visible`), `Anim2D` (`loop`/`oneshot`/`pingpong`), and persistent `256`-entry `DecalRing2D`.
   - **`gota.camera` (`camera2d.blood`):** `@repr(C)` `Camera2D` + `Camera2DConfig` + `EMPTY_CAMERA_2D` with exponential player follow, bounded cursor look-ahead, player-in-bounds clamp, quadratic trauma shake, directional recoil kick (`push`), `zoom_punch`, optional `pixel_snap`, exact `screen_to_world`/`world_to_screen`/`visible_aabb`, and `emit`.

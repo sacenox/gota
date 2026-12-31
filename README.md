@@ -164,7 +164,7 @@ python3 -m http.server 4190
 
 Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, pan, zoom, and trigger audio cues on the procedural arterial-red drop scene.
 
-### 2. Create a new Gota game from scratch (`v0.6.0`)
+### 2. Create a new Gota game from scratch (`v0.6.1`)
 
 Create a fresh game folder:
 
@@ -172,7 +172,7 @@ Create a fresh game folder:
 mkdir -p my_game/web && cd my_game
 ```
 
-Write `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []` and `v0.6.0` Git dependencies:
+Write `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []` and `v0.6.1` Git dependencies:
 
 ```blood
 Package {
@@ -182,30 +182,30 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.0", path: "pkg/math" } }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.0", path: "pkg/render" } }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.0", path: "pkg/camera" } }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.1", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.1", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.6.1", path: "pkg/camera" } }
     ]
 }
 ```
 
 <details>
-<summary><strong>Add any of the 11 Gota <code>v0.6.0</code> runtime packages with <code>blood pkg add</code></strong></summary>
+<summary><strong>Add any of the 11 Gota <code>v0.6.1</code> runtime packages with <code>blood pkg add</code></strong></summary>
 
 Once `package.blood` exists in your folder, add any extra packages you need:
 
 ```bash
-blood pkg add https://github.com/sacenox/gota.git --name gota.math    --tag v0.6.0 --path pkg/math
-blood pkg add https://github.com/sacenox/gota.git --name gota.render  --tag v0.6.0 --path pkg/render
-blood pkg add https://github.com/sacenox/gota.git --name gota.sprite  --tag v0.6.0 --path pkg/sprite
-blood pkg add https://github.com/sacenox/gota.git --name gota.font    --tag v0.6.0 --path pkg/font
-blood pkg add https://github.com/sacenox/gota.git --name gota.ui      --tag v0.6.0 --path pkg/ui
-blood pkg add https://github.com/sacenox/gota.git --name gota.rig     --tag v0.6.0 --path pkg/rig
-blood pkg add https://github.com/sacenox/gota.git --name gota.camera  --tag v0.6.0 --path pkg/camera
-blood pkg add https://github.com/sacenox/gota.git --name gota.audio   --tag v0.6.0 --path pkg/audio
-blood pkg add https://github.com/sacenox/gota.git --name gota.physics --tag v0.6.0 --path pkg/physics
-blood pkg add https://github.com/sacenox/gota.git --name gota.vfx     --tag v0.6.0 --path pkg/vfx
-blood pkg add https://github.com/sacenox/gota.git --name gota.input   --tag v0.6.0 --path pkg/input
+blood pkg add https://github.com/sacenox/gota.git --name gota.math    --tag v0.6.1 --path pkg/math
+blood pkg add https://github.com/sacenox/gota.git --name gota.render  --tag v0.6.1 --path pkg/render
+blood pkg add https://github.com/sacenox/gota.git --name gota.sprite  --tag v0.6.1 --path pkg/sprite
+blood pkg add https://github.com/sacenox/gota.git --name gota.font    --tag v0.6.1 --path pkg/font
+blood pkg add https://github.com/sacenox/gota.git --name gota.ui      --tag v0.6.1 --path pkg/ui
+blood pkg add https://github.com/sacenox/gota.git --name gota.rig     --tag v0.6.1 --path pkg/rig
+blood pkg add https://github.com/sacenox/gota.git --name gota.camera  --tag v0.6.1 --path pkg/camera
+blood pkg add https://github.com/sacenox/gota.git --name gota.audio   --tag v0.6.1 --path pkg/audio
+blood pkg add https://github.com/sacenox/gota.git --name gota.physics --tag v0.6.1 --path pkg/physics
+blood pkg add https://github.com/sacenox/gota.git --name gota.vfx     --tag v0.6.1 --path pkg/vfx
+blood pkg add https://github.com/sacenox/gota.git --name gota.input   --tag v0.6.1 --path pkg/input
 ```
 
 </details>
@@ -329,11 +329,11 @@ bootGame({
 
 </details>
 
-Pull the 4 zero-dependency web shell modules pinned to `v0.6.0` directly into `web/` (no local `gota` clone needed):
+Pull the 4 zero-dependency web shell modules pinned to `v0.6.1` directly into `web/` (no local `gota` clone needed):
 
 ```bash
 for f in audio.js glb.js gpu.js shell.js; do
-  curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.6.0/web/$f" -o "web/$f"
+  curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.6.1/web/$f" -o "web/$f"
 done
 ```
 
@@ -379,14 +379,14 @@ blood run gota.glb_tools.main -- --help
 | Package | Namespace | Capabilities &amp; Highlights |
 | :--- | :--- | :--- |
 | [`pkg/math`](pkg/math) | `gota.math` | `@repr(C)` `Vec3`, `Quat` (`quat_rotate`, `quat_slerp`, `quat_from_to`), `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` |
-| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (`emit_skybox`, `emit_point_lights`, `emit_outline_config`, `emit_camera_2d`, `emit_light2d_ambient`, `emit_point_lights_2d`, `push_sprite_2d`, `emit_sprite_batch`, `emit_sound_queue`, `emit_loop_bank`, `emit_world_bind_tex`, `push_ui_sprite`/`_rot`/`_nine_slice`, `push_ui_quad_rot`, `emit_ui_sprites` with `UI_FLAG_MULTIPLY`), `@repr(C)` `PointLight` / `PointLight2D`, procedural `MeshBuilder` (`has_geometry`, `vert_uv`, `quad_uv`, `finish_uv`), `FLAG_VERTEX_ALPHA`, `FLAG_NO_DEPTH_WRITE`, `SPRITE_FLAG_*`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
-| [`pkg/sprite`](pkg/sprite) | `gota.sprite` | `@repr(C)` zero-heap 2D sprite/tilemap toolkit: `SpriteItem`, `SpriteBatch` (stable O(N log N) `sort_key` Y/layer sorting, `flush`), `Tilemap2D` (`autotile_mask4`, `emit_visible`), `Anim2D` (loop/oneshot/pingpong + `uv_rect`), persistent `256`-entry `DecalRing2D` |
+| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (`emit_skybox`, `emit_point_lights`, `emit_outline_config`, `emit_camera_2d`, `emit_light2d_ambient`, `emit_point_lights_2d`, `push_sprite_2d`, `emit_sprite_batch`, `emit_sound_queue`, `emit_loop_bank`, `emit_audio_mute`, `emit_world_bind_tex`, `push_ui_sprite`/`_rot`/`_nine_slice`, `push_ui_quad_rot`, `emit_ui_sprites` with `UI_FLAG_MULTIPLY`), `@repr(C)` `PointLight` / `PointLight2D`, procedural `MeshBuilder` (`has_geometry`, `vert_uv`, `quad_uv`, `finish_uv`), `FLAG_VERTEX_ALPHA`, `FLAG_NO_DEPTH_WRITE`, `SPRITE_FLAG_*` (`FLIP_H`, `FLIP_V`, `TRANSPOSE`), generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
+| [`pkg/sprite`](pkg/sprite) | `gota.sprite` | `@repr(C)` zero-heap 2D sprite/tilemap toolkit: `SpriteItem` (`with_flip`), `SpriteBatch` (stable O(N log N) `sort_key` Y/layer sorting, `flush`), `Tilemap2D` (`reset`, `autotile_mask4`, `autotile_mask8`, `autotile4_shape_xform`, `TILE_FLIP_*`/`TILE_ROT_*`, `uv_inset` + `half_texel_inset`, `emit_visible`), `Anim2D` (loop/oneshot/pingpong + `uv_rect`), persistent `256`-entry `DecalRing2D` |
 | [`pkg/font`](pkg/font) | `gota.font` | Data-driven `FontAtlas` with optical `cap_height_ratio` (`text_cap_h`, `text_y_centered`, `FontAtlas.text_y_centered`), optional `TextStyle` drop shadow, SDF text measurement, axis-aligned and centered rotated (`emit_text_rot`, `emit_text_bytes_rot`) quad emission |
-| [`pkg/ui`](pkg/ui) | `gota.ui` | Pure `caps: []` `@repr(C)` layout &amp; immediate-mode widget toolkit: `UiRect` (`inset`, `inset_xy`, `split_top`/`bottom`/`left`/`right`, `grid_cell`, `align_center`, `contains`), `UiTheme`, `draw_nine_slice_rect`, `draw_button`, `draw_slider`, `draw_toggle`, `draw_segmented_bar`, `draw_minimap_grid`, `draw_banner_toast` |
+| [`pkg/ui`](pkg/ui) | `gota.ui` | Pure `caps: []` `@repr(C)` layout &amp; immediate-mode widget toolkit: `UiRect` (`inset`, `inset_xy`, `split_top`/`bottom`/`left`/`right`, `grid_cell`, `align_center`, `contains`), `UiTheme` (`toggle_off_text`), `UiDragState`, `draw_nine_slice_rect`, `draw_button`, `draw_slider`, `draw_slider_captured`, `draw_toggle`, `draw_segmented_bar`, `draw_minimap_grid`, `draw_banner_toast` |
 | [`pkg/rig`](pkg/rig) | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, slice-based `eval_pose_slices` / `blend_pose_slices`, TRS + morph-target clip sampler |
-| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, `@repr(C)` `Camera2D` (exponential follow, bounded aim look-ahead, player-in-bounds clamp, quadratic trauma shake, directional recoil kick, zoom punch, pixel-snap, `screen_to_world`/`world_to_screen`/`visible_aabb`/`emit`), `OrbitCamera`, `IsoFollowCamera`, `@repr(C)` `ChaseOrbitCamera`, `@repr(C)` `FpsCamera`, `make_viewmodel_camera`, `make_shadow_view` |
+| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, `@repr(C)` `Camera2D` (exponential follow, bounded aim look-ahead, player-in-bounds clamp, quadratic trauma shake, directional recoil kick, zoom punch, pixel-snap, `screen_to_world`/`screen_to_world_virtual`/`world_to_screen`/`visible_aabb`/`emit`), `OrbitCamera`, `IsoFollowCamera`, `@repr(C)` `ChaseOrbitCamera`, `@repr(C)` `FpsCamera`, `make_viewmodel_camera`, `make_shadow_view` |
 | [`pkg/audio`](pkg/audio) | `gota.audio` | `@derive(Copy)` `SoundQueue` (cooldowns, xorshift32 jitter, clean `merge_into`, stereo pan, 3D spatial `spatialize_3d` / `push_3d` with inverse-distance rolloff and rear damping, mute) + `LoopBank` (`LoopVoice`, up to 8 concurrent pitched/panned continuous loops) |
-| [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz `FixedClock`, 2D top-down `TileGrid2D` (`move_and_slide_aabb` with `in_air` chasm/half-wall hopping, knockback decay, DDA `raycast_grid_2d`), fixed-capacity `SpatialHash2D`, anti-tunneling `sweep_circle_vs_grid` CCD, `HitstopClock`, plus 3D `Aabb`, flat-array `Bvh` + slice-backed queries, `@repr(C)` `CapsuleBody` FPS controller, `SurfaceTable`, `KinematicBox`, `TriggerVolume`, `GravityFrame`, and `SphereBody` Schornbaum impulse solver |
+| [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz `FixedClock`, 2D top-down `TileGrid2D` (`reset`, `move_and_slide_aabb` with `in_air` chasm/half-wall hopping, knockback decay, DDA `raycast_grid_2d`), fixed-capacity `SpatialHash2D` (`reset`), anti-tunneling `sweep_circle_vs_grid` CCD, `HitstopClock`, plus 3D `Aabb`, flat-array `Bvh` + slice-backed queries, `@repr(C)` `CapsuleBody` FPS controller, `SurfaceTable`, `KinematicBox`, `TriggerVolume`, `GravityFrame`, and `SphereBody` Schornbaum impulse solver |
 | [`pkg/vfx`](pkg/vfx) | `gota.vfx` | Zero-alloc UV-mapped `ParticlePool` (`spawn_uv`, `spawn_burst_uv`, billboard + 3D tumbling quads), ring-buffered camera-facing and surface-aligned (`push_point_normal`, `emit_surface_mesh`) `RibbonTrail`, surface-aligned fading `DecalPool` (`spawn_uv`), batched `emit_to_render` into `gota.render` |
 | [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask (`KEY_W`..`KEY_M`), analog `GamepadState` with deadzone, Pointer Lock raw mouse look with spike rejection, queued edge actions, coyote-time &amp; jump-buffer timers |
 
@@ -403,7 +403,7 @@ blood run gota.glb_tools.main -- --help
 | Path | Role |
 | :--- | :--- |
 | [`web/shell.js`](web/shell.js) | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, textures, audioCues, audioOptions, shaders, mode2d, pointerLock, wantsPointerLock, onInit, assetOptions, onFrame, persistence, debugHooks })` with parallel multi-texture registry (`texId = 1..31`), physical scancode, safe async Pointer Lock (`Promise.resolve(...).catch(() => {})` + automatic release), and Gamepad forwarding |
-| [`web/gpu.js`](web/gpu.js) | WebGL2 command executor: 2D lit sprite/normal-map/drop-shadow/hit-flash/emissive/additive batcher (`CMD_CAMERA_2D`, `CMD_LIGHT2D_AMBIENT`, `CMD_POINT_LIGHTS_2D` up to 32 lights, `CMD_SPRITE_BATCH`, vintage 2D vignette/grain/chromatic composite), 3D GGX PBR, dynamic multi-light (`CMD_POINT_LIGHTS` + `evalDynamicLights`), optional depth-discontinuity cel outlines (`CMD_OUTLINE_CONFIG`), atmospheric `CMD_SKYBOX`, 2048px PCF directional shadows, 16-bone skinning, instancing, textured + per-vertex alpha VFX meshes (`CMD_WORLD_BIND_TEX`, stride-12 UVs), rotated/9-slice/multiply 2D UI sprites (`CMD_UI_SPRITES`), `CMD_AUDIO_LOOPS`, half-res bloom, ACES + FXAA, context-loss recovery, custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
+| [`web/gpu.js`](web/gpu.js) | WebGL2 command executor: 2D premultiplied-alpha lit sprite/normal-map/dedicated-shadow-prepass/hit-flash/emissive/additive batcher with device-pixel snap, flip/transpose normal transforms, highlight rolloff, and `CMD_AUDIO_MUTE` (`CMD_CAMERA_2D`, `CMD_LIGHT2D_AMBIENT`, `CMD_POINT_LIGHTS_2D` up to 32 lights, `CMD_SPRITE_BATCH`, vintage 2D vignette/grain/chromatic composite), 3D GGX PBR, dynamic multi-light (`CMD_POINT_LIGHTS` + `evalDynamicLights`), optional depth-discontinuity cel outlines (`CMD_OUTLINE_CONFIG`), atmospheric `CMD_SKYBOX`, 2048px PCF directional shadows, 16-bone skinning, instancing, textured + per-vertex alpha VFX meshes (`CMD_WORLD_BIND_TEX`, stride-12 UVs), rotated/9-slice/multiply 2D UI sprites (`CMD_UI_SPRITES`), `CMD_AUDIO_LOOPS`, half-res bloom, ACES + FXAA, context-loss recovery, custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
 | [`web/glb.js`](web/glb.js) | Standalone glTF 2.0 / GLB loader preserving rest TRS, local bounds, optional `TANGENT`, `doubleSided: "gltf" \| true \| false`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
 | [`web/audio.js`](web/audio.js) | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, continuous `updateLoops` with smooth ramp/pitch/pan, mute |
 | [`scripts/test-all.sh`](scripts/test-all.sh) | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
@@ -425,7 +425,7 @@ Explore the full plan and claim a milestone:
 
 - **[ROADMAP.md](ROADMAP.md)** — Detailed architecture targets for upcoming packages and renderer features.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Dev setup, adding a `gota.*` package, working with coding agents via [AGENTS.md](AGENTS.md), and PR checklist.
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.6.0`, `v0.5.0`, `v0.4.0`, `v0.3.1`, `v0.3.0`, `v0.2.0`, `v0.1.0`).
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.6.1`, `v0.6.0`, `v0.5.0`, `v0.4.0`, `v0.3.1`, `v0.3.0`, `v0.2.0`, `v0.1.0`).
 - **[GitHub Discussions](https://github.com/sacenox/gota/discussions)** — Design proposals, showcases, and Blood game-dev Q&amp;A.
 
 ## License
