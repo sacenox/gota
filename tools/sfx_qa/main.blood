@@ -306,14 +306,10 @@ pub fn synth_click(sample_rate: u32) -> AudioBuf {
 }
 
 priv fn parent_dir(path: str) -> str {
-    let parts = path.split("/")
-    if parts.len() <= 1 { return "" }
-    let out = ""
-    for i in 0u64..(parts.len() - 1) {
-        if i > 0 { out.push("/") }
-        out.push(parts[i])
+    match (try std.path.parent(path)) {
+        .Ok(p) => p
+        .Err(_) => ""
     }
-    out
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, SfxError } {

@@ -7,7 +7,11 @@ test "headless EGL and GLES 3.0 compiles verbatim #version 300 es shader, render
 
         let info = ctx.gl.renderer_info()
         assert info.renderer.len() > 0u64
-        assert info.version.contains("OpenGL ES 3")
+        if ctx.gl.is_desktop_gl {
+            assert info.version.len() > 0u64
+        } else {
+            assert info.version.contains("OpenGL ES 3")
+        }
 
         let fbo = ctx.gl.create_framebuffer()
         let tex = ctx.gl.create_texture()

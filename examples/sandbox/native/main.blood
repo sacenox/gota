@@ -48,15 +48,10 @@ bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N,
 "
 
 priv fn parent_dir(path: str) -> str {
-    let parts = path.split("/")
-    if parts.len() <= 1u64 {
-        return ""
+    match (try std.path.parent(path)) {
+        .Ok(p) => p
+        .Err(_) => ""
     }
-    let dirs: Vec<str> = []
-    for i in 0u64..(parts.len() - 1u64) {
-        dirs.push(parts[i].clone())
-    }
-    std.text.join(dirs, "/")
 }
 
 priv fn fmt_f64_1(v: f64) -> str {
@@ -443,7 +438,7 @@ pub fn main() -> u8 {
 
         if cfg.show_help {
             return try {
-                std.sys.Stdio.write_out("Usage: native_sandbox [--display auto|wayland|x11|headless] [--audio auto|pulse|alsa|null] [--frames N] [--dump-png <path>] [--width W] [--height H] [--vsync|--no-vsync]\n")?
+                std.sys.Stdio.write_out("Usage: native_sandbox [--display auto|wayland|x11|win32|headless] [--audio auto|pulse|alsa|wasapi|null] [--frames N] [--dump-png <path>] [--width W] [--height H] [--vsync|--no-vsync]\n")?
                 0u8
             } catch {
                 std.sys.IoError { .. } => 1u8

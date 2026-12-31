@@ -40,6 +40,11 @@ test "texture sizing helpers enforce power-of-two caps" {
     assert mip_bytes(64, 64) > 64 * 64 * 4
 }
 
+priv fn json_path_str(p: str) -> str {
+    let parts = p.split("\\")
+    std.text.join(parts, "/")
+}
+
 test "gen-manifest emits manifest.json and Blood bindings from declarative assets.json" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gota-manifest-test-")?
@@ -48,12 +53,13 @@ test "gen-manifest emits manifest.json and Blood bindings from declarative asset
             let _ = try std.sys.Fs.remove_tree(dir)
         }
         let rig_path = "$dir/hero_rig.json"
+        let rig_json_path = json_path_str(rig_path)
         let spec_path = "$dir/assets.json"
         let out_manifest = "$dir/manifest.json"
         let out_blood = "$dir/bindings.blood"
 
         std.sys.write_text(rig_path, "{\"bone_count\":2,\"parents\":[-1,0],\"rest_heads\":[[0,0,0],[0,1,0]]}")?
-        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"ASSET_HERO\",\"name\":\"hero\",\"path\":\"models/hero.glb\",\"double_sided\":true}],\"rigs\":[{\"prefix\":\"HERO\",\"fn_prefix\":\"hero\",\"path\":\"$rig_path\"}]}")?
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"ASSET_HERO\",\"name\":\"hero\",\"path\":\"models/hero.glb\",\"double_sided\":true}],\"rigs\":[{\"prefix\":\"HERO\",\"fn_prefix\":\"hero\",\"path\":\"$rig_json_path\"}]}")?
 
         let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
         assert ac == 1 && rc == 1

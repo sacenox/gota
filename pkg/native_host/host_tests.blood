@@ -648,7 +648,10 @@ test "HostCli, resolve_asset_dir, load_wav_cues, dump_framebuffer_png, xdg_state
 
         let xdg_root = std.path.join(dir, "xdg_state")
         provide { std.sys.Env.Test } {
-            std.sys.Env.Test.set("XDG_STATE_HOME", xdg_root)
+            match std.os.target() {
+                .Windows => std.sys.Env.Test.set("LOCALAPPDATA", xdg_root)
+                _ => std.sys.Env.Test.set("XDG_STATE_HOME", xdg_root)
+            }
             let sp = xdg_state_path("my_game", "save.json")?
             assert sp == std.path.join(std.path.join(xdg_root, "my_game"), "save.json")
             assert std.sys.Fs.exists(std.path.join(xdg_root, "my_game"))?

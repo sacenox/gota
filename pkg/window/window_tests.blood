@@ -2,9 +2,13 @@ namespace gota.window
 
 test "dynlib opens libc, resolves symbol, and fails cleanly on missing library or symbol" {
     provide { std.Unsafe, Dl } {
-        let lib = DynLib.open("libc.so.6")?
+        let (lib_name, sym_name) = match std.os.target() {
+            .Windows => ("kernel32.dll", "GetCurrentProcessId")
+            _ => ("libc.so.6", "strlen")
+        }
+        let lib = DynLib.open(lib_name)?
         assert lib.is_open()
-        let addr = lib.sym("strlen")?
+        let addr = lib.sym(sym_name)?
         assert addr != 0u64
         assert lib.sym_opt("gota_definitely_nonexistent_sym_999") == 0u64
 
@@ -82,21 +86,36 @@ test "win32 utf16 roundtrip, vk mapping, and NativeSurface.Win32 equality" {
 
 test "display backend env resolution honors BLOOD_DISPLAY then WAYLAND_DISPLAY then DISPLAY then Headless" {
     provide { std.sys.Env.Test } {
-        assert DisplayBackend.resolve_env(.Auto)? == .Headless
+        match std.os.target() {
+            .Windows => {
+                assert DisplayBackend.resolve_env(.Auto)? == .Win32
 
-        std.sys.Env.Test.set("DISPLAY", ":0")
-        assert DisplayBackend.resolve_env(.Auto)? == .X11
+                std.sys.Env.Test.set("BLOOD_DISPLAY", "headless")
+                assert DisplayBackend.resolve_env(.Auto)? == .Headless
 
-        std.sys.Env.Test.set("WAYLAND_DISPLAY", "wayland-1")
-        assert DisplayBackend.resolve_env(.Auto)? == .Wayland
+                std.sys.Env.Test.set("BLOOD_DISPLAY", "win32")
+                assert DisplayBackend.resolve_env(.Auto)? == .Win32
 
-        std.sys.Env.Test.set("BLOOD_DISPLAY", "x11")
-        assert DisplayBackend.resolve_env(.Auto)? == .X11
+                assert DisplayBackend.resolve_env(.Headless)? == .Headless
+            }
+            _ => {
+                assert DisplayBackend.resolve_env(.Auto)? == .Headless
 
-        std.sys.Env.Test.set("BLOOD_DISPLAY", "headless")
-        assert DisplayBackend.resolve_env(.Auto)? == .Headless
+                std.sys.Env.Test.set("DISPLAY", ":0")
+                assert DisplayBackend.resolve_env(.Auto)? == .X11
 
-        assert DisplayBackend.resolve_env(.Wayland)? == .Wayland
+                std.sys.Env.Test.set("WAYLAND_DISPLAY", "wayland-1")
+                assert DisplayBackend.resolve_env(.Auto)? == .Wayland
+
+                std.sys.Env.Test.set("BLOOD_DISPLAY", "x11")
+                assert DisplayBackend.resolve_env(.Auto)? == .X11
+
+                std.sys.Env.Test.set("BLOOD_DISPLAY", "headless")
+                assert DisplayBackend.resolve_env(.Auto)? == .Headless
+
+                assert DisplayBackend.resolve_env(.Wayland)? == .Wayland
+            }
+        }
     }
 }
 

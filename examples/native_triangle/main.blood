@@ -214,15 +214,10 @@ priv fn build_blood_crystal_mesh() -> Vec<f32> {
 }
 
 priv fn parent_dir(path: str) -> str {
-    let parts = path.split("/")
-    if parts.len() <= 1u64 {
-        return ""
+    match (try std.path.parent(path)) {
+        .Ok(p) => p
+        .Err(_) => ""
     }
-    let dirs: Vec<str> = []
-    for i in 0u64..(parts.len() - 1u64) {
-        dirs.push(parts[i].clone())
-    }
-    std.text.join(dirs, "/")
 }
 
 priv fn fmt_f64_1(v: f64) -> str {
@@ -293,7 +288,7 @@ priv fn parse_cli(args: [str]) -> CliConfig fails { AppError, std.Malformed, std
 
 priv fn run_app(cfg: CliConfig) -> u8 needs { std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys } fails { gota.window.WindowError, gota.gl.GlError, std.sys.IoError } {
     let win = gota.window.Window.open(gota.window.WindowDesc {
-        title: "Gota Phase 1 — Native Crimson Crystal"
+        title: "Gota Phase 1 - Native Crimson Crystal"
         width: cfg.width
         height: cfg.height
         resizable: true
@@ -503,7 +498,7 @@ pub fn main() -> u8 {
                 return 2u8
             }
             gota.window.WindowError.UnsupportedBackend { name } => {
-                std.sys.Stdio.eprintln("native_triangle: unsupported display backend '$name' (expected auto|wayland|x11|headless)")
+                std.sys.Stdio.eprintln("native_triangle: unsupported display backend '$name' (expected auto|wayland|x11|win32|headless)")
                 return 2u8
             }
             gota.window.WindowError.LibraryLoadFailed { name, detail } => {
@@ -530,7 +525,7 @@ pub fn main() -> u8 {
 
         if cfg.show_help {
             return try {
-                std.sys.Stdio.write_out("Usage: native_triangle [--display auto|wayland|x11|headless] [--frames N] [--dump-png <path>] [--width W] [--height H] [--vsync|--no-vsync]\n")?
+                std.sys.Stdio.write_out("Usage: native_triangle [--display auto|wayland|x11|win32|headless] [--frames N] [--dump-png <path>] [--width W] [--height H] [--vsync|--no-vsync]\n")?
                 0u8
             } catch {
                 std.sys.IoError { .. } => 1u8

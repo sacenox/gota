@@ -13,10 +13,15 @@ Package {
             "dlclose"
             "dlerror"
             "LoadLibraryA"
+            "LoadLibraryExA"
             "GetProcAddress"
             "FreeLibrary"
             "GetLastError"
             "GetModuleHandleA"
+            "GetModuleFileNameA"
+            "GetFileAttributesA"
+            "GetEnvironmentVariableA"
+            "SearchPathA"
             "@indirect"
         ]
         windows: Link {

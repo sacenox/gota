@@ -59,6 +59,8 @@ pub shareable extern service GlSys {
     @target(os: "windows")
     fn load_library(path: std.ffi.CStr) -> u64 = "LoadLibraryA"
     @target(os: "windows")
+    fn load_library_ex(path: std.ffi.CStr, file: u64, flags: u32) -> u64 = "LoadLibraryExA"
+    @target(os: "windows")
     fn get_proc_address(handle: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
     @target(os: "windows")
     fn free_library(handle: u64) -> i32 = "FreeLibrary"
@@ -66,6 +68,14 @@ pub shareable extern service GlSys {
     fn get_last_error() -> u32 = "GetLastError"
     @target(os: "windows")
     fn get_module_handle(name: u64) -> u64 = "GetModuleHandleA"
+    @target(os: "windows")
+    fn get_module_file_name(module: u64, @ptr mut buf: [u8], size: u32) -> u32 = "GetModuleFileNameA"
+    @target(os: "windows")
+    fn get_file_attributes(path: std.ffi.CStr) -> u32 = "GetFileAttributesA"
+    @target(os: "windows")
+    fn get_environment_variable(name: std.ffi.CStr, @ptr mut buf: [u8], size: u32) -> u32 = "GetEnvironmentVariableA"
+    @target(os: "windows")
+    fn search_path(path: std.ffi.CStr, file_name: std.ffi.CStr, ext: u64, buf_len: u32, @ptr mut buf: [u8], file_part: u64) -> u32 = "SearchPathA"
 
     @indirect fn gdi_choose_pixel_format(fp: u64, hdc: u64, pfd: PixelFormatDescriptor) -> i32
     @indirect fn gdi_set_pixel_format(fp: u64, hdc: u64, fmt: i32, pfd: PixelFormatDescriptor) -> i32
@@ -275,6 +285,28 @@ priv fn dl_open(name: str) -> u64 needs { std.Unsafe, GlSys } fails { GlError } 
             handle
         }
         _ => fail GlError.LibraryLoadFailed { name: name.clone(), detail: "unsupported OS" }
+    }
+}
+
+priv fn dl_open_win32_altered(path: str) -> u64 needs { std.Unsafe, GlSys } fails { GlError } {
+    match std.os.target() {
+        .Windows => {
+            let handle: u64 = provide { std.mem.Arena } {
+                let c_name = try { std.ffi.CStr.from_str(path)? } catch {
+                    std.Malformed { .. } => fail GlError.LibraryLoadFailed {
+                        name: path.clone()
+                        detail: "library name contains interior NUL byte"
+                    }
+                }
+                GlSys.load_library_ex(c_name, 0u64, 0x00000008u32)
+            }
+            if handle == 0u64 {
+                let code = GlSys.get_last_error()
+                fail GlError.LibraryLoadFailed { name: path.clone(), detail: "Win32 error $code" }
+            }
+            handle
+        }
+        _ => dl_open(path)?
     }
 }
 
