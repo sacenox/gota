@@ -135,3 +135,9 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 
 - Shared: `vWorldPos`, `vLocalPos`, `vNormal`, `vColor`, `vEmissive`, `vMat`, `vShadowPos`.
 - GLB-Only: `vUv`, `vIsSkinned`.
+
+## Vertex-Alpha VFX & Atmospheric Skybox (`v0.3.0`)
+
+- `world3d` supports per-vertex alpha via `gota.render.FLAG_VERTEX_ALPHA` (`16`). When active, `WORLD3D_VS` reads alpha from the 10th vertex float (`aMat`) multiplied by `uTint.a` while sourcing `vMat` from `uEmissiveMat.w` (defaulting to `SHADING_UNLIT`).
+- `gota.render.FLAG_NO_DEPTH_WRITE` (`32`) disables depth writes independently of blending.
+- `CmdWriter.emit_skybox(...)` (`CMD_SKYBOX`) renders a fullscreen atmospheric sky gradient, sunlit horizon mist, and sun disc glow at `z = 1.0` with `LEQUAL` depth testing and `depthMask(false)`. Games that omit `CMD_SKYBOX` preserve their `CMD_CLEAR` color.

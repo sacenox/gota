@@ -2,6 +2,22 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **`gota.physics` (`pkg/physics`, `caps: []`):** 120 Hz `FixedClock`, `Aabb`, `Tri`, flat-array `Bvh` (`query_aabb`, `raycast`, swept `cast_sphere` CCD), `SurfaceMat`/`SurfaceTable`, `KinematicBox` moving platforms, `TriggerVolume` (sphere, box, upright cylinder), `GravityFrame` (arbitrary 3D up with 180° antipodal guard and 300 ms `Quat` slerp), and `SphereBody` + Schornbaum impulse solver with internal-edge normal smoothing, ramp no-bounce sliding, bumper/boost rules, and moving-platform velocity transfer.
+- **`gota.vfx` (`pkg/vfx`, `caps: []`):** Zero-alloc fixed-capacity `ParticlePool` (billboard & 3D tumbling quads), ring-buffered camera-facing tapered `RibbonTrail`, surface-aligned fading `DecalPool`, and batched `emit_to_render` encoder for `gota.render`.
+- **`gota.input` (`pkg/input`, `caps: []`):** Physical scancode bitmask (`KEY_W`..`KEY_M`), analog `GamepadState` with deadzone, Pointer Lock raw mouse look with spike filter, queued edge actions, coyote-time, and jump-buffer timers.
+- **`gota.camera`:** Gravity-aware 3rd-person `ChaseOrbitCamera` (300 ms gravity `Quat` slerp, screen-tilt-preserving look-over offset, wall pull-in helper, speed-driven FOV warp, finish orbit, OOB camera freeze) and `OrbitConfig` `wheel_pull`/`wheel_recenter` fields.
+- **`gota.audio` & `web/audio.js`:** Continuous looping `LoopVoice` / `LoopBank` (up to 8 concurrent loops) and `audio.updateLoops` with smooth `setTargetAtTime` gain/pitch/pan ramps and click-free start/stop.
+- **`gota.render` & `web/gpu.js`:** `CMD_SKYBOX` (fullscreen atmospheric sky gradient, sunlit horizon mist, and sun disc glow at `z = 1.0` with `LEQUAL`), `CMD_AUDIO_LOOPS`, and `FLAG_VERTEX_ALPHA` / `FLAG_NO_DEPTH_WRITE` for alpha-blended VFX meshes without depth-write artifacts.
+- **`gota.rig`:** Zero-alloc slice-based `Skeleton.eval_pose_slices` and `Skeleton.blend_pose_slices`.
+- **`gota.math`:** `powf`, `acosf`, `asinf`, `Vec3.neg`/`len_sq`/`dist_sq`/`dist`/`normalize_or`, `quat_conj`, `quat_normalize`, `quat_rotate`, `quat_slerp`, `quat_from_to`, and `quat_from_to_with_fallback`.
+- **`web/shell.js`:** Physical `e.code` scancode forwarding (`input_scancode`), optional Pointer Lock (`pointerLock: true`) with raw `movementX`/`movementY` deltas (`input_look`, `input_pointer_lock`), and `navigator.getGamepads()` polling (`input_gamepad`).
+
+### Fixed
+- **`gota.audio`:** `SoundQueue.merge_into` copies pre-jittered `SoundEvent` entries directly without re-rolling `dst` RNG jitter while still honoring `dst` cooldowns and mute state.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

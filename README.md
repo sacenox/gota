@@ -104,17 +104,20 @@ caddy file-server --root . --listen 127.0.0.1:4190
 
 Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, pan, zoom, and trigger audio cues on the procedural arterial-red drop scene.
 
-### 2. Add Gota to a Blood game (pinned to `v0.2.0`)
+### 2. Add Gota to a Blood game (pinned to `v0.3.0`)
 
 Add the runtime packages you need with `blood pkg add`:
 
 ```bash
-blood pkg add https://github.com/sacenox/gota.git --name gota.math   --tag v0.2.0 --path pkg/math
-blood pkg add https://github.com/sacenox/gota.git --name gota.render --tag v0.2.0 --path pkg/render
-blood pkg add https://github.com/sacenox/gota.git --name gota.font   --tag v0.2.0 --path pkg/font
-blood pkg add https://github.com/sacenox/gota.git --name gota.rig    --tag v0.2.0 --path pkg/rig
-blood pkg add https://github.com/sacenox/gota.git --name gota.camera --tag v0.2.0 --path pkg/camera
-blood pkg add https://github.com/sacenox/gota.git --name gota.audio  --tag v0.2.0 --path pkg/audio
+blood pkg add https://github.com/sacenox/gota.git --name gota.math    --tag v0.3.0 --path pkg/math
+blood pkg add https://github.com/sacenox/gota.git --name gota.render  --tag v0.3.0 --path pkg/render
+blood pkg add https://github.com/sacenox/gota.git --name gota.font    --tag v0.3.0 --path pkg/font
+blood pkg add https://github.com/sacenox/gota.git --name gota.rig     --tag v0.3.0 --path pkg/rig
+blood pkg add https://github.com/sacenox/gota.git --name gota.camera  --tag v0.3.0 --path pkg/camera
+blood pkg add https://github.com/sacenox/gota.git --name gota.audio   --tag v0.3.0 --path pkg/audio
+blood pkg add https://github.com/sacenox/gota.git --name gota.physics --tag v0.3.0 --path pkg/physics
+blood pkg add https://github.com/sacenox/gota.git --name gota.vfx     --tag v0.3.0 --path pkg/vfx
+blood pkg add https://github.com/sacenox/gota.git --name gota.input   --tag v0.3.0 --path pkg/input
 ```
 
 Minimal `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []`:
@@ -127,10 +130,13 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/math" } }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/render" } }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/camera" } }
-        Dep { name: "gota.audio",  source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/audio" } }
+        Dep { name: "gota.math",    source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/math" } }
+        Dep { name: "gota.render",  source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/render" } }
+        Dep { name: "gota.camera",  source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/camera" } }
+        Dep { name: "gota.audio",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/audio" } }
+        Dep { name: "gota.physics", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/physics" } }
+        Dep { name: "gota.vfx",     source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/vfx" } }
+        Dep { name: "gota.input",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.3.0", path: "pkg/input" } }
     ]
 }
 ```
@@ -176,12 +182,15 @@ bootGame({
 
 | Package | Namespace | Capabilities &amp; Highlights |
 | :--- | :--- | :--- |
-| [`pkg/math`](pkg/math) | `gota.math` | `@repr(C)` `Vec3`, `Quat`, `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` (`ZERO_SPRING`, `ONE_SPRING`) |
-| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (with `emit_sound_queue`), procedural `MeshBuilder`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
+| [`pkg/math`](pkg/math) | `gota.math` | `@repr(C)` `Vec3`, `Quat` (`quat_rotate`, `quat_slerp`, `quat_from_to`), `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` |
+| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (`emit_skybox`, `emit_sound_queue`, `emit_loop_bank`), procedural `MeshBuilder`, `FLAG_VERTEX_ALPHA`, `FLAG_NO_DEPTH_WRITE`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
 | [`pkg/font`](pkg/font) | `gota.font` | Data-driven `FontAtlas`, optional `TextStyle` drop shadow, SDF text measurement and quad emission |
-| [`pkg/rig`](pkg/rig) | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, TRS + morph-target clip sampler and cross-clip blender |
-| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, const-constructible `OrbitCamera` (asymmetric and zoom-coupled pan bounds, configurable drag/wheel sensitivity), `IsoFollowCamera`, crane-arc transitions, texel-snapped `make_shadow_view` |
-| [`pkg/audio`](pkg/audio) | `gota.audio` | Zero-dependency `@derive(Copy)` `SoundQueue` (`EMPTY_SOUND_QUEUE`), `merge_into`, per-cue cooldowns, xorshift32 pitch/gain jitter, stereo pan, mute toggle, flat `[cue_id, vol, pitch, pan]` `write_out` |
+| [`pkg/rig`](pkg/rig) | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, slice-based `eval_pose_slices` / `blend_pose_slices`, TRS + morph-target clip sampler |
+| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, `OrbitCamera` (`wheel_pull`, `wheel_recenter`, asymmetric/zoom-coupled pan bounds), `IsoFollowCamera`, gravity-aware 3rd-person `ChaseOrbitCamera` (300 ms gravity `Quat` slerp, wall pull-in, speed FOV warp, finish orbit, OOB freeze), texel-snapped `make_shadow_view` |
+| [`pkg/audio`](pkg/audio) | `gota.audio` | Zero-dependency `@derive(Copy)` `SoundQueue` (cooldowns, xorshift32 jitter, clean `merge_into`, stereo pan, mute) + `LoopBank` (`LoopVoice`, up to 8 concurrent pitched/panned continuous loops) |
+| [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz `FixedClock`, `Aabb`, flat-array `Bvh` (`query_aabb`, `raycast`, swept `cast_sphere` CCD), `SurfaceTable` (paper, high-grip, ink-slick, bounce, boost, bumper), `KinematicBox` moving platforms, `TriggerVolume`, `GravityFrame` (90°/180° flips + 300 ms slerp), `SphereBody` + Schornbaum impulse solver with internal-edge seam smoothing |
+| [`pkg/vfx`](pkg/vfx) | `gota.vfx` | Zero-alloc `ParticlePool` (billboard + 3D tumbling quads), ring-buffered camera-facing `RibbonTrail`, surface-aligned fading `DecalPool`, batched `emit_to_render` into `gota.render` |
+| [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask (`KEY_W`..`KEY_M`), analog `GamepadState` with deadzone, Pointer Lock raw mouse look with spike rejection, queued edge actions, coyote-time &amp; jump-buffer timers |
 
 ### Native CLI Tools (`tools/*`)
 
@@ -195,10 +204,10 @@ bootGame({
 
 | Path | Role |
 | :--- | :--- |
-| [`web/shell.js`](web/shell.js) | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, audioCues, audioOptions, shaders, onInit, assetOptions, onFrame, persistence, debugHooks })` |
-| [`web/gpu.js`](web/gpu.js) | WebGL2 command executor: GGX PBR, 2048px PCF directional shadows, 16-bone skinning, instancing, half-res bloom, ACES + FXAA, context-loss recovery, custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
+| [`web/shell.js`](web/shell.js) | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, audioCues, audioOptions, shaders, pointerLock, onInit, assetOptions, onFrame, persistence, debugHooks })` with physical scancode, Pointer Lock look, and Gamepad forwarding |
+| [`web/gpu.js`](web/gpu.js) | WebGL2 command executor: GGX PBR, atmospheric `CMD_SKYBOX`, 2048px PCF directional shadows, 16-bone skinning, instancing, per-vertex alpha VFX meshes, `CMD_AUDIO_LOOPS`, half-res bloom, ACES + FXAA, context-loss recovery, custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
 | [`web/glb.js`](web/glb.js) | Standalone glTF 2.0 / GLB loader preserving rest TRS, local bounds, optional `TANGENT`, `doubleSided: "gltf" \| true \| false`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
-| [`web/audio.js`](web/audio.js) | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, smooth mute, stereo pan |
+| [`web/audio.js`](web/audio.js) | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, continuous `updateLoops` with smooth ramp/pitch/pan, mute |
 | [`scripts/test-all.sh`](scripts/test-all.sh) | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
 | [`scripts/baku.sh`](scripts/baku.sh) | Baku (`ba`) + Blood toolchain wrapper for procedural 3D modeling |
 | [`scripts/shots.sh`](scripts/shots.sh) | Readiness-polled headless Chromium WebGL2 screenshot harness |
@@ -211,14 +220,14 @@ bootGame({
 
 Gota grows toward a complete, modular, agent-native replacement for GUI-heavy 3D engines. Upcoming high-impact milestones include:
 
-- **v0.3 Renderer Upgrades:** RGBA32F instanced pose-texture GPU skinning for crowds, split static/dynamic shadow cascades, and frustum culling in `gota.render`.
-- **New Pure-Blood Packages (`caps: []`):** `gota.physics`, `gota.vfx`, `gota.input`, `gota.audio3d`, `gota.nav`, and `gota.net`.
+- **v0.4 Renderer Upgrades:** RGBA32F instanced pose-texture GPU skinning for crowds, split static/dynamic shadow cascades, and frustum culling in `gota.render`.
+- **Upcoming Pure-Blood Packages (`caps: []`):** `gota.audio3d`, `gota.nav`, and `gota.net`.
 
 Explore the full plan and claim a milestone:
 
-- **[ROADMAP.md](ROADMAP.md)** — Detailed architecture targets for upcoming packages and v0.3 renderer features.
+- **[ROADMAP.md](ROADMAP.md)** — Detailed architecture targets for upcoming packages and renderer features.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Dev setup, adding a `gota.*` package, working with coding agents via [AGENTS.md](AGENTS.md), and PR checklist.
-- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.2.0`, `v0.1.0`).
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.3.0`, `v0.2.0`, `v0.1.0`).
 - **[GitHub Discussions](https://github.com/sacenox/gota/discussions)** — Design proposals, showcases, and Blood game-dev Q&amp;A.
 
 ## License

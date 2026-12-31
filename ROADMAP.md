@@ -10,17 +10,18 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## Shipped (`v0.2.0`)
+## Shipped (`v0.3.0`)
 
-- Core runtime packages: `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`.
-- Native Blood asset pipeline tools: `gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`.
-- Zero-dependency WebGL2 PBR + Web Audio shell (`web/{shell,gpu,glb,audio}.js`) with custom GLSL hook contract ([docs/shaders.md](docs/shaders.md)).
-- Portable headless Chromium/Firefox GPU pass profiler (`scripts/bench.sh`) and screenshot verifier (`scripts/shots.sh`).
-- Production dogfood validation in [Yendor](https://github.com/sacenox/yendor) and [Droplets](https://github.com/sacenox/droplets).
+- **9 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
+- **Continuous 3D sphere physics (`gota.physics`):** 120 Hz `FixedClock`, flat-array `Bvh` (`query_aabb`, `raycast`, swept `cast_sphere` CCD), `SurfaceTable`, `KinematicBox` moving platforms, `TriggerVolume`, `GravityFrame` (90°/180° flips with 300 ms slerp), and `SphereBody` Schornbaum impulse solver with internal-edge seam smoothing.
+- **Zero-alloc VFX (`gota.vfx`):** Fixed-capacity `ParticlePool`, camera-facing tapered `RibbonTrail`, surface-aligned fading `DecalPool`, and per-vertex alpha `emit_to_render` batching.
+- **Action &amp; device input (`gota.input` + `web/shell.js`):** Physical scancode bitmask, Pointer Lock raw mouse deltas with spike rejection, Gamepad API polling with deadzones, queued edge actions, coyote-time, and jump-buffering.
+- **Camera, audio &amp; atmospheric upgrades:** Gravity-aware `ChaseOrbitCamera`, continuous looping `LoopBank` / `CMD_AUDIO_LOOPS`, procedural atmospheric `CMD_SKYBOX`, slice-based zero-alloc rig evaluation (`eval_pose_slices` / `blend_pose_slices`), and `OrbitConfig` `wheel_pull` / `wheel_recenter`.
+- Native Blood asset pipeline tools (`gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`), zero-dependency WebGL2 PBR + Web Audio shell, and portable Chromium/Firefox benchmarking (`scripts/bench.sh`).
 
 ---
 
-## v0.3 — Renderer &amp; Performance Upgrades
+## v0.4 — Renderer &amp; Crowd Performance Upgrades
 
 High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–120 FPS on integrated GPUs.
 
@@ -30,7 +31,6 @@ High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–12
 | **Split Static / Dynamic Shadow Maps** | `pkg/camera`, `pkg/render`, `web/gpu.js` | Cache static environment shadows into a dedicated depth map and update a tight dynamic shadow frustum each frame for moving actors, cutting shadow-pass GPU time on large scenes. |
 | **CPU Frustum &amp; AABB Culling** | `pkg/math`, `pkg/render` | Extract six frustum planes from `CameraOutput`, test transformed GLB local bounds before encoding draw commands, and expose culled/submitted counters. |
 | **Light Culling &amp; Multi-Light Grid** | `pkg/render`, `web/gpu.js` | Scale beyond the current 16-point-light uniform ceiling via tiled or clustered light lists for torch-lit dungeons and dense neon scenes. |
-| **Procedural Sky &amp; Distance Fog Controls** | `pkg/render`, `web/gpu.js` | Expose declarative fog color/density and procedural sky-gradient commands through `CmdWriter` without custom shader boilerplate. |
 
 ---
 
@@ -38,21 +38,8 @@ High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–12
 
 Each package below opens a clean, self-contained area for contributors to design and build.
 
-### `gota.physics` — Deterministic 3D Collision &amp; Rigid Bodies
-- Broadphase spatial hash and static BVH over triangle/box geometry.
-- Primitive shapes: `Sphere`, `Capsule`, `Box`, `Plane`, plus swept casts (`raycast`, `sphere_cast`, `capsule_sweep`).
-- Kinematic character controller (step-up, slope limit, slide-and-collide) suited for 3D action, platformer, and dungeon games.
-- Fixed-timestep rigid-body solver with deterministic impulse resolution and sleep islands.
-
-### `gota.vfx` — Declarative GPU Particles, Ribbons &amp; Decals
-- Fixed-capacity particle pools with seeded deterministic PRNG (`xorshift32`) so visual effects replay identically across runs.
-- Instanced camera-facing billboards, velocity-aligned sparks, trail ribbons, and projected floor decals encoded straight into `gota.render.CmdWriter`.
-- Curve-driven color, alpha, scale, and emissive over lifetime for bloom-ready impacts and spell bursts.
-
-### `gota.input` — Action Mapping, Buffering &amp; Replay
-- Declarative action bindings mapping raw keyboard, pointer, touch, and gamepad state from `web/shell.js` into typed Blood enums.
-- Input buffering windows and coyote-time timers for crisp game feel.
-- Compact deterministic input-log recorder/player enabling automated regression replays and headless soak tests.
+### `gota.physics` (Next Extensions)
+- Primitive capsules, oriented boxes, convex hulls, and multi-body contact graphs building on the `v0.3.0` BVH + swept sphere solver.
 
 ### `gota.audio3d` — Spatial 3D Audio &amp; Ambient Mixing
 - World-space emitters attached to `Vec3` positions and listener poses derived from `CameraPose`.
