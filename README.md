@@ -24,6 +24,7 @@
 
 <p align="center">
   <strong>Play Live (WebGL2):</strong>
+  <a href="https://hemorush.xonecas.io">Hemorush</a> &middot;
   <a href="https://shudama.xonecas.io">Shudama (朱玉)</a> &middot;
   <a href="https://yendor.xonecas.io">Yendor</a> &middot;
   <a href="https://droplets.xonecas.io">Droplets</a>
@@ -36,27 +37,27 @@
 <table>
   <tr>
     <td width="50%">
+      <a href="https://hemorush.xonecas.io">
+        <img src="assets/showcase-hemorush.png" alt="Hemorush — QuakeWorld Midair aerial FPS with cel outlines, rocket trails, and midair gibs" width="100%">
+      </a>
+      <br>
+      <strong><a href="https://github.com/sacenox/hemorush">Hemorush</a></strong> (<a href="https://hemorush.xonecas.io"><strong>Play Live</strong></a>) — Clean-room QuakeWorld Midair aerial FPS shipping all 9 <code>gota</code> <code>v0.5.0</code> packages: <code>CapsuleBody</code> QW air-strafe physics, <code>CMD_POINT_LIGHTS</code>, <code>CMD_OUTLINE_CONFIG</code> cel silhouettes, <code>FpsCamera</code>, <code>SoundQueue.push_3d</code>, <code>RibbonTrail</code>, 3 arenas, and rigged <code>R1 // SYRINGE SPRINTER</code> bots in <code>DUEL 1v1</code> &amp; <code>FFA 4P</code> at <strong>76–86 FPS @ 1080p</strong> (Intel UHD 770).
+    </td>
+    <td width="50%">
       <a href="https://shudama.xonecas.io">
         <img src="assets/showcase-shudama.png" alt="Shudama — sunlit artisanal textured-washi and sumi-ink 120 Hz rolling-marble physics" width="100%">
       </a>
       <br>
       <strong><a href="https://github.com/sacenox/shudama">Shudama (朱玉)</a></strong> (<a href="https://shudama.xonecas.io"><strong>Play Live</strong></a>) — Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax 120 Hz rolling-marble platformer. Ships 8 <code>gota</code> <code>v0.4.0</code> packages and verbatim <code>gota/web/*</code> with multi-texture washi HUD and surface-aligned sumi-ink trails at <strong>&gt; 100 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
-    <td width="50%">
-      <a href="https://yendor.xonecas.io">
-        <img src="assets/showcase-yendor.png" alt="Yendor — 3D Blood-Moon Monolith Rogue gameplay" width="100%">
-      </a>
-      <br>
-      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> (<a href="https://yendor.xonecas.io"><strong>Play Live</strong></a>) — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port. Ships 6 <code>gota.*</code> packages, 52 procedural Baku GLBs, and the generic <code>gota/web</code> shell in a <strong>310 KB</strong> release WASM running at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
-    </td>
   </tr>
   <tr>
     <td width="50%">
-      <a href="https://shudama.xonecas.io">
-        <img src="assets/showcase-shudama-desk.png" alt="Shudama — Origami Course Select Desk with textured washi cards and wax seals" width="100%">
+      <a href="https://yendor.xonecas.io">
+        <img src="assets/showcase-yendor.png" alt="Yendor v0.5.0 — 3D Blood-Moon Monolith Rogue with glowing CMD_POINT_LIGHTS doorways and Gothic Stone 9-slice UI" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/shudama">Shudama — Origami Course Select Desk</a></strong> (<a href="https://shudama.xonecas.io"><strong>Play Live</strong></a>) — Multi-texture washi cards, 9-slice ink borders, rotated wax seals, and SDF typography rendered in pure Blood via <code>CMD_UI_SPRITES</code> and <code>gota.font</code>.
+      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> (<a href="https://yendor.xonecas.io"><strong>Play Live</strong></a>) — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port upgraded to <code>gota</code> <code>v0.5.0</code> with glowing doorway <code>CMD_POINT_LIGHTS</code>, Gothic Stone 9-slice UI &amp; 12 Mignola item icons, 52 procedural Baku GLBs, and verbatim <code>gota/web/*</code> in a <strong>310 KB</strong> release WASM at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
     <td width="50%">
       <a href="examples/sandbox/">
@@ -69,13 +70,26 @@
 </table>
 
 <details>
-<summary><strong>More screenshots: Yendor RIP Tombstone Scene</strong></summary>
+<summary><strong>More screenshots: Shudama Origami Desk &amp; Yendor RIP Tombstone</strong></summary>
 <br>
-<p align="center">
-  <a href="https://yendor.xonecas.io">
-    <img src="assets/showcase-yendor-rip.png" alt="Yendor — 3D tombstone RIP screen with SDF typography and PBR altar" width="760">
-  </a>
-</p>
+<table>
+  <tr>
+    <td width="50%">
+      <a href="https://shudama.xonecas.io">
+        <img src="assets/showcase-shudama-desk.png" alt="Shudama — Origami Course Select Desk with textured washi cards and wax seals" width="100%">
+      </a>
+      <br>
+      <strong>Shudama — Origami Course Select Desk</strong> — Multi-texture washi cards, 9-slice ink borders, rotated wax seals, and SDF typography rendered in pure Blood via <code>CMD_UI_SPRITES</code> and <code>gota.font</code>.
+    </td>
+    <td width="50%">
+      <a href="https://yendor.xonecas.io">
+        <img src="assets/showcase-yendor-rip.png" alt="Yendor — 3D tombstone RIP screen with SDF typography and PBR altar" width="100%">
+      </a>
+      <br>
+      <strong>Yendor — RIP Tombstone Scene</strong> — 3D tombstone screen with SDF typography and PBR altar.
+    </td>
+  </tr>
+</table>
 </details>
 
 ---
@@ -84,8 +98,9 @@
 
 | Game | Play Live | Highlights | Gota Stack |
 | :--- | :--- | :--- | :--- |
+| **[Hemorush](https://github.com/sacenox/hemorush)** | **[Play Live](https://hemorush.xonecas.io)** | Clean-room QuakeWorld Midair aerial FPS (`CapsuleBody` QW air-strafe physics, `CMD_POINT_LIGHTS`, `CMD_OUTLINE_CONFIG`, `FpsCamera`, `SoundQueue.push_3d`, `RibbonTrail`, 3 arenas, `DUEL 1v1` &amp; `FFA 4P` rigged `R1 // SYRINGE SPRINTER` bots, 21/21 Blood tests, 76–86 FPS @ 1080p on Intel UHD 770) | All 9 `v0.5.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
 | **[Shudama (朱玉)](https://github.com/sacenox/shudama)** | **[Play Live](https://shudama.xonecas.io)** | Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax rolling-marble physics platformer (8 handcrafted courses, 120 Hz Marble Blast physics, multi-texture washi HUD, surface-aligned sumi-ink trails, PB ghost replays, 23 procedural Baku GLBs, 20 pure-Blood SFX cues, &gt; 100 FPS @ 1080p on Intel UHD 770) | 8 `v0.4.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
-| **[Yendor](https://github.com/sacenox/yendor)** | **[Play Live](https://yendor.xonecas.io)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port (52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + `gota/web/*` |
+| **[Yendor](https://github.com/sacenox/yendor)** | **[Play Live](https://yendor.xonecas.io)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port on `gota` `v0.5.0` (glowing doorway `CMD_POINT_LIGHTS`, Gothic Stone 9-slice UI + 12 Mignola item icons, 52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 `v0.5.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + verbatim `gota/web/*` |
 | **[Droplets](https://github.com/sacenox/droplets)** | **[Play Live](https://droplets.xonecas.io)** | 3D tabletop miniature Lemmings-inspired puzzle game (70+ Blood unit tests, 84–109 FPS) | 5 packages &amp; tools (`gota.math`, `gota.camera`, `gota.audio`, `gota.rig`, `gota.glb_tools`) |
 
 ---
