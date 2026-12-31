@@ -48,10 +48,9 @@ Gota splits every game along a clean declarative boundary:
 | `web/glb.js` | Standalone glTF 2.0 / GLB loader with manifest-driven `doubleSided`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
 | `web/audio.js` | Config-driven `createAudioShell(cueFiles)` with gesture unlock, `DynamicsCompressorNode`, smooth mute, stereo pan, failed-cue tracking |
 | `scripts/test-all.sh` | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
-| `scripts/art.sh` | Sandboxed headless `agy` 3D art-agent runner (defaults to `claude-opus-5-5-high`, read-only refs, git cleanliness guard) |
 | `scripts/baku.sh` | Baku (`ba`) + Blood toolchain wrapper |
 | `scripts/shots.sh` | Readiness-polled headless Chromium WebGL2 screenshot harness |
-| `scripts/bench.sh` | Intel UHD 770 / NVIDIA GPU pass-timing profiler for Chromium and Firefox |
+| `scripts/bench.sh` | Portable WebGL2 GPU/CPU pass-timing profiler for Chromium and Firefox (`--help` for options) |
 
 ## Quickstart
 
@@ -71,6 +70,32 @@ caddy file-server --root . --listen 127.0.0.1:4190
 ```
 
 Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, zoom, and trigger audio cues on the procedural arterial-red drop studio scene.
+
+## Benchmarking
+
+`scripts/bench.sh` measures WebGL2 GPU/CPU timings, per-pass shader breakdowns (via `EXT_disjoint_timer_query_webgl2`), and draw/triangle counts across Chromium and Firefox using Node's built-in HTTP server and browser debugging protocols.
+
+Inspect all CLI flags:
+
+```bash
+./scripts/bench.sh --help
+```
+
+Example invocations:
+
+```bash
+# Quick Chromium smoke run against examples/sandbox
+./scripts/bench.sh --browser chromium --res 1280x720 --frames 30
+
+# Full 1080p + 720p sweep across both browsers with JSON output and screenshots
+./scripts/bench.sh --res 1920x1080,1280x720 --shots build/bench-shots --out build/bench.json
+
+# Benchmark another game directory with a query string and software WebGL fallback
+./scripts/bench.sh --dir ../my-game/web --query "?shot=0" --gpu swiftshader
+
+# Benchmark an already-running local dev server
+./scripts/bench.sh --url http://127.0.0.1:4190/examples/sandbox/web/ --browser chromium
+```
 
 ## License
 
