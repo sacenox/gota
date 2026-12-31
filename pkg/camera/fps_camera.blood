@@ -218,3 +218,46 @@ pub fn make_viewmodel_camera(fov_rad: f32, aspect: f32, near: f32, far: f32) -> 
         forward: gota.math.vec3(0.0, 0.0, -1.0)
     }
 }
+
+pub fn make_viewmodel_camera_world(
+    world_cam: CameraOutput,
+    fov_rad: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> CameraOutput {
+    let fov = if fps_is_finite(fov_rad) && fov_rad > 0.05 { fov_rad } else { 1.2217305 }
+    let proj = gota.math.mat4_perspective(fov, aspect, near, far)
+    CameraOutput {
+        view_proj: gota.math.mat4_mul(proj, world_cam.view)
+        view: world_cam.view
+        proj
+        position: world_cam.position
+        forward: world_cam.forward
+    }
+}
+
+pub fn viewmodel_local_to_world(world_cam: CameraOutput, local_model: gota.math.Mat4) -> gota.math.Mat4 {
+    let m = world_cam.view.m
+    let pos = world_cam.position
+    let cam_to_world = gota.math.Mat4 {
+        m: [
+            m[0], m[4], m[8], 0.0,
+            m[1], m[5], m[9], 0.0,
+            m[2], m[6], m[10], 0.0,
+            pos.x, pos.y, pos.z, 1.0,
+        ]
+    }
+    gota.math.mat4_mul(cam_to_world, local_model)
+}
+
+pub fn FpsCamera.viewmodel_pose(
+    cam: FpsCamera,
+    fov_rad: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> CameraOutput {
+    let world_cam = cam.pose(aspect, near, far)
+    make_viewmodel_camera_world(world_cam, fov_rad, aspect, near, far)
+}

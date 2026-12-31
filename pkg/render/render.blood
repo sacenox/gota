@@ -26,6 +26,8 @@ pub const CMD_LIGHT2D_AMBIENT: u32 = 21
 pub const CMD_POINT_LIGHTS_2D: u32 = 22
 pub const CMD_SPRITE_BATCH: u32 = 23
 pub const CMD_AUDIO_MUTE: u32 = 24
+pub const CMD_ENVIRONMENT: u32 = 25
+pub const CMD_POST_GRADE: u32 = 26
 
 pub const MAX_POINT_LIGHTS: u32 = 16
 pub const POINT_LIGHT_STRIDE: u64 = 8
@@ -254,6 +256,64 @@ pub fn CmdWriter.emit_post_process(
     data[w.data_len + 3] = exposure
     w.data_len += 4
     w.push_cmd1(mut cmd, CMD_POST_PROCESS, off)
+}
+
+pub fn CmdWriter.emit_post_grade(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    grain_strength: f32,
+    chromatic_strength: f32,
+    saturation: f32,
+    contrast: f32,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+) {
+    if w.data_len + 8 > data.len { return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = grain_strength
+    data[w.data_len + 1] = chromatic_strength
+    data[w.data_len + 2] = saturation
+    data[w.data_len + 3] = contrast
+    data[w.data_len + 4] = tint_r
+    data[w.data_len + 5] = tint_g
+    data[w.data_len + 6] = tint_b
+    data[w.data_len + 7] = 0.0
+    w.data_len += 8
+    w.push_cmd1(mut cmd, CMD_POST_GRADE, off)
+}
+
+pub fn CmdWriter.emit_environment(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    key_rgb: gota.math.Vec3,
+    sky_ambient_rgb: gota.math.Vec3,
+    ground_ambient_rgb: gota.math.Vec3,
+    fog_rgb: gota.math.Vec3,
+    env_spec_strength: f32,
+) {
+    if w.data_len + 16 > data.len { return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = key_rgb.x
+    data[w.data_len + 1] = key_rgb.y
+    data[w.data_len + 2] = key_rgb.z
+    data[w.data_len + 3] = env_spec_strength
+    data[w.data_len + 4] = sky_ambient_rgb.x
+    data[w.data_len + 5] = sky_ambient_rgb.y
+    data[w.data_len + 6] = sky_ambient_rgb.z
+    data[w.data_len + 7] = 0.0
+    data[w.data_len + 8] = ground_ambient_rgb.x
+    data[w.data_len + 9] = ground_ambient_rgb.y
+    data[w.data_len + 10] = ground_ambient_rgb.z
+    data[w.data_len + 11] = 0.0
+    data[w.data_len + 12] = fog_rgb.x
+    data[w.data_len + 13] = fog_rgb.y
+    data[w.data_len + 14] = fog_rgb.z
+    data[w.data_len + 15] = 0.0
+    w.data_len += 16
+    w.push_cmd1(mut cmd, CMD_ENVIRONMENT, off)
 }
 
 pub fn CmdWriter.emit_skybox(

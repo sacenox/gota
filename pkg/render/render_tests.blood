@@ -314,3 +314,58 @@ test "cmd writer encodes CMD_AUDIO_MUTE and sprite flip flags have expected bit 
     assert cmd[0] == CMD_AUDIO_MUTE && cmd[1] == 1 && cmd[2] == 1
     assert cmd[3] == CMD_AUDIO_MUTE && cmd[4] == 1 && cmd[5] == 0
 }
+
+test "cmd writer encodes CMD_ENVIRONMENT, CMD_POST_GRADE, and camera fog/exposure" {
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 128]
+    let w = CmdWriter.new()
+
+    w.emit_camera(
+        mut cmd, mut data,
+        gota.math.IDENTITY_MAT4,
+        gota.math.vec3(1.0, 2.0, 3.0),
+        4.5,
+        gota.math.vec3(0.0, 1.0, 0.0),
+        0.25,
+        0.045,
+        1.75,
+    )
+    assert cmd[0] == CMD_CAMERA
+    assert gota.math.absf(data[25] - 0.045) < 0.0001
+    assert gota.math.absf(data[26] - 1.75) < 0.0001
+
+    let env_cmd = w.cmd_len
+    let env_off = w.data_len
+    w.emit_environment(
+        mut cmd, mut data,
+        gota.math.vec3(0.76, 0.84, 0.94),
+        gota.math.vec3(0.42, 0.50, 0.62),
+        gota.math.vec3(0.18, 0.20, 0.22),
+        gota.math.vec3(0.62, 0.68, 0.74),
+        1.25,
+    )
+    assert cmd[env_cmd] == CMD_ENVIRONMENT
+    assert cmd[env_cmd + 1] == 1
+    assert cmd[env_cmd + 2] == env_off.to_u32()
+    assert gota.math.absf(data[env_off] - 0.76) < 0.0001
+    assert gota.math.absf(data[env_off + 3] - 1.25) < 0.0001
+    assert gota.math.absf(data[env_off + 4] - 0.42) < 0.0001
+    assert gota.math.absf(data[env_off + 8] - 0.18) < 0.0001
+    assert gota.math.absf(data[env_off + 12] - 0.62) < 0.0001
+    assert w.data_len == env_off + 16
+
+    let grade_cmd = w.cmd_len
+    let grade_off = w.data_len
+    w.emit_post_grade(mut cmd, mut data, 0.04, 1.5, 0.85, 1.12, 0.96, 1.0, 1.04)
+    assert cmd[grade_cmd] == CMD_POST_GRADE
+    assert cmd[grade_cmd + 1] == 1
+    assert cmd[grade_cmd + 2] == grade_off.to_u32()
+    assert gota.math.absf(data[grade_off] - 0.04) < 0.0001
+    assert gota.math.absf(data[grade_off + 1] - 1.5) < 0.0001
+    assert gota.math.absf(data[grade_off + 2] - 0.85) < 0.0001
+    assert gota.math.absf(data[grade_off + 3] - 1.12) < 0.0001
+    assert gota.math.absf(data[grade_off + 4] - 0.96) < 0.0001
+    assert gota.math.absf(data[grade_off + 5] - 1.0) < 0.0001
+    assert gota.math.absf(data[grade_off + 6] - 1.04) < 0.0001
+    assert w.data_len == grade_off + 8
+}

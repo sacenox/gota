@@ -220,6 +220,39 @@ test "fps camera embeds in repr C state, clamps pitch, rejects nan, keeps orthon
     assert vm.view_proj.m[11] == -1.0
 }
 
+test "world-lit viewmodel camera places weapon at player world pose with identical clip projection" {
+    let cfg = DEFAULT_FPS_CAMERA_CONFIG
+    let cam = FpsCamera.new(gota.math.vec3(20.0, 1.7, -4.5), 0.85, cfg)
+    cam.pitch = -0.22
+    cam.roll_tilt = 0.03
+    let aspect = 16.0 / 9.0
+    let world_cam = cam.pose(aspect, 0.05, 250.0)
+    let vm_world = make_viewmodel_camera_world(world_cam, 1.15, aspect, 0.01, 10.0)
+    let vm_fps = cam.viewmodel_pose(1.15, aspect, 0.01, 10.0)
+    let vm_local = make_viewmodel_camera(1.15, aspect, 0.01, 10.0)
+
+    assert gota.math.absf(vm_world.position.dist(world_cam.position)) < 0.0001
+    assert gota.math.absf(vm_world.forward.dist(world_cam.forward)) < 0.0001
+    assert gota.math.absf(vm_fps.position.dist(world_cam.position)) < 0.0001
+
+    let local_offset = gota.math.vec3(0.24, -0.20, -0.55)
+    let local_model = gota.math.mat4_translation(local_offset.x, local_offset.y, local_offset.z)
+    let world_model = viewmodel_local_to_world(world_cam, local_model)
+
+    let (fwd, right, up) = cam.basis()
+    let expected_wp = world_cam.position
+        .add(right.scale(local_offset.x))
+        .add(up.scale(local_offset.y))
+        .add(fwd.scale(-local_offset.z))
+    let actual_wp = gota.math.mat4_transform_point(world_model, gota.math.ZERO)
+    assert gota.math.absf(actual_wp.dist(expected_wp)) < 0.001
+
+    let tip_local = gota.math.vec3(0.05, 0.04, -0.30)
+    let ndc_local = gota.math.mat4_transform_point(vm_local.view_proj, gota.math.mat4_transform_point(local_model, tip_local))
+    let ndc_world = gota.math.mat4_transform_point(vm_world.view_proj, gota.math.mat4_transform_point(world_model, tip_local))
+    assert gota.math.absf(ndc_local.dist(ndc_world)) < 0.001
+}
+
 @repr(C)
 @derive(Copy)
 priv struct EmbeddedCam2DState {
