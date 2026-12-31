@@ -95,6 +95,10 @@ priv struct PostCompLocs {
     pub u_scene_tex: i32
     pub u_bloom_tex: i32
     pub u_inv_res: i32
+    pub u_resolution: i32
+    pub u_time: i32
+    pub u_exposure: i32
+    pub u_vignette: i32
     pub u_post_params: i32
     pub u_post_grade: i32
     pub u_post_analog: i32
@@ -191,19 +195,26 @@ priv fn create_color_fbo(gl: gota.gl.Gl, w: u32, h: u32, prefer_hdr: bool) -> (u
 }
 
 pub fn Renderer2D.create(gl: gota.gl.Gl, width: u32, height: u32) -> Renderer2D needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
+    Renderer2D.create_with_shaders(gl, width, height, default_shader_hooks())?
+}
+
+pub fn Renderer2D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, shaders: ShaderHooks) -> Renderer2D needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
     let w = if width == 0u32 { 1u32 } else { width }
     let h = if height == 0u32 { 1u32 } else { height }
     let bw = std.num.max(1u32, w / 2u32)
     let bh = std.num.max(1u32, h / 2u32)
 
+    let sp_fs = build_sprite2d_fs(shaders.sprite2d_custom_fs)
+    let pc_fs = build_post_comp_fs(shaders.post_process_fs)
+
     let ui_p = gl.link_program(UI2D_VS, UI2D_FS)?
     let ui_sp_p = gl.link_program(UI2D_SPRITE_VS, UI2D_FS)?
     let sh_p = gl.link_program(SPRITE2D_SHADOW_VS, SPRITE2D_SHADOW_FS)?
-    let sp_p = gl.link_program(SPRITE2D_VS, SPRITE2D_FS)?
+    let sp_p = gl.link_program(SPRITE2D_VS, sp_fs)?
     let p2d_p = gl.link_program(FULLSCREEN_VS, POST_2D_FS)?
     let be_p = gl.link_program(FULLSCREEN_VS, BLOOM_EXTRACT_FS)?
     let bb_p = gl.link_program(FULLSCREEN_VS, BLOOM_BLUR_FS)?
-    let pc_p = gl.link_program(FULLSCREEN_VS, POST_COMPOSITE_FS)?
+    let pc_p = gl.link_program(FULLSCREEN_VS, pc_fs)?
 
     let ui_quad = query_ui_locs(gl, ui_p)
     let ui_sprite = query_ui_locs(gl, ui_sp_p)
@@ -272,6 +283,10 @@ pub fn Renderer2D.create(gl: gota.gl.Gl, width: u32, height: u32) -> Renderer2D 
         u_scene_tex: pc_scene
         u_bloom_tex: pc_bloom
         u_inv_res: gl.get_uniform_location(pc_p, "uInvRes")
+        u_resolution: gl.get_uniform_location(pc_p, "uResolution")
+        u_time: gl.get_uniform_location(pc_p, "uTime")
+        u_exposure: gl.get_uniform_location(pc_p, "uExposure")
+        u_vignette: gl.get_uniform_location(pc_p, "uVignette")
         u_post_params: gl.get_uniform_location(pc_p, "uPostParams")
         u_post_grade: gl.get_uniform_location(pc_p, "uPostGrade")
         u_post_analog: gl.get_uniform_location(pc_p, "uPostAnalog")
@@ -670,10 +685,15 @@ priv fn run_post_process(mut r: Renderer2D, gl: gota.gl.Gl, threshold: f32, bloo
     gl.active_texture(gota.gl.GL_TEXTURE1)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.bloom_tex_a)
     let eff_exp = if exposure > 0.001f32 { exposure } else { 1.0f32 }
+    let t_sec = r.frame_counter.to_f32() * 0.0166667f32
     gl.uniform2f(r.post_comp.u_inv_res, 1.0f32 / r.width.to_f32(), 1.0f32 / r.height.to_f32())
+    if r.post_comp.u_resolution >= 0 { gl.uniform2f(r.post_comp.u_resolution, r.width.to_f32(), r.height.to_f32()) }
+    if r.post_comp.u_time >= 0 { gl.uniform1f(r.post_comp.u_time, t_sec) }
+    if r.post_comp.u_exposure >= 0 { gl.uniform1f(r.post_comp.u_exposure, eff_exp) }
+    if r.post_comp.u_vignette >= 0 { gl.uniform1f(r.post_comp.u_vignette, vignette) }
     gl.uniform4f(r.post_comp.u_post_params, threshold, bloom_strength, vignette, eff_exp)
     gl.uniform4fv(r.post_comp.u_post_grade, 1, r.post_grade)
-    r.post_analog[3u64] = r.frame_counter.to_f32() * 0.0166667f32
+    r.post_analog[3u64] = t_sec
     gl.uniform4fv(r.post_comp.u_post_analog, 1, r.post_analog)
     gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
     gl.active_texture(gota.gl.GL_TEXTURE1)

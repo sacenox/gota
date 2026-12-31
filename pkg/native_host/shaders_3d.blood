@@ -231,7 +231,7 @@ void main() {
 }
 "
 
-pub const WORLD3D_FS: str = "#version 300 es
+pub const WORLD3D_FS_HEAD: str = "#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
@@ -345,12 +345,22 @@ vec3 applyFog(vec3 color, vec3 worldPos) {
   float fogFactor = clamp(1.0 - exp(-uFogColorDensity.w * dist), 0.0, 1.0);
   return mix(color, uFogColorDensity.rgb, fogFactor);
 }
+"
 
+pub const WORLD3D_FS_TAIL: str = "
 void main() {
   int shadingId = int(floor(vMat + 0.5));
   vec3 N = normalize(vNormal);
   if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(uCamPosTime.xyz - vWorldPos);
+
+  if (shadingId >= 16) {
+    vec4 customOut;
+    if (evalCustomWorldShading(shadingId, vWorldPos, vLocalPos, N, V, vColor, vEmissive, uCamPosTime.w, customOut)) {
+      fragColor = customOut;
+      return;
+    }
+  }
 
   vec3 albedo = pow(max(vColor.rgb, vec3(0.0)), vec3(2.2));
   float alpha = vColor.a;
@@ -433,6 +443,7 @@ out vec4 vColor;
 out vec3 vEmissive;
 out float vMat;
 out vec4 vShadowPos;
+out float vIsSkinned;
 void main() {
   mat4 worldMat = uModel * uPartModel;
   vec4 wp = worldMat * vec4(aPos, 1.0);
@@ -449,6 +460,7 @@ void main() {
   vEmissive = uEmissiveMat.rgb;
   vMat = uEmissiveMat.w;
   vShadowPos = uLightViewProj * wp;
+  vIsSkinned = 0.0;
 }
 "
 
@@ -472,6 +484,7 @@ out vec4 vColor;
 out vec3 vEmissive;
 out float vMat;
 out vec4 vShadowPos;
+out float vIsSkinned;
 void main() {
   vec4 lp = uPartModel * vec4(aPos, 1.0);
   mat3 pm3 = mat3(uPartModel);
@@ -500,6 +513,7 @@ void main() {
   vEmissive = col * iColorEmissive.a;
   vMat = iScaleMat.w;
   vShadowPos = uLightViewProj * vec4(wp, 1.0);
+  vIsSkinned = 0.0;
 }
 "
 
@@ -526,6 +540,7 @@ out vec4 vColor;
 out vec3 vEmissive;
 out float vMat;
 out vec4 vShadowPos;
+out float vIsSkinned;
 void main() {
   ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
   float weightSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
@@ -549,10 +564,11 @@ void main() {
   vEmissive = uEmissiveMat.rgb;
   vMat = uEmissiveMat.w;
   vShadowPos = uLightViewProj * wp;
+  vIsSkinned = 1.0;
 }
 "
 
-pub const GLB3D_FS: str = "#version 300 es
+pub const GLB3D_FS_HEAD: str = "#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
@@ -562,6 +578,7 @@ in vec4 vColor;
 in vec3 vEmissive;
 in float vMat;
 in vec4 vShadowPos;
+in float vIsSkinned;
 uniform vec4 uCamPosTime;
 uniform vec4 uKeyDirAmbient;
 uniform vec3 uKeyColor;
@@ -704,11 +721,19 @@ vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, fl
   }
   return acc;
 }
+"
 
+pub const GLB3D_FS_TAIL: str = "
 void main() {
   int shadingId = int(floor(vMat + 0.5));
+  float time = uCamPosTime.w;
   vec3 N = normalize(vNormal);
   if (!gl_FrontFacing) N = -N;
+  vec4 preOut;
+  if (evalGlbPreSample(shadingId, vWorldPos, vLocalPos, N, vUv, vColor, vEmissive, time, vIsSkinned, preOut)) {
+    fragColor = preOut;
+    return;
+  }
 
   vec4 baseTex = texture(uBaseMap, vUv);
   float alpha = baseTex.a * uBaseColor.a * vColor.a;
@@ -727,6 +752,14 @@ void main() {
   }
   vec3 V = normalize(uCamPosTime.xyz - vWorldPos);
   float ndv = max(dot(N, V), 0.0);
+
+  if (shadingId >= 16) {
+    vec4 customOut;
+    if (evalCustomGlbShading(shadingId, vWorldPos, vLocalPos, N, V, albedo, alpha, totalEmissive, ao, metallic, roughness, time, vIsSkinned, customOut)) {
+      fragColor = customOut;
+      return;
+    }
+  }
 
   if (shadingId == 1) {
     fragColor = vec4(applyFog(max(albedo + totalEmissive, vec3(0.0)), vWorldPos), alpha);
@@ -792,18 +825,23 @@ void main() {
   vec3 specEnv = envRadiance(refl, roughness, keyDir, keyCol * 0.45) * fEnv * (1.0 - roughness * 0.55) * mix(0.32, 1.0, shadow) * uEnvSpecStrength;
   vec3 ambient = kdEnv * albedo * hemiAmb * (ambStrength * 6.4);
   vec3 lit = (ambient + total) * ao + specEnv + totalEmissive;
+  lit = evalPostPbr(shadingId, lit, vWorldPos, vLocalPos, N, V, albedo, ao, metallic, roughness, shadow, time, vIsSkinned);
   lit = applyFog(max(lit, vec3(0.0)), vWorldPos);
   fragColor = vec4(lit, alpha);
 }
 "
 
-pub const POST_3D_COMPOSITE_FS: str = "#version 300 es
+pub const POST_3D_COMPOSITE_FS_HEAD: str = "#version 300 es
 precision highp float;
 in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform sampler2D uBloomTex;
 uniform sampler2D uDepthTex;
 uniform vec2 uInvRes;
+uniform vec2 uResolution;
+uniform float uTime;
+uniform float uExposure;
+uniform float uVignette;
 uniform vec4 uPostParams;
 uniform vec4 uOutlineParams;
 uniform vec3 uOutlineColor;
@@ -825,7 +863,9 @@ float postHash12(vec2 p) {
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
+"
 
+pub const POST_3D_COMPOSITE_FS_TAIL: str = "
 void main() {
   float bloomStr = uPostParams.y;
   float vigStr = uPostParams.z;
@@ -906,6 +946,7 @@ void main() {
     finalCol += vec3(gn * uPostAnalog.x);
   }
 
+  finalCol = evalPostProcess(finalCol, vUv, uTime, uResolution);
   fragColor = vec4(clamp(finalCol, vec3(0.0), vec3(1.0)), 1.0);
 }
 "

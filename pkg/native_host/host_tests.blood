@@ -191,3 +191,79 @@ test "Renderer3D executes shadow pass, skybox, environment, GLB PBR draw, post c
         ctx.gl.delete_texture(out_tex)
     }
 }
+
+test "Renderer3D executes custom world_custom_fs and post_process_fs ShaderHooks on headless GPU" {
+    provide { std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, 96u32, 96u32, false)?
+        defer ctx.destroy()
+
+        let out_fbo = ctx.gl.create_framebuffer()
+        let out_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, out_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), 96, 96, 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, out_tex, 0)
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let hooks = ShaderHooks {
+            world_custom_fs: "
+bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec4 color, vec3 emissive, float time, out vec4 result) {
+  if (shadingId == 16) {
+    result = vec4(0.0, 2.0, 0.0, 1.0);
+    return true;
+  }
+  result = vec4(0.0);
+  return false;
+}
+"
+            post_process_fs: "
+vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) {
+  return vec3(color.g, color.b, color.r);
+}
+"
+        }
+
+        let r3d = Renderer3D.create_with_shaders(ctx.gl, 96u32, 96u32, hooks)?
+        defer r3d.destroy(ctx.gl)
+
+        let cmd = Vec.filled<u32>(256u64, 0u32)
+        let data = Vec.filled<f32>(1024u64, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+        let w = gota.render.CmdWriter.new()
+        let mb = gota.render.MeshBuilder.begin(w)
+        mb.quad(
+            mut w, mut data.slice_mut(0u64, 1024u64), mut idx.slice_mut(0u64, 64u64),
+            gota.math.vec3(-4.0f32, -4.0f32, 0.0f32),
+            gota.math.vec3(4.0f32, -4.0f32, 0.0f32),
+            gota.math.vec3(4.0f32, 4.0f32, 0.0f32),
+            gota.math.vec3(-4.0f32, 4.0f32, 0.0f32),
+            gota.math.vec3(0.0f32, 0.0f32, 1.0f32),
+            1.0f32, 1.0f32, 1.0f32,
+            gota.render.SHADING_CUSTOM_0,
+        )
+        mb.finish(mut w, mut cmd.slice_mut(0u64, 256u64), 1u32)
+
+        w.emit_clear(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        let eye = gota.math.vec3(0.0f32, 0.0f32, 2.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(1.0f32, 1.0f32, 0.1f32, 20.0f32),
+            gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        w.emit_camera(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), vp, eye, 1.25f32, gota.math.vec3(0.0f32, 1.0f32, 0.0f32), 0.1f32, 0.0f32, 1.0f32)
+        w.emit_draw_mesh(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 1u32, gota.render.FLAG_DOUBLE_SIDED, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_CUSTOM_0)
+        w.emit_post_process(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+
+        r3d.execute(ctx.gl, cmd.view_of(), w.cmd_len, data.view_of(), w.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("shader_hooks_test")?
+
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px = ctx.gl.read_pixels_rgba(0, 0, 96u32, 96u32)
+        let c = (48u64 * 96u64 + 48u64) * 4u64
+        assert px[c] > 180u8
+        assert px[c + 1u64] < 40u8
+        assert px[c + 2u64] < 40u8
+
+        ctx.gl.delete_framebuffer(out_fbo)
+        ctx.gl.delete_texture(out_tex)
+    }
+}

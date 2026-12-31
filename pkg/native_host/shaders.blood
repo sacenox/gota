@@ -46,12 +46,16 @@ void main() {
 }
 "
 
-pub const POST_COMPOSITE_FS: str = "#version 300 es
+pub const POST_COMPOSITE_FS_HEAD: str = "#version 300 es
 precision highp float;
 in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform sampler2D uBloomTex;
 uniform vec2 uInvRes;
+uniform vec2 uResolution;
+uniform float uTime;
+uniform float uExposure;
+uniform float uVignette;
 uniform vec4 uPostParams;
 uniform vec4 uPostGrade;
 uniform vec4 uPostAnalog;
@@ -66,7 +70,9 @@ float postHash12(vec2 p) {
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
+"
 
+pub const POST_COMPOSITE_FS_TAIL: str = "
 void main() {
   float bloomStr = uPostParams.y;
   float vigStr = uPostParams.z;
@@ -106,6 +112,7 @@ void main() {
     finalCol += vec3(gn * uPostAnalog.x);
   }
 
+  finalCol = evalPostProcess(finalCol, vUv, uTime, uResolution);
   fragColor = vec4(clamp(finalCol, vec3(0.0), vec3(1.0)), 1.0);
 }
 "
@@ -354,7 +361,7 @@ void main() {
 }
 "
 
-pub const SPRITE2D_FS: str = "#version 300 es
+pub const SPRITE2D_FS_HEAD: str = "#version 300 es
 precision highp float;
 
 in vec3 vWorldPos;
@@ -375,7 +382,9 @@ uniform vec4 uLight2DPosRad[32];
 uniform vec4 uLight2DColInt[32];
 
 out vec4 fragColor;
+"
 
+pub const SPRITE2D_FS_TAIL: str = "
 void main() {
   vec4 tex = uHasTex > 0.5 ? texture(uTex, vUv) : vec4(1.0);
   float alpha = tex.a * vColor.a;
@@ -436,7 +445,7 @@ void main() {
 
   float flash = clamp(vFlashFlagsRot.x, 0.0, 1.0);
   col = mix(col, vec3(alpha), flash);
-  fragColor = vec4(col, alpha);
+  fragColor = evalCustomSprite2D(vec4(col, alpha), vUv, vWorldPos, flags, flash);
 }
 "
 

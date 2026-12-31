@@ -92,6 +92,10 @@ priv struct Post3dCompLocs {
     pub u_bloom_tex: i32
     pub u_depth_tex: i32
     pub u_inv_res: i32
+    pub u_resolution: i32
+    pub u_time: i32
+    pub u_exposure: i32
+    pub u_vignette: i32
     pub u_post_params: i32
     pub u_outline_params: i32
     pub u_outline_color: i32
@@ -357,6 +361,10 @@ priv fn pow22(v: f32) -> f32 {
 }
 
 pub fn Renderer3D.create(gl: gota.gl.Gl, width: u32, height: u32) -> Renderer3D needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
+    Renderer3D.create_with_shaders(gl, width, height, default_shader_hooks())?
+}
+
+pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, shaders: ShaderHooks) -> Renderer3D needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
     let w = if width == 0u32 { 1u32 } else { width }
     let h = if height == 0u32 { 1u32 } else { height }
     let bw = std.num.max(1u32, w / 2u32)
@@ -369,10 +377,14 @@ pub fn Renderer3D.create(gl: gota.gl.Gl, width: u32, height: u32) -> Renderer3D 
     let shadow_mask_inst = query_shadow_locs(gl, gl.link_program(SHADOW_MASK_INST_VS, SHADOW_MASK_FS)?)
     let shadow_mask_skin = query_shadow_locs(gl, gl.link_program(SHADOW_MASK_SKIN_VS, SHADOW_MASK_FS)?)
 
-    let world_3d = query_lit_locs(gl, gl.link_program(WORLD3D_VS, WORLD3D_FS)?)
-    let glb_3d = query_lit_locs(gl, gl.link_program(GLB3D_VS, GLB3D_FS)?)
-    let glb_inst_3d = query_lit_locs(gl, gl.link_program(GLB_INST3D_VS, GLB3D_FS)?)
-    let glb_skin_3d = query_lit_locs(gl, gl.link_program(GLB_SKIN3D_VS, GLB3D_FS)?)
+    let world_fs = build_world3d_fs(shaders.world_custom_fs)
+    let glb_fs = build_glb3d_fs(shaders.glb_pre_sample_fs, shaders.glb_custom_fs, shaders.post_pbr_hook)
+    let post_fs = build_post3d_fs(shaders.post_process_fs)
+
+    let world_3d = query_lit_locs(gl, gl.link_program(WORLD3D_VS, world_fs)?)
+    let glb_3d = query_lit_locs(gl, gl.link_program(GLB3D_VS, glb_fs)?)
+    let glb_inst_3d = query_lit_locs(gl, gl.link_program(GLB_INST3D_VS, glb_fs)?)
+    let glb_skin_3d = query_lit_locs(gl, gl.link_program(GLB_SKIN3D_VS, glb_fs)?)
 
     let sky_p = gl.link_program(SKYBOX_VS, SKYBOX_FS)?
     let sky = SkyProgLocs {
@@ -398,7 +410,7 @@ pub fn Renderer3D.create(gl: gota.gl.Gl, width: u32, height: u32) -> Renderer3D 
     if bb_tex >= 0 { gl.uniform1i(bb_tex, 0) }
     let bloom_blur = BloomBlurLocs { prog: bb_p, u_tex: bb_tex, u_dir: gl.get_uniform_location(bb_p, "uDir") }
 
-    let pc_p = gl.link_program(FULLSCREEN_VS, POST_3D_COMPOSITE_FS)?
+    let pc_p = gl.link_program(FULLSCREEN_VS, post_fs)?
     gl.use_program(pc_p)
     let pc_s = gl.get_uniform_location(pc_p, "uSceneTex")
     let pc_b = gl.get_uniform_location(pc_p, "uBloomTex")
@@ -412,6 +424,10 @@ pub fn Renderer3D.create(gl: gota.gl.Gl, width: u32, height: u32) -> Renderer3D 
         u_bloom_tex: pc_b
         u_depth_tex: pc_d
         u_inv_res: gl.get_uniform_location(pc_p, "uInvRes")
+        u_resolution: gl.get_uniform_location(pc_p, "uResolution")
+        u_time: gl.get_uniform_location(pc_p, "uTime")
+        u_exposure: gl.get_uniform_location(pc_p, "uExposure")
+        u_vignette: gl.get_uniform_location(pc_p, "uVignette")
         u_post_params: gl.get_uniform_location(pc_p, "uPostParams")
         u_outline_params: gl.get_uniform_location(pc_p, "uOutlineParams")
         u_outline_color: gl.get_uniform_location(pc_p, "uOutlineColor")
@@ -954,6 +970,10 @@ priv fn run_post_3d(mut r: Renderer3D, gl: gota.gl.Gl, threshold: f32, bloom_str
     let post_exp = if exposure > 0.001f32 { exposure } else { 1.0f32 }
     let eff_exp = post_exp * r.cam_exposure
     gl.uniform2f(r.post_3d.u_inv_res, 1.0f32 / r.width.to_f32(), 1.0f32 / r.height.to_f32())
+    if r.post_3d.u_resolution >= 0 { gl.uniform2f(r.post_3d.u_resolution, r.width.to_f32(), r.height.to_f32()) }
+    if r.post_3d.u_time >= 0 { gl.uniform1f(r.post_3d.u_time, r.cam_pos_time[3u64]) }
+    if r.post_3d.u_exposure >= 0 { gl.uniform1f(r.post_3d.u_exposure, eff_exp) }
+    if r.post_3d.u_vignette >= 0 { gl.uniform1f(r.post_3d.u_vignette, vignette) }
     gl.uniform4f(r.post_3d.u_post_params, threshold, bloom_strength, vignette, eff_exp)
     gl.uniform4fv(r.post_3d.u_outline_params, 1, r.outline_params)
     gl.uniform3fv(r.post_3d.u_outline_color, 1, r.outline_color)

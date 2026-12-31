@@ -18,7 +18,8 @@ Native Linux 2D, 3D PBR, UI, post-process, and audio `CmdWriter` executor for `g
 - `png.blood`: pure-Blood PNG decoder (`std.compress.deflate.inflate_zlib`), RGBA PNG encoder, CPU premultiplied alpha, and row flip helpers
 - `shaders.blood`: verbatim `#version 300 es` 2D, bloom, and UI shaders matching `web/gpu.js`
 - `shaders_3d.blood`: verbatim `#version 300 es` 3D PBR, shadow, cutout shadow, skybox, and composite shaders matching `web/gpu.js`
+- `shader_hooks.blood`: `ShaderHooks` struct (`world_custom_fs`, `glb_pre_sample_fs`, `glb_custom_fs`, `post_pbr_hook`, `post_process_fs`, `sprite2d_custom_fs`) and GLSL splice builders mirroring `bootGame({ shaders })`
 - `assets.blood`: GLB 2.0 GPU uploader (`gota.gltf` -> GLES 3.0 VAOs/textures) and `manifest.json` loader
-- `executor.blood`: `Renderer2D` FBO/bloom/sprite/UI pipeline and audio command dispatcher
-- `renderer_3d.blood`: `Renderer3D` 3D shadow/PBR/skybox/post/UI pipeline
+- `executor.blood`: `Renderer2D` (`create` / `create_with_shaders`) FBO/bloom/sprite/UI pipeline and audio command dispatcher
+- `renderer_3d.blood`: `Renderer3D` (`create` / `create_with_shaders`) 3D shadow/PBR/skybox/post/UI pipeline
 - `input_bridge.blood`: `InputBridge` mapping `gota.window.Event` into `gota.input.InputState` and `gota.ui.UiPointer`
