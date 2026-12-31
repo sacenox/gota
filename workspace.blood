@@ -1,0 +1,7 @@
+Workspace {
+    members: [
+        "pkg/*"
+        "tools/*"
+        "examples/sandbox/game"
+    ]
+}

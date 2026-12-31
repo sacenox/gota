@@ -1,0 +1,393 @@
+namespace gota.glb_tools
+
+@derive(Copy)
+pub struct TexOptConfig {
+    pub max_base: u64
+    pub max_normal: u64
+    pub max_mr: u64
+    pub max_emissive: u64
+    pub quality: u64
+}
+
+pub fn default_tex_opt_config() -> TexOptConfig {
+    TexOptConfig {
+        max_base: 1024
+        max_normal: 1024
+        max_mr: 512
+        max_emissive: 512
+        quality: 88
+    }
+}
+
+priv struct ImageUse {
+    pub slot: str
+}
+
+@derive(Copy)
+pub struct TexTarget {
+    pub tw: u64
+    pub th: u64
+    pub quality: u64
+    pub is_jpeg: bool
+    pub kind_code: u32
+}
+
+pub const KIND_BASE: u32 = 0
+pub const KIND_RGBA: u32 = 1
+pub const KIND_MR: u32 = 2
+pub const KIND_NORMAL: u32 = 3
+pub const KIND_EMISSIVE: u32 = 4
+
+pub fn is_pot(n: u64) -> bool {
+    n > 0 && (n & (n - 1)) == 0
+}
+
+pub fn mip_bytes(w: u64, h: u64) -> u64 {
+    let cw = w
+    let ch = h
+    let total: u64 = 0
+    while true {
+        total += cw * ch * 4
+        if cw == 1 && ch == 1 { break }
+        cw = std.num.max(1u64, cw / 2)
+        ch = std.num.max(1u64, ch / 2)
+    }
+    total
+}
+
+pub fn fit_pot(w: u64, h: u64, cap: u64, max_pixels: u64) -> (u64, u64) {
+    let max_dim = std.num.max(w, h).to_f64()
+    let scale = std.f64.min(1.0, cap.to_f64() / max_dim)
+    let iw = std.f64.max(16.0, w.to_f64() * scale)
+    let ih = std.f64.max(16.0, h.to_f64() * scale)
+    let pw = std.f64.round(std.f64.log2(iw)).to_u64()
+    let ph = std.f64.round(std.f64.log2(ih)).to_u64()
+    let tw = std.num.min(cap, std.num.max(16u64, 1u64 << pw))
+    let th = std.num.min(cap, std.num.max(16u64, 1u64 << ph))
+    while tw * th > max_pixels && (tw > 16 || th > 16) {
+        if tw >= th && (tw.to_f64() / iw >= th.to_f64() / ih || th <= 16) {
+            tw /= 2
+        } else {
+            th /= 2
+        }
+    }
+    (tw, th)
+}
+
+priv fn choose_target(cfg: TexOptConfig, uses: [ImageUse], w: u64, h: u64, has_alpha: bool, orig_mime: str) -> TexTarget {
+    let has_mr = false
+    let has_emissive = false
+    let has_normal = false
+    for i in 0u64..uses.len {
+        let u = uses[i]
+        if u.slot == "mr" { has_mr = true }
+        if u.slot == "emissive" { has_emissive = true }
+        if u.slot == "normal" { has_normal = true }
+    }
+    if has_mr {
+        let (tw, th) = fit_pot(w, h, cfg.max_mr, cfg.max_mr * cfg.max_mr)
+        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: false, kind_code: KIND_MR }
+    }
+    if has_emissive {
+        let (tw, th) = fit_pot(w, h, cfg.max_emissive, cfg.max_emissive * cfg.max_emissive)
+        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: true, kind_code: KIND_EMISSIVE }
+    }
+    if has_normal {
+        let (tw, th) = fit_pot(w, h, cfg.max_normal, cfg.max_normal * cfg.max_normal)
+        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: true, kind_code: KIND_NORMAL }
+    }
+    if has_alpha {
+        let (tw, th) = fit_pot(w, h, cfg.max_base, cfg.max_base * cfg.max_base)
+        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: false, kind_code: KIND_RGBA }
+    }
+    let (tw, th) = fit_pot(w, h, cfg.max_base, cfg.max_base * cfg.max_base)
+    let is_jpeg = orig_mime != "image/png"
+    TexTarget { tw, th, quality: cfg.quality, is_jpeg, kind_code: KIND_BASE }
+}
+
+priv fn run_magick(move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("magick")
+    cmd.args = move args
+    let out = std.sys.Process.run(cmd)?
+    out.stdout
+}
+
+priv fn probe_image(path: str) -> (u64, u64, bool, bool) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, ToolError } {
+    let info = run_magick(move ["identify", "-format", "%w %h %A %[fx:minima.a]", path.clone()])?
+    let parts = info.trim().split(" ")
+    if parts.len() < 4 {
+        fail ToolError { message: "magick identify returned unexpected output: $info" }
+    }
+    let w = std.num.parse_u64(parts[0])?
+    let h = std.num.parse_u64(parts[1])?
+    let has_alpha_chan = parts[2] == "Blend" || parts[2] == "True"
+    let has_translucent = if has_alpha_chan {
+        std.num.parse_f64(parts[3])? < 0.996
+    } else {
+        false
+    }
+    (w, h, has_translucent, has_alpha_chan)
+}
+
+priv fn convert_image(in_path: str, out_path: str, tgt: TexTarget) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dim = "${tgt.tw}x${tgt.th}!"
+    let args: Vec<str> = [in_path.clone()]
+    if tgt.kind_code == KIND_MR {
+        args.push("-alpha")
+        args.push("off")
+        args.push("-filter")
+        args.push("Lanczos")
+        args.push("-resize")
+        args.push(dim)
+        args.push("-strip")
+        args.push("PNG24:$out_path")
+    } else if tgt.kind_code == KIND_NORMAL {
+        args.push("-alpha")
+        args.push("off")
+        args.push("-filter")
+        args.push("Lanczos")
+        args.push("-resize")
+        args.push(dim)
+        args.push("-strip")
+        args.push("-sampling-factor")
+        args.push("4:4:4")
+        args.push("-quality")
+        args.push("${tgt.quality}")
+        args.push("JPEG:$out_path")
+    } else if tgt.kind_code == KIND_RGBA {
+        args.push("-colorspace")
+        args.push("RGB")
+        args.push("-filter")
+        args.push("Lanczos")
+        args.push("-resize")
+        args.push(dim)
+        args.push("-colorspace")
+        args.push("sRGB")
+        args.push("-strip")
+        args.push("PNG32:$out_path")
+    } else {
+        args.push("-alpha")
+        args.push("off")
+        args.push("-colorspace")
+        args.push("RGB")
+        args.push("-filter")
+        args.push("Lanczos")
+        args.push("-resize")
+        args.push(dim)
+        args.push("-colorspace")
+        args.push("sRGB")
+        args.push("-strip")
+        if tgt.is_jpeg {
+            args.push("-sampling-factor")
+            args.push("4:4:4")
+            args.push("-quality")
+            args.push("${tgt.quality}")
+            args.push("JPEG:$out_path")
+        } else {
+            args.push("PNG24:$out_path")
+        }
+    }
+    let _ = run_magick(move args)?
+}
+
+priv fn collect_roles(doc: std.json.Cursor) -> Map<u64, Vec<ImageUse>> fails { std.json.Bad } {
+    let tex_sources: Vec<u64> = []
+    if doc.opt_field("textures")? is .Some(texs) {
+        let cur = texs
+        while cur.next_elem()? is .Some(t) {
+            tex_sources.push(t.u64_or("source", 0)?)
+        }
+    }
+    let roles: Map<u64, Vec<ImageUse>> = Map.new()
+    if doc.opt_field("materials")? is .Some(mats) {
+        let cur = mats
+        while cur.next_elem()? is .Some(mat) {
+            if mat.opt_field("pbrMetallicRoughness")? is .Some(pbr) {
+                if pbr.opt_field("baseColorTexture")? is .Some(ref_t) {
+                    let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
+                    let list = roles.lookup(img_i) ?? []
+                    list.push(ImageUse { slot: "base" })
+                    roles.insert(img_i, move list)
+                }
+                if pbr.opt_field("metallicRoughnessTexture")? is .Some(ref_t) {
+                    let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
+                    let list = roles.lookup(img_i) ?? []
+                    list.push(ImageUse { slot: "mr" })
+                    roles.insert(img_i, move list)
+                }
+            }
+            if mat.opt_field("normalTexture")? is .Some(ref_t) {
+                let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
+                let list = roles.lookup(img_i) ?? []
+                list.push(ImageUse { slot: "normal" })
+                roles.insert(img_i, move list)
+            }
+            if mat.opt_field("emissiveTexture")? is .Some(ref_t) {
+                let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
+                let list = roles.lookup(img_i) ?? []
+                list.push(ImageUse { slot: "emissive" })
+                roles.insert(img_i, move list)
+            }
+        }
+    }
+    roles
+}
+
+pub fn optimize_glb(path: str, cfg: TexOptConfig) -> (u64, u64, u64, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
+    let tmp = std.r#test.TempDir.with_prefix("gota-tex-")?
+    let dir = tmp.keep()
+    defer {
+        try {
+            std.sys.Fs.remove_tree(dir)?
+        } catch {
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("Failed to remove temporary directory $dir.")
+        }
+    }
+    optimize_glb_in(path, dir, cfg)?
+}
+
+priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64, u64, u64) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
+    let orig_bytes = std.sys.Fs.read(path)?
+    let d0 = orig_bytes.len()
+    let glb = read_glb(path)?
+    let doc = std.json.Cursor.new(glb.json)
+    let .Some(imgs_cur) = doc.opt_field("images")? else {
+        return (d0, d0, 0, 0)
+    }
+
+    let roles = collect_roles(doc)?
+    let bvs = doc.field("bufferViews")?
+    let bv_offsets: Vec<u64> = []
+    let bv_lengths: Vec<u64> = []
+    let bcur = bvs
+    while bcur.next_elem()? is .Some(bv) {
+        bv_offsets.push(bv.u64_or("byteOffset", 0)?)
+        bv_lengths.push(bv.field("byteLength")?.as_u64()?)
+    }
+
+    let new_blobs: Map<u64, Vec<u8>> = Map.new()
+    let new_mimes: Vec<str> = []
+    let before_vram: u64 = 0
+    let after_vram: u64 = 0
+    let changed = false
+
+    let img_idx: u64 = 0
+    let icur = imgs_cur
+    while icur.next_elem()? is .Some(img) {
+        let bv_i = img.field("bufferView")?.as_u64()?
+        let orig_mime = img.str_or("mimeType", "image/png")?
+        let raw = glb.bin.slice(bv_offsets[bv_i], bv_offsets[bv_i] + bv_lengths[bv_i])
+        let tmp_in = "$tmp_dir/in-$img_idx"
+        let tmp_out = "$tmp_dir/out-$img_idx"
+        std.sys.Fs.write(tmp_in, raw)?
+        let (w, h, has_alpha, has_alpha_chan) = probe_image(tmp_in)?
+        before_vram += mip_bytes(w, h)
+        let uses = roles.lookup(img_idx) ?? []
+        let tgt = choose_target(cfg, uses, w, h, has_alpha, orig_mime)
+        let target_mime = if tgt.is_jpeg { "image/jpeg" } else { "image/png" }
+        let clean = w == tgt.tw && h == tgt.th && is_pot(w) && is_pot(h) && orig_mime == target_mime && !(tgt.kind_code == KIND_MR && has_alpha_chan)
+        if clean {
+            new_blobs.insert(bv_i, move raw)
+            new_mimes.push(orig_mime)
+            after_vram += mip_bytes(w, h)
+        } else {
+            changed = true
+            convert_image(tmp_in, tmp_out, tgt)?
+            let conv = std.sys.Fs.read(tmp_out)?
+            new_blobs.insert(bv_i, move conv)
+            new_mimes.push(target_mime)
+            after_vram += mip_bytes(tgt.tw, tgt.th)
+        }
+        img_idx += 1
+    }
+
+    if !changed {
+        return (d0, d0, before_vram, after_vram)
+    }
+
+    let rebuilt = std.bytes.Bytes.new()
+    let updated_off: Vec<u64> = []
+    let updated_len: Vec<u64> = []
+    for bv_i in 0u64..bv_offsets.len() {
+        let pad = (4 - (rebuilt.len() % 4)) % 4
+        for _ in 0u64..pad { rebuilt.push_byte(0u8) }
+        let off = rebuilt.len()
+        let chunk = match new_blobs.lookup(bv_i) {
+            .Some(b) => b
+            .None => glb.bin.slice(bv_offsets[bv_i], bv_offsets[bv_i] + bv_lengths[bv_i])
+        }
+        rebuilt.push_bytes(chunk)
+        updated_off.push(off)
+        updated_len.push(chunk.len())
+    }
+    let bin_pad = (4 - (rebuilt.len() % 4)) % 4
+    for _ in 0u64..bin_pad { rebuilt.push_byte(0u8) }
+
+    let out_json = std.bytes.Bytes.new()
+    out_json.push_byte(123u8)
+    let first = true
+    let root = doc
+    while root.next_field()? is .Some(f) {
+        if !first { out_json.push_byte(44u8) }
+        first = false
+        push_json_key_raw(mut out_json, f.key_raw)
+        if field_key_is(f, "bufferViews") {
+            out_json.push_byte(91u8)
+            let bvi: u64 = 0
+            let vc = f.value
+            while vc.next_elem()? is .Some(bv) {
+                if bvi > 0 { out_json.push_byte(44u8) }
+                out_json.push_byte(123u8)
+                let vf = true
+                let fc = bv
+                while fc.next_field()? is .Some(bf) {
+                    if field_key_is(bf, "byteOffset") || field_key_is(bf, "byteLength") { continue }
+                    if !vf { out_json.push_byte(44u8) }
+                    vf = false
+                    push_json_key_raw(mut out_json, bf.key_raw)
+                    out_json.push_bytes(bf.value.raw()?)
+                }
+                if !vf { out_json.push_byte(44u8) }
+                out_json.push_str("\"byteOffset\":")
+                out_json.push_u64(updated_off[bvi])
+                out_json.push_str(",\"byteLength\":")
+                out_json.push_u64(updated_len[bvi])
+                out_json.push_byte(125u8)
+                bvi += 1
+            }
+            out_json.push_byte(93u8)
+        } else if field_key_is(f, "buffers") {
+            rewrite_buffers(f.value, rebuilt.len(), mut out_json)?
+        } else if field_key_is(f, "images") {
+            out_json.push_byte(91u8)
+            let ii: u64 = 0
+            let ic = f.value
+            while ic.next_elem()? is .Some(img) {
+                if ii > 0 { out_json.push_byte(44u8) }
+                out_json.push_byte(123u8)
+                let imf = true
+                let fc = img
+                while fc.next_field()? is .Some(mf) {
+                    if field_key_is(mf, "mimeType") { continue }
+                    if !imf { out_json.push_byte(44u8) }
+                    imf = false
+                    push_json_key_raw(mut out_json, mf.key_raw)
+                    out_json.push_bytes(mf.value.raw()?)
+                }
+                if !imf { out_json.push_byte(44u8) }
+                out_json.push_str("\"mimeType\":")
+                std.json.push_str(mut out_json, new_mimes[ii])
+                out_json.push_byte(125u8)
+                ii += 1
+            }
+            out_json.push_byte(93u8)
+        } else {
+            out_json.push_bytes(f.value.raw()?)
+        }
+    }
+    out_json.push_byte(125u8)
+
+    let out_bytes = pack_glb(out_json.view_of(), rebuilt.view_of())
+    std.sys.Fs.write_atomic(path, out_bytes)?
+    (d0, out_bytes.len(), before_vram, after_vram)
+}

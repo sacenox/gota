@@ -1,0 +1,33 @@
+namespace gota.camera
+
+test "orbit camera settles springs, zooms toward cursor, and respects crane arc" {
+    let cfg = default_orbit_config(gota.math.vec3(0.0, 0.6, 0.0), 5.0)
+    let cam = OrbitCamera.new(cfg)
+
+    cam.drag(80.0, -40.0, true)
+    assert cam.yaw.target < 0.0
+    assert cam.pitch.target < 0.0
+
+    for _ in 0u32..180u32 {
+        let _ = cam.step(1.0 / 60.0, 0.0, 0.0, 0.0)
+    }
+    assert gota.math.absf(cam.yaw.value - cam.yaw.target) < 0.001
+
+    assert cam.wheel_zoom(-120.0, 0.35, 0.20, 16.0 / 9.0, 0.0)
+    assert cam.zoom.target < 1.0
+
+    let pose_a = CameraPose { eye: gota.math.vec3(0.0, 2.0, 5.0), target: gota.math.ZERO, focal: 50.0, shift_y: 0.0 }
+    let pose_b = CameraPose { eye: gota.math.vec3(4.0, 2.0, 5.0), target: gota.math.ZERO, focal: 35.0, shift_y: 0.0 }
+    let mid = lerp_camera_pose(pose_a, pose_b, 0.5, 3.0)
+    assert gota.math.absf(mid.eye.x - 2.0) < 0.001
+    assert gota.math.absf(mid.eye.y - 5.0) < 0.001
+}
+
+test "make_shadow_view snaps sub-texel target jitter to identical matrices" {
+    let dir = gota.math.vec3(-0.5, 0.8, -0.3)
+    let a = make_shadow_view(gota.math.vec3(0.0, 0.0, 0.0), dir, 10.0, 10.0, 20.0, 1.0, 50.0, 2048.0)
+    let b = make_shadow_view(gota.math.vec3(0.001, 0.0, 0.001), dir, 10.0, 10.0, 20.0, 1.0, 50.0, 2048.0)
+    for i in 0u64..16u64 {
+        assert gota.math.absf(a.m[i] - b.m[i]) < 0.002
+    }
+}

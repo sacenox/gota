@@ -1,0 +1,8 @@
+Package {
+    name: "gota.rig"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "gota.math", source: .Path { path: "../math" }, caps: [] }
+    ]
+}

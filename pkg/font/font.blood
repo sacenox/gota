@@ -1,0 +1,179 @@
+namespace gota.font
+
+pub const FONT_TEX_ID: u32 = 0
+pub const GLYPH_FIRST: u8 = 32
+pub const GLYPH_LAST: u8 = 126
+pub const GLYPH_COUNT: u64 = 95
+
+@repr(C)
+@derive(Copy)
+pub struct FontAtlas {
+    pub atlas_w: f32
+    pub atlas_h: f32
+    pub cell_px: f32
+    pub cols: u32
+    pub em_px: f32
+    pub baseline_y: f32
+    pub ascent_px: f32
+    pub advances: [f32; 95]
+    pub offsets_x: [f32; 95]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TextStyle {
+    pub size_px: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+    pub shadow: bool
+    pub shadow_r: f32
+    pub shadow_g: f32
+    pub shadow_b: f32
+    pub shadow_a: f32
+    pub shadow_offset_scale: f32
+}
+
+pub fn TextStyle.plain(size_px: f32, r: f32, g: f32, b: f32, a: f32) -> TextStyle {
+    TextStyle {
+        size_px
+        r, g, b, a
+        shadow: false
+        shadow_r: 0.02
+        shadow_g: 0.02
+        shadow_b: 0.02
+        shadow_a: 0.78
+        shadow_offset_scale: 0.075
+    }
+}
+
+pub fn TextStyle.with_shadow(size_px: f32, r: f32, g: f32, b: f32, a: f32) -> TextStyle {
+    TextStyle {
+        size_px
+        r, g, b, a
+        shadow: true
+        shadow_r: 0.02
+        shadow_g: 0.02
+        shadow_b: 0.02
+        shadow_a: 0.78
+        shadow_offset_scale: 0.075
+    }
+}
+
+pub fn FontAtlas.advance_em(atlas: FontAtlas, ch: u8) -> f32 {
+    if ch < GLYPH_FIRST || ch > GLYPH_LAST { return 0.50 }
+    atlas.advances[(ch - GLYPH_FIRST).to_u64()]
+}
+
+pub fn FontAtlas.offset_x_em(atlas: FontAtlas, ch: u8) -> f32 {
+    if ch < GLYPH_FIRST || ch > GLYPH_LAST { return -0.25 }
+    atlas.offsets_x[(ch - GLYPH_FIRST).to_u64()]
+}
+
+pub fn text_width_str(atlas: FontAtlas, s: str, size_px: f32) -> f32 {
+    let w: f32 = 0.0
+    let n = s.len()
+    for i in 0u64..n {
+        w += atlas.advance_em(s.byte(i)) * size_px
+    }
+    w
+}
+
+pub fn text_width_bytes(atlas: FontAtlas, bytes: [u8], count: u64, size_px: f32) -> f32 {
+    let w: f32 = 0.0
+    let n = if count < bytes.len { count } else { bytes.len }
+    for i in 0u64..n {
+        let ch = bytes[i]
+        if ch == 0 { break }
+        w += atlas.advance_em(ch) * size_px
+    }
+    w
+}
+
+pub fn emit_glyph(
+    atlas: FontAtlas,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    ch: u8,
+    x: f32,
+    y: f32,
+    style: TextStyle,
+) -> u32 {
+    if ch <= GLYPH_FIRST || ch > GLYPH_LAST { return 0 }
+    let cols = if atlas.cols > 0 { atlas.cols } else { 16 }
+    let idx = (ch - GLYPH_FIRST).to_u32()
+    let col = (idx % cols).to_f32()
+    let row = (idx / cols).to_f32()
+    let u0 = col * atlas.cell_px / atlas.atlas_w
+    let v0 = row * atlas.cell_px / atlas.atlas_h
+    let u1 = (col + 1.0) * atlas.cell_px / atlas.atlas_w
+    let v1 = (row + 1.0) * atlas.cell_px / atlas.atlas_h
+    let cell_scale = style.size_px / atlas.em_px
+    let quad_sz = atlas.cell_px * cell_scale
+    let gx = x + atlas.offset_x_em(ch) * style.size_px
+    let gy = y - (atlas.baseline_y - atlas.ascent_px) * cell_scale
+    let q: u32 = 0
+    if style.shadow {
+        let sh = gota.math.maxf(1.0, style.size_px * style.shadow_offset_scale)
+        if w.push_ui_quad(
+            mut data,
+            gx + sh, gy + sh, quad_sz, quad_sz,
+            u0, v0, u1, v1,
+            style.shadow_r, style.shadow_g, style.shadow_b, style.a * style.shadow_a,
+        ) {
+            q += 1
+        }
+    }
+    if w.push_ui_quad(
+        mut data,
+        gx, gy, quad_sz, quad_sz,
+        u0, v0, u1, v1,
+        style.r, style.g, style.b, style.a,
+    ) {
+        q += 1
+    }
+    q
+}
+
+pub fn emit_text_bytes(
+    atlas: FontAtlas,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    bytes: [u8],
+    count: u64,
+    x: f32,
+    y: f32,
+    style: TextStyle,
+) -> u32 {
+    let cx = x
+    let quads: u32 = 0
+    let n = if count < bytes.len { count } else { bytes.len }
+    for i in 0u64..n {
+        let ch = bytes[i]
+        if ch == 0 { break }
+        quads += emit_glyph(atlas, mut w, mut data, ch, cx, y, style)
+        cx += atlas.advance_em(ch) * style.size_px
+    }
+    quads
+}
+
+pub fn emit_text(
+    atlas: FontAtlas,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    s: str,
+    x: f32,
+    y: f32,
+    style: TextStyle,
+) -> u32 {
+    let cx = x
+    let quads: u32 = 0
+    let n = s.len()
+    for i in 0u64..n {
+        let ch = s.byte(i)
+        quads += emit_glyph(atlas, mut w, mut data, ch, cx, y, style)
+        cx += atlas.advance_em(ch) * style.size_px
+    }
+    quads
+}

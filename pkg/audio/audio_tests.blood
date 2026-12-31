@@ -1,0 +1,34 @@
+namespace gota.audio
+
+test "sound queue enforces cooldowns, jitter, stereo pan, mute, and cmd drain" {
+    let q = SoundQueue.new()
+    q.configure(1, 0.08, 0.06, 0.10)
+
+    assert q.push_world(1, -10.0, 8.0, 0.8, 1.0)
+    assert q.count == 1
+    assert q.events[0].pan <= -0.84
+    assert !q.push_world(1, 10.0, 8.0, 0.8, 1.0)
+
+    q.advance(0.10)
+    assert q.push_world(1, 10.0, 8.0, 0.8, 1.0)
+    assert q.count == 2
+    assert q.events[1].pan >= 0.84
+    assert q.events[0].pitch != q.events[1].pitch
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 64]
+    let w = gota.render.CmdWriter.new()
+    let drained = q.drain_into(mut w, mut cmd, mut data)
+    assert drained == 2
+    assert q.count == 0
+    assert cmd[0] == gota.render.CMD_AUDIO_EVENTS
+    assert cmd[2] == 2
+    assert data[0] == 1.0
+    assert data[4] == 1.0
+
+    assert q.toggle_mute()
+    q.advance(1.0)
+    assert !q.push(1, 0.8, 1.0, 0.0)
+    assert !q.toggle_mute()
+    assert q.push(1, 0.8, 1.0, 0.0)
+}

@@ -1,0 +1,72 @@
+namespace gota.glb_tools
+
+test "pack_glb and read_glb round-trip and pivots-pack deduplicates bufferViews" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-glb-test-")?
+        let dir = tmp.keep()
+        defer {
+            try {
+                std.sys.Fs.remove_tree(dir)?
+            } catch {
+                std.sys.IoError { .. } => {}
+            }
+        }
+        let glb_path = "$dir/test.glb"
+        let inspect_path = "$dir/inspect.json"
+
+        let json_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Cube\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":4}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"},{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"}],\"buffers\":[{\"byteLength\":8}]}"
+        let bin = [1u8, 2u8, 3u8, 4u8, 1u8, 2u8, 3u8, 4u8]
+        let packed = pack_glb(std.bytes.of_str(json_str), bin)
+        std.sys.Fs.write(glb_path, packed)?
+
+        let inspect_str = "{\"objects\":[{\"name\":\"Cube\",\"location\":[1.0,2.0,3.0],\"rotation_euler\":[0.0,0.0,0.0]}]}"
+        std.sys.write_text(inspect_path, inspect_str)?
+
+        run_pivots(glb_path, [inspect_path], true)?
+        let reread = read_glb(glb_path)?
+        assert reread.bin.len() == 4
+        let doc = std.json.Cursor.new(reread.json)
+        let node0 = doc.field("nodes")?.index(0)?
+        let tr = node0.field("translation")?
+        assert std.f64.abs(tr.index(0)?.as_f64()? - 1.0) < 1e-6
+        assert std.f64.abs(tr.index(1)?.as_f64()? - 3.0) < 1e-6
+        assert std.f64.abs(tr.index(2)?.as_f64()? - (-2.0)) < 1e-6
+    }
+}
+
+test "texture sizing helpers enforce power-of-two caps" {
+    assert is_pot(512)
+    assert !is_pot(300)
+    let (w, h) = fit_pot(2000, 1000, 1024, 1024 * 1024)
+    assert w == 1024 && h == 512
+    assert mip_bytes(64, 64) > 64 * 64 * 4
+}
+
+test "gen-manifest emits manifest.json and Blood bindings from declarative assets.json" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-test-")?
+        let dir = tmp.keep()
+        defer {
+            try {
+                std.sys.Fs.remove_tree(dir)?
+            } catch {
+                std.sys.IoError { .. } => {}
+            }
+        }
+        let rig_path = "$dir/hero_rig.json"
+        let spec_path = "$dir/assets.json"
+        let out_manifest = "$dir/manifest.json"
+        let out_blood = "$dir/bindings.blood"
+
+        std.sys.write_text(rig_path, "{\"bone_count\":2,\"parents\":[-1,0],\"rest_heads\":[[0,0,0],[0,1,0]]}")?
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"ASSET_HERO\",\"name\":\"hero\",\"path\":\"models/hero.glb\",\"double_sided\":true}],\"rigs\":[{\"prefix\":\"HERO\",\"fn_prefix\":\"hero\",\"path\":\"$rig_path\"}]}")?
+
+        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        assert ac == 1 && rc == 1
+        let mtxt = std.sys.Fs.read_text(out_manifest)?
+        let btxt = std.sys.Fs.read_text(out_blood)?
+        assert mtxt.contains("\"doubleSided\": true")
+        assert btxt.contains("pub const ASSET_HERO: u32 = 0")
+        assert btxt.contains("pub const HERO_BONE_COUNT: u32 = 2")
+    }
+}

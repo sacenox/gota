@@ -1,0 +1,57 @@
+namespace gota.render
+
+test "cmd writer encodes clear, camera, lights, and mesh upload cleanly" {
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 512]
+    let idx = [0u32; 64]
+    let w = CmdWriter.new()
+
+    let mb = MeshBuilder.begin(w)
+    let up = gota.math.vec3(0.0, 1.0, 0.0)
+    mb.quad(
+        mut w, mut data, mut idx,
+        gota.math.vec3(-1.0, 0.0, -1.0),
+        gota.math.vec3(1.0, 0.0, -1.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(-1.0, 0.0, 1.0),
+        up, 0.9, 0.1, 0.1, SHADING_PBR,
+    )
+    mb.finish(mut w, mut cmd, 1)
+    assert mb.verts == 4
+    assert mb.indices == 6
+    assert cmd[0] == CMD_UPLOAD_MESH
+    assert cmd[1] == 5
+    assert cmd[2] == 1
+    assert cmd[3] == 4
+    assert cmd[4] == 6
+    assert w.data_len == 40
+    assert w.idx_len == 6
+
+    w.emit_clear(mut cmd, mut data, 0.02, 0.03, 0.04, 1.0)
+    w.emit_camera(mut cmd, mut data, gota.math.IDENTITY_MAT4, gota.math.vec3(0.0, 2.0, 5.0), 1.5, up, 0.1, 0.0, 1.0)
+    let loff = w.data_len.to_u32()
+    assert w.push_light(mut data, 1.0, 2.0, 3.0, 5.0, 1.0, 0.2, 0.2, 2.0)
+    w.emit_lights(mut cmd, 1, loff)
+    w.emit_draw_mesh(mut cmd, mut data, 1, 0, gota.math.IDENTITY_MAT4, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, shading_custom(2))
+    assert shading_custom(2) == SHADING_CUSTOM_2
+    assert w.cmd_len > 15
+}
+
+test "cmd writer handles skinned assets and buffer overflow safely" {
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 128]
+    let w = CmdWriter.new()
+    let bones = [gota.math.IDENTITY_MAT4; 2]
+    w.emit_draw_skinned_asset(
+        mut cmd, mut data, 7, 0xffffffff, 0, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, SHADING_PBR, bones, 2,
+    )
+    assert cmd[0] == CMD_DRAW_ASSET
+    assert cmd[7] == 2
+    assert w.data_len == 56
+
+    let tiny_data = [0.0f32; 4]
+    let w2 = CmdWriter.new()
+    assert !w2.push_light(mut tiny_data, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    assert w2.data_len == 0
+}

@@ -1,0 +1,430 @@
+namespace gota.rig
+
+pub struct RigError {
+    pub message: str
+}
+
+priv const COMP_U8: u64 = 5121
+priv const COMP_U16: u64 = 5123
+priv const COMP_U32: u64 = 5125
+priv const COMP_F32: u64 = 5126
+
+pub const MAX_SKIN_JOINTS: u64 = 16
+pub const MAX_MORPH_TARGETS: u64 = 4
+pub const NO_PARENT: u64 = 255
+priv const MAX_NODES: u64 = 128
+
+@derive(Copy)
+pub struct Glb {
+    pub json_start: u64
+    pub json_end: u64
+    pub data_start: u64
+}
+
+@derive(Copy)
+pub struct Accessor {
+    pub start: u64
+    pub stride: u64
+    pub kind: u64
+    pub count: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SkinJoint {
+    pub parent: u64
+    pub unbind: gota.math.Affine
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TrsKey {
+    pub turn: gota.math.Quat
+    pub offset: gota.math.Vec3
+    pub scale: gota.math.Vec3
+}
+
+pub const STILL_KEY: TrsKey = TrsKey {
+    turn: gota.math.NO_TURN
+    offset: gota.math.ZERO
+    scale: gota.math.ONE
+}
+
+@repr(C)
+pub struct Skeleton {
+    pub joints: [SkinJoint; 16]
+    pub joint_count: u64
+    pub node_to_joint: [u64; 128]
+}
+
+pub struct AnimClip {
+    pub keys: Vec<TrsKey>
+    pub morphs: Vec<f32>
+    pub joint_count: u64
+    pub key_count: u64
+    pub morph_count: u64
+    pub duration: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct RigPose {
+    pub joints: [gota.math.Affine; 16]
+    pub joint_count: u64
+    pub morphs: [f32; 4]
+    pub morph_count: u64
+}
+
+@derive(Copy)
+priv struct Moment {
+    pub before: u64
+    pub after: u64
+    pub blend: f32
+}
+
+pub fn read_u32_le(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+pub fn Glb.open(bytes: [u8]) -> Glb fails { RigError } {
+    if bytes.len < 28 || read_u32_le(bytes, 0) != 0x46546c67 {
+        fail RigError { message: "Input bytes miss a valid GLB header." }
+    }
+    let json_end = 20u64 + read_u32_le(bytes, 12).to_u64()
+    if json_end + 8 > bytes.len {
+        fail RigError { message: "GLB JSON chunk exceeds buffer bounds." }
+    }
+    Glb { json_start: 20, json_end, data_start: json_end + 8 }
+}
+
+priv fn comp_width(kind: u64) -> u64 fails { RigError } {
+    if kind == COMP_U8 { return 1 }
+    if kind == COMP_U16 { return 2 }
+    if kind == COMP_F32 || kind == COMP_U32 { return 4 }
+    fail RigError { message: "GLB accessor uses unsupported componentType $kind." }
+}
+
+priv fn shape_parts(shape: str) -> u64 fails { RigError } {
+    if shape == "SCALAR" { return 1 }
+    if shape == "VEC2" { return 2 }
+    if shape == "VEC3" { return 3 }
+    if shape == "VEC4" { return 4 }
+    if shape == "MAT4" { return 16 }
+    fail RigError { message: "GLB accessor uses unsupported type $shape." }
+}
+
+pub fn Glb.accessor(glb: Glb, doc: std.json.Cursor, index: u64) -> Accessor fails { RigError, std.json.Bad } {
+    let a = doc.field("accessors")?.index(index)?
+    let view = doc.field("bufferViews")?.index(a.field("bufferView")?.as_u64()?)?
+    let kind = a.field("componentType")?.as_u64()?
+    let packed = comp_width(kind)? * shape_parts(a.field("type")?.as_str()?)?
+    Accessor {
+        start: glb.data_start + view.u64_or("byteOffset", 0)? + a.u64_or("byteOffset", 0)?
+        stride: view.u64_or("byteStride", packed)?
+        kind
+        count: a.field("count")?.as_u64()?
+    }
+}
+
+pub fn Accessor.whole(a: Accessor, bytes: [u8], item: u64, part: u64) -> u32 {
+    let row = a.start + item * a.stride
+    if a.kind == COMP_U8 { return bytes[row + part].to_u32() }
+    if a.kind == COMP_U16 {
+        let at = row + part * 2
+        return bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8)
+    }
+    read_u32_le(bytes, row + part * 4)
+}
+
+pub fn Accessor.real(a: Accessor, bytes: [u8], item: u64, part: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(bytes, a.start + item * a.stride + part * 4))
+}
+
+pub fn Accessor.vec3(a: Accessor, bytes: [u8], item: u64) -> gota.math.Vec3 {
+    gota.math.vec3(a.real(bytes, item, 0), a.real(bytes, item, 1), a.real(bytes, item, 2))
+}
+
+pub fn Accessor.quat(a: Accessor, bytes: [u8], item: u64) -> gota.math.Quat {
+    gota.math.Quat {
+        x: a.real(bytes, item, 0)
+        y: a.real(bytes, item, 1)
+        z: a.real(bytes, item, 2)
+        w: a.real(bytes, item, 3)
+    }
+}
+
+priv fn find_moment(times: Accessor, bytes: [u8], time: f32) -> Moment {
+    if times.count <= 1 { return Moment { before: 0, after: 0, blend: 0.0 } }
+    let last = times.count - 1
+    if time <= times.real(bytes, 0, 0) { return Moment { before: 0, after: 0, blend: 0.0 } }
+    for i in 0u64..last {
+        let end = times.real(bytes, i + 1, 0)
+        if time <= end {
+            let start = times.real(bytes, i, 0)
+            let span = end - start
+            let blend = if span > 1.0e-6 { (time - start) / span } else { 0.0 }
+            return Moment { before: i, after: i + 1, blend }
+        }
+    }
+    Moment { before: last, after: last, blend: 0.0 }
+}
+
+priv fn find_node_index(doc: std.json.Cursor, name: str) -> Option<u64> fails { std.json.Bad } {
+    if name.len() == 0 { return .None }
+    let nodes = doc.field("nodes")?
+    let i: u64 = 0
+    while nodes.next_elem()? is .Some(node) {
+        if node.str_or("name", "")? == name { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigError, std.json.Bad } {
+    let glb = Glb.open(bytes)?
+    let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
+    let skin = doc.field("skins")?.index(skin_index)?
+    let unbind = glb.accessor(doc, skin.field("inverseBindMatrices")?.as_u64()?)?
+    let jcount = unbind.count
+    if jcount == 0 || jcount > MAX_SKIN_JOINTS {
+        fail RigError { message: "Skin $skin_index holds $jcount joints; supported range spans 1..$MAX_SKIN_JOINTS." }
+    }
+    let node_to_joint = [NO_PARENT; 128]
+    for j in 0u64..jcount {
+        let nid = skin.field("joints")?.index(j)?.as_u64()?
+        if nid >= MAX_NODES {
+            fail RigError { message: "Skin joint node index $nid exceeds MAX_NODES ($MAX_NODES)." }
+        }
+        node_to_joint[nid] = j
+    }
+    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 16]
+    for j in 0u64..jcount {
+        joints[j].unbind = gota.math.Affine {
+            x: gota.math.vec3(unbind.real(bytes, j, 0), unbind.real(bytes, j, 1), unbind.real(bytes, j, 2))
+            y: gota.math.vec3(unbind.real(bytes, j, 4), unbind.real(bytes, j, 5), unbind.real(bytes, j, 6))
+            z: gota.math.vec3(unbind.real(bytes, j, 8), unbind.real(bytes, j, 9), unbind.real(bytes, j, 10))
+            origin: gota.math.vec3(unbind.real(bytes, j, 12), unbind.real(bytes, j, 13), unbind.real(bytes, j, 14))
+        }
+        let nid = skin.field("joints")?.index(j)?.as_u64()?
+        let node = doc.field("nodes")?.index(nid)?
+        if node.opt_field("children")? is .Some(found) {
+            let children = found
+            while children.next_elem()? is .Some(child) {
+                let cn = child.as_u64()?
+                if cn >= MAX_NODES { continue }
+                let c = node_to_joint[cn]
+                if c >= jcount { continue }
+                if c < j {
+                    fail RigError { message: "Skin lists child joint $c before parent joint $j." }
+                }
+                joints[c].parent = j
+            }
+        }
+    }
+    Skeleton { joints, joint_count: jcount, node_to_joint }
+}
+
+pub fn Skeleton.read_clip(
+    skel: Skeleton,
+    bytes: [u8],
+    clip_name: str,
+    key_count: u64,
+    duration: f32,
+    morph_node_name: str,
+    morph_count: u64,
+) -> AnimClip fails { RigError, std.json.Bad } {
+    if key_count < 2 {
+        fail RigError { message: "Clip sample count must equal at least 2." }
+    }
+    let mcount = if morph_count > MAX_MORPH_TARGETS { MAX_MORPH_TARGETS } else { morph_count }
+    let glb = Glb.open(bytes)?
+    let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
+    let morph_node = find_node_index(doc, morph_node_name)?
+    let keys = Vec.filled<TrsKey>(key_count * skel.joint_count, STILL_KEY)
+    let morphs = Vec.filled<f32>(key_count * mcount, 0.0)
+    let matched = false
+    let animations = doc.field("animations")?
+    while animations.next_elem()? is .Some(animation) {
+        if animation.str_or("name", "")? != clip_name { continue }
+        matched = true
+        let channels = animation.field("channels")?
+        while channels.next_elem()? is .Some(channel) {
+            let sampler = animation.field("samplers")?.index(channel.field("sampler")?.as_u64()?)?
+            let times = glb.accessor(doc, sampler.field("input")?.as_u64()?)?
+            let values = glb.accessor(doc, sampler.field("output")?.as_u64()?)?
+            let node = channel.field("target")?.field("node")?.as_u64()?
+            let path = channel.field("target")?.field("path")?.as_str()?
+            let joint = if node < MAX_NODES { skel.node_to_joint[node] } else { NO_PARENT }
+            let target_stride = if times.count > 0 { values.count / times.count } else { 1 }
+            let is_morph_target = match morph_node {
+                .Some(mn) => mn == node
+                .None => false
+            }
+            for k in 0u64..key_count {
+                let t = duration * k.to_f32() / (key_count - 1).to_f32()
+                let m = find_moment(times, bytes, t)
+                if path == "weights" && is_morph_target && mcount > 0 {
+                    let lim = std.num.min(mcount, target_stride)
+                    for mi in 0u64..lim {
+                        let a = values.real(bytes, m.before * target_stride + mi, 0)
+                        let b = values.real(bytes, m.after * target_stride + mi, 0)
+                        morphs[k * mcount + mi] = a + (b - a) * m.blend
+                    }
+                } else if path == "rotation" && joint < skel.joint_count {
+                    keys[k * skel.joint_count + joint].turn = values.quat(bytes, m.before).mix(values.quat(bytes, m.after), m.blend)
+                } else if path == "translation" && joint < skel.joint_count {
+                    keys[k * skel.joint_count + joint].offset = values.vec3(bytes, m.before).lerp(values.vec3(bytes, m.after), m.blend)
+                } else if path == "scale" && joint < skel.joint_count {
+                    keys[k * skel.joint_count + joint].scale = values.vec3(bytes, m.before).lerp(values.vec3(bytes, m.after), m.blend)
+                }
+            }
+        }
+    }
+    if !matched {
+        fail RigError { message: "GLB holds no animation clip named $clip_name." }
+    }
+    AnimClip {
+        keys: move keys
+        morphs: move morphs
+        joint_count: skel.joint_count
+        key_count
+        morph_count: mcount
+        duration
+    }
+}
+
+priv fn sample_clip_key(clip: AnimClip, before: u64, blend: f32, j: u64) -> TrsKey {
+    let a = clip.keys[before * clip.joint_count + j]
+    let b = clip.keys[(before + 1) * clip.joint_count + j]
+    TrsKey {
+        turn: a.turn.mix(b.turn, blend)
+        offset: a.offset.lerp(b.offset, blend)
+        scale: a.scale.lerp(b.scale, blend)
+    }
+}
+
+pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
+    let p = gota.math.clampf(phase, 0.0, 1.0)
+    let at = p * (clip.key_count - 1).to_f32()
+    let before = std.num.min(gota.math.floorf(at).to_u64(), clip.key_count - 2)
+    let blend = at - before.to_f32()
+    let world = [gota.math.IDENTITY_AFFINE; 16]
+    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    for j in 0u64..skel.joint_count {
+        let k = sample_clip_key(clip, before, blend, j)
+        let placed = gota.math.Affine.placed(k.turn, k.offset)
+        let own = gota.math.Affine {
+            x: placed.x.scale(k.scale.x)
+            y: placed.y.scale(k.scale.y)
+            z: placed.z.scale(k.scale.z)
+            origin: placed.origin
+        }
+        let parent = skel.joints[j].parent
+        world[j] = if parent == NO_PARENT {
+            gota.math.Affine {
+                x: own.x.scale(scale)
+                y: own.y.scale(scale)
+                z: own.z.scale(scale)
+                origin: own.origin.scale(scale).add(place)
+            }
+        } else {
+            world[parent].after(own)
+        }
+        skin[j] = world[j].after(skel.joints[j].unbind)
+    }
+    let out_morphs = [0.0f32; 4]
+    for mi in 0u64..clip.morph_count {
+        let a = clip.morphs[before * clip.morph_count + mi]
+        let b = clip.morphs[(before + 1) * clip.morph_count + mi]
+        out_morphs[mi] = a + (b - a) * blend
+    }
+    RigPose {
+        joints: skin
+        joint_count: skel.joint_count
+        morphs: out_morphs
+        morph_count: clip.morph_count
+    }
+}
+
+pub fn Skeleton.blend_pose(
+    skel: Skeleton,
+    from: AnimClip,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to: AnimClip,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+) -> RigPose {
+    if weight <= 0.0 { return skel.eval_pose(from, from_phase, from_place, scale) }
+    if weight >= 1.0 { return skel.eval_pose(to, to_phase, to_place, scale) }
+    let pa = gota.math.clampf(from_phase, 0.0, 1.0)
+    let at_a = pa * (from.key_count - 1).to_f32()
+    let before_a = std.num.min(gota.math.floorf(at_a).to_u64(), from.key_count - 2)
+    let blend_a = at_a - before_a.to_f32()
+
+    let pb = gota.math.clampf(to_phase, 0.0, 1.0)
+    let at_b = pb * (to.key_count - 1).to_f32()
+    let before_b = std.num.min(gota.math.floorf(at_b).to_u64(), to.key_count - 2)
+    let blend_b = at_b - before_b.to_f32()
+
+    let world = [gota.math.IDENTITY_AFFINE; 16]
+    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    for j in 0u64..skel.joint_count {
+        let ka = sample_clip_key(from, before_a, blend_a, j)
+        let kb = sample_clip_key(to, before_b, blend_b, j)
+        let parent = skel.joints[j].parent
+        let off_a = if parent == NO_PARENT { ka.offset.scale(scale).add(from_place) } else { ka.offset }
+        let off_b = if parent == NO_PARENT { kb.offset.scale(scale).add(to_place) } else { kb.offset }
+        let turn = ka.turn.mix(kb.turn, weight)
+        let offset = off_a.lerp(off_b, weight)
+        let s = ka.scale.lerp(kb.scale, weight)
+        let placed = gota.math.Affine.placed(turn, offset)
+        let own = if parent == NO_PARENT {
+            gota.math.Affine {
+                x: placed.x.scale(s.x * scale)
+                y: placed.y.scale(s.y * scale)
+                z: placed.z.scale(s.z * scale)
+                origin: placed.origin
+            }
+        } else {
+            gota.math.Affine {
+                x: placed.x.scale(s.x)
+                y: placed.y.scale(s.y)
+                z: placed.z.scale(s.z)
+                origin: placed.origin
+            }
+        }
+        world[j] = if parent == NO_PARENT { own } else { world[parent].after(own) }
+        skin[j] = world[j].after(skel.joints[j].unbind)
+    }
+    let mcount = std.num.min(from.morph_count, to.morph_count)
+    let out_morphs = [0.0f32; 4]
+    for mi in 0u64..mcount {
+        let ma = from.morphs[before_a * from.morph_count + mi]
+        let ma2 = from.morphs[(before_a + 1) * from.morph_count + mi]
+        let va = ma + (ma2 - ma) * blend_a
+        let mb = to.morphs[before_b * to.morph_count + mi]
+        let mb2 = to.morphs[(before_b + 1) * to.morph_count + mi]
+        let vb = mb + (mb2 - mb) * blend_b
+        out_morphs[mi] = va + (vb - va) * weight
+    }
+    RigPose {
+        joints: skin
+        joint_count: skel.joint_count
+        morphs: out_morphs
+        morph_count: mcount
+    }
+}
+
+pub fn RigPose.to_mat4s(pose: RigPose) -> [gota.math.Mat4; 16] {
+    let out = [gota.math.IDENTITY_MAT4; 16]
+    for j in 0u64..pose.joint_count {
+        out[j] = pose.joints[j].to_mat4()
+    }
+    out
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "gota.audio"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "gota.render", source: .Path { path: "../render" }, caps: [] }
+    ]
+}

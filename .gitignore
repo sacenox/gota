@@ -1,0 +1,7 @@
+build/
+*.wasm
+*.blend1
+*.blend2
+.DS_Store
+.blood-cache/
+.blood-store/

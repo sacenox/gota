@@ -1,0 +1,35 @@
+namespace gota.font
+
+priv fn sample_atlas() -> FontAtlas {
+    FontAtlas {
+        atlas_w: 512.0
+        atlas_h: 192.0
+        cell_px: 32.0
+        cols: 16
+        em_px: 20.0
+        baseline_y: 24.5
+        ascent_px: 14.3
+        advances: [0.60; 95]
+        offsets_x: [-0.45; 95]
+    }
+}
+
+test "font atlas measures width and emits quads with optional shadow" {
+    let atlas = sample_atlas()
+    let w = text_width_str(atlas, "GOTA", 20.0)
+    assert gota.math.absf(w - 48.0) < 0.001
+
+    let buf = [71u8, 79u8, 84u8, 65u8, 0u8]
+    assert gota.math.absf(text_width_bytes(atlas, buf, 5, 20.0) - 48.0) < 0.001
+
+    let data = [0.0f32; 256]
+    let cw = gota.render.CmdWriter.new()
+    let q_plain = emit_text(atlas, mut cw, mut data, "HI A", 10.0, 20.0, TextStyle.plain(20.0, 1.0, 1.0, 1.0, 1.0))
+    assert q_plain == 3
+    assert cw.data_len == 36
+
+    let cw2 = gota.render.CmdWriter.new()
+    let q_sh = emit_text(atlas, mut cw2, mut data, "HI A", 10.0, 20.0, TextStyle.with_shadow(20.0, 1.0, 1.0, 1.0, 1.0))
+    assert q_sh == 6
+    assert cw2.data_len == 72
+}

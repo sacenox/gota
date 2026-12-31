@@ -1,0 +1,376 @@
+namespace gota.sfx_qa
+
+pub struct SfxError {
+    pub message: str
+}
+
+pub struct AudioBuf {
+    pub sample_rate: u32
+    pub channels: u32
+    pub samples: Vec<f32>
+}
+
+@derive(Copy)
+pub struct QaReport {
+    pub duration_ms: u64
+    pub peak: f32
+    pub peak_dbfs: f32
+    pub dc_offset: f32
+    pub clipped_samples: u64
+    pub click_count: u64
+    pub non_finite: u64
+    pub passed: bool
+}
+
+priv const TAU: f64 = 6.283185307179586
+
+pub fn db_to_lin(db: f32) -> f32 {
+    std.f64.pow(10.0, db.to_f64() / 20.0).to_f32()
+}
+
+pub fn lin_to_db(lin: f32) -> f32 {
+    if lin <= 1.0e-6 { return -120.0 }
+    (20.0 * std.f64.log10(lin.to_f64())).to_f32()
+}
+
+priv fn is_finite_f32(x: f32) -> bool {
+    let bits = x.to_bits()
+    (bits & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+priv fn push_tag(mut out: Vec<u8>, s: str) {
+    for i in 0u64..s.len() {
+        out.push(s.byte(i))
+    }
+}
+
+priv fn read_u16_le(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+priv fn read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1].to_u32() << 8)
+        | (b[at + 2].to_u32() << 16)
+        | (b[at + 3].to_u32() << 24)
+}
+
+pub fn finalize_oneshot(mut buf: AudioBuf, target_peak_db: f32) {
+    let ch = if buf.channels == 0 { 1u64 } else { buf.channels.to_u64() }
+    let frames = buf.samples.len() / ch
+    if frames == 0 { return }
+    let sr = buf.sample_rate.to_f64()
+    let fade_in = std.num.min(frames / 8, (0.0015 * sr).to_u64())
+    let fade_out = std.num.min(frames / 4, (0.006 * sr).to_u64())
+
+    let means = Vec.filled<f64>(ch, 0.0)
+    for fi in 0u64..frames {
+        for c in 0u64..ch {
+            means[c] += buf.samples[fi * ch + c].to_f64()
+        }
+    }
+    for c in 0u64..ch {
+        means[c] /= frames.to_f64()
+    }
+
+    let peak: f64 = 0.0
+    for fi in 0u64..frames {
+        let env_in = if fade_in > 0 && fi < fade_in {
+            0.5 - 0.5 * std.f64.cos(std.f64.PI * fi.to_f64() / fade_in.to_f64())
+        } else {
+            1.0
+        }
+        let rem = frames - 1 - fi
+        let env_out = if fade_out > 0 && rem < fade_out {
+            0.5 - 0.5 * std.f64.cos(std.f64.PI * rem.to_f64() / fade_out.to_f64())
+        } else {
+            1.0
+        }
+        let env = env_in * env_out
+        for c in 0u64..ch {
+            let idx = fi * ch + c
+            let v = (buf.samples[idx].to_f64() - means[c]) * env
+            buf.samples[idx] = v.to_f32()
+            let av = std.f64.abs(v)
+            if av > peak { peak = av }
+        }
+    }
+
+    if peak > 1.0e-6 {
+        let target = std.f64.min(0.96, db_to_lin(target_peak_db).to_f64())
+        let scale = target / peak
+        let peak_after: f64 = 0.0
+        for i in 0u64..buf.samples.len() {
+            let x = std.f64.tanh(buf.samples[i].to_f64() * scale * 1.12)
+            buf.samples[i] = x.to_f32()
+            let ax = std.f64.abs(x)
+            if ax > peak_after { peak_after = ax }
+        }
+        if peak_after > 1.0e-6 {
+            let norm = target / peak_after
+            for i in 0u64..buf.samples.len() {
+                buf.samples[i] = std.f64.clamp(buf.samples[i].to_f64() * norm, -0.96, 0.96).to_f32()
+            }
+        }
+    }
+}
+
+pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
+    let ch = if buf.channels == 0 { 1u64 } else { buf.channels.to_u64() }
+    let frames = buf.samples.len() / ch
+    let sr = if buf.sample_rate > 0 { buf.sample_rate.to_u64() } else { 44100 }
+    let duration_ms = (frames * 1000) / sr
+    let peak: f32 = 0.0
+    let clipped: u64 = 0
+    let non_finite: u64 = 0
+    let clicks: u64 = 0
+    let sum: f64 = 0.0
+
+    for i in 0u64..buf.samples.len() {
+        let s = buf.samples[i]
+        if !is_finite_f32(s) {
+            non_finite += 1
+            continue
+        }
+        let a = std.f32.abs(s)
+        if a > peak { peak = a }
+        if a >= 0.995 { clipped += 1 }
+        sum += s.to_f64()
+    }
+
+    if frames > 0 {
+        for c in 0u64..ch {
+            let first = buf.samples[c]
+            let last = buf.samples[(frames - 1) * ch + c]
+            if is_finite_f32(first) && std.f32.abs(first) > 0.05 { clicks += 1 }
+            if is_finite_f32(last) && std.f32.abs(last) > 0.05 { clicks += 1 }
+        }
+        for fi in 1u64..frames {
+            for c in 0u64..ch {
+                let prev = buf.samples[(fi - 1) * ch + c]
+                let cur = buf.samples[fi * ch + c]
+                if is_finite_f32(prev) && is_finite_f32(cur) && std.f32.abs(cur - prev) > 0.92 {
+                    clicks += 1
+                }
+            }
+        }
+    }
+
+    let dc = if buf.samples.len() > 0 { std.f64.abs(sum / buf.samples.len().to_f64()).to_f32() } else { 0.0 }
+    let peak_db = lin_to_db(peak)
+    let passed = non_finite == 0 && clipped == 0 && clicks == 0 && peak_db <= max_peak_db && dc < 0.02
+    QaReport {
+        duration_ms
+        peak
+        peak_dbfs: peak_db
+        dc_offset: dc
+        clipped_samples: clipped
+        click_count: clicks
+        non_finite
+        passed
+    }
+}
+
+pub fn encode_wav_i16(buf: AudioBuf) -> Vec<u8> fails { SfxError } {
+    if buf.channels != 1 && buf.channels != 2 {
+        fail SfxError { message: "WAV encoder supports 1 or 2 channels, got ${buf.channels}." }
+    }
+    if buf.sample_rate == 0 {
+        fail SfxError { message: "WAV encoder requires sample_rate > 0." }
+    }
+    let n = buf.samples.len().to_u32()
+    let data_bytes = n * 2
+    let block_align = buf.channels * 2
+    let byte_rate = buf.sample_rate * block_align
+    let out = Vec.with_capacity<u8>((44 + data_bytes).to_u64())
+    push_tag(mut out, "RIFF")
+    push_u32_le(mut out, 36 + data_bytes)
+    push_tag(mut out, "WAVE")
+    push_tag(mut out, "fmt ")
+    push_u32_le(mut out, 16)
+    push_u16_le(mut out, 1)
+    push_u16_le(mut out, buf.channels)
+    push_u32_le(mut out, buf.sample_rate)
+    push_u32_le(mut out, byte_rate)
+    push_u16_le(mut out, block_align)
+    push_u16_le(mut out, 16)
+    push_tag(mut out, "data")
+    push_u32_le(mut out, data_bytes)
+    for i in 0u64..buf.samples.len() {
+        let s = std.f64.clamp(buf.samples[i].to_f64(), -1.0, 1.0)
+        let iv = std.f64.round(s * 32767.0).to_i32()
+        let clamped = if iv < -32768 { -32768 } else if iv > 32767 { 32767 } else { iv }
+        let u: u32 = if clamped < 0 { (65536 + clamped).to_u32() } else { clamped.to_u32() }
+        push_u16_le(mut out, u)
+    }
+    out
+}
+
+pub fn decode_wav_i16(bytes: [u8]) -> AudioBuf fails { SfxError } {
+    if bytes.len < 44 {
+        fail SfxError { message: "WAV buffer shorter than 44-byte header." }
+    }
+    if bytes[0] != 82 || bytes[1] != 73 || bytes[2] != 70 || bytes[3] != 70 {
+        fail SfxError { message: "Input misses RIFF signature." }
+    }
+    if bytes[8] != 87 || bytes[9] != 65 || bytes[10] != 86 || bytes[11] != 69 {
+        fail SfxError { message: "Input misses WAVE signature." }
+    }
+    let pos: u64 = 12
+    let channels: u32 = 0
+    let sample_rate: u32 = 0
+    let bits: u32 = 0
+    let samples: Vec<f32> = []
+    let found_data = false
+
+    while pos + 8 <= bytes.len {
+        let c0 = bytes[pos]
+        let c1 = bytes[pos + 1]
+        let c2 = bytes[pos + 2]
+        let c3 = bytes[pos + 3]
+        let clen = read_u32_le(bytes, pos + 4).to_u64()
+        let body = pos + 8
+        if body + clen > bytes.len { break }
+        if c0 == 102 && c1 == 109 && c2 == 116 && c3 == 32 {
+            let audio_fmt = read_u16_le(bytes, body)
+            if audio_fmt != 1 {
+                fail SfxError { message: "Unsupported WAV format code $audio_fmt (expected PCM 1)." }
+            }
+            channels = read_u16_le(bytes, body + 2).to_u32()
+            sample_rate = read_u32_le(bytes, body + 4)
+            bits = read_u16_le(bytes, body + 14).to_u32()
+            if bits != 16 {
+                fail SfxError { message: "Unsupported WAV bit depth $bits (expected 16-bit PCM)." }
+            }
+        } else if c0 == 100 && c1 == 97 && c2 == 116 && c3 == 97 {
+            let count = clen / 2
+            samples = Vec.with_capacity<f32>(count)
+            for i in 0u64..count {
+                let raw = read_u16_le(bytes, body + i * 2).to_i32()
+                let signed = if raw >= 32768 { raw - 65536 } else { raw }
+                samples.push((signed.to_f64() / 32767.0).to_f32())
+            }
+            found_data = true
+        }
+        pos = body + clen + (clen % 2)
+    }
+    if !found_data || sample_rate == 0 || channels == 0 {
+        fail SfxError { message: "WAV input misses fmt or data chunk." }
+    }
+    AudioBuf { sample_rate, channels, samples: move samples }
+}
+
+priv fn next_noise(mut seed: u32) -> (u32, f64) {
+    let x = seed
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    let f = (x & 65535).to_f64() / 32768.0 - 1.0
+    (x, f)
+}
+
+pub fn synth_click(sample_rate: u32) -> AudioBuf {
+    let sr = sample_rate.to_f64()
+    let frames = (0.085 * sr).to_u64()
+    let samples = Vec.filled<f32>(frames, 0.0)
+    let rng: u32 = 0x51A7_C11Cu32
+    let lp: f64 = 0.0
+    for i in 0u64..frames {
+        let t = i.to_f64() / sr
+        let env_body = std.f64.exp(-t * 58.0)
+        let env_ping = std.f64.exp(-t * 34.0)
+        let (r2, ns) = next_noise(mut rng)
+        rng = r2
+        lp = lp * 0.65 + ns * 0.35
+        let tone = std.f64.sin(TAU * 680.0 * t) * 0.45 * env_body
+            + std.f64.sin(TAU * 1360.0 * t) * 0.25 * env_ping
+            + std.f64.sin(TAU * 2240.0 * t) * 0.14 * env_body
+        let tap = lp * 0.22 * std.f64.exp(-t * 95.0)
+        samples[i] = (tone + tap).to_f32()
+    }
+    let buf = AudioBuf { sample_rate, channels: 1, samples: move samples }
+    finalize_oneshot(mut buf, -4.5)
+    buf
+}
+
+priv fn parent_dir(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() <= 1 { return "" }
+    let out = ""
+    for i in 0u64..(parts.len() - 1) {
+        if i > 0 { out.push("/") }
+        out.push(parts[i])
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, SfxError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            fail SfxError {
+                message: "Usage: sfx_qa check <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]"
+            }
+        }
+        let sub = args[0]
+        if sub == "synth-click" {
+            let out_path = args[1].clone()
+            let rate: u32 = 44100
+            let i: u64 = 2
+            while i < args.len() {
+                if args[i] == "--rate" && i + 1 < args.len() {
+                    rate = std.num.parse_u32(args[i + 1])?
+                    i += 2
+                } else {
+                    fail SfxError { message: "Unknown option '${args[i]}'." }
+                }
+            }
+            let buf = synth_click(rate)
+            let qa = analyze_qa(buf, -0.5)
+            if !qa.passed {
+                fail SfxError {
+                    message: "Synthesized click failed QA: peak=${qa.peak_dbfs}dB clips=${qa.clipped_samples} clicks=${qa.click_count}"
+                }
+            }
+            let wav = encode_wav_i16(buf)?
+            let pdir = parent_dir(out_path)
+            if pdir.len() > 0 { std.sys.Fs.make_dir_all(pdir)? }
+            std.sys.Fs.write(out_path, wav)?
+            let pk = ""
+            std.text.push_f64(mut pk, qa.peak_dbfs.to_f64(), 1u8)
+            std.sys.Stdio.write_out("Wrote $out_path (${qa.duration_ms}ms, peak ${pk}dBFS, 0 clips, 0 clicks)\n")?
+            return 0
+        }
+        if sub == "check" {
+            let failed: u64 = 0
+            for i in 1u64..args.len() {
+                let path = args[i]
+                let bytes = std.sys.Fs.read(path)?
+                let buf = decode_wav_i16(bytes)?
+                let qa = analyze_qa(buf, -0.2)
+                let pk = ""
+                std.text.push_f64(mut pk, qa.peak_dbfs.to_f64(), 1u8)
+                let status = if qa.passed { "PASS" } else { "FAIL" }
+                std.sys.Stdio.write_out("$status  $path  ${buf.sample_rate}Hz  ${buf.channels}ch  ${qa.duration_ms}ms  peak ${pk}dBFS  clips ${qa.clipped_samples}  clicks ${qa.click_count}\n")?
+                if !qa.passed { failed += 1 }
+            }
+            if failed > 0 {
+                fail SfxError { message: "$failed WAV file(s) failed QA." }
+            }
+            return 0
+        }
+        fail SfxError { message: "Unknown subcommand '$sub'. Expected 'check' or 'synth-click'." }
+    }
+}

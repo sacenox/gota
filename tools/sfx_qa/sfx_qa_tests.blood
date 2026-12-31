@@ -1,0 +1,41 @@
+namespace gota.sfx_qa
+
+test "synth_click passes QA and round-trips through PCM-16 WAV codec" {
+    let buf = synth_click(44100)
+    let qa = analyze_qa(buf, -0.5)
+    assert qa.passed
+    assert qa.clipped_samples == 0
+    assert qa.click_count == 0
+    assert qa.non_finite == 0
+    assert qa.peak_dbfs < -3.0 && qa.peak_dbfs > -6.0
+
+    let wav = encode_wav_i16(buf)?
+    let decoded = decode_wav_i16(wav)?
+    assert decoded.sample_rate == 44100
+    assert decoded.channels == 1
+    assert decoded.samples.len() == buf.samples.len()
+    let qa2 = analyze_qa(decoded, -0.5)
+    assert qa2.passed
+}
+
+test "finalize_oneshot removes DC offset and normalizes peak" {
+    let samples = Vec.filled<f32>(2205, 0.0)
+    for i in 0u64..2205u64 {
+        let t = i.to_f64() / 22050.0
+        samples[i] = (0.35 + 0.15 * std.f64.sin(6.2831853 * 440.0 * t)).to_f32()
+    }
+    let buf = AudioBuf { sample_rate: 22050, channels: 1, samples: move samples }
+    finalize_oneshot(mut buf, -6.0)
+    let qa = analyze_qa(buf, -0.5)
+    assert qa.passed
+    assert qa.dc_offset < 0.01
+    assert qa.peak_dbfs > -6.8 && qa.peak_dbfs < -5.2
+}
+
+test "QA catches clipped and clicking buffers" {
+    let clipped = Vec.filled<f32>(100, 1.0)
+    let qa = analyze_qa(AudioBuf { sample_rate: 44100, channels: 1, samples: move clipped }, -0.5)
+    assert !qa.passed
+    assert qa.clipped_samples == 100
+    assert qa.click_count >= 2
+}

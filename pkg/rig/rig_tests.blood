@@ -1,0 +1,116 @@
+namespace gota.rig
+
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(v.to_bits())
+}
+
+priv fn make_test_glb() -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+
+    let ibms = [
+        1.0f32, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, -1.0, 0.0, 1.0,
+    ]
+    for v in ibms { push_f32_le(mut bin, v) }
+
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 1.0)
+
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 2.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 0.0)
+
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 1.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 1.5)
+    push_f32_le(mut bin, 0.0)
+
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 0.8)
+
+    let bin_bytes = std.bytes.Bytes.into_vec(move bin)
+    let json_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Root\",\"children\":[1]},{\"name\":\"Tip\"},{\"name\":\"Body\"}],\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":0}],\"animations\":[{\"name\":\"rise\",\"samplers\":[{\"input\":1,\"output\":2},{\"input\":1,\"output\":3},{\"input\":1,\"output\":4}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},{\"sampler\":1,\"target\":{\"node\":1,\"path\":\"translation\"}},{\"sampler\":2,\"target\":{\"node\":2,\"path\":\"weights\"}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":128},{\"buffer\":0,\"byteOffset\":128,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":136,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":160,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":184,\"byteLength\":8}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},{\"bufferView\":3,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}],\"buffers\":[{\"byteLength\":192}]}"
+    let json_raw = std.bytes.of_str(json_str)
+    let jpad = (4 - (json_raw.len() % 4)) % 4
+    let bpad = (4 - (bin_bytes.len() % 4)) % 4
+    let jlen = json_raw.len() + jpad
+    let blen = bin_bytes.len() + bpad
+    let total = 12 + 8 + jlen + 8 + blen
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x46546c67u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(jlen.to_u32())
+    out.push_u32_le(0x4e4f534au32)
+    out.push_bytes(json_raw)
+    for _ in 0u64..jpad { out.push_byte(32u8) }
+    out.push_u32_le(blen.to_u32())
+    out.push_u32_le(0x004e4942u32)
+    out.push_bytes(bin_bytes)
+    for _ in 0u64..bpad { out.push_byte(0u8) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "eval_rig_fk keeps rest pose identity and propagates parent motion" {
+    let parents = [-1i32; 16]
+    parents[1] = 0
+    let heads = [gota.math.ZERO; 16]
+    heads[1] = gota.math.vec3(0.0, 1.0, 0.0)
+    let poses = [joint_pose_rest(); 16]
+
+    let rest = eval_rig_fk(parents, heads, poses, 2)
+    assert gota.math.absf(rest[1].m[13]) < 0.0001
+
+    poses[0].ty = 0.5
+    let lifted = eval_rig_fk(parents, heads, poses, 2)
+    assert gota.math.absf(lifted[0].m[13] - 0.5) < 0.0001
+    assert gota.math.absf(lifted[1].m[13] - 0.5) < 0.0001
+}
+
+test "glb skeleton, clip sampling, morphs, and cross-clip blending evaluate accurately" {
+    let glb_bytes = make_test_glb()
+    let skel = Skeleton.read_glb(glb_bytes, 0)?
+    assert skel.joint_count == 2
+    assert skel.joints[0].parent == NO_PARENT
+    assert skel.joints[1].parent == 0
+
+    let clip = skel.read_clip(glb_bytes, "rise", 5, 1.0, "Body", 1)?
+    let p0 = skel.eval_pose(clip, 0.0, gota.math.ZERO, 1.0)
+    let p_mid = skel.eval_pose(clip, 0.5, gota.math.ZERO, 1.0)
+    let p1 = skel.eval_pose(clip, 1.0, gota.math.ZERO, 1.0)
+
+    assert gota.math.absf(p0.joints[0].origin.x) < 0.001
+    assert gota.math.absf(p_mid.joints[0].origin.x - 1.0) < 0.001
+    assert gota.math.absf(p1.joints[0].origin.x - 2.0) < 0.001
+    assert gota.math.absf(p1.joints[1].origin.y - 0.5) < 0.001
+    assert gota.math.absf(p_mid.morphs[0] - 0.4) < 0.001
+
+    let blended = skel.blend_pose(clip, 0.0, gota.math.ZERO, clip, 1.0, gota.math.ZERO, 0.5, 1.0)
+    assert gota.math.absf(blended.joints[0].origin.x - 1.0) < 0.001
+    assert gota.math.absf(blended.morphs[0] - 0.4) < 0.001
+
+    let mats = blended.to_mat4s()
+    assert gota.math.absf(mats[0].m[12] - 1.0) < 0.001
+}
+
+test "invalid glb header fails with RigError" {
+    let bad = Vec.filled<u8>(32, 0u8)
+    let ok = try {
+        let _ = Glb.open(bad)?
+        true
+    } catch {
+        RigError { .. } => false
+    }
+    assert !ok
+}

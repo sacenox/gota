@@ -1,0 +1,15 @@
+Package {
+    name: "gota_sandbox"
+    src: "."
+    entry: "gota_sandbox"
+    caps: []
+    deps: [
+        Dep { name: "gota.math", source: .Path { path: "../../../pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Path { path: "../../../pkg/render" }, caps: [] }
+        Dep { name: "gota.font", source: .Path { path: "../../../pkg/font" }, caps: [] }
+        Dep { name: "gota.rig", source: .Path { path: "../../../pkg/rig" }, caps: [] }
+        Dep { name: "gota.camera", source: .Path { path: "../../../pkg/camera" }, caps: [] }
+        Dep { name: "gota.audio", source: .Path { path: "../../../pkg/audio" }, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["sandbox_*"] }
+}

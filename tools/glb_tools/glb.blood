@@ -1,0 +1,113 @@
+namespace gota.glb_tools
+
+pub const GLB_MAGIC: u32 = 0x46546c67
+pub const JSON_CHUNK: u32 = 0x4e4f534a
+pub const BIN_CHUNK: u32 = 0x004e4942
+
+pub struct ToolError {
+    pub message: str
+}
+
+pub struct GlbFile {
+    pub json: Vec<u8>
+    pub bin: Vec<u8>
+}
+
+pub fn read_u32_le(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+pub fn read_f32_le(bytes: [u8], at: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(bytes, at))
+}
+
+pub fn read_glb(path: str) -> GlbFile needs { std.sys.Fs } fails { std.sys.IoError, ToolError } {
+    let data = std.sys.Fs.read(path)?
+    if data.len() < 28 || read_u32_le(data, 0) != GLB_MAGIC || read_u32_le(data, 4) != 2 {
+        fail ToolError { message: "$path holds an unsupported GLB header." }
+    }
+    let jlen = read_u32_le(data, 12).to_u64()
+    if read_u32_le(data, 16) != JSON_CHUNK || 20 + jlen > data.len() {
+        fail ToolError { message: "$path misses a valid JSON chunk." }
+    }
+    let json = data.slice(20, 20 + jlen)
+    let bin_off = 20 + jlen
+    let bin: Vec<u8> = []
+    if bin_off + 8 <= data.len() {
+        let blen = read_u32_le(data, bin_off).to_u64()
+        if read_u32_le(data, bin_off + 4) != BIN_CHUNK || bin_off + 8 + blen > data.len() {
+            fail ToolError { message: "$path misses a valid BIN chunk." }
+        }
+        bin = data.slice(bin_off + 8, bin_off + 8 + blen)
+    }
+    GlbFile { json, bin }
+}
+
+pub fn pack_glb(json_raw: [u8], bin_raw: [u8]) -> Vec<u8> {
+    let jpad = (4 - (json_raw.len % 4)) % 4
+    let bpad = (4 - (bin_raw.len % 4)) % 4
+    let jlen = json_raw.len + jpad
+    let blen = bin_raw.len + bpad
+    let total = 12 + 8 + jlen + 8 + blen
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(GLB_MAGIC)
+    out.push_u32_le(2u32)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(jlen.to_u32())
+    out.push_u32_le(JSON_CHUNK)
+    out.push_bytes(json_raw)
+    for _ in 0u64..jpad { out.push_byte(32u8) }
+    out.push_u32_le(blen.to_u32())
+    out.push_u32_le(BIN_CHUNK)
+    out.push_bytes(bin_raw)
+    for _ in 0u64..bpad { out.push_byte(0u8) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn push_f64_json(mut out: std.bytes.Bytes, x: f64) {
+    let clean = if x == 0.0 { 0.0 } else { x }
+    let s = ""
+    std.text.push_f64_shortest(mut s, clean)
+    out.push_str(s)
+}
+
+pub fn push_json_key_raw(mut out: std.bytes.Bytes, key_raw: [u8]) {
+    out.push_byte(34u8)
+    out.push_bytes(key_raw)
+    out.push_byte(34u8)
+    out.push_byte(58u8)
+}
+
+pub fn field_key_is(f: std.json.Field, want: str) -> bool {
+    f.key_eq(want)
+}
+
+pub fn rewrite_buffers(bufs_cur: std.json.Cursor, new_len: u64, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    out.push_byte(91u8)
+    let first_b = true
+    let idx: u64 = 0
+    let cur = bufs_cur
+    while cur.next_elem()? is .Some(b) {
+        if !first_b { out.push_byte(44u8) }
+        first_b = false
+        out.push_byte(123u8)
+        let first_f = true
+        let fcur = b
+        while fcur.next_field()? is .Some(f) {
+            if !first_f { out.push_byte(44u8) }
+            first_f = false
+            push_json_key_raw(mut out, f.key_raw)
+            if idx == 0 && field_key_is(f, "byteLength") {
+                out.push_u64(new_len)
+            } else {
+                out.push_bytes(f.value.raw()?)
+            }
+        }
+        out.push_byte(125u8)
+        idx += 1
+    }
+    out.push_byte(93u8)
+}

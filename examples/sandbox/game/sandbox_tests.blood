@@ -1,0 +1,48 @@
+namespace gota_sandbox
+
+priv fn empty_state() -> State {
+    let s = State {
+        cam: make_sandbox_camera()
+        audio: gota.audio.SoundQueue.new()
+        pulse: gota.math.spring_settled(0.0)
+        elapsed: 0.0
+        width: 1280
+        height: 720
+        uploaded: 0
+        dragging: false
+        drag_pan: false
+        drag_moved: false
+        last_x: 0.0
+        last_y: 0.0
+        clicks: 0
+    }
+    s.init()
+    s
+}
+
+test "sandbox uploads meshes on first frame and handles input and audio cues" {
+    let s = empty_state()
+    let cmd = [0u32; 4096]
+    let data = [0.0f32; 65536]
+    let idx = [0u32; 16384]
+
+    let n1 = s.step(1.0 / 60.0, 1280, 720, mut cmd, mut data, mut idx)
+    assert s.uploaded == 1
+    assert n1 > 20
+
+    s.handle_key(32, 0, 1, 0)
+    assert s.clicks == 1
+    assert s.audio.count == 1
+
+    let n2 = s.step(1.0 / 60.0, 1280, 720, mut cmd, mut data, mut idx)
+    assert n2 > 10
+    assert s.audio.count == 0
+
+    s.handle_pointer(2, 500.0, 360.0, 0, 0.0)
+    s.handle_pointer(1, 580.0, 330.0, 0, 0.0)
+    s.handle_pointer(3, 580.0, 330.0, 0, 0.0)
+    assert s.cam.yaw.target != s.cam.config.base_yaw
+
+    s.handle_key(114, 0, 1, 0)
+    assert s.cam.yaw.target == s.cam.config.base_yaw
+}

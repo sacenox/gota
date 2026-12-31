@@ -1,0 +1,565 @@
+namespace gota.math
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.28318530
+pub const DEG_TO_RAD: f32 = 0.0174532925
+
+@repr(C)
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Quat {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Affine {
+    pub x: Vec3
+    pub y: Vec3
+    pub z: Vec3
+    pub origin: Vec3
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Mat4 {
+    pub m: [f32; 16]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Ray3 {
+    pub origin: Vec3
+    pub dir: Vec3
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Spring {
+    pub value: f32
+    pub target: f32
+    pub vel: f32
+}
+
+pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+pub const ONE: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+pub const NO_TURN: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+pub const IDENTITY_AFFINE: Affine = Affine {
+    x: Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    y: Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    z: Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    origin: ZERO
+}
+
+pub const IDENTITY_MAT4: Mat4 = Mat4 {
+    m: [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+pub fn sinf(x: f32) -> f32 { std.f32.sin(x) }
+pub fn cosf(x: f32) -> f32 { std.f32.cos(x) }
+pub fn tanf(x: f32) -> f32 { std.f32.tan(x) }
+pub fn atan2f(y: f32, x: f32) -> f32 { std.f32.atan2(y, x) }
+pub fn sqrtf(x: f32) -> f32 { std.f32.sqrt(x) }
+pub fn absf(x: f32) -> f32 { std.f32.abs(x) }
+pub fn floorf(x: f32) -> f32 { std.f32.floor(x) }
+pub fn minf(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+pub fn maxf(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(x, lo, hi) }
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn expf(x: f32) -> f32 { std.f32.exp(x) }
+
+pub fn smoothstepf(t: f32) -> f32 {
+    let c = clampf(t, 0.0, 1.0)
+    c * c * (3.0 - 2.0 * c)
+}
+
+pub fn smootherstep(t: f32) -> f32 {
+    let c = clampf(t, 0.0, 1.0)
+    c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
+}
+
+pub fn spring_settled(v: f32) -> Spring {
+    Spring { value: v, target: v, vel: 0.0 }
+}
+
+pub fn Spring.step(mut s: Spring, omega: f32, dt: f32) -> bool {
+    let d = s.value - s.target
+    if absf(d) < 0.00015 && absf(s.vel) < 0.0005 {
+        if s.value != s.target || s.vel != 0.0 {
+            s.value = s.target
+            s.vel = 0.0
+            return true
+        }
+        return false
+    }
+    let e = expf(-omega * dt)
+    let c = s.vel + omega * d
+    s.value = s.target + (d + c * dt) * e
+    s.vel = (s.vel - omega * c * dt) * e
+    true
+}
+
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+pub fn Vec3.scale(v: Vec3, s: f32) -> Vec3 {
+    vec3(v.x * s, v.y * s, v.z * s)
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
+}
+
+pub fn Vec3.len(v: Vec3) -> f32 {
+    sqrtf(v.dot(v))
+}
+
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let l = v.len()
+    if l > 1.0e-7 { v.scale(1.0 / l) } else { vec3(0.0, 1.0, 0.0) }
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    vec3(lerpf(a.x, b.x, t), lerpf(a.y, b.y, t), lerpf(a.z, b.z, t))
+}
+
+pub fn quat_identity() -> Quat {
+    NO_TURN
+}
+
+pub fn quat_mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn quat_axis_angle(ax: f32, ay: f32, az: f32, rad: f32) -> Quat {
+    let axis = vec3(ax, ay, az).normalize()
+    let h = rad * 0.5
+    let s = sinf(h)
+    Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: cosf(h) }
+}
+
+pub fn quat_mix(a: Quat, b: Quat, t: f32) -> Quat {
+    let sign: f32 = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { -1.0 } else { 1.0 }
+    let s = t * sign
+    let r = 1.0f32 - t
+    let x = a.x * r + b.x * s
+    let y = a.y * r + b.y * s
+    let z = a.z * r + b.z * s
+    let w = a.w * r + b.w * s
+    let l = sqrtf(x * x + y * y + z * z + w * w)
+    let inv = if l > 1.0e-7 { 1.0 / l } else { 1.0 }
+    Quat { x: x * inv, y: y * inv, z: z * inv, w: w * inv }
+}
+
+pub fn Quat.mix(a: Quat, b: Quat, t: f32) -> Quat {
+    quat_mix(a, b, t)
+}
+
+pub fn Affine.placed(turn: Quat, origin: Vec3) -> Affine {
+    let q = turn
+    Affine {
+        x: vec3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.z * q.w), 2.0 * (q.x * q.z - q.y * q.w))
+        y: vec3(2.0 * (q.x * q.y - q.z * q.w), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.x * q.w))
+        z: vec3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
+        origin
+    }
+}
+
+pub fn Affine.direction(a: Affine, v: Vec3) -> Vec3 {
+    a.x.scale(v.x).add(a.y.scale(v.y)).add(a.z.scale(v.z))
+}
+
+pub fn Affine.point(a: Affine, p: Vec3) -> Vec3 {
+    a.direction(p).add(a.origin)
+}
+
+pub fn Affine.after(a: Affine, b: Affine) -> Affine {
+    Affine {
+        x: a.direction(b.x)
+        y: a.direction(b.y)
+        z: a.direction(b.z)
+        origin: a.direction(b.origin).add(a.origin)
+    }
+}
+
+pub fn Affine.to_mat4(a: Affine) -> Mat4 {
+    Mat4 {
+        m: [
+            a.x.x, a.x.y, a.x.z, 0.0,
+            a.y.x, a.y.y, a.y.z, 0.0,
+            a.z.x, a.z.y, a.z.z, 0.0,
+            a.origin.x, a.origin.y, a.origin.z, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_identity() -> Mat4 {
+    IDENTITY_MAT4
+}
+
+pub fn mat4_mul(a: Mat4, b: Mat4) -> Mat4 {
+    let out = [0.0f32; 16]
+    for c in 0u64..4u64 {
+        for r in 0u64..4u64 {
+            out[c * 4 + r] =
+                a.m[r] * b.m[c * 4]
+                + a.m[4 + r] * b.m[c * 4 + 1]
+                + a.m[8 + r] * b.m[c * 4 + 2]
+                + a.m[12 + r] * b.m[c * 4 + 3]
+        }
+    }
+    Mat4 { m: out }
+}
+
+pub fn mat4_translation(tx: f32, ty: f32, tz: f32) -> Mat4 {
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            tx, ty, tz, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_scale(sx: f32, sy: f32, sz: f32) -> Mat4 {
+    Mat4 {
+        m: [
+            sx, 0.0, 0.0, 0.0,
+            0.0, sy, 0.0, 0.0,
+            0.0, 0.0, sz, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_rotation_x(rad: f32) -> Mat4 {
+    let c = cosf(rad)
+    let s = sinf(rad)
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, c, s, 0.0,
+            0.0, -s, c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_rotation_y(rad: f32) -> Mat4 {
+    let c = cosf(rad)
+    let s = sinf(rad)
+    Mat4 {
+        m: [
+            c, 0.0, -s, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            s, 0.0, c, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_rotation_z(rad: f32) -> Mat4 {
+    let c = cosf(rad)
+    let s = sinf(rad)
+    Mat4 {
+        m: [
+            c, s, 0.0, 0.0,
+            -s, c, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_trs(t: Vec3, yaw: f32, s: Vec3) -> Mat4 {
+    let c = cosf(yaw)
+    let sn = sinf(yaw)
+    Mat4 {
+        m: [
+            c * s.x, 0.0, -sn * s.x, 0.0,
+            0.0, s.y, 0.0, 0.0,
+            sn * s.z, 0.0, c * s.z, 0.0,
+            t.x, t.y, t.z, 1.0,
+        ]
+    }
+}
+
+pub fn mat4_compose_trs(t: Vec3, q: Quat, s: Vec3) -> Mat4 {
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yy = q.y * y2
+    let yz = q.y * z2
+    let zz = q.z * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    Mat4 {
+        m: [
+            (1.0 - (yy + zz)) * s.x,
+            (xy + wz) * s.x,
+            (xz - wy) * s.x,
+            0.0,
+            (xy - wz) * s.y,
+            (1.0 - (xx + zz)) * s.y,
+            (yz + wx) * s.y,
+            0.0,
+            (xz + wy) * s.z,
+            (yz - wx) * s.z,
+            (1.0 - (xx + yy)) * s.z,
+            0.0,
+            t.x,
+            t.y,
+            t.z,
+            1.0,
+        ]
+    }
+}
+
+pub fn mat4_invert(mat: Mat4) -> Option<Mat4> {
+    let m = mat.m
+    let a00 = m[0]
+    let a01 = m[1]
+    let a02 = m[2]
+    let a03 = m[3]
+    let a10 = m[4]
+    let a11 = m[5]
+    let a12 = m[6]
+    let a13 = m[7]
+    let a20 = m[8]
+    let a21 = m[9]
+    let a22 = m[10]
+    let a23 = m[11]
+    let a30 = m[12]
+    let a31 = m[13]
+    let a32 = m[14]
+    let a33 = m[15]
+    let b00 = a00 * a11 - a01 * a10
+    let b01 = a00 * a12 - a02 * a10
+    let b02 = a00 * a13 - a03 * a10
+    let b03 = a01 * a12 - a02 * a11
+    let b04 = a01 * a13 - a03 * a11
+    let b05 = a02 * a13 - a03 * a12
+    let b06 = a20 * a31 - a21 * a30
+    let b07 = a20 * a32 - a22 * a30
+    let b08 = a20 * a33 - a23 * a30
+    let b09 = a21 * a32 - a22 * a31
+    let b10 = a21 * a33 - a23 * a31
+    let b11 = a22 * a33 - a23 * a32
+    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06
+    if absf(det) < 1.0e-12 { return .None }
+    let inv = 1.0 / det
+    .Some(Mat4 {
+        m: [
+            (a11 * b11 - a12 * b10 + a13 * b09) * inv,
+            (a02 * b10 - a01 * b11 - a03 * b09) * inv,
+            (a31 * b05 - a32 * b04 + a33 * b03) * inv,
+            (a22 * b04 - a21 * b05 - a23 * b03) * inv,
+            (a12 * b08 - a10 * b11 - a13 * b07) * inv,
+            (a00 * b11 - a02 * b08 + a03 * b07) * inv,
+            (a32 * b02 - a30 * b05 - a33 * b01) * inv,
+            (a20 * b05 - a22 * b02 + a23 * b01) * inv,
+            (a10 * b10 - a11 * b08 + a13 * b06) * inv,
+            (a01 * b08 - a00 * b10 - a03 * b06) * inv,
+            (a30 * b04 - a31 * b02 + a33 * b00) * inv,
+            (a21 * b02 - a20 * b04 - a23 * b00) * inv,
+            (a11 * b07 - a10 * b09 - a12 * b06) * inv,
+            (a00 * b09 - a01 * b07 + a02 * b06) * inv,
+            (a31 * b01 - a30 * b03 - a32 * b00) * inv,
+            (a20 * b03 - a21 * b01 + a22 * b00) * inv,
+        ]
+    })
+}
+
+pub fn mat4_look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let z = eye.sub(target).normalize()
+    let x = up.cross(z).normalize()
+    let y = z.cross(x)
+    Mat4 {
+        m: [
+            x.x, y.x, z.x, 0.0,
+            x.y, y.y, z.y, 0.0,
+            x.z, y.z, z.z, 0.0,
+            -x.dot(eye), -y.dot(eye), -z.dot(eye), 1.0,
+        ]
+    }
+}
+
+pub fn mat4_ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let rl = 1.0 / maxf(absf(right - left), 1.0e-5)
+    let tb = 1.0 / maxf(absf(top - bottom), 1.0e-5)
+    let fn_inv = 1.0 / maxf(absf(far - near), 1.0e-5)
+    let out = [0.0f32; 16]
+    out[0] = 2.0 * rl
+    out[5] = 2.0 * tb
+    out[10] = -2.0 * fn_inv
+    out[12] = -(right + left) * rl
+    out[13] = -(top + bottom) * tb
+    out[14] = -(far + near) * fn_inv
+    out[15] = 1.0
+    Mat4 { m: out }
+}
+
+pub fn mat4_perspective(fovy_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let safe_aspect = maxf(aspect, 0.1)
+    let f = 1.0 / tanf(fovy_rad * 0.5)
+    let nf = 1.0 / (near - far)
+    let out = [0.0f32; 16]
+    out[0] = f / safe_aspect
+    out[5] = f
+    out[10] = (far + near) * nf
+    out[11] = -1.0
+    out[14] = (2.0 * far * near) * nf
+    Mat4 { m: out }
+}
+
+pub fn mat4_perspective_focal(aspect: f32, shift_y: f32, near: f32, far: f32, focal: f32, sensor: f32, hero_aspect: f32) -> Mat4 {
+    let safe_aspect = maxf(aspect, 0.1)
+    let base_x = focal / (sensor * 0.5)
+    let sx = base_x
+    let sy = base_x * safe_aspect
+    if safe_aspect > hero_aspect {
+        sy = base_x * hero_aspect
+        sx = sy / safe_aspect
+    }
+    let out = [0.0f32; 16]
+    out[0] = sx
+    out[5] = sy
+    out[9] = 2.0 * shift_y * (sy / base_x)
+    out[10] = (far + near) / (near - far)
+    out[11] = -1.0
+    out[14] = (2.0 * far * near) / (near - far)
+    Mat4 { m: out }
+}
+
+pub fn mat4_transform_point(mat: Mat4, p: Vec3) -> Vec3 {
+    let m = mat.m
+    let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
+    let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]
+    let z = m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]
+    let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    let iw = if absf(w) > 1.0e-7 { 1.0 / w } else { 1.0 }
+    vec3(x * iw, y * iw, z * iw)
+}
+
+pub fn mat4_unproject(inv_vp: Mat4, nx: f32, ny: f32, nz: f32) -> Vec3 {
+    mat4_transform_point(inv_vp, vec3(nx, ny, nz))
+}
+
+pub fn ndc_ray(inv_vp: Mat4, nx: f32, ny: f32) -> Ray3 {
+    let p_near = mat4_unproject(inv_vp, nx, ny, -1.0)
+    let p_far = mat4_unproject(inv_vp, nx, ny, 1.0)
+    Ray3 { origin: p_near, dir: p_far.sub(p_near).normalize() }
+}
+
+pub fn screen_ray(inv_vp: Mat4, px: f32, py: f32, width: f32, height: f32) -> Ray3 {
+    let sw = maxf(width, 1.0)
+    let sh = maxf(height, 1.0)
+    let nx = (px / sw) * 2.0 - 1.0
+    let ny = 1.0 - (py / sh) * 2.0
+    ndc_ray(inv_vp, nx, ny)
+}
+
+pub fn ray_hit_plane_y(ray: Ray3, plane_y: f32) -> Option<Vec3> {
+    if absf(ray.dir.y) < 1.0e-6 { return .None }
+    let t = (plane_y - ray.origin.y) / ray.dir.y
+    if t <= 0.0 { return .None }
+    .Some(ray.origin.add(ray.dir.scale(t)))
+}
+
+pub fn ray_hit_plane_z(ray: Ray3, plane_z: f32) -> Option<Vec3> {
+    if absf(ray.dir.z) < 1.0e-6 { return .None }
+    let t = (plane_z - ray.origin.z) / ray.dir.z
+    if t <= 0.0 { return .None }
+    .Some(ray.origin.add(ray.dir.scale(t)))
+}
+
+pub fn ray_hit_aabb(ray: Ray3, lo: Vec3, hi: Vec3, max_t: f32) -> Option<f32> {
+    let p0 = [ray.origin.x, ray.origin.y, ray.origin.z]
+    let d = [ray.dir.x, ray.dir.y, ray.dir.z]
+    let lo_a = [lo.x, lo.y, lo.z]
+    let hi_a = [hi.x, hi.y, hi.z]
+    let t_min: f32 = 0.0
+    let t_max: f32 = max_t
+    for i in 0u64..3u64 {
+        if absf(d[i]) < 1.0e-8 {
+            if p0[i] < lo_a[i] || p0[i] > hi_a[i] { return .None }
+        } else {
+            let inv = 1.0 / d[i]
+            let t0 = (lo_a[i] - p0[i]) * inv
+            let t1 = (hi_a[i] - p0[i]) * inv
+            let a = minf(t0, t1)
+            let b = maxf(t0, t1)
+            t_min = maxf(t_min, a)
+            t_max = minf(t_max, b)
+            if t_min > t_max { return .None }
+        }
+    }
+    .Some(t_min)
+}
+
+pub fn ray_hit_local_box_point(ray: Ray3, model: Mat4, lo: Vec3, hi: Vec3, max_t: f32) -> Option<(f32, Vec3)> {
+    let .Some(inv) = mat4_invert(model) else { return .None }
+    let lp0 = mat4_transform_point(inv, ray.origin)
+    let lp1 = mat4_transform_point(inv, ray.origin.add(ray.dir.scale(max_t)))
+    let local_dir = lp1.sub(lp0)
+    let local_len = local_dir.len()
+    if local_len < 1.0e-7 { return .None }
+    let local_ray = Ray3 { origin: lp0, dir: local_dir.scale(1.0 / local_len) }
+    let .Some(t_local) = ray_hit_aabb(local_ray, lo, hi, local_len) else { return .None }
+    let hit = lp0.add(local_ray.dir.scale(t_local))
+    let frac = t_local / local_len
+    .Some((frac * max_t, hit))
+}
+
+pub fn ray_hit_local_box(ray: Ray3, model: Mat4, lo: Vec3, hi: Vec3, max_t: f32) -> Option<f32> {
+    let .Some((t, _)) = ray_hit_local_box_point(ray, model, lo, hi, max_t) else { return .None }
+    .Some(t)
+}
+
+pub fn project_screen(vp: Mat4, p: Vec3, width: f32, height: f32) -> (f32, f32) {
+    let ndc = mat4_transform_point(vp, p)
+    ((ndc.x + 1.0) * 0.5 * width, (1.0 - ndc.y) * 0.5 * height)
+}

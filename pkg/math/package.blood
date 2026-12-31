@@ -1,0 +1,5 @@
+Package {
+    name: "gota.math"
+    src: "."
+    caps: []
+}

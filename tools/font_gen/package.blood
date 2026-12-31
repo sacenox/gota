@@ -1,0 +1,7 @@
+Package {
+    name: "gota.font_gen"
+    src: "."
+    entry: "gota.font_gen.main"
+    caps: [.Fs, .Env, .Process, .Stdio]
+    test_caps: [.Fs, .Env, .Process, .Stdio]
+}

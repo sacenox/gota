@@ -1,0 +1,167 @@
+namespace gota.audio
+
+pub const MAX_SOUND_EVENTS: u64 = 32
+pub const MAX_SOUND_CUES: u64 = 64
+pub const AUDIO_EVENT_FLOATS: u64 = 4
+
+@repr(C)
+@derive(Copy)
+pub struct CueConfig {
+    pub min_interval: f32
+    pub pitch_jitter: f32
+    pub gain_jitter: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SoundEvent {
+    pub cue_id: u32
+    pub vol: f32
+    pub pitch: f32
+    pub pan: f32
+}
+
+pub const DEFAULT_CUE_CONFIG: CueConfig = CueConfig {
+    min_interval: 0.04
+    pitch_jitter: 0.0
+    gain_jitter: 0.0
+}
+
+pub const NO_SOUND_EVENT: SoundEvent = SoundEvent {
+    cue_id: 0
+    vol: 0.0
+    pitch: 1.0
+    pan: 0.0
+}
+
+@repr(C)
+pub struct SoundQueue {
+    pub events: [SoundEvent; 32]
+    pub count: u32
+    pub clock: f32
+    pub last_played: [f32; 64]
+    pub configs: [CueConfig; 64]
+    pub rng: u32
+    pub muted: bool
+}
+
+pub fn SoundQueue.new() -> SoundQueue {
+    SoundQueue {
+        events: [NO_SOUND_EVENT; 32]
+        count: 0
+        clock: 10.0
+        last_played: [0.0f32; 64]
+        configs: [DEFAULT_CUE_CONFIG; 64]
+        rng: 0x4D59_5DF4u32
+        muted: false
+    }
+}
+
+pub fn SoundQueue.configure(mut q: SoundQueue, cue_id: u32, min_interval: f32, pitch_jitter: f32, gain_jitter: f32) {
+    let idx = cue_id.to_u64()
+    if idx == 0 || idx >= MAX_SOUND_CUES { return }
+    q.configs[idx] = CueConfig { min_interval, pitch_jitter, gain_jitter }
+}
+
+pub fn SoundQueue.set_muted(mut q: SoundQueue, muted: bool) {
+    q.muted = muted
+    if muted { q.count = 0 }
+}
+
+pub fn SoundQueue.toggle_mute(mut q: SoundQueue) -> bool {
+    q.set_muted(!q.muted)
+    q.muted
+}
+
+pub fn SoundQueue.clear(mut q: SoundQueue) {
+    q.count = 0
+}
+
+pub fn SoundQueue.advance(mut q: SoundQueue, dt: f32) {
+    q.clock += dt
+}
+
+priv fn SoundQueue.next_unit(mut q: SoundQueue) -> f32 {
+    let x = q.rng
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    if x == 0u32 { x = 0x9E37_79B9u32 }
+    q.rng = x
+    ((x & 0xFFFFu32).to_f32() / 32767.5) - 1.0
+}
+
+pub fn world_x_to_pan(world_x: f32, half_span: f32) -> f32 {
+    let span = if half_span > 1.0e-4 { half_span } else { 1.0 }
+    std.f32.clamp(world_x / span, -0.85, 0.85)
+}
+
+pub fn SoundQueue.push(mut q: SoundQueue, cue_id: u32, vol: f32, pitch: f32, pan: f32) -> bool {
+    if q.muted || cue_id == 0 || vol <= 0.001 { return false }
+    let idx = cue_id.to_u64()
+    if idx >= MAX_SOUND_CUES { return false }
+    let cfg = q.configs[idx]
+    if q.clock - q.last_played[idx] < cfg.min_interval { return false }
+    if q.count.to_u64() >= MAX_SOUND_EVENTS { return false }
+    let p = if cfg.pitch_jitter > 0.0 {
+        pitch * (1.0 + q.next_unit() * cfg.pitch_jitter)
+    } else {
+        pitch
+    }
+    let g = if cfg.gain_jitter > 0.0 {
+        vol * (1.0 - std.f32.abs(q.next_unit()) * cfg.gain_jitter)
+    } else {
+        vol
+    }
+    q.last_played[idx] = q.clock
+    q.events[q.count.to_u64()] = SoundEvent {
+        cue_id
+        vol: std.f32.clamp(g, 0.0, 1.5)
+        pitch: std.f32.clamp(p, 0.5, 2.0)
+        pan: std.f32.clamp(pan, -1.0, 1.0)
+    }
+    q.count += 1
+    true
+}
+
+pub fn SoundQueue.push_world(mut q: SoundQueue, cue_id: u32, world_x: f32, half_span: f32, vol: f32, pitch: f32) -> bool {
+    q.push(cue_id, vol, pitch, world_x_to_pan(world_x, half_span))
+}
+
+pub fn SoundQueue.drain_into(mut q: SoundQueue, mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32]) -> u32 {
+    if q.muted || q.count == 0 {
+        q.count = 0
+        return 0
+    }
+    let off = w.data_len.to_u32()
+    let written: u32 = 0
+    let n = std.num.min(q.count.to_u64(), MAX_SOUND_EVENTS)
+    for i in 0u64..n {
+        let e = q.events[i]
+        if w.push_audio_event(mut data, e.cue_id.to_f32(), e.vol, e.pitch, e.pan) {
+            written += 1
+        }
+    }
+    w.emit_audio_events(mut cmd, written, off)
+    q.count = 0
+    written
+}
+
+pub fn SoundQueue.write_out(mut q: SoundQueue, mut out: [f32]) -> u32 {
+    if q.muted || q.count == 0 {
+        q.count = 0
+        return 0
+    }
+    let cap = out.len / AUDIO_EVENT_FLOATS
+    let n = std.num.min(q.count.to_u64(), cap)
+    for i in 0u64..n {
+        let e = q.events[i]
+        let off = i * AUDIO_EVENT_FLOATS
+        out[off] = e.cue_id.to_f32()
+        out[off + 1] = e.vol
+        out[off + 2] = e.pitch
+        out[off + 3] = e.pan
+    }
+    q.count = 0
+    n.to_u32()
+}

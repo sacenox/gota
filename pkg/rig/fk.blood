@@ -1,0 +1,53 @@
+namespace gota.rig
+
+pub const MAX_FK_JOINTS: u32 = 16
+
+@repr(C)
+@derive(Copy)
+pub struct JointPose {
+    pub rx: f32
+    pub ry: f32
+    pub rz: f32
+    pub tx: f32
+    pub ty: f32
+    pub tz: f32
+}
+
+pub fn joint_pose_rest() -> JointPose {
+    JointPose { rx: 0.0, ry: 0.0, rz: 0.0, tx: 0.0, ty: 0.0, tz: 0.0 }
+}
+
+pub fn eval_rig_fk(
+    parents: [i32; 16],
+    rest_heads: [gota.math.Vec3; 16],
+    poses: [JointPose; 16],
+    count: u32,
+) -> [gota.math.Mat4; 16] {
+    let world = [gota.math.IDENTITY_MAT4; 16]
+    let skin = [gota.math.IDENTITY_MAT4; 16]
+    let n = if count > MAX_FK_JOINTS { MAX_FK_JOINTS } else { count }
+    for i in 0u64..n.to_u64() {
+        let p = parents[i]
+        let rh = rest_heads[i]
+        let base_off = if p >= 0 && p.to_u64() < i {
+            rh.sub(rest_heads[p.to_u64()])
+        } else {
+            rh
+        }
+        let pose = poses[i]
+        let t_mat = gota.math.mat4_translation(base_off.x + pose.tx, base_off.y + pose.ty, base_off.z + pose.tz)
+        let rot = gota.math.mat4_mul(
+            gota.math.mat4_rotation_y(pose.ry),
+            gota.math.mat4_mul(gota.math.mat4_rotation_x(pose.rx), gota.math.mat4_rotation_z(pose.rz)),
+        )
+        let local = gota.math.mat4_mul(t_mat, rot)
+        world[i] = if p >= 0 && p.to_u64() < i {
+            gota.math.mat4_mul(world[p.to_u64()], local)
+        } else {
+            local
+        }
+        let inv_bind = gota.math.mat4_translation(-rh.x, -rh.y, -rh.z)
+        skin[i] = gota.math.mat4_mul(world[i], inv_bind)
+    }
+    skin
+}
