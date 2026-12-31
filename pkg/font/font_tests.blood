@@ -33,3 +33,24 @@ test "font atlas measures width and emits quads with optional shadow" {
     assert q_sh == 6
     assert cw2.data_len == 72
 }
+
+test "emit_text_rot and emit_text_bytes_rot emit centered rotated sdf sprites" {
+    let atlas = sample_atlas()
+    let data = [0.0f32; 512]
+    let cw = gota.render.CmdWriter.new()
+    let angle = -4.0 * gota.math.DEG_TO_RAD
+    let n = emit_text_rot(atlas, mut cw, mut data, "GO!", 640.0, 360.0, angle, TextStyle.plain(24.0, 0.85, 0.1, 0.1, 1.0))
+    assert n == 3
+    assert cw.data_len == 3 * gota.render.UI_SPRITE_STRIDE
+    assert gota.math.absf(data[12] - angle) < 0.0001
+    assert gota.math.absf(data[28] - angle) < 0.0001
+    assert gota.math.absf(data[44] - angle) < 0.0001
+    assert data[16] > data[0]
+    assert data[17] < data[1]
+
+    let cw_sh = gota.render.CmdWriter.new()
+    let buf = [71u8, 79u8, 33u8, 0u8]
+    let n_sh = emit_text_bytes_rot(atlas, mut cw_sh, mut data, buf, 4, 640.0, 360.0, angle, TextStyle.with_shadow(24.0, 0.85, 0.1, 0.1, 1.0))
+    assert n_sh == 6
+    assert cw_sh.data_len == 6 * gota.render.UI_SPRITE_STRIDE
+}

@@ -17,6 +17,11 @@ pub const CMD_SHADOW_PASS: u32 = 12
 pub const CMD_POST_PROCESS: u32 = 13
 pub const CMD_SKYBOX: u32 = 14
 pub const CMD_AUDIO_LOOPS: u32 = 15
+pub const CMD_UI_SPRITES: u32 = 16
+pub const CMD_WORLD_BIND_TEX: u32 = 17
+
+pub const UI_FLAG_NONE: u32 = 0
+pub const UI_FLAG_MULTIPLY: u32 = 1
 
 pub const CLEAR_COLOR: u32 = 1
 pub const CLEAR_DEPTH: u32 = 2
@@ -30,6 +35,8 @@ pub const FLAG_VERTEX_ALPHA: u32 = 16
 pub const FLAG_NO_DEPTH_WRITE: u32 = 32
 
 pub const VERT_STRIDE: u64 = 10
+pub const VERT_UV_STRIDE: u64 = 12
+pub const UI_SPRITE_STRIDE: u64 = 16
 
 pub const SHADING_PBR: f32 = 0.0
 pub const SHADING_UNLIT: f32 = 1.0
@@ -274,6 +281,10 @@ pub fn CmdWriter.emit_lights(mut w: CmdWriter, mut cmd: [u32], count: u32, data_
     w.push_cmd2(mut cmd, CMD_LIGHTS, count, data_off)
 }
 
+pub fn CmdWriter.emit_world_bind_tex(mut w: CmdWriter, mut cmd: [u32], tex_id: u32) {
+    w.push_cmd1(mut cmd, CMD_WORLD_BIND_TEX, tex_id)
+}
+
 pub fn CmdWriter.emit_draw_mesh(
     mut w: CmdWriter,
     mut cmd: [u32],
@@ -449,6 +460,125 @@ pub fn CmdWriter.emit_ui_quads(mut w: CmdWriter, mut cmd: [u32], tex_id: u32, qu
     w.push_cmd3(mut cmd, CMD_UI_QUADS, tex_id, quad_count, data_off)
 }
 
+pub fn CmdWriter.push_ui_sprite_rot(
+    mut w: CmdWriter,
+    mut data: [f32],
+    cx: f32, cy: f32, width: f32, height: f32,
+    angle_rad: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> bool {
+    if w.data_len + UI_SPRITE_STRIDE > data.len { return false }
+    data[w.data_len] = cx
+    data[w.data_len + 1] = cy
+    data[w.data_len + 2] = width
+    data[w.data_len + 3] = height
+    data[w.data_len + 4] = u0
+    data[w.data_len + 5] = v0
+    data[w.data_len + 6] = u1
+    data[w.data_len + 7] = v1
+    data[w.data_len + 8] = r
+    data[w.data_len + 9] = g
+    data[w.data_len + 10] = b
+    data[w.data_len + 11] = a
+    data[w.data_len + 12] = angle_rad
+    data[w.data_len + 13] = 0.0
+    data[w.data_len + 14] = 0.0
+    data[w.data_len + 15] = 0.0
+    w.data_len += UI_SPRITE_STRIDE
+    true
+}
+
+pub fn CmdWriter.push_ui_sprite(
+    mut w: CmdWriter,
+    mut data: [f32],
+    x: f32, y: f32, width: f32, height: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> bool {
+    w.push_ui_sprite_rot(
+        mut data,
+        x + width * 0.5, y + height * 0.5, width, height,
+        0.0,
+        u0, v0, u1, v1,
+        r, g, b, a,
+    )
+}
+
+pub fn CmdWriter.push_ui_quad_rot(
+    mut w: CmdWriter,
+    mut data: [f32],
+    cx: f32, cy: f32, width: f32, height: f32,
+    angle_rad: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> bool {
+    w.push_ui_sprite_rot(
+        mut data,
+        cx, cy, width, height,
+        angle_rad,
+        -1.0, 0.0, 0.0, 0.0,
+        r, g, b, a,
+    )
+}
+
+pub fn CmdWriter.push_ui_nine_slice(
+    mut w: CmdWriter,
+    mut data: [f32],
+    x: f32, y: f32, width: f32, height: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    border_px: f32,
+    border_u: f32,
+    border_v: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> u32 {
+    if !(width > 0.0) || !(height > 0.0) { return 0 }
+    let bp = if border_px > 0.0 { border_px } else { 0.0 }
+    let bx = gota.math.minf(bp, width * 0.5)
+    let by = gota.math.minf(bp, height * 0.5)
+    let du = u1 - u0
+    let dv = v1 - v0
+    let su = if du < 0.0 { -1.0 } else { 1.0 }
+    let sv = if dv < 0.0 { -1.0 } else { 1.0 }
+    let bu_raw = if bp > 1.0e-5 { border_u * (bx / bp) } else { 0.0 }
+    let bv_raw = if bp > 1.0e-5 { border_v * (by / bp) } else { 0.0 }
+    let bu = gota.math.clampf(bu_raw, 0.0, gota.math.absf(du) * 0.5) * su
+    let bv = gota.math.clampf(bv_raw, 0.0, gota.math.absf(dv) * 0.5) * sv
+    let xs = [x, x + bx, x + width - bx, x + width]
+    let ys = [y, y + by, y + height - by, y + height]
+    let us = [u0, u0 + bu, u1 - bu, u1]
+    let vs = [v0, v0 + bv, v1 - bv, v1]
+    let pushed: u32 = 0
+    for row in 0u64..3u64 {
+        let ch = ys[row + 1] - ys[row]
+        if ch <= 0.0001 { continue }
+        for col in 0u64..3u64 {
+            let cw = xs[col + 1] - xs[col]
+            if cw <= 0.0001 { continue }
+            if w.push_ui_sprite(
+                mut data,
+                xs[col], ys[row], cw, ch,
+                us[col], vs[row], us[col + 1], vs[row + 1],
+                r, g, b, a,
+            ) {
+                pushed += 1
+            }
+        }
+    }
+    pushed
+}
+
+pub fn CmdWriter.emit_ui_sprites(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    tex_id: u32,
+    flags: u32,
+    sprite_count: u32,
+    data_off: u32,
+) {
+    if sprite_count == 0 { return }
+    w.push_cmd4(mut cmd, CMD_UI_SPRITES, tex_id, flags, sprite_count, data_off)
+}
+
 pub fn CmdWriter.push_audio_event(
     mut w: CmdWriter,
     mut data: [f32],
@@ -542,6 +672,20 @@ pub fn MeshBuilder.finish(mb: MeshBuilder, mut w: CmdWriter, mut cmd: [u32], mes
     )
 }
 
+pub fn MeshBuilder.finish_uv(mb: MeshBuilder, mut w: CmdWriter, mut cmd: [u32], mesh_id: u32) {
+    if mb.verts == 0 || mb.indices == 0 { return }
+    w.push_cmd6(
+        mut cmd,
+        CMD_UPLOAD_MESH,
+        mesh_id,
+        mb.verts,
+        mb.indices,
+        mb.base_data.to_u32(),
+        mb.base_idx.to_u32(),
+        VERT_UV_STRIDE.to_u32(),
+    )
+}
+
 pub fn MeshBuilder.vert(
     mut mb: MeshBuilder,
     mut w: CmdWriter,
@@ -595,4 +739,54 @@ pub fn MeshBuilder.quad(
     let v3 = mb.vert(mut w, mut data, p3, n, r, g, b, shading)
     mb.tri(mut w, mut idx, v0, v1, v2)
     mb.tri(mut w, mut idx, v0, v2, v3)
+}
+
+pub fn MeshBuilder.vert_uv(
+    mut mb: MeshBuilder,
+    mut w: CmdWriter,
+    mut data: [f32],
+    p: gota.math.Vec3,
+    n: gota.math.Vec3,
+    r: f32, g: f32, b: f32,
+    shading: f32,
+    u: f32, v: f32,
+) -> u32 {
+    if w.data_len + VERT_UV_STRIDE > data.len { return 0 }
+    let vid = mb.verts
+    let at = w.data_len
+    data[at] = p.x
+    data[at + 1] = p.y
+    data[at + 2] = p.z
+    data[at + 3] = n.x
+    data[at + 4] = n.y
+    data[at + 5] = n.z
+    data[at + 6] = r
+    data[at + 7] = g
+    data[at + 8] = b
+    data[at + 9] = shading
+    data[at + 10] = u
+    data[at + 11] = v
+    w.data_len += VERT_UV_STRIDE
+    mb.verts += 1
+    vid
+}
+
+pub fn MeshBuilder.quad_uv(
+    mut mb: MeshBuilder,
+    mut w: CmdWriter,
+    mut data: [f32],
+    mut idx: [u32],
+    p0: gota.math.Vec3, p1: gota.math.Vec3, p2: gota.math.Vec3, p3: gota.math.Vec3,
+    n: gota.math.Vec3,
+    r: f32, g: f32, b: f32,
+    shading: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+) {
+    if w.data_len + 4 * VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len { return }
+    let v_0 = mb.vert_uv(mut w, mut data, p0, n, r, g, b, shading, u0, v0)
+    let v_1 = mb.vert_uv(mut w, mut data, p1, n, r, g, b, shading, u1, v0)
+    let v_2 = mb.vert_uv(mut w, mut data, p2, n, r, g, b, shading, u1, v1)
+    let v_3 = mb.vert_uv(mut w, mut data, p3, n, r, g, b, shading, u0, v1)
+    mb.tri(mut w, mut idx, v_0, v_1, v_2)
+    mb.tri(mut w, mut idx, v_0, v_2, v_3)
 }

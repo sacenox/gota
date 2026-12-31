@@ -105,3 +105,67 @@ test "cmd writer encodes skybox and audio loop bank commands" {
     assert cmd[7] == CMD_AUDIO_LOOPS
     assert cmd[9] == 0
 }
+
+test "cmd writer encodes ui sprites, rotation, nine-slice, and world tex bind" {
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 512]
+    let idx = [0u32; 64]
+    let w = CmdWriter.new()
+
+    let s_off = w.data_len.to_u32()
+    assert w.push_ui_sprite(mut data, 10.0, 20.0, 40.0, 60.0, 0.0, 0.0, 0.5, 0.5, 1.0, 0.9, 0.8, 0.7)
+    assert data[0] == 30.0 && data[1] == 50.0
+    assert data[2] == 40.0 && data[3] == 60.0
+    assert data[12] == 0.0
+
+    assert w.push_ui_sprite_rot(mut data, 100.0, 200.0, 32.0, 16.0, -0.07, 0.25, 0.25, 0.75, 0.75, 1.0, 1.0, 1.0, 1.0)
+    assert gota.math.absf(data[28] + 0.07) < 0.0001
+
+    assert w.push_ui_quad_rot(mut data, 50.0, 60.0, 80.0, 4.0, 0.5, 0.9, 0.1, 0.1, 1.0)
+    assert data[36] < 0.0
+    assert gota.math.absf(data[44] - 0.5) < 0.0001
+
+    let ns = w.push_ui_nine_slice(mut data, 0.0, 0.0, 100.0, 80.0, 0.0, 0.0, 1.0, 1.0, 12.0, 0.2, 0.25, 1.0, 1.0, 1.0, 1.0)
+    assert ns == 9
+    w.emit_ui_sprites(mut cmd, 2, UI_FLAG_MULTIPLY, 3 + ns, s_off)
+    assert cmd[0] == CMD_UI_SPRITES
+    assert cmd[1] == 4
+    assert cmd[2] == 2
+    assert cmd[3] == UI_FLAG_MULTIPLY
+    assert cmd[4] == 12
+    assert cmd[5] == s_off
+
+    let ns_tight = w.push_ui_nine_slice(mut data, 0.0, 0.0, 20.0, 20.0, 0.0, 0.0, 1.0, 1.0, 12.0, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0)
+    assert ns_tight == 4
+    let ns_zero_border = w.push_ui_nine_slice(mut data, 0.0, 0.0, 40.0, 30.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0)
+    assert ns_zero_border == 1
+    assert w.push_ui_nine_slice(mut data, 0.0, 0.0, 0.0, 30.0, 0.0, 0.0, 1.0, 1.0, 8.0, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0) == 0
+
+    let mb = MeshBuilder.begin(w)
+    let up = gota.math.vec3(0.0, 1.0, 0.0)
+    mb.quad_uv(
+        mut w, mut data, mut idx,
+        gota.math.vec3(-1.0, 0.0, -1.0),
+        gota.math.vec3(1.0, 0.0, -1.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(-1.0, 0.0, 1.0),
+        up, 1.0, 1.0, 1.0, 0.85,
+        0.25, 0.5, 0.75, 1.0,
+    )
+    let cmd_at = w.cmd_len
+    mb.finish_uv(mut w, mut cmd, 9)
+    assert mb.verts == 4 && mb.indices == 6
+    assert cmd[cmd_at] == CMD_UPLOAD_MESH
+    assert cmd[cmd_at + 1] == 6
+    assert cmd[cmd_at + 2] == 9
+    assert cmd[cmd_at + 7] == VERT_UV_STRIDE.to_u32()
+    assert data[mb.base_data + 10] == 0.25 && data[mb.base_data + 11] == 0.5
+    assert data[mb.base_data + 22] == 0.75 && data[mb.base_data + 23] == 0.5
+    assert data[mb.base_data + 34] == 0.75 && data[mb.base_data + 35] == 1.0
+    assert data[mb.base_data + 46] == 0.25 && data[mb.base_data + 47] == 1.0
+
+    let bind_at = w.cmd_len
+    w.emit_world_bind_tex(mut cmd, 5)
+    assert cmd[bind_at] == CMD_WORLD_BIND_TEX
+    assert cmd[bind_at + 2] == 5
+}

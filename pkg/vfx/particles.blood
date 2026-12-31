@@ -18,6 +18,10 @@ pub struct Particle {
     pub g: f32
     pub b: f32
     pub a: f32
+    pub u0: f32
+    pub v0: f32
+    pub u1: f32
+    pub v1: f32
     pub age: f32
     pub lifetime: f32
     pub billboard: bool
@@ -38,6 +42,10 @@ pub const DEAD_PARTICLE: Particle = Particle {
     g: 1.0
     b: 1.0
     a: 1.0
+    u0: 0.0
+    v0: 0.0
+    u1: 1.0
+    v1: 1.0
     age: 0.0
     lifetime: 0.0
     billboard: true
@@ -99,7 +107,20 @@ pub fn ParticlePool.spawn(mut pool: ParticlePool, p: Particle) {
     pool.cursor = ((slot + 1) % MAX_PARTICLES).to_u32()
 }
 
-pub fn ParticlePool.spawn_burst(
+pub fn ParticlePool.spawn_uv(
+    mut pool: ParticlePool,
+    p: Particle,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+) {
+    let q = p
+    q.u0 = u0
+    q.v0 = v0
+    q.u1 = u1
+    q.v1 = v1
+    pool.spawn(q)
+}
+
+pub fn ParticlePool.spawn_burst_uv(
     mut pool: ParticlePool,
     origin: gota.math.Vec3,
     up: gota.math.Vec3,
@@ -113,6 +134,7 @@ pub fn ParticlePool.spawn_burst(
     drag: f32,
     r: f32, g: f32, b: f32, a: f32,
     billboard: bool,
+    u0: f32, v0: f32, u1: f32, v1: f32,
 ) {
     let u = up.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
     let grav = u.scale(-gravity_mag)
@@ -141,6 +163,10 @@ pub fn ParticlePool.spawn_burst(
             g
             b
             a
+            u0
+            v0
+            u1
+            v1
             age: 0.0
             lifetime: gota.math.maxf(life, 0.02)
             billboard
@@ -149,8 +175,31 @@ pub fn ParticlePool.spawn_burst(
     }
 }
 
+pub fn ParticlePool.spawn_burst(
+    mut pool: ParticlePool,
+    origin: gota.math.Vec3,
+    up: gota.math.Vec3,
+    count: u32,
+    speed_min: f32,
+    speed_max: f32,
+    start_size: f32,
+    end_size: f32,
+    lifetime: f32,
+    gravity_mag: f32,
+    drag: f32,
+    r: f32, g: f32, b: f32, a: f32,
+    billboard: bool,
+) {
+    pool.spawn_burst_uv(
+        origin, up, count, speed_min, speed_max,
+        start_size, end_size, lifetime, gravity_mag, drag,
+        r, g, b, a, billboard,
+        0.0, 0.0, 1.0, 1.0,
+    )
+}
+
 pub fn ParticlePool.step(mut pool: ParticlePool, dt: f32) -> u32 {
-    if dt <= 0.0 { return pool.alive_count }
+    if !(dt > 0.0) || dt - dt != 0.0 { return pool.alive_count }
     let alive: u32 = 0
     for i in 0u64..MAX_PARTICLES {
         if !pool.items[i].alive { continue }
@@ -190,6 +239,9 @@ pub fn ParticlePool.emit_mesh(
     for i in 0u64..MAX_PARTICLES {
         let p = pool.items[i]
         if !p.alive { continue }
+        if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+            break
+        }
         let t = gota.math.clampf(p.age / gota.math.maxf(p.lifetime, 1.0e-5), 0.0, 1.0)
         let size = gota.math.lerpf(p.start_size, p.end_size, t)
         if size <= 1.0e-4 { continue }
@@ -225,12 +277,12 @@ pub fn ParticlePool.emit_mesh(
         let p1 = p.pos.add(hx).sub(hy)
         let p2 = p.pos.add(hx).add(hy)
         let p3 = p.pos.sub(hx).add(hy)
-        mb.quad(mut w, mut data, mut idx, p0, p1, p2, p3, n, p.r, p.g, p.b, alpha)
+        mb.quad_uv(mut w, mut data, mut idx, p0, p1, p2, p3, n, p.r, p.g, p.b, alpha, p.u0, p.v0, p.u1, p.v1)
         emitted += 1
     }
     if emitted == 0 { return 0 }
-    mb.finish(mut w, mut cmd, mesh_id)
-    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA
+    mb.finish_uv(mut w, mut cmd, mesh_id)
+    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
     w.emit_draw_mesh(
         mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
         1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_UNLIT,

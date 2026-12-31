@@ -81,3 +81,109 @@ test "decal pool offsets along surface normal and emit_to_render encodes batched
     assert cmd[2] == 12
     assert decals.step(2.5) == 0
 }
+
+test "vfx pools emit custom atlas uvs and reject nan or infinite dt" {
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+
+    let decals = EMPTY_DECAL_POOL
+    decals.spawn_uv(
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 1.0, 0.0),
+        gota.math.vec3(0.0, 0.0, -1.0),
+        0.2, 0.4, 2.0,
+        0.1, 0.1, 0.1, 0.9,
+        0.5, 0.25, 1.0, 0.75,
+    )
+    assert decals.step(nan) == 1
+    assert decals.step(inf) == 1
+    assert decals.items[0].age == 0.0
+
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 256]
+    let idx = [0u32; 64]
+    let w = gota.render.CmdWriter.new()
+    let d_emitted = decals.emit_mesh(mut w, mut cmd, mut data, mut idx, 20)
+    assert d_emitted == 1
+    assert cmd[1] == 6 && cmd[7] == gota.render.VERT_UV_STRIDE.to_u32()
+    assert data[10] == 0.5 && data[11] == 0.25
+    assert data[22] == 1.0 && data[23] == 0.25
+    assert data[34] == 1.0 && data[35] == 0.75
+    assert data[46] == 0.5 && data[47] == 0.75
+
+    let particles = EMPTY_PARTICLE_POOL
+    let p = DEAD_PARTICLE
+    p.pos = gota.math.vec3(0.0, 1.0, 0.0)
+    p.start_size = 0.4
+    p.end_size = 0.1
+    p.lifetime = 1.0
+    particles.spawn_uv(p, 0.0, 0.5, 0.5, 1.0)
+    assert particles.step(nan) == 1
+    assert particles.step(inf) == 1
+    assert particles.items[0].age == 0.0
+
+    let w2 = gota.render.CmdWriter.new()
+    let p_emitted = particles.emit_mesh(mut w2, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 21)
+    assert p_emitted == 1
+    assert data[10] == 0.0 && data[11] == 0.5
+    assert data[34] == 0.5 && data[35] == 1.0
+}
+
+test "ribbon surface mesh hugs surface normal, tiles arc-length uvs, and guards buffer exhaustion" {
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+
+    let trail = RibbonTrail.new(0.1)
+    let slope_n = gota.math.vec3(0.0, 0.8, 0.6).normalize()
+    assert trail.push_point_normal(gota.math.vec3(0.0, 0.0, 0.0), slope_n, 0.4, 2.0, 0.08, 0.08, 0.09, 0.9)
+    assert trail.push_point_normal(gota.math.vec3(1.0, 0.0, 0.0), slope_n, 0.4, 2.0, 0.08, 0.08, 0.09, 0.9)
+    assert trail.push_point_normal(gota.math.vec3(2.0, 0.0, 0.0), slope_n, 0.4, 2.0, 0.08, 0.08, 0.09, 0.9)
+    assert trail.push_point_normal(gota.math.vec3(3.0, 0.0, 0.0), slope_n, 0.4, 2.0, 0.08, 0.08, 0.09, 0.9)
+    assert trail.step(nan) == 4
+    assert trail.step(inf) == 4
+
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 512]
+    let idx = [0u32; 64]
+    let w = gota.render.CmdWriter.new()
+    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
+    let segs = trail.emit_surface_mesh(
+        mut w, mut cmd, mut data, mut idx, 30,
+        gota.math.vec3(0.0, 1.0, 0.0), 0.5, 0.2, 0.8,
+        flags, gota.render.SHADING_UNLIT,
+    )
+    assert segs == 3
+    assert gota.math.absf(data[3] - slope_n.x) < 0.001
+    assert gota.math.absf(data[4] - slope_n.y) < 0.001
+    assert gota.math.absf(data[5] - slope_n.z) < 0.001
+    assert gota.math.absf(data[10] - 0.0) < 0.001
+    assert gota.math.absf(data[11] - 0.2) < 0.001
+    assert gota.math.absf(data[22] - 0.0) < 0.001
+    assert gota.math.absf(data[23] - 0.8) < 0.001
+    let last_left_off = 6u64 * gota.render.VERT_UV_STRIDE
+    assert gota.math.absf(data[last_left_off + 10] - 1.5) < 0.001
+
+    let tiny_data = [0.0f32; 48]
+    let tiny_idx = [0u32; 12]
+    let w_tiny = gota.render.CmdWriter.new()
+    let segs_tiny = trail.emit_surface_mesh(
+        mut w_tiny, mut cmd, mut tiny_data, mut tiny_idx, 31,
+        gota.math.vec3(0.0, 1.0, 0.0), 1.0, 0.0, 1.0,
+        flags, gota.render.SHADING_UNLIT,
+    )
+    assert segs_tiny == 1
+    assert w_tiny.idx_len == 6
+    for k in 0u64..w_tiny.idx_len {
+        assert tiny_idx[k] < 4
+    }
+
+    let w_tiny_cam = gota.render.CmdWriter.new()
+    let segs_cam = trail.emit_mesh(mut w_tiny_cam, mut cmd, mut tiny_data, mut tiny_idx, gota.math.vec3(0.0, 4.0, 4.0), 32)
+    assert segs_cam == 1
+    assert w_tiny_cam.idx_len == 6
+    for k in 0u64..w_tiny_cam.idx_len {
+        assert tiny_idx[k] < 4
+    }
+}

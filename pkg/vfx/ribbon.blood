@@ -6,6 +6,7 @@ pub const MAX_RIBBON_POINTS: u64 = 64
 @derive(Copy)
 pub struct RibbonPoint {
     pub pos: gota.math.Vec3
+    pub normal: gota.math.Vec3
     pub width: f32
     pub age: f32
     pub lifetime: f32
@@ -17,6 +18,7 @@ pub struct RibbonPoint {
 
 pub const EMPTY_RIBBON_POINT: RibbonPoint = RibbonPoint {
     pos: gota.math.ZERO
+    normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
     width: 0.1
     age: 0.0
     lifetime: 0.0
@@ -58,9 +60,10 @@ priv fn RibbonTrail.index_at(trail: RibbonTrail, order: u64) -> u64 {
     (start + order) % MAX_RIBBON_POINTS
 }
 
-pub fn RibbonTrail.push_point(
+pub fn RibbonTrail.push_point_normal(
     mut trail: RibbonTrail,
     pos: gota.math.Vec3,
+    normal: gota.math.Vec3,
     width: f32,
     lifetime: f32,
     r: f32, g: f32, b: f32, a: f32,
@@ -74,6 +77,7 @@ pub fn RibbonTrail.push_point(
     let idx = trail.head.to_u64() % MAX_RIBBON_POINTS
     trail.points[idx] = RibbonPoint {
         pos
+        normal: normal.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
         width: gota.math.maxf(width, 0.005)
         age: 0.0
         lifetime: gota.math.maxf(lifetime, 0.02)
@@ -89,8 +93,18 @@ pub fn RibbonTrail.push_point(
     true
 }
 
+pub fn RibbonTrail.push_point(
+    mut trail: RibbonTrail,
+    pos: gota.math.Vec3,
+    width: f32,
+    lifetime: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> bool {
+    trail.push_point_normal(pos, gota.math.vec3(0.0, 1.0, 0.0), width, lifetime, r, g, b, a)
+}
+
 pub fn RibbonTrail.step(mut trail: RibbonTrail, dt: f32) -> u32 {
-    if dt <= 0.0 || trail.count == 0 { return trail.count }
+    if !(dt > 0.0) || dt - dt != 0.0 || trail.count == 0 { return trail.count }
     let cnt = trail.count.to_u64()
     for i in 0u64..cnt {
         let idx = trail.index_at(i)
@@ -107,6 +121,18 @@ pub fn RibbonTrail.step(mut trail: RibbonTrail, dt: f32) -> u32 {
     trail.count
 }
 
+priv fn ribbon_tangent(trail: RibbonTrail, i: u64, n: u64) -> gota.math.Vec3 {
+    let cur = trail.points[trail.index_at(i)].pos
+    let raw = if i == 0 {
+        trail.points[trail.index_at(1)].pos.sub(cur)
+    } else if i + 1 == n {
+        cur.sub(trail.points[trail.index_at(i - 1)].pos)
+    } else {
+        trail.points[trail.index_at(i + 1)].pos.sub(trail.points[trail.index_at(i - 1)].pos)
+    }
+    raw.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+}
+
 pub fn RibbonTrail.emit_mesh(
     trail: RibbonTrail,
     mut w: gota.render.CmdWriter,
@@ -118,18 +144,22 @@ pub fn RibbonTrail.emit_mesh(
 ) -> u32 {
     let n = trail.count.to_u64()
     if n < 2 { return 0 }
+    if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+        return 0
+    }
     let mb = gota.render.MeshBuilder.begin(w)
     let denom = (n - 1).to_f32()
+    let arc_len: f32 = 0.0
+    let emitted_segs: u32 = 0
     for i in 0u64..n {
-        let cur = trail.points[trail.index_at(i)]
-        let tangent = if i == 0 {
-            trail.points[trail.index_at(1)].pos.sub(cur.pos)
-        } else if i + 1 == n {
-            cur.pos.sub(trail.points[trail.index_at(i - 1)].pos)
-        } else {
-            trail.points[trail.index_at(i + 1)].pos.sub(trail.points[trail.index_at(i - 1)].pos)
+        if i > 0 {
+            if w.data_len + 2 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+                break
+            }
+            arc_len += trail.points[trail.index_at(i)].pos.dist(trail.points[trail.index_at(i - 1)].pos)
         }
-        let t_dir = tangent.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+        let cur = trail.points[trail.index_at(i)]
+        let t_dir = ribbon_tangent(trail, i, n)
         let to_cam = cam_pos.sub(cur.pos).normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
         let side = t_dir.cross(to_cam).normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
 
@@ -141,19 +171,85 @@ pub fn RibbonTrail.emit_mesh(
 
         let left = cur.pos.sub(side.scale(half_w))
         let right = cur.pos.add(side.scale(half_w))
-        let _ = mb.vert(mut w, mut data, left, to_cam, cur.r, cur.g, cur.b, alpha)
-        let _ = mb.vert(mut w, mut data, right, to_cam, cur.r, cur.g, cur.b, alpha)
+        let _ = mb.vert_uv(mut w, mut data, left, to_cam, cur.r, cur.g, cur.b, alpha, arc_len, 0.0)
+        let _ = mb.vert_uv(mut w, mut data, right, to_cam, cur.r, cur.g, cur.b, alpha, arc_len, 1.0)
         if i > 0 {
-            let base = ((i - 1) * 2).to_u32()
+            let base = emitted_segs * 2
             mb.tri(mut w, mut idx, base, base + 1, base + 3)
             mb.tri(mut w, mut idx, base, base + 3, base + 2)
+            emitted_segs += 1
         }
     }
-    mb.finish(mut w, mut cmd, mesh_id)
-    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA
+    if emitted_segs == 0 { return 0 }
+    mb.finish_uv(mut w, mut cmd, mesh_id)
+    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
     w.emit_draw_mesh(
         mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
         1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_UNLIT,
     )
-    (n - 1).to_u32()
+    emitted_segs
+}
+
+pub fn RibbonTrail.emit_surface_mesh(
+    trail: RibbonTrail,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    mesh_id: u32,
+    up_dir: gota.math.Vec3,
+    u_scale: f32,
+    v0: f32,
+    v1: f32,
+    flags: u32,
+    shading: f32,
+) -> u32 {
+    let n = trail.count.to_u64()
+    if n < 2 { return 0 }
+    if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+        return 0
+    }
+    let fallback_up = up_dir.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let mb = gota.render.MeshBuilder.begin(w)
+    let denom = (n - 1).to_f32()
+    let arc_len: f32 = 0.0
+    let emitted_segs: u32 = 0
+    for i in 0u64..n {
+        if i > 0 {
+            if w.data_len + 2 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+                break
+            }
+            arc_len += trail.points[trail.index_at(i)].pos.dist(trail.points[trail.index_at(i - 1)].pos)
+        }
+        let cur = trail.points[trail.index_at(i)]
+        let t_dir = ribbon_tangent(trail, i, n)
+        let nrm = cur.normal.normalize_or(fallback_up)
+        let fallback_side = if gota.math.absf(nrm.x) < 0.9 { gota.math.vec3(1.0, 0.0, 0.0) } else { gota.math.vec3(0.0, 0.0, 1.0) }
+        let side = t_dir.cross(nrm).normalize_or(nrm.cross(fallback_side).normalize())
+
+        let along = i.to_f32() / denom
+        let life_frac = 1.0 - gota.math.clampf(cur.age / gota.math.maxf(cur.lifetime, 1.0e-5), 0.0, 1.0)
+        let taper = along * life_frac
+        let half_w = cur.width * 0.5 * taper
+        let alpha = cur.a * taper * taper
+        let u = arc_len * u_scale
+
+        let left = cur.pos.sub(side.scale(half_w))
+        let right = cur.pos.add(side.scale(half_w))
+        let _ = mb.vert_uv(mut w, mut data, left, nrm, cur.r, cur.g, cur.b, alpha, u, v0)
+        let _ = mb.vert_uv(mut w, mut data, right, nrm, cur.r, cur.g, cur.b, alpha, u, v1)
+        if i > 0 {
+            let base = emitted_segs * 2
+            mb.tri(mut w, mut idx, base, base + 1, base + 3)
+            mb.tri(mut w, mut idx, base, base + 3, base + 2)
+            emitted_segs += 1
+        }
+    }
+    if emitted_segs == 0 { return 0 }
+    mb.finish_uv(mut w, mut cmd, mesh_id)
+    w.emit_draw_mesh(
+        mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, shading,
+    )
+    emitted_segs
 }

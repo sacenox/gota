@@ -177,3 +177,111 @@ pub fn emit_text(
     }
     quads
 }
+
+priv fn emit_glyph_rot(
+    atlas: FontAtlas,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    ch: u8,
+    cx: f32,
+    cy: f32,
+    local_x: f32,
+    local_y: f32,
+    ca: f32,
+    sa: f32,
+    angle_rad: f32,
+    style: TextStyle,
+) -> u32 {
+    if ch <= GLYPH_FIRST || ch > GLYPH_LAST { return 0 }
+    let cols = if atlas.cols > 0 { atlas.cols } else { 16 }
+    let idx = (ch - GLYPH_FIRST).to_u32()
+    let col = (idx % cols).to_f32()
+    let row = (idx / cols).to_f32()
+    let u0 = col * atlas.cell_px / atlas.atlas_w
+    let v0 = row * atlas.cell_px / atlas.atlas_h
+    let u1 = (col + 1.0) * atlas.cell_px / atlas.atlas_w
+    let v1 = (row + 1.0) * atlas.cell_px / atlas.atlas_h
+    let cell_scale = style.size_px / atlas.em_px
+    let quad_sz = atlas.cell_px * cell_scale
+    let gx = local_x + atlas.offset_x_em(ch) * style.size_px
+    let gy = local_y - (atlas.baseline_y - atlas.ascent_px) * cell_scale
+    let lx = gx + quad_sz * 0.5
+    let ly = gy + quad_sz * 0.5
+    let rx = cx + lx * ca - ly * sa
+    let ry = cy + lx * sa + ly * ca
+    let q: u32 = 0
+    if style.shadow {
+        let sh = gota.math.maxf(1.0, style.size_px * style.shadow_offset_scale)
+        if w.push_ui_sprite_rot(
+            mut data,
+            rx + sh, ry + sh, quad_sz, quad_sz, angle_rad,
+            u0, v0, u1, v1,
+            style.shadow_r, style.shadow_g, style.shadow_b, style.a * style.shadow_a,
+        ) {
+            q += 1
+        }
+    }
+    if w.push_ui_sprite_rot(
+        mut data,
+        rx, ry, quad_sz, quad_sz, angle_rad,
+        u0, v0, u1, v1,
+        style.r, style.g, style.b, style.a,
+    ) {
+        q += 1
+    }
+    q
+}
+
+pub fn emit_text_bytes_rot(
+    atlas: FontAtlas,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    bytes: [u8],
+    count: u64,
+    cx: f32,
+    cy: f32,
+    angle_rad: f32,
+    style: TextStyle,
+) -> u32 {
+    let total_w = text_width_bytes(atlas, bytes, count, style.size_px)
+    let cell_scale = style.size_px / atlas.em_px
+    let local_x = -total_w * 0.5
+    let local_y = -(atlas.ascent_px * cell_scale) * 0.5
+    let ca = gota.math.cosf(angle_rad)
+    let sa = gota.math.sinf(angle_rad)
+    let quads: u32 = 0
+    let n = if count < bytes.len { count } else { bytes.len }
+    for i in 0u64..n {
+        let ch = bytes[i]
+        if ch == 0 { break }
+        quads += emit_glyph_rot(atlas, mut w, mut data, ch, cx, cy, local_x, local_y, ca, sa, angle_rad, style)
+        local_x += atlas.advance_em(ch) * style.size_px
+    }
+    quads
+}
+
+pub fn emit_text_rot(
+    atlas: FontAtlas,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    s: str,
+    cx: f32,
+    cy: f32,
+    angle_rad: f32,
+    style: TextStyle,
+) -> u32 {
+    let total_w = text_width_str(atlas, s, style.size_px)
+    let cell_scale = style.size_px / atlas.em_px
+    let local_x = -total_w * 0.5
+    let local_y = -(atlas.ascent_px * cell_scale) * 0.5
+    let ca = gota.math.cosf(angle_rad)
+    let sa = gota.math.sinf(angle_rad)
+    let quads: u32 = 0
+    let n = s.len()
+    for i in 0u64..n {
+        let ch = s.byte(i)
+        quads += emit_glyph_rot(atlas, mut w, mut data, ch, cx, cy, local_x, local_y, ca, sa, angle_rad, style)
+        local_x += atlas.advance_em(ch) * style.size_px
+    }
+    quads
+}
