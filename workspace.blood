@@ -6,5 +6,6 @@ Workspace {
         "examples/fps_starter/game"
         "examples/fps_starter/gen_assets"
         "examples/native_triangle"
+        "examples/native_2d"
     ]
 }

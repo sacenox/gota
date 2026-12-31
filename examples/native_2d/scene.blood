@@ -1,0 +1,319 @@
+namespace gota_native_2d
+
+pub struct SceneState {
+    pub cam: gota.camera.Camera2D
+    pub tilemap: gota.sprite.Tilemap2D
+    pub batch: gota.sprite.SpriteBatch
+    pub sounds: gota.audio.SoundQueue
+    pub loops: gota.audio.LoopBank
+    pub time: f32
+    pub hero_x: f32
+    pub hero_y: f32
+    pub hero_facing_left: bool
+    pub chime_timer: f32
+    pub muted: bool
+}
+
+pub fn SceneState.new() -> SceneState {
+    let tm = gota.sprite.Tilemap2D.new(15u32, 9u32, 96.0f32, 96.0f32)
+    tm.origin_x = -720.0f32
+    tm.origin_y = -432.0f32
+
+    for ty in 0i32..9i32 {
+        for tx in 0i32..15i32 {
+            let border = tx == 0 || tx == 14 || ty == 0 || ty == 8
+            let pillar = (tx == 4 || tx == 10) && (ty == 2 || ty == 6)
+            let raw: u16 = if border || pillar {
+                let xf = if ((tx + ty) & 1) == 1 { gota.sprite.TILE_FLIP_H } else { 0u16 }
+                gota.sprite.tile_pack(3u16, xf)
+            } else if tx == 7 && ty == 4 {
+                gota.sprite.tile_pack(4u16, 0u16)
+            } else if (tx >= 5 && tx <= 9) && (ty >= 3 && ty <= 5) {
+                let xf = if ((tx + ty) & 1) == 1 { gota.sprite.TILE_FLIP_V } else { 0u16 }
+                gota.sprite.tile_pack(2u16, xf)
+            } else {
+                let xf: u16 = if ((tx * 3 + ty) & 3) == 1 {
+                    gota.sprite.TILE_FLIP_H
+                } else if ((tx * 3 + ty) & 3) == 2 {
+                    gota.sprite.TILE_FLIP_V
+                } else if ((tx * 3 + ty) & 3) == 3 {
+                    gota.sprite.TILE_TRANSPOSE
+                } else {
+                    0u16
+                }
+                gota.sprite.tile_pack(1u16, xf)
+            }
+            tm.set(tx, ty, raw)
+        }
+    }
+
+    let sounds = gota.audio.SoundQueue.new()
+    sounds.configure(CUE_CHIME, 0.25f32, 0.08f32, 0.05f32)
+    let loops = gota.audio.LoopBank.new()
+    let _ = loops.set_cue(CUE_DRONE, 0.22f32, 1.0f32, 0.0f32)
+
+    SceneState {
+        cam: gota.camera.Camera2D.new(0.0f32, 0.0f32, gota.camera.DEFAULT_CAMERA_2D_CONFIG)
+        tilemap: tm
+        batch: gota.sprite.SpriteBatch.new()
+        sounds
+        loops
+        time: 0.45f32
+        hero_x: -175.0f32
+        hero_y: 42.0f32
+        hero_facing_left: false
+        chime_timer: 0.0f32
+        muted: false
+    }
+}
+
+pub fn SceneState.step(mut s: SceneState, dt: f32, mut input: gota.input.InputState) {
+    s.time += dt
+    s.sounds.advance(dt)
+    s.chime_timer += dt
+
+    let mx: f32 = 0.0f32
+    let my: f32 = 0.0f32
+    if input.is_key_down(gota.input.KEY_A) || input.is_key_down(gota.input.KEY_LEFT) { mx -= 1.0f32 }
+    if input.is_key_down(gota.input.KEY_D) || input.is_key_down(gota.input.KEY_RIGHT) { mx += 1.0f32 }
+    if input.is_key_down(gota.input.KEY_W) || input.is_key_down(gota.input.KEY_UP) { my -= 1.0f32 }
+    if input.is_key_down(gota.input.KEY_S) || input.is_key_down(gota.input.KEY_DOWN) { my += 1.0f32 }
+
+    if mx != 0.0f32 || my != 0.0f32 {
+        s.hero_x = gota.math.clampf(s.hero_x + mx * 240.0f32 * dt, -540.0f32, 540.0f32)
+        s.hero_y = gota.math.clampf(s.hero_y + my * 240.0f32 * dt, -280.0f32, 280.0f32)
+        if mx < 0.0f32 { s.hero_facing_left = true }
+        else if mx > 0.0f32 { s.hero_facing_left = false }
+    }
+
+    if input.mute_queued {
+        input.mute_queued = false
+        s.muted = !s.muted
+        s.sounds.set_muted(s.muted)
+        s.loops.set_muted(s.muted)
+    }
+    if input.jump_queued || s.chime_timer >= 1.2f32 {
+        input.jump_queued = false
+        s.chime_timer = 0.0f32
+        let _ = s.sounds.push_world(CUE_CHIME, s.hero_x, 540.0f32, 0.55f32, 1.0f32)
+    }
+
+    let cam_x = gota.math.sinf(s.time * 0.45f32) * 18.0f32
+    let cam_y = gota.math.cosf(s.time * 0.35f32) * 10.0f32
+    s.cam.step(cam_x, cam_y, cam_x, cam_y, 1280.0f32, 720.0f32, gota.camera.DEFAULT_CAMERA_2D_CONFIG, dt)
+}
+
+pub fn SceneState.render(
+    mut s: SceneState,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    fb_w: u32,
+    fb_h: u32,
+    backend_label: str,
+    audio_label: str,
+) {
+    w.emit_clear(mut cmd, mut data, 0.025f32, 0.020f32, 0.036f32, 1.0f32)
+
+    let aspect = fb_w.to_f32() / gota.math.maxf(fb_h.to_f32(), 1.0f32)
+    let virt_h = 720.0f32
+    let virt_w = virt_h * aspect
+    s.cam.emit(mut w, mut cmd, mut data, virt_w, virt_h)
+
+    w.emit_light2d_ambient(mut cmd, mut data, 0.24f32, 0.22f32, 0.36f32, 0.72f32, 0.22f32, 0.014f32, 0.4f32)
+
+    let a0 = s.time * 1.1f32
+    let a1 = s.time * 0.85f32 + 2.094f32
+    let a2 = s.time * 0.95f32 + 4.188f32
+    let l0_x = gota.math.cosf(a0) * 290.0f32
+    let l0_y = gota.math.sinf(a0) * 170.0f32
+    let l1_x = gota.math.cosf(a1) * 340.0f32
+    let l1_y = gota.math.sinf(a1) * 195.0f32
+    let l2_x = gota.math.cosf(a2) * 240.0f32
+    let l2_y = gota.math.sinf(a2) * 150.0f32
+
+    let lights: [gota.render.PointLight2D; 5] = [
+        gota.render.PointLight2D { x: l0_x, y: l0_y, z_height: 74.0f32, radius: 460.0f32, r: 1.0f32, g: 0.56f32, b: 0.20f32, intensity: 1.55f32 },
+        gota.render.PointLight2D { x: l1_x, y: l1_y, z_height: 78.0f32, radius: 440.0f32, r: 0.22f32, g: 0.78f32, b: 1.0f32, intensity: 1.45f32 },
+        gota.render.PointLight2D { x: l2_x, y: l2_y, z_height: 68.0f32, radius: 410.0f32, r: 0.98f32, g: 0.14f32, b: 0.30f32, intensity: 1.60f32 },
+        gota.render.PointLight2D { x: 0.0f32, y: 0.0f32, z_height: 92.0f32, radius: 360.0f32, r: 1.0f32, g: 0.22f32, b: 0.34f32, intensity: 1.20f32 },
+        gota.render.PointLight2D { x: s.hero_x, y: s.hero_y, z_height: 64.0f32, radius: 260.0f32, r: 0.40f32, g: 0.96f32, b: 0.58f32, intensity: 0.85f32 },
+    ]
+    w.emit_point_lights_2d(mut cmd, mut data, lights, 5u32)
+
+    s.batch.clear()
+    let atlas_desc = gota.sprite.TileAtlasDesc {
+        tex_id: TEX_TILES_COLOR.to_i32()
+        normal_tex_id: TEX_TILES_NORMAL.to_i32()
+        cols: 2u32
+        rows: 2u32
+        sort_key: gota.sprite.sort_key_layer_y(0, -1000.0f32)
+        flags: gota.sprite.SPRITE_FLAG_NONE
+        uv_inset: gota.sprite.half_texel_inset(128.0f32)
+    }
+    let _ = s.tilemap.emit_visible(mut s.batch, -800.0f32, -500.0f32, 800.0f32, 500.0f32, atlas_desc)
+
+    let relic_hop = 22.0f32 + gota.math.sinf(s.time * 2.8f32) * 10.0f32
+    let _ = s.batch.push(gota.sprite.SpriteItem {
+        x: 0.0f32
+        y: 0.0f32
+        z_hop: relic_hop
+        w: 112.0f32
+        h: 112.0f32
+        rot: gota.math.sinf(s.time * 1.4f32) * 0.08f32
+        pivot_x: 0.5f32
+        pivot_y: 0.85f32
+        u0: 0.5f32
+        v0: 0.0f32
+        u1: 1.0f32
+        v1: 1.0f32
+        r: 1.0f32
+        g: 1.0f32
+        b: 1.0f32
+        a: 1.0f32
+        flash_mix: 0.0f32
+        tex_id: TEX_ACTORS_COLOR.to_i32()
+        normal_tex_id: TEX_ACTORS_NORMAL.to_i32()
+        flags: gota.sprite.SPRITE_FLAG_SHADOW
+        sort_key: gota.sprite.sort_key_layer_y(1, 0.0f32)
+    })
+
+    let hero_hop = gota.math.absf(gota.math.sinf(s.time * 4.2f32)) * 18.0f32
+    let hero_flags = gota.sprite.SPRITE_FLAG_SHADOW | (if s.hero_facing_left { gota.sprite.SPRITE_FLAG_FLIP_H } else { 0u32 })
+    let _ = s.batch.push(gota.sprite.SpriteItem {
+        x: s.hero_x
+        y: s.hero_y
+        z_hop: hero_hop
+        w: 118.0f32
+        h: 118.0f32
+        rot: 0.0f32
+        pivot_x: 0.5f32
+        pivot_y: 0.85f32
+        u0: 0.0f32
+        v0: 0.0f32
+        u1: 0.5f32
+        v1: 1.0f32
+        r: 1.0f32
+        g: 1.0f32
+        b: 1.0f32
+        a: 1.0f32
+        flash_mix: 0.0f32
+        tex_id: TEX_ACTORS_COLOR.to_i32()
+        normal_tex_id: TEX_ACTORS_NORMAL.to_i32()
+        flags: hero_flags
+        sort_key: gota.sprite.sort_key_layer_y(1, s.hero_y)
+    })
+
+    let twin_hop = gota.math.absf(gota.math.cosf(s.time * 3.6f32)) * 16.0f32
+    let twin_x = 205.0f32 + gota.math.sinf(s.time * 1.3f32) * 38.0f32
+    let twin_y = 48.0f32 + gota.math.cosf(s.time * 1.1f32) * 26.0f32
+    let _ = s.batch.push(gota.sprite.SpriteItem {
+        x: twin_x
+        y: twin_y
+        z_hop: twin_hop
+        w: 118.0f32
+        h: 118.0f32
+        rot: 0.0f32
+        pivot_x: 0.5f32
+        pivot_y: 0.85f32
+        u0: 0.0f32
+        v0: 0.0f32
+        u1: 0.5f32
+        v1: 1.0f32
+        r: 0.86f32
+        g: 0.94f32
+        b: 1.0f32
+        a: 1.0f32
+        flash_mix: 0.0f32
+        tex_id: TEX_ACTORS_COLOR.to_i32()
+        normal_tex_id: TEX_ACTORS_NORMAL.to_i32()
+        flags: gota.sprite.SPRITE_FLAG_SHADOW | gota.sprite.SPRITE_FLAG_FLIP_H
+        sort_key: gota.sprite.sort_key_layer_y(1, twin_y)
+    })
+
+    let orb_x: [f32; 3] = [l0_x, l1_x, l2_x]
+    let orb_y: [f32; 3] = [l0_y, l1_y, l2_y]
+    let orb_r: [f32; 3] = [1.0f32, 0.35f32, 1.0f32]
+    let orb_g: [f32; 3] = [0.68f32, 0.88f32, 0.24f32]
+    let orb_b: [f32; 3] = [0.28f32, 1.0f32, 0.38f32]
+    for i in 0u64..3u64 {
+        let _ = s.batch.push(gota.sprite.SpriteItem {
+            x: orb_x[i]
+            y: orb_y[i]
+            z_hop: 36.0f32
+            w: 96.0f32
+            h: 96.0f32
+            rot: 0.0f32
+            pivot_x: 0.5f32
+            pivot_y: 0.5f32
+            u0: 0.0f32
+            v0: 0.0f32
+            u1: 1.0f32
+            v1: 1.0f32
+            r: orb_r[i]
+            g: orb_g[i]
+            b: orb_b[i]
+            a: 0.95f32
+            flash_mix: 0.0f32
+            tex_id: TEX_GLOW_ORB.to_i32()
+            normal_tex_id: -1
+            flags: gota.sprite.SPRITE_FLAG_EMISSIVE | gota.sprite.SPRITE_FLAG_ADDITIVE
+            sort_key: gota.sprite.sort_key_layer_y(2, orb_y[i])
+        })
+    }
+
+    let _ = s.batch.flush(mut w, mut cmd, mut data)
+
+    w.emit_post_grade(mut cmd, mut data, 0.012f32, 0.55f32, 1.08f32, 1.04f32, 1.0f32, 0.99f32, 1.0f32)
+    w.emit_post_process(mut cmd, mut data, 0.72f32, 0.38f32, 0.24f32, 1.0f32)
+
+    let scale = fb_h.to_f32() / 720.0f32
+    let panel_r = gota.ui.rect(24.0f32 * scale, 22.0f32 * scale, 456.0f32 * scale, 134.0f32 * scale)
+    let _ = gota.ui.draw_nine_slice_rect(
+        mut w, mut cmd, mut data,
+        panel_r, TEX_UI_FRAME,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32,
+        14.0f32 * scale, 12.0f32 / 48.0f32, 12.0f32 / 48.0f32,
+        gota.ui.rgba(1.0f32, 1.0f32, 1.0f32, 0.96f32),
+    )
+
+    let bar_r = gota.ui.rect(44.0f32 * scale, 118.0f32 * scale, 260.0f32 * scale, 18.0f32 * scale)
+    let pulse_ratio = 0.65f32 + 0.25f32 * gota.math.sinf(s.time * 2.2f32)
+    gota.ui.draw_segmented_bar(
+        mut w, mut cmd, mut data,
+        bar_r, pulse_ratio, 10u32,
+        gota.ui.rgba(0.92f32, 0.20f32, 0.30f32, 1.0f32),
+        gota.ui.rgba(0.10f32, 0.09f32, 0.14f32, 0.95f32),
+        gota.ui.rgba(0.42f32, 0.36f32, 0.48f32, 0.95f32),
+    )
+
+    let mini_r = gota.ui.rect(fb_w.to_f32() - 168.0f32 * scale, 24.0f32 * scale, 144.0f32 * scale, 108.0f32 * scale)
+    let _ = gota.ui.draw_nine_slice_rect(
+        mut w, mut cmd, mut data,
+        mini_r, TEX_UI_FRAME,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32,
+        10.0f32 * scale, 12.0f32 / 48.0f32, 12.0f32 / 48.0f32,
+        gota.ui.rgba(1.0f32, 1.0f32, 1.0f32, 0.92f32),
+    )
+    let rooms: [u8; 12] = [
+        gota.ui.ROOM_SEEN, gota.ui.ROOM_SEEN, gota.ui.ROOM_TREASURE, gota.ui.ROOM_HIDDEN,
+        gota.ui.ROOM_SHOP, gota.ui.ROOM_CURRENT, gota.ui.ROOM_SEEN, gota.ui.ROOM_BOSS,
+        gota.ui.ROOM_HIDDEN, gota.ui.ROOM_SEEN, gota.ui.ROOM_SEEN, gota.ui.ROOM_HIDDEN,
+    ]
+    gota.ui.draw_minimap_grid(mut w, mut cmd, mut data, mini_r.inset(14.0f32 * scale), rooms, 4u32, 3u32, 4.0f32 * scale)
+
+    let text_off = w.data_len.to_u32()
+    let title_style = gota.font.TextStyle.with_shadow(26.0f32 * scale, 0.98f32, 0.92f32, 0.94f32, 1.0f32)
+    let sub_style = gota.font.TextStyle.with_shadow(17.0f32 * scale, 0.78f32, 0.84f32, 0.94f32, 0.95f32)
+    let tag_style = gota.font.TextStyle.with_shadow(15.0f32 * scale, 0.96f32, 0.62f32, 0.44f32, 0.96f32)
+
+    let q: u32 = 0u32
+    q += gota.font.emit_text(FONT_ATLAS, mut w, mut data, "GOTA NATIVE 2D HOST", 44.0f32 * scale, 40.0f32 * scale, title_style)
+    q += gota.font.emit_text(FONT_ATLAS, mut w, mut data, "DISPLAY: $backend_label  |  AUDIO: $audio_label", 44.0f32 * scale, 72.0f32 * scale, sub_style)
+    q += gota.font.emit_text(FONT_ATLAS, mut w, mut data, "5 2D LIGHTS  |  NORMAL MAPS  |  BLOOM  |  SDF", 44.0f32 * scale, 94.0f32 * scale, tag_style)
+    w.emit_ui_quads(mut cmd, TEX_FONT_SDF, q, text_off)
+
+    w.emit_audio_mute(mut cmd, s.muted)
+    let _ = w.emit_sound_queue(mut cmd, mut data, mut s.sounds)
+    let _ = w.emit_loop_bank(mut cmd, mut data, s.loops)
+}
