@@ -54,11 +54,16 @@ Deterministic sound event queue and continuous loop bank.
 
 ## `gota.physics` (`pkg/physics`)
 
-- **Fixed-timestep clock:** `FixedClock` (`FIXED_HZ = 120.0`, `with_hz`, `advance(frame_dt) -> u32`).
-- **3D BVH & geometry:** `Bvh.build(src_tris)`, `export_into` / `export_into_checked`, slice-backed `bvh_query_aabb_slices`, `bvh_raycast_slices`, `bvh_cast_sphere_slices`.
-- **3D FPS capsule controller (`capsule.blood`):** `CapsuleBody`, `CapsuleConfig` (`DEFAULT_QW_CAPSULE_CONFIG`), `bvh_cast_capsule_slices`, `step_capsule_slices`, `ground_trace_height_slices`, `apply_radial_impulse`, `cast_segment_capsule`.
-- **3D rolling sphere (`sphere_body.blood`):** `SphereBody`, `SurfaceTable`, `KinematicBox`, `TriggerVolume`, `GravityFrame`, `step_sphere_slices`.
-- **2D top-down physics (`physics2d.blood`):** `TileGrid2D` (`reset`, `move_and_slide_aabb`, `raycast_grid_2d`, `sweep_circle_vs_grid`), `SpatialHash2D` (`clear`, `reset`, `insert`, `query_circle`, `query_aabb`), `HitstopClock`.
+- Fixed-timestep clock: `FixedClock` (`FIXED_HZ = 120.0`, `with_hz`, `advance(frame_dt) -> u32`).
+- 3D BVH and geometry: `Bvh.build(src_tris)`, `export_into` / `export_into_checked`, slice-backed `bvh_query_aabb_slices`, `bvh_raycast_slices`, `bvh_cast_sphere_slices`.
+- GLB collision extraction and binary I/O (`v0.8.1`):
+  - `gota.gltf.extract_world_triangles(doc, root_xform) -> Vec<GltfTriangle>` and `gota.gltf.extract_world_triangle_coords(doc, root_xform) -> Vec<f32>` (`caps: []`, zero `gota.*` dependencies) apply node world hierarchy transforms and `root_xform`, flipping winding when `det(world) < 0` and skipping degenerate faces.
+  - `gota.physics.push_flat_triangles(coords: [f32], surface_id: u32, body_id: i32, mut tris: Vec<Tri>) -> u32` appends flat coordinate triplets into a `Vec<Tri>` ready for `Bvh.build` and `Bvh.export_into`.
+  - `gota.physics.encode_collision_bin(tris: [Tri]) -> Vec<u8>` and `gota.physics.load_collision_bin(bytes: [u8], mut tris: Vec<Tri>) -> Option<u32>` serialize and load compact `.gcol` binary collision files (`GCOL_MAGIC`, 16-byte header + 40 bytes per triangle).
+  - Build-time CLI: `blood run gota.glb_tools.main -- collision <input.glb|scene.json> --out <out.blood> [--out-bin <out.gcol>] [--scale S] [--surface-id N] [--namespace NS]` exports a zero-comment `caps: []` Blood module (`COLLISION_TRI_COUNT`, `COLLISION_BVH_NODE_COUNT`, `push_collision_tris(mut tris: Vec<gota.physics.Tri>)`) from a single `.glb` or a JSON instance list (`[{"glb": "prop.glb", "pos": [x,y,z], "rot_y": rad, "scale": [sx,sy,sz], "surface": id}]`).
+- 3D FPS capsule controller (`capsule.blood`): `CapsuleBody`, `CapsuleConfig` (`DEFAULT_QW_CAPSULE_CONFIG`), `bvh_cast_capsule_slices`, `step_capsule_slices`, `ground_trace_height_slices`, `apply_radial_impulse`, `cast_segment_capsule`.
+- 3D rolling sphere (`sphere_body.blood`): `SphereBody`, `SurfaceTable`, `KinematicBox`, `TriggerVolume`, `GravityFrame`, `step_sphere_slices`.
+- 2D top-down physics (`physics2d.blood`): `TileGrid2D` (`reset`, `move_and_slide_aabb`, `raycast_grid_2d`, `sweep_circle_vs_grid`), `SpatialHash2D` (`clear`, `reset`, `insert`, `query_circle`, `query_aabb`), `HitstopClock`.
 
 ## `gota.input` (`pkg/input`)
 

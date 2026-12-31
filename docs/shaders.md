@@ -241,3 +241,18 @@ Every frame resets lighting uniforms to the `v0.6.1` neutral defaults. Commands 
 
 - `CmdWriter.emit_point_lights(mut cmd, mut data, lights, count)` (`CMD_POINT_LIGHTS = 18`) uploads up to `16` transient `@repr(C)` `PointLight` entries (reset to `0` at the start of every frame) evaluated by `evalDynamicLights` in `world3d` and `glb*`.
 - `CmdWriter.emit_outline_config(mut cmd, mut data, strength, depth_thresh, r, g, b)` (`CMD_OUTLINE_CONFIG = 19`) draws screen-space depth-discontinuity ink outlines from `sceneDepthTex` (`strength = 0.0` default off per frame).
+
+## Native Host `ShaderHooks` Parity (`pkg/native_host`, `v0.8.1`)
+
+`gota.native_host` mirrors `bootGame({ shaders })` 1:1 through `ShaderHooks`, `Renderer3D.create_with_shaders(gl, width, height, hooks)`, and `Renderer2D.create_with_shaders(gl, width, height, hooks)`. Pass the exact same GLSL ES 3.00 hook snippets on Web and native Linux:
+
+| `ShaderHooks` Field | Web Key (`web/gpu.js`) | Target Programs |
+| :--- | :--- | :--- |
+| `world_custom_fs` | `worldCustomFs` | `world3d` (`Renderer3D`) |
+| `glb_pre_sample_fs` | `glbPreSampleFs` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `glb_custom_fs` | `glbCustomFs` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `post_pbr_hook` | `postPbrHook` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `post_process_fs` | `postProcessFs` | `postComposite` (`Renderer3D` and `Renderer2D`) |
+| `sprite2d_custom_fs` | native extension | `sprite2d` (`Renderer2D`, `evalCustomSprite2D(vec4 color, vec2 uv, vec3 worldPos, int flags, float flash)`) |
+
+`Renderer3D` binds `vIsSkinned` across static, instanced, and skinned GLB vertex shaders and supplies `uResolution`, `uTime`, `uExposure`, and `uVignette` inside `postComposite`, matching `web/gpu.js`. `examples/sandbox/native/` runs `examples/sandbox/game` with the exact same `world_custom_fs` droplet shader hook used in `examples/sandbox/web/main.js`.

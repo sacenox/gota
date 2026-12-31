@@ -2,6 +2,16 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.8.1] - 2026-12-31
+
+### Added
+- `pkg/gltf` (`triangles.blood`, #10): added pure `caps: []` `GltfTriangle`, `transform_point_mat4`, `extract_world_triangles(doc, root_xform)`, and `extract_world_triangle_coords(doc, root_xform)` to extract world-space mesh triangles with node hierarchy transforms, negative-scale winding preservation, and degenerate face filtering.
+- `pkg/physics` (`collision_io.blood`, #10): added pure `caps: []` `push_flat_triangles(coords, surface_id, body_id, mut tris)`, `encode_collision_bin(tris)`, and `load_collision_bin(bytes, mut tris)` for compact `.gcol` binary collision loading into `Bvh.build` / `Bvh.export_into`.
+- `tools/glb_tools` (`collision.blood`, #10): added `glb_tools collision <input.glb|scene.json> --out <out.blood> [--out-bin <out.gcol>] [--scale S] [--surface-id N] [--namespace NS]` supporting single GLB files and JSON scene instance lists, emitting zero-comment `caps: []` Blood modules (`COLLISION_TRI_COUNT`, `COLLISION_BVH_NODE_COUNT`, `push_collision_tris`) and optional `.gcol` binaries.
+- `pkg/camera` (`fps_camera.blood`, #11): added `viewmodel_point_to_world_ray(world_cam, vm_cam, vm_world_point) -> (Vec3, Vec3)` and `viewmodel_muzzle_to_world(world_cam, vm_cam, vm_local_point, world_depth) -> Vec3` to map viewmodel-local muzzle points onto screen-aligned world camera rays across differing viewmodel and world FOVs.
+- `pkg/native_host` (`shader_hooks.blood`): added `ShaderHooks` (`world_custom_fs`, `glb_pre_sample_fs`, `glb_custom_fs`, `post_pbr_hook`, `post_process_fs`, `sprite2d_custom_fs`), `Renderer3D.create_with_shaders`, `Renderer2D.create_with_shaders`, `vIsSkinned` varyings across GLB vertex shaders, and `uResolution`/`uTime`/`uExposure`/`uVignette` uniforms in `postComposite` for 1:1 parity with `web/gpu.js`.
+- `examples/sandbox/native/` (`gota_native_sandbox`): added native Linux desktop launcher running `examples/sandbox/game`'s exact `caps: []` `gota_sandbox` simulation with its custom `world_custom_fs` droplet shader hook, SDF HUD, and click audio cue across Wayland, X11, and Headless EGL.
+
 ## [0.8.0] - 2026-12-31
 
 ### Added

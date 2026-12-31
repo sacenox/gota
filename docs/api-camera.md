@@ -40,7 +40,14 @@ w.emit_draw_asset(mut cmd, mut data, ASSET_VIEWMODEL, 0xffffffff, 0, vm_world, 1
 - `make_viewmodel_camera_world(world_cam: CameraOutput, fov_rad: f32, aspect: f32, near: f32, far: f32) -> CameraOutput` keeps `world_cam.view`, `world_cam.position`, and `world_cam.forward` while replacing `proj` with the viewmodel FOV/near/far frustum.
 - `viewmodel_local_to_world(world_cam: CameraOutput, local_model: Mat4) -> Mat4` transforms a camera-local weapon matrix (`+X` right, `+Y` up, `-Z` forward) into true world space so clip-space framing matches camera-local rendering identically while all lighting evaluates at the player's real position.
 - `FpsCamera.viewmodel_pose(cam, fov_rad, aspect, near, far) -> CameraOutput` computes `make_viewmodel_camera_world(cam.pose(...), ...)` directly.
+- `viewmodel_point_to_world_ray(world_cam: CameraOutput, vm_cam: CameraOutput, vm_world_point: Vec3) -> (Vec3, Vec3)` projects `vm_world_point` through `vm_cam.view_proj` into screen NDC and unprojects through `world_cam.view_proj` inverse, returning `(origin, unit_dir)` in world space passing through the exact screen pixel of the rendered viewmodel point.
+- `viewmodel_muzzle_to_world(world_cam: CameraOutput, vm_cam: CameraOutput, vm_local_point: Vec3, world_depth: f32) -> Vec3` transforms a camera-local muzzle tip into `vm_cam` space, maps it onto the matching `world_cam` screen ray, and returns `origin + unit_dir * world_depth` so world-pass tracers and sparks align pixel-for-pixel with the rendered barrel tip across FOV differences.
 - Legacy `make_viewmodel_camera(fov_rad, aspect, near, far) -> CameraOutput` stays available for backwards compatibility, placing the camera at world origin `(0, 0, 0)` with identity view (unlit by distant world point lights).
+
+```blood
+let vm_cam = gota.camera.make_viewmodel_camera_world(world_cam, 1.05, aspect, 0.01, 10.0)
+let muzzle_world = gota.camera.viewmodel_muzzle_to_world(world_cam, vm_cam, gota.math.vec3(0.24, -0.18, -0.78), 0.9)
+```
 
 ## `OrbitCamera`
 
