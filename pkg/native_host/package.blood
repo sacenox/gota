@@ -7,7 +7,7 @@ Package {
     deps: [
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
-        Dep { name: "gota.audio_out", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "gota.render", caps: [] }
         Dep { name: "gota.gltf", caps: [] }
         Dep { name: "gota.math", caps: [] }
