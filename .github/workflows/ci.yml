@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  hygiene:
+    name: JS, Shell & Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check JS syntax
+        run: |
+          for f in web/*.js examples/sandbox/web/*.js; do
+            node --check "$f"
+          done
+      - name: Check shell script syntax
+        run: |
+          for f in scripts/*.sh; do
+            bash -n "$f"
+          done
+      - name: Check zero-comment hygiene
+        run: |
+          if grep -rnE '(^|[[:space:]])//|/\*' pkg/ web/*.js; then
+            echo "Found disallowed comments in pkg/ or web/" >&2
+            exit 1
+          fi
+
+  blood:
+    name: Blood Test & WASM Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        run: |
+          command -v wasm-ld >/dev/null || (sudo apt-get update && sudo apt-get install -y lld)
+          mkdir -p "$HOME/.blood/v0.0.28"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz | tar -xz -C "$HOME/.blood/v0.0.28"
+          echo "$HOME/.blood/v0.0.28" >> "$GITHUB_PATH"
+      - name: Run workspace test suite
+        run: |
+          blood --version
+          ./scripts/test-all.sh
+      - name: Build sandbox WASM32 release
+        run: |
+          cd examples/sandbox/game
+          blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o ../web/sandbox.wasm
+          ls -lh ../web/sandbox.wasm

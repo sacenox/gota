@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug in a Gota runtime package, CLI tool, web shell, or script
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - pkg/math (gota.math)
+        - pkg/render (gota.render)
+        - pkg/font (gota.font)
+        - pkg/rig (gota.rig)
+        - pkg/camera (gota.camera)
+        - pkg/audio (gota.audio)
+        - tools/font_gen
+        - tools/glb_tools
+        - tools/sfx_qa
+        - web/ (WebGL2 / GLB / Audio shell)
+        - scripts/ (bench / shots / sync-web / test-all)
+        - examples/sandbox
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and the expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Minimal command, Blood snippet, or asset that triggers the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - Blood version (`blood --version`):
+        - OS & GPU:
+        - Browser & version (for WebGL2 / Web Audio issues):
+        - Gota commit or release tag:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console / Compiler Output
+      render: shell

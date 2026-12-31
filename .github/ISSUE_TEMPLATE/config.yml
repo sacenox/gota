@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/sacenox/gota/discussions
+    about: Ask questions, share games built with Gota, and discuss Blood game-dev architecture
+  - name: Gota Roadmap
+    url: https://github.com/sacenox/gota/blob/main/ROADMAP.md
+    about: Browse planned v0.3 renderer upgrades and upcoming pure-Blood packages
