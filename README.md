@@ -22,6 +22,13 @@
   Pure <code>caps: []</code> Blood packages compiled to tiny LTO WebAssembly binaries, paired with a zero-dependency WebGL2 PBR + Web Audio browser shell and automated headless GPU benchmarking.
 </p>
 
+<p align="center">
+  <strong>Play Live (WebGL2):</strong>
+  <a href="https://shudama.xonecas.io">Shudama (朱玉)</a> &middot;
+  <a href="https://yendor.xonecas.io">Yendor</a> &middot;
+  <a href="https://droplets.xonecas.io">Droplets</a>
+</p>
+
 ---
 
 ## Visual Showcase
@@ -29,27 +36,27 @@
 <table>
   <tr>
     <td width="50%">
-      <a href="https://github.com/sacenox/shudama">
+      <a href="https://shudama.xonecas.io">
         <img src="assets/showcase-shudama.png" alt="Shudama — sunlit artisanal textured-washi and sumi-ink 120 Hz rolling-marble physics" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/shudama">Shudama (朱玉)</a></strong> — Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax 120 Hz rolling-marble platformer. Ships 8 <code>gota</code> <code>v0.4.0</code> packages and verbatim <code>gota/web/*</code> with multi-texture washi HUD and surface-aligned sumi-ink trails at <strong>&gt; 100 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/shudama">Shudama (朱玉)</a></strong> (<a href="https://shudama.xonecas.io"><strong>Play Live</strong></a>) — Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax 120 Hz rolling-marble platformer. Ships 8 <code>gota</code> <code>v0.4.0</code> packages and verbatim <code>gota/web/*</code> with multi-texture washi HUD and surface-aligned sumi-ink trails at <strong>&gt; 100 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
     <td width="50%">
-      <a href="https://github.com/sacenox/yendor">
+      <a href="https://yendor.xonecas.io">
         <img src="assets/showcase-yendor.png" alt="Yendor — 3D Blood-Moon Monolith Rogue gameplay" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port. Ships 6 <code>gota.*</code> packages, 52 procedural Baku GLBs, and the generic <code>gota/web</code> shell in a <strong>310 KB</strong> release WASM running at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> (<a href="https://yendor.xonecas.io"><strong>Play Live</strong></a>) — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port. Ships 6 <code>gota.*</code> packages, 52 procedural Baku GLBs, and the generic <code>gota/web</code> shell in a <strong>310 KB</strong> release WASM running at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <a href="https://github.com/sacenox/shudama">
+      <a href="https://shudama.xonecas.io">
         <img src="assets/showcase-shudama-desk.png" alt="Shudama — Origami Course Select Desk with textured washi cards and wax seals" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/shudama">Shudama — Origami Course Select Desk</a></strong> — Multi-texture washi cards, 9-slice ink borders, rotated wax seals, and SDF typography rendered in pure Blood via <code>CMD_UI_SPRITES</code> and <code>gota.font</code>.
+      <strong><a href="https://github.com/sacenox/shudama">Shudama — Origami Course Select Desk</a></strong> (<a href="https://shudama.xonecas.io"><strong>Play Live</strong></a>) — Multi-texture washi cards, 9-slice ink borders, rotated wax seals, and SDF typography rendered in pure Blood via <code>CMD_UI_SPRITES</code> and <code>gota.font</code>.
     </td>
     <td width="50%">
       <a href="examples/sandbox/">
@@ -65,7 +72,7 @@
 <summary><strong>More screenshots: Yendor RIP Tombstone Scene</strong></summary>
 <br>
 <p align="center">
-  <a href="https://github.com/sacenox/yendor">
+  <a href="https://yendor.xonecas.io">
     <img src="assets/showcase-yendor-rip.png" alt="Yendor — 3D tombstone RIP screen with SDF typography and PBR altar" width="760">
   </a>
 </p>
@@ -75,11 +82,11 @@
 
 ## Games Built with Gota
 
-| Game | Highlights | Gota Stack |
-| :--- | :--- | :--- |
-| **[Shudama (朱玉)](https://github.com/sacenox/shudama)** | Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax rolling-marble physics platformer (8 handcrafted courses, 120 Hz Marble Blast physics, multi-texture washi HUD, surface-aligned sumi-ink trails, PB ghost replays, 23 procedural Baku GLBs, 20 pure-Blood SFX cues, &gt; 100 FPS @ 1080p on Intel UHD 770) | 8 `v0.4.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
-| **[Yendor](https://github.com/sacenox/yendor)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port (52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + `gota/web/*` |
-| **[Droplets](https://github.com/sacenox/droplets)** ([play live](https://droplets.xonecas.io)) | 3D tabletop miniature Lemmings-inspired puzzle game (70+ Blood unit tests, 84–109 FPS) | 5 packages &amp; tools (`gota.math`, `gota.camera`, `gota.audio`, `gota.rig`, `gota.glb_tools`) |
+| Game | Play Live | Highlights | Gota Stack |
+| :--- | :--- | :--- | :--- |
+| **[Shudama (朱玉)](https://github.com/sacenox/shudama)** | **[Play Live](https://shudama.xonecas.io)** | Sunlit artisanal textured-washi, sumi-ink &amp; red sealing-wax rolling-marble physics platformer (8 handcrafted courses, 120 Hz Marble Blast physics, multi-texture washi HUD, surface-aligned sumi-ink trails, PB ghost replays, 23 procedural Baku GLBs, 20 pure-Blood SFX cues, &gt; 100 FPS @ 1080p on Intel UHD 770) | 8 `v0.4.0` packages (`gota.math`, `gota.render`, `gota.font`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
+| **[Yendor](https://github.com/sacenox/yendor)** | **[Play Live](https://yendor.xonecas.io)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port (52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + `gota/web/*` |
+| **[Droplets](https://github.com/sacenox/droplets)** | **[Play Live](https://droplets.xonecas.io)** | 3D tabletop miniature Lemmings-inspired puzzle game (70+ Blood unit tests, 84–109 FPS) | 5 packages &amp; tools (`gota.math`, `gota.camera`, `gota.audio`, `gota.rig`, `gota.glb_tools`) |
 
 ---
 
