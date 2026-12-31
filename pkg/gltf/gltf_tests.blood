@@ -85,3 +85,125 @@ test "extract_world_triangles transforms GLB hierarchy and preserves winding und
         assert std.f32.abs(tris_flip[0u64].v2[0u64] + tris_id[0u64].v1[0u64]) < 1.0e-4f32
     }
 }
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8) & 0xFFu32).to_u8())
+    out.push(((v >> 16) & 0xFFu32).to_u8())
+    out.push(((v >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn push_f32_le(mut out: Vec<u8>, v: f32) {
+    push_u32_le(mut out, v.to_bits())
+}
+
+priv fn build_test_glb(json_str: str, bin_data: [u8]) -> Vec<u8> {
+    let json_bytes = std.bytes.of_str(json_str)
+    let json_pad = (4u64 - (json_bytes.len() % 4u64)) % 4u64
+    let json_len = json_bytes.len() + json_pad
+    let bin_pad = (4u64 - (bin_data.len % 4u64)) % 4u64
+    let bin_len = bin_data.len + bin_pad
+    let total = 12u64 + 8u64 + json_len + 8u64 + bin_len
+
+    let out = Vec.with_capacity<u8>(total)
+    push_u32_le(mut out, GLB_MAGIC)
+    push_u32_le(mut out, 2u32)
+    push_u32_le(mut out, total.to_u32())
+
+    push_u32_le(mut out, json_len.to_u32())
+    push_u32_le(mut out, CHUNK_JSON)
+    for i in 0u64..json_bytes.len() { out.push(json_bytes[i]) }
+    for _ in 0u64..json_pad { out.push(0x20u8) }
+
+    push_u32_le(mut out, bin_len.to_u32())
+    push_u32_le(mut out, CHUNK_BIN)
+    for i in 0u64..bin_data.len { out.push(bin_data[i]) }
+    for _ in 0u64..bin_pad { out.push(0u8) }
+    out
+}
+
+test "parse_glb extracts TANGENT, explicit POSITION bounds, and morph targets" {
+    let bin: Vec<u8> = []
+    let pos_vals: [f32; 9] = [
+        -1.0f32, 0.0f32, -2.0f32,
+         3.0f32, 2.0f32,  0.5f32,
+         0.0f32, 4.0f32,  1.0f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, pos_vals[i]) }
+    let tan_vals: [f32; 12] = [
+        1.0f32, 0.0f32, 0.0f32,  1.0f32,
+        0.0f32, 1.0f32, 0.0f32, -1.0f32,
+        0.0f32, 0.0f32, 1.0f32,  1.0f32,
+    ]
+    for i in 0u64..12u64 { push_f32_le(mut bin, tan_vals[i]) }
+    let m0_pos: [f32; 9] = [
+        0.1f32, -0.2f32, 0.0f32,
+        0.2f32, -0.3f32, 0.0f32,
+        0.0f32, -0.5f32, 0.1f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, m0_pos[i]) }
+    let m0_nrm: [f32; 9] = [
+        0.0f32, 0.1f32, 0.0f32,
+        0.0f32, 0.2f32, 0.0f32,
+        0.0f32, 0.3f32, 0.0f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, m0_nrm[i]) }
+    let m1_pos: [f32; 9] = [
+        -0.1f32, 0.4f32, -0.1f32,
+         0.3f32, 0.4f32,  0.1f32,
+         0.0f32, 0.6f32,  0.2f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, m1_pos[i]) }
+
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":84,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":120,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":156,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[-1.0,0.0,-2.0],\"max\":[3.0,4.0,1.0]},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[{\"name\":\"droplet\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TANGENT\":1},\"targets\":[{\"POSITION\":2,\"NORMAL\":3},{\"POSITION\":4}]}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb = build_test_glb(json, bin.view_of())
+    let doc = parse_glb(glb.view_of())?
+    let prim = doc.meshes[0u64].primitives[0u64]
+
+    assert prim.has_tangents
+    assert prim.tangents.len() == 12u64
+    assert std.f32.abs(prim.tangents[0u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.tangents[7u64] + 1.0f32) < 1.0e-5f32
+
+    assert prim.has_bounds
+    assert std.f32.abs(prim.min[0u64] + 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.min[2u64] + 2.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.max[0u64] - 3.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.max[1u64] - 4.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.max[2u64] - 1.0f32) < 1.0e-5f32
+
+    assert prim.morph_targets.len() == 2u64
+    assert prim.morph_targets[0u64].positions.len() == 9u64
+    assert prim.morph_targets[0u64].normals.len() == 9u64
+    assert std.f32.abs(prim.morph_targets[0u64].positions[1u64] + 0.2f32) < 1.0e-5f32
+    assert std.f32.abs(prim.morph_targets[0u64].normals[7u64] - 0.3f32) < 1.0e-5f32
+    assert prim.morph_targets[1u64].positions.len() == 9u64
+    assert prim.morph_targets[1u64].normals.len() == 0u64
+    assert std.f32.abs(prim.morph_targets[1u64].positions[7u64] - 0.6f32) < 1.0e-5f32
+}
+
+test "parse_glb computes exact POSITION min/max fallback when omitted from JSON" {
+    let bin: Vec<u8> = []
+    let pos_vals: [f32; 9] = [
+        -2.5f32,  1.0f32,  0.25f32,
+         4.0f32, -3.5f32,  2.75f32,
+         0.5f32,  0.0f32, -1.5f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, pos_vals[i]) }
+
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb = build_test_glb(json, bin.view_of())
+    let doc = parse_glb(glb.view_of())?
+    let prim = doc.meshes[0u64].primitives[0u64]
+
+    assert !prim.has_tangents
+    assert prim.tangents.len() == 0u64
+    assert prim.morph_targets.len() == 0u64
+    assert prim.has_bounds
+    assert std.f32.abs(prim.min[0u64] + 2.5f32) < 1.0e-5f32
+    assert std.f32.abs(prim.min[1u64] + 3.5f32) < 1.0e-5f32
+    assert std.f32.abs(prim.min[2u64] + 1.5f32) < 1.0e-5f32
+    assert std.f32.abs(prim.max[0u64] - 4.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.max[1u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.max[2u64] - 2.75f32) < 1.0e-5f32
+}

@@ -70,21 +70,32 @@ pub fn default_material() -> Material {
     }
 }
 
+pub struct MorphTarget {
+    pub positions: Vec<f32>
+    pub normals: Vec<f32>
+}
+
 pub struct Primitive {
     pub positions: Vec<f32>
     pub normals: Vec<f32>
+    pub tangents: Vec<f32>
     pub uvs: Vec<f32>
     pub colors: Vec<f32>
     pub joints: Vec<f32>
     pub weights: Vec<f32>
     pub indices: Vec<u32>
+    pub morph_targets: Vec<MorphTarget>
+    pub min: [f32; 3]
+    pub max: [f32; 3]
     pub vertex_count: u32
     pub mode: u32
     pub material_index: i32
     pub has_normals: bool
+    pub has_tangents: bool
     pub has_uvs: bool
     pub has_colors: bool
     pub has_skin: bool
+    pub has_bounds: bool
 }
 
 pub struct Mesh {

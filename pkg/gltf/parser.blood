@@ -17,6 +17,13 @@ priv struct AccessorInfo {
     pub normalized: bool
 }
 
+@derive(Copy)
+priv struct AccessorBounds {
+    pub min: [f32; 3]
+    pub max: [f32; 3]
+    pub has_bounds: bool
+}
+
 priv fn u16_le(b: [u8], off: u64) -> u16 {
     b[off].to_u16() | (b[off + 1u64].to_u16() << 8)
 }
@@ -156,6 +163,10 @@ priv fn read_accessor_u32(
 }
 
 priv fn read_f32_array(c: std.json.Cursor, mut out: [f32]) fails { std.json.Bad } {
+    let _ = read_f32_array_count(c, mut out)?
+}
+
+priv fn read_f32_array_count(c: std.json.Cursor, mut out: [f32]) -> u64 fails { std.json.Bad } {
     let cur = c
     let idx: u64 = 0u64
     while idx < out.len {
@@ -167,6 +178,7 @@ priv fn read_f32_array(c: std.json.Cursor, mut out: [f32]) fails { std.json.Bad 
             .None => break
         }
     }
+    idx
 }
 
 priv fn tex_image_idx(tex_sources: [i32], tex_ref: Option<std.json.Cursor>) -> i32 fails { std.json.Bad } {
@@ -205,6 +217,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
     }
 
     let accs: Vec<AccessorInfo> = []
+    let acc_bounds: Vec<AccessorBounds> = []
     match root.opt_field("accessors")? {
         .Some(acc_arr) => {
             let cur = acc_arr
@@ -213,6 +226,16 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                     .Some(el) => {
                         let bv_i = match el.opt_i64("bufferView")? { .Some(v) => v.to_i32(), .None => -1 }
                         let ty = el.str_or("type", "SCALAR")?
+                        let bmin: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                        let bmax: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                        let min_n: u64 = match el.opt_field("min")? {
+                            .Some(mc) => read_f32_array_count(mc, mut bmin)?
+                            .None => 0u64
+                        }
+                        let max_n: u64 = match el.opt_field("max")? {
+                            .Some(mc) => read_f32_array_count(mc, mut bmax)?
+                            .None => 0u64
+                        }
                         accs.push(AccessorInfo {
                             buffer_view: bv_i
                             byte_offset: el.u64_or("byteOffset", 0u64)?
@@ -220,6 +243,11 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                             count: el.u64_or("count", 0u64)?
                             components: type_components(ty)
                             normalized: el.bool_or("normalized", false)?
+                        })
+                        acc_bounds.push(AccessorBounds {
+                            min: bmin
+                            max: bmax
+                            has_bounds: min_n >= 3u64 && max_n >= 3u64
                         })
                     }
                     .None => break
@@ -374,6 +402,32 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             let positions = read_accessor_f32(accs.view_of(), views.view_of(), bin, pos_idx, false)?
                                             let vcount = (positions.len() / 3u64).to_u32()
 
+                                            let pmin: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                                            let pmax: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+                                            let has_bounds = false
+                                            let ab = acc_bounds[pos_idx.to_u64()]
+                                            if ab.has_bounds {
+                                                pmin = ab.min
+                                                pmax = ab.max
+                                                has_bounds = true
+                                            } else if vcount > 0u32 {
+                                                pmin = [positions[0u64], positions[1u64], positions[2u64]]
+                                                pmax = [positions[0u64], positions[1u64], positions[2u64]]
+                                                for vi in 1u64..vcount.to_u64() {
+                                                    let b = vi * 3u64
+                                                    let px = positions[b]
+                                                    let py = positions[b + 1u64]
+                                                    let pz = positions[b + 2u64]
+                                                    if px < pmin[0u64] { pmin[0u64] = px }
+                                                    if py < pmin[1u64] { pmin[1u64] = py }
+                                                    if pz < pmin[2u64] { pmin[2u64] = pz }
+                                                    if px > pmax[0u64] { pmax[0u64] = px }
+                                                    if py > pmax[1u64] { pmax[1u64] = py }
+                                                    if pz > pmax[2u64] { pmax[2u64] = pz }
+                                                }
+                                                has_bounds = true
+                                            }
+
                                             let has_normals = false
                                             let normals: Vec<f32> = match attrs.opt_i64("NORMAL")? {
                                                 .Some(ni) => {
@@ -389,6 +443,15 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                                     }
                                                     move n
                                                 }
+                                            }
+
+                                            let has_tangents = false
+                                            let tangents: Vec<f32> = match attrs.opt_i64("TANGENT")? {
+                                                .Some(ti) => {
+                                                    has_tangents = true
+                                                    read_accessor_f32(accs.view_of(), views.view_of(), bin, ti.to_i32(), false)?
+                                                }
+                                                .None => []
                                             }
 
                                             let has_uvs = false
@@ -440,24 +503,57 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                                 .None => []
                                             }
 
+                                            let morph_targets: Vec<MorphTarget> = []
+                                            match pel.opt_field("targets")? {
+                                                .Some(tarr) => {
+                                                    let tcur = tarr
+                                                    while true {
+                                                        match tcur.next_elem()? {
+                                                            .Some(tel) => {
+                                                                let tpos: Vec<f32> = match tel.opt_i64("POSITION")? {
+                                                                    .Some(tpi) => read_accessor_f32(accs.view_of(), views.view_of(), bin, tpi.to_i32(), false)?
+                                                                    .None => []
+                                                                }
+                                                                let tnrm: Vec<f32> = match tel.opt_i64("NORMAL")? {
+                                                                    .Some(tni) => read_accessor_f32(accs.view_of(), views.view_of(), bin, tni.to_i32(), false)?
+                                                                    .None => []
+                                                                }
+                                                                morph_targets.push(MorphTarget {
+                                                                    positions: move tpos
+                                                                    normals: move tnrm
+                                                                })
+                                                            }
+                                                            .None => break
+                                                        }
+                                                    }
+                                                }
+                                                .None => {}
+                                            }
+
                                             let mat_idx = match pel.opt_i64("material")? { .Some(v) => v.to_i32(), .None => -1 }
                                             let mode = pel.u64_or("mode", MODE_TRIANGLES.to_u64())?.to_u32()
 
                                             prims.push(Primitive {
                                                 positions: move positions
                                                 normals: move normals
+                                                tangents: move tangents
                                                 uvs: move uvs
                                                 colors: move colors
                                                 joints: move joints
                                                 weights: move weights
                                                 indices: move indices
+                                                morph_targets: move morph_targets
+                                                min: pmin
+                                                max: pmax
                                                 vertex_count: vcount
                                                 mode
                                                 material_index: mat_idx
                                                 has_normals
+                                                has_tangents
                                                 has_uvs
                                                 has_colors
                                                 has_skin
+                                                has_bounds
                                             })
                                         }
                                         .None => break
