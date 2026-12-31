@@ -107,9 +107,19 @@ pub shareable extern service GlSys {
     @indirect fn gl_tex_parameteri(fp: u64, target: u32, pname: u32, param: i32)
     @indirect fn gl_tex_parameterf(fp: u64, target: u32, pname: u32, param: f32)
     @indirect fn gl_tex_image_2d(fp: u64, target: u32, level: i32, internal_fmt: i32, w: i32, h: i32, border: i32, fmt: u32, gl_type: u32, @ptr pixels: Option<[u8]>)
+    @indirect fn gl_tex_image_2d_f32(fp: u64, target: u32, level: i32, internal_fmt: i32, w: i32, h: i32, border: i32, fmt: u32, gl_type: u32, @ptr pixels: Option<[f32]>)
     @indirect fn gl_tex_sub_image_2d(fp: u64, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, fmt: u32, gl_type: u32, @ptr pixels: [u8])
+    @indirect fn gl_tex_sub_image_2d_f32(fp: u64, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, fmt: u32, gl_type: u32, @ptr pixels: [f32])
     @indirect fn gl_tex_storage_2d(fp: u64, target: u32, levels: i32, internal_fmt: u32, w: i32, h: i32)
+    @indirect fn gl_tex_storage_3d(fp: u64, target: u32, levels: i32, internal_fmt: u32, w: i32, h: i32, d: i32)
+    @indirect fn gl_tex_sub_image_3d(fp: u64, target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, w: i32, h: i32, d: i32, fmt: u32, gl_type: u32, @ptr pixels: [u8])
+    @indirect fn gl_copy_tex_sub_image_2d(fp: u64, target: u32, level: i32, xoff: i32, yoff: i32, x: i32, y: i32, w: i32, h: i32)
     @indirect fn gl_generate_mipmap(fp: u64, target: u32)
+
+    @indirect fn gl_gen_samplers(fp: u64, n: i32, mut samplers: u32)
+    @indirect fn gl_delete_samplers(fp: u64, n: i32, @ptr samplers: [u32])
+    @indirect fn gl_bind_sampler(fp: u64, unit: u32, sampler: u32)
+    @indirect fn gl_sampler_parameteri(fp: u64, sampler: u32, pname: u32, param: i32)
 
     @indirect fn gl_gen_framebuffers(fp: u64, n: i32, mut fbs: u32)
     @indirect fn gl_delete_framebuffers(fp: u64, n: i32, @ptr fbs: [u32])
@@ -120,6 +130,7 @@ pub shareable extern service GlSys {
     @indirect fn gl_draw_buffers(fp: u64, n: i32, @ptr bufs: [u32])
     @indirect fn gl_read_buffer(fp: u64, src: u32)
     @indirect fn gl_blit_framebuffer(fp: u64, sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32, dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32)
+    @indirect fn gl_invalidate_framebuffer(fp: u64, target: u32, num_attachments: i32, @ptr attachments: [u32])
 
     @indirect fn gl_gen_renderbuffers(fp: u64, n: i32, mut rbs: u32)
     @indirect fn gl_delete_renderbuffers(fp: u64, n: i32, @ptr rbs: [u32])

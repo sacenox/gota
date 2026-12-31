@@ -88,7 +88,15 @@ pub struct Gl {
     priv tex_image_2d_fp: u64
     priv tex_sub_image_2d_fp: u64
     priv tex_storage_2d_fp: u64
+    priv tex_storage_3d_fp: u64
+    priv tex_sub_image_3d_fp: u64
+    priv copy_tex_sub_image_2d_fp: u64
     priv generate_mipmap_fp: u64
+
+    priv gen_samplers_fp: u64
+    priv delete_samplers_fp: u64
+    priv bind_sampler_fp: u64
+    priv sampler_parameteri_fp: u64
 
     priv gen_framebuffers_fp: u64
     priv delete_framebuffers_fp: u64
@@ -99,6 +107,7 @@ pub struct Gl {
     priv draw_buffers_fp: u64
     priv read_buffer_fp: u64
     priv blit_framebuffer_fp: u64
+    priv invalidate_framebuffer_fp: u64
 
     priv gen_renderbuffers_fp: u64
     priv delete_renderbuffers_fp: u64
@@ -211,7 +220,15 @@ pub fn Gl.load(egl_gpa: u64, gles_lib: u64) -> Gl needs { std.Unsafe, GlSys } fa
         tex_image_2d_fp: load_proc(egl_gpa, gles_lib, "glTexImage2D")?
         tex_sub_image_2d_fp: load_proc(egl_gpa, gles_lib, "glTexSubImage2D")?
         tex_storage_2d_fp: load_proc(egl_gpa, gles_lib, "glTexStorage2D")?
+        tex_storage_3d_fp: load_proc(egl_gpa, gles_lib, "glTexStorage3D")?
+        tex_sub_image_3d_fp: load_proc(egl_gpa, gles_lib, "glTexSubImage3D")?
+        copy_tex_sub_image_2d_fp: load_proc(egl_gpa, gles_lib, "glCopyTexSubImage2D")?
         generate_mipmap_fp: load_proc(egl_gpa, gles_lib, "glGenerateMipmap")?
+
+        gen_samplers_fp: load_proc(egl_gpa, gles_lib, "glGenSamplers")?
+        delete_samplers_fp: load_proc(egl_gpa, gles_lib, "glDeleteSamplers")?
+        bind_sampler_fp: load_proc(egl_gpa, gles_lib, "glBindSampler")?
+        sampler_parameteri_fp: load_proc(egl_gpa, gles_lib, "glSamplerParameteri")?
 
         gen_framebuffers_fp: load_proc(egl_gpa, gles_lib, "glGenFramebuffers")?
         delete_framebuffers_fp: load_proc(egl_gpa, gles_lib, "glDeleteFramebuffers")?
@@ -222,6 +239,7 @@ pub fn Gl.load(egl_gpa: u64, gles_lib: u64) -> Gl needs { std.Unsafe, GlSys } fa
         draw_buffers_fp: load_proc(egl_gpa, gles_lib, "glDrawBuffers")?
         read_buffer_fp: load_proc(egl_gpa, gles_lib, "glReadBuffer")?
         blit_framebuffer_fp: load_proc(egl_gpa, gles_lib, "glBlitFramebuffer")?
+        invalidate_framebuffer_fp: load_proc(egl_gpa, gles_lib, "glInvalidateFramebuffer")?
 
         gen_renderbuffers_fp: load_proc(egl_gpa, gles_lib, "glGenRenderbuffers")?
         delete_renderbuffers_fp: load_proc(egl_gpa, gles_lib, "glDeleteRenderbuffers")?
@@ -374,13 +392,45 @@ pub fn Gl.tex_parameterf(gl: Gl, target: u32, pname: u32, param: f32) needs { st
 pub fn Gl.tex_image_2d(gl: Gl, target: u32, level: i32, internal_fmt: i32, w: i32, h: i32, border: i32, fmt: u32, gl_type: u32, pixels: Option<[u8]>) needs { std.Unsafe, GlSys } {
     GlSys.gl_tex_image_2d(gl.tex_image_2d_fp, target, level, internal_fmt, w, h, border, fmt, gl_type, pixels)
 }
+pub fn Gl.tex_image_2d_rgba32f(gl: Gl, target: u32, level: i32, w: i32, h: i32, pixels: Option<[f32]>) needs { std.Unsafe, GlSys } {
+    GlSys.gl_tex_image_2d_f32(gl.tex_image_2d_fp, target, level, GL_RGBA32F.to_i32(), w, h, 0, GL_RGBA, GL_FLOAT, pixels)
+}
 pub fn Gl.tex_sub_image_2d(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, fmt: u32, gl_type: u32, pixels: [u8]) needs { std.Unsafe, GlSys } {
     GlSys.gl_tex_sub_image_2d(gl.tex_sub_image_2d_fp, target, level, xoff, yoff, w, h, fmt, gl_type, pixels)
+}
+pub fn Gl.tex_sub_image_2d_rgba32f(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, pixels: [f32]) needs { std.Unsafe, GlSys } {
+    GlSys.gl_tex_sub_image_2d_f32(gl.tex_sub_image_2d_fp, target, level, xoff, yoff, w, h, GL_RGBA, GL_FLOAT, pixels)
 }
 pub fn Gl.tex_storage_2d(gl: Gl, target: u32, levels: i32, internal_fmt: u32, w: i32, h: i32) needs { std.Unsafe, GlSys } {
     GlSys.gl_tex_storage_2d(gl.tex_storage_2d_fp, target, levels, internal_fmt, w, h)
 }
+pub fn Gl.tex_storage_3d(gl: Gl, target: u32, levels: i32, internal_fmt: u32, w: i32, h: i32, d: i32) needs { std.Unsafe, GlSys } {
+    GlSys.gl_tex_storage_3d(gl.tex_storage_3d_fp, target, levels, internal_fmt, w, h, d)
+}
+pub fn Gl.tex_sub_image_3d(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, w: i32, h: i32, d: i32, fmt: u32, gl_type: u32, pixels: [u8]) needs { std.Unsafe, GlSys } {
+    GlSys.gl_tex_sub_image_3d(gl.tex_sub_image_3d_fp, target, level, xoff, yoff, zoff, w, h, d, fmt, gl_type, pixels)
+}
+pub fn Gl.tex_sub_image_3d_rgba8(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, w: i32, h: i32, d: i32, pixels: [u8]) needs { std.Unsafe, GlSys } {
+    GlSys.gl_tex_sub_image_3d(gl.tex_sub_image_3d_fp, target, level, xoff, yoff, zoff, w, h, d, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+}
+pub fn Gl.copy_tex_sub_image_2d(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, x: i32, y: i32, w: i32, h: i32) needs { std.Unsafe, GlSys } {
+    GlSys.gl_copy_tex_sub_image_2d(gl.copy_tex_sub_image_2d_fp, target, level, xoff, yoff, x, y, w, h)
+}
 pub fn Gl.generate_mipmap(gl: Gl, target: u32) needs { std.Unsafe, GlSys } { GlSys.gl_generate_mipmap(gl.generate_mipmap_fp, target) }
+
+pub fn Gl.gen_sampler(gl: Gl) -> u32 needs { std.Unsafe, GlSys } {
+    let id: u32 = 0
+    GlSys.gl_gen_samplers(gl.gen_samplers_fp, 1, mut id)
+    id
+}
+pub fn Gl.delete_sampler(gl: Gl, id: u32) needs { std.Unsafe, GlSys } {
+    let ids: [u32; 1] = [id]
+    GlSys.gl_delete_samplers(gl.delete_samplers_fp, 1, ids)
+}
+pub fn Gl.bind_sampler(gl: Gl, unit: u32, sampler: u32) needs { std.Unsafe, GlSys } { GlSys.gl_bind_sampler(gl.bind_sampler_fp, unit, sampler) }
+pub fn Gl.sampler_parameter_i(gl: Gl, sampler: u32, pname: u32, param: i32) needs { std.Unsafe, GlSys } {
+    GlSys.gl_sampler_parameteri(gl.sampler_parameteri_fp, sampler, pname, param)
+}
 
 pub fn Gl.create_framebuffer(gl: Gl) -> u32 needs { std.Unsafe, GlSys } {
     let id: u32 = 0
@@ -403,6 +453,9 @@ pub fn Gl.draw_buffers(gl: Gl, bufs: [u32]) needs { std.Unsafe, GlSys } { GlSys.
 pub fn Gl.read_buffer(gl: Gl, src: u32) needs { std.Unsafe, GlSys } { GlSys.gl_read_buffer(gl.read_buffer_fp, src) }
 pub fn Gl.blit_framebuffer(gl: Gl, sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32, dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32) needs { std.Unsafe, GlSys } {
     GlSys.gl_blit_framebuffer(gl.blit_framebuffer_fp, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter)
+}
+pub fn Gl.invalidate_framebuffer(gl: Gl, target: u32, attachments: [u32]) needs { std.Unsafe, GlSys } {
+    GlSys.gl_invalidate_framebuffer(gl.invalidate_framebuffer_fp, target, attachments.len.to_i32(), attachments)
 }
 
 pub fn Gl.create_renderbuffer(gl: Gl) -> u32 needs { std.Unsafe, GlSys } {
