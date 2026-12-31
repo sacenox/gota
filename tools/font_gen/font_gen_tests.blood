@@ -63,3 +63,49 @@ test "write_readable_bytes writes world-readable 0644 files and upgrades existin
         closed?
     }
 }
+
+test "find_hairline_glyphs flags printable glyphs below peak 180 and ignores space" {
+    let cell: u32 = 4
+    let cols: u32 = 16
+    let rows: u32 = 6
+    let atlas_w = cols * cell
+    let atlas_h = rows * cell
+    let pixels = Vec.filled<u8>((atlas_w * atlas_h).to_u64(), 210u8)
+
+    for py in 0u32..cell {
+        for px in 0u32..cell {
+            pixels[(py * atlas_w + px).to_u64()] = 0u8
+        }
+    }
+
+    let plus_idx: u32 = 43u32 - 32u32
+    let plus_x0 = (plus_idx % cols) * cell
+    let plus_y0 = (plus_idx / cols) * cell
+    for py in 0u32..cell {
+        for px in 0u32..cell {
+            pixels[((plus_y0 + py) * atlas_w + (plus_x0 + px)).to_u64()] = 140u8
+        }
+    }
+
+    let minus_idx: u32 = 45u32 - 32u32
+    let minus_x0 = (minus_idx % cols) * cell
+    let minus_y0 = (minus_idx / cols) * cell
+    for py in 0u32..cell {
+        for px in 0u32..cell {
+            pixels[((minus_y0 + py) * atlas_w + (minus_x0 + px)).to_u64()] = 179u8
+        }
+    }
+
+    let bad = find_hairline_glyphs(pixels.view_of(), atlas_w, cell, cols, HAIRLINE_SDF_MIN_PEAK)
+    assert bad.len() == 2u64
+    assert bad[0u64].code == 43u32 && bad[0u64].peak == 140u8
+    assert bad[1u64].code == 45u32 && bad[1u64].peak == 179u8
+    let summary = format_hairline_summary(bad.view_of())
+    assert summary.contains("'+'")
+    assert summary.contains("'-'")
+
+    pixels[(plus_y0 * atlas_w + plus_x0).to_u64()] = 180u8
+    pixels[(minus_y0 * atlas_w + minus_x0).to_u64()] = 200u8
+    let clean = find_hairline_glyphs(pixels.view_of(), atlas_w, cell, cols, HAIRLINE_SDF_MIN_PEAK)
+    assert clean.len() == 0u64
+}

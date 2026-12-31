@@ -487,6 +487,14 @@ priv fn parent_dir(path: str) -> str {
     out
 }
 
+pub const HAIRLINE_SDF_MIN_PEAK: u8 = 180
+
+@derive(Copy, Eq, Show)
+pub struct HairlineGlyph {
+    pub code: u32
+    pub peak: u8
+}
+
 pub struct FontGenConfig {
     pub ttf_path: str
     pub out_png: str
@@ -498,6 +506,49 @@ pub struct FontGenConfig {
     pub em_px: f64
     pub spread: f64
     pub baseline_override: f64
+    pub strict: bool = false
+}
+
+pub fn find_hairline_glyphs(pixels: [u8], atlas_w: u32, cell: u32, cols: u32, min_peak: u8) -> Vec<HairlineGlyph> {
+    let out: Vec<HairlineGlyph> = []
+    if atlas_w == 0u32 || cell == 0u32 || cols == 0u32 {
+        return out
+    }
+    for code in 33u32..=126u32 {
+        let idx = code - 32u32
+        let col = idx % cols
+        let row = idx / cols
+        let cx0 = col * cell
+        let cy0 = row * cell
+        let peak: u8 = 0u8
+        for py in 0u32..cell {
+            let row_off = ((cy0 + py) * atlas_w + cx0).to_u64()
+            for px in 0u32..cell {
+                let off = row_off + px.to_u64()
+                if off < pixels.len && pixels[off] > peak {
+                    peak = pixels[off]
+                }
+            }
+        }
+        if peak < min_peak {
+            out.push(HairlineGlyph { code, peak })
+        }
+    }
+    out
+}
+
+pub fn format_hairline_summary(hairlines: [HairlineGlyph]) -> str {
+    let parts: Vec<str> = []
+    for i in 0u64..hairlines.len {
+        let h = hairlines[i]
+        let b: [u8; 1] = [h.code.to_u8()]
+        let ch = match (try std.text.from_utf8(b.to_vec())) {
+            .Ok(s) => s
+            .Err(_) => "?"
+        }
+        parts.push("'$ch' (code ${h.code}, peak ${h.peak})")
+    }
+    std.text.join(parts, ", ")
 }
 
 pub fn format_atlas_blood(
@@ -563,7 +614,7 @@ pub fn write_readable_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails {
     std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
 }
 
-pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sys.IoError, FontGenError } {
+pub fn generate_sdf_font(cfg: FontGenConfig) -> Vec<HairlineGlyph> needs { std.sys.Fs } fails { std.sys.IoError, FontGenError } {
     let ttf = std.sys.Fs.read(cfg.ttf_path)?
     let ft = parse_tables(ttf)?
 
@@ -660,6 +711,14 @@ pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sy
         cap_ascent_px = measured_ratio * cfg.em_px
     }
 
+    let hairlines = find_hairline_glyphs(pixels.view_of(), atlas_w, cfg.cell, cols, HAIRLINE_SDF_MIN_PEAK)
+    if cfg.strict && hairlines.len() > 0u64 {
+        let summary = format_hairline_summary(hairlines.view_of())
+        fail FontGenError {
+            message: "Hairline SDF guard failed (--strict): ${hairlines.len()} glyph(s) below peak ${HAIRLINE_SDF_MIN_PEAK}: $summary. Increase --em or --cell, or reduce --spread."
+        }
+    }
+
     let png_dir = parent_dir(cfg.out_png)
     if png_dir.len() > 0 { std.sys.Fs.make_dir_all(png_dir)? }
     let blood_dir = parent_dir(cfg.out_blood)
@@ -684,6 +743,7 @@ pub fn generate_sdf_font(cfg: FontGenConfig) needs { std.sys.Fs } fails { std.sy
 
     let out_bytes = std.text.into_bytes(move out)
     write_readable_bytes(cfg.out_blood, out_bytes.view_of())?
+    hairlines
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, FontGenError } {
@@ -698,12 +758,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     let em_px: f64 = 20.0
     let spread: f64 = 4.5
     let baseline_override: f64 = -1.0
+    let strict = false
 
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
         if a == "-h" || a == "--help" {
-            std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--cols 16] [--em 20] [--spread 4.5] [--baseline <f32>]\n")?
+            std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--cols 16] [--em 20] [--spread 4.5] [--baseline <f32>] [--strict]\n")?
             return 0
         } else if a == "--ttf" && i + 1 < args.len() {
             ttf_path = args[i + 1].clone()
@@ -735,9 +796,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         } else if a == "--baseline" && i + 1 < args.len() {
             baseline_override = std.num.parse_f64(args[i + 1])?
             i += 2
+        } else if a == "--strict" {
+            strict = true
+            i += 1
         } else {
             fail FontGenError {
-                message: "Unknown or incomplete argument '$a'. Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--em 20] [--spread 4.5] [--baseline <f32>]"
+                message: "Unknown or incomplete argument '$a'. Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--em 20] [--spread 4.5] [--baseline <f32>] [--strict]"
             }
         }
     }
@@ -750,7 +814,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
 
     let png_label = out_png.clone()
     let blood_label = out_blood.clone()
-    generate_sdf_font(FontGenConfig {
+    let hairlines = generate_sdf_font(FontGenConfig {
         ttf_path: move ttf_path
         out_png: move out_png
         out_blood: move out_blood
@@ -761,7 +825,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         em_px
         spread
         baseline_override
+        strict
     })?
+    if hairlines.len() > 0u64 {
+        let summary = format_hairline_summary(hairlines.view_of())
+        std.sys.Stdio.eprintln("Warning: ${hairlines.len()} glyph(s) have peak SDF < ${HAIRLINE_SDF_MIN_PEAK}: $summary")
+    }
     std.sys.Stdio.write_out("Generated $png_label and $blood_label\n")?
     0
 }
