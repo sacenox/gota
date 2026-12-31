@@ -65,3 +65,37 @@ test "coyote time and jump buffer fire jump across ledge and pre-landing windows
     s.step_timers(0.01, true)
     assert s.consume_jump()
 }
+
+test "input rejects nan and infinite look deltas, gamepad axes, and timer steps" {
+    let z = 0.0f32
+    let nan = z / z
+    let pos_inf = 1.0f32 / z
+    let neg_inf = -1.0f32 / z
+
+    assert apply_deadzone(nan, 0.1) == 0.0
+    assert apply_deadzone(pos_inf, 0.1) == 0.0
+    assert apply_deadzone(neg_inf, 0.1) == 0.0
+    assert apply_deadzone(0.5, nan) == 0.5
+
+    let s = InputState.new()
+    s.on_look(3.0, -2.0)
+    s.on_look(nan, 1.0)
+    s.on_look(1.0, nan)
+    s.on_look(pos_inf, 0.0)
+    s.on_look(0.0, neg_inf)
+    let (dx, dy) = s.consume_look()
+    assert std.f32.abs(dx - 3.0) < 0.001
+    assert std.f32.abs(dy + 2.0) < 0.001
+
+    s.on_gamepad(nan, pos_inf, neg_inf, nan, nan, pos_inf, 0, true)
+    assert s.pad.lx == 0.0 && s.pad.ly == 0.0 && s.pad.rx == 0.0 && s.pad.ry == 0.0
+    assert s.pad.lt == 0.0 && s.pad.rt == 0.0
+    let (mx, my) = s.move_axes()
+    assert mx == 0.0 && my == 0.0
+
+    s.step_timers(0.016, true)
+    let before_coyote = s.coyote_timer
+    s.step_timers(nan, false)
+    s.step_timers(pos_inf, false)
+    assert s.coyote_timer == before_coyote
+}

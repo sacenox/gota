@@ -103,10 +103,12 @@ pub fn InputState.new() -> InputState {
 }
 
 pub fn apply_deadzone(v: f32, deadzone: f32) -> f32 {
-    let dz = std.f32.clamp(deadzone, 0.0, 0.95)
+    if v - v != 0.0 { return 0.0 }
+    let dz = if !(deadzone >= 0.0) { 0.0 } else if !(deadzone <= 0.95) { 0.95 } else { deadzone }
     let av = std.f32.abs(v)
-    if av <= dz { return 0.0 }
-    let scaled = std.f32.clamp((av - dz) / (1.0 - dz), 0.0, 1.0)
+    if !(av > dz) { return 0.0 }
+    let raw = (av - dz) / (1.0 - dz)
+    let scaled = if !(raw >= 0.0) { 0.0 } else if !(raw <= 1.0) { 1.0 } else { raw }
     if v < 0.0 { -scaled } else { scaled }
 }
 
@@ -155,9 +157,12 @@ pub fn InputState.on_scancode(mut s: InputState, mask: u32, down: bool) {
 }
 
 pub fn InputState.on_look(mut s: InputState, dx: f32, dy: f32) {
+    if dx - dx != 0.0 || dy - dy != 0.0 {
+        return
+    }
     let adx = std.f32.abs(dx)
     let ady = std.f32.abs(dy)
-    if adx > s.spike_limit || ady > s.spike_limit {
+    if !(adx <= s.spike_limit) || !(ady <= s.spike_limit) {
         return
     }
     let ref_x = std.f32.max(std.f32.abs(s.last_look_dx), 18.0)
@@ -224,7 +229,7 @@ pub fn InputState.on_gamepad(
 }
 
 pub fn InputState.step_timers(mut s: InputState, dt: f32, grounded: bool) {
-    let d = std.f32.max(dt, 0.0)
+    let d = if dt > 0.0 && dt - dt == 0.0 { dt } else { 0.0 }
     if grounded {
         s.coyote_timer = s.coyote_duration
     } else {
@@ -279,8 +284,12 @@ pub fn InputState.move_axes(s: InputState) -> (f32, f32) {
     if (s.keys & (KEY_A | KEY_LEFT)) != 0 { kx -= 1.0 }
     if (s.keys & (KEY_W | KEY_UP)) != 0 { ky += 1.0 }
     if (s.keys & (KEY_S | KEY_DOWN)) != 0 { ky -= 1.0 }
-    let x = std.f32.clamp(kx + s.pad.lx, -1.0, 1.0)
-    let y = std.f32.clamp(ky - s.pad.ly, -1.0, 1.0)
+    let plx = if s.pad.lx - s.pad.lx == 0.0 { s.pad.lx } else { 0.0 }
+    let ply = if s.pad.ly - s.pad.ly == 0.0 { s.pad.ly } else { 0.0 }
+    let rx = kx + plx
+    let ry = ky - ply
+    let x = if !(rx >= -1.0) { -1.0 } else if !(rx <= 1.0) { 1.0 } else { rx }
+    let y = if !(ry >= -1.0) { -1.0 } else if !(ry <= 1.0) { 1.0 } else { ry }
     let len_sq = x * x + y * y
     if len_sq > 1.0 {
         let inv = 1.0 / std.f32.sqrt(len_sq)

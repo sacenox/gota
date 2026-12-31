@@ -44,11 +44,17 @@ pub fn FixedClock.reset(mut c: FixedClock) {
 }
 
 pub fn FixedClock.advance(mut c: FixedClock, frame_dt: f32) -> u32 {
-    let dt = gota.math.maxf(c.dt, 1.0e-5)
-    let add = gota.math.maxf(frame_dt, 0.0)
-    c.accum = gota.math.minf(c.accum + add, c.max_accum)
+    if !(frame_dt > 0.0) || frame_dt - frame_dt != 0.0 {
+        return 0
+    }
+    let dt = if c.dt > 1.0e-5 && c.dt - c.dt == 0.0 { c.dt } else { 1.0e-5 }
+    let max_acc = if c.max_accum > 0.0 && c.max_accum - c.max_accum == 0.0 { c.max_accum } else { MAX_ACCUM_SEC }
+    let base = if c.accum >= 0.0 && c.accum - c.accum == 0.0 { c.accum } else { 0.0 }
+    let sum = base + frame_dt
+    c.accum = if sum < max_acc { sum } else { max_acc }
     let steps = gota.math.floorf((c.accum + 1.0e-5) / dt).to_u32()
-    c.accum = gota.math.maxf(0.0, c.accum - steps.to_f32() * dt)
+    let rem = c.accum - steps.to_f32() * dt
+    c.accum = if rem > 0.0 { rem } else { 0.0 }
     c.tick += steps.to_u64()
     c.alpha = gota.math.clampf(c.accum / dt, 0.0, 1.0)
     steps

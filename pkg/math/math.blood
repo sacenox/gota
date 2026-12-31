@@ -82,7 +82,11 @@ pub fn absf(x: f32) -> f32 { std.f32.abs(x) }
 pub fn floorf(x: f32) -> f32 { std.f32.floor(x) }
 pub fn minf(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
 pub fn maxf(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
-pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(x, lo, hi) }
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if !(x >= lo) { return lo }
+    if !(x <= hi) { return hi }
+    x
+}
 pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 pub fn expf(x: f32) -> f32 { std.f32.exp(x) }
 pub fn powf(base: f32, exp: f32) -> f32 { std.f32.pow(base, exp) }

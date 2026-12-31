@@ -112,6 +112,18 @@ pub fn Bvh.build(src_tris: [Tri]) -> Bvh {
     Bvh { nodes: move nodes, tris: move tris }
 }
 
+@repr(C)
+@derive(Copy)
+pub struct BvhExportResult {
+    pub nodes: u64
+    pub tris: u64
+    pub truncated: bool
+}
+
+pub fn Bvh.counts(bvh: Bvh) -> (u64, u64) {
+    (bvh.nodes.len(), bvh.tris.len())
+}
+
 pub fn Bvh.export_into(bvh: Bvh, mut nodes_out: [BvhNode], mut tris_out: [Tri]) -> (u64, u64) {
     let n = std.num.min(bvh.nodes.len(), nodes_out.len)
     for i in 0u64..n {
@@ -122,6 +134,21 @@ pub fn Bvh.export_into(bvh: Bvh, mut nodes_out: [BvhNode], mut tris_out: [Tri]) 
         tris_out[i] = bvh.tris[i]
     }
     (n, t)
+}
+
+pub fn Bvh.export_into_checked(bvh: Bvh, mut nodes_out: [BvhNode], mut tris_out: [Tri]) -> BvhExportResult {
+    let need_n = bvh.nodes.len()
+    let need_t = bvh.tris.len()
+    if need_n > nodes_out.len || need_t > tris_out.len {
+        return BvhExportResult { nodes: 0, tris: 0, truncated: true }
+    }
+    for i in 0u64..need_n {
+        nodes_out[i] = bvh.nodes[i]
+    }
+    for i in 0u64..need_t {
+        tris_out[i] = bvh.tris[i]
+    }
+    BvhExportResult { nodes: need_n, tris: need_t, truncated: false }
 }
 
 pub fn bvh_query_aabb_slices(

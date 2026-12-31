@@ -444,3 +444,34 @@ test "flat repr C bvh export_into and slice queries match Bvh methods bit-identi
     assert body_a.pos.x == body_b.pos.x && body_a.pos.y == body_b.pos.y && body_a.pos.z == body_b.pos.z
     assert body_a.vel.x == body_b.vel.x && body_a.vel.y == body_b.vel.y && body_a.vel.z == body_b.vel.z
 }
+
+test "fixed clock rejects nan and infinities and bvh export_into_checked detects overflow" {
+    let z = 0.0f32
+    let nan = z / z
+    let pos_inf = 1.0f32 / z
+    let neg_inf = -1.0f32 / z
+
+    let clk = FixedClock.new()
+    assert clk.advance(nan) == 0
+    assert clk.advance(pos_inf) == 0
+    assert clk.advance(neg_inf) == 0
+    assert clk.advance(-0.5) == 0
+    assert clk.tick == 0
+    assert clk.accum == 0.0 && clk.alpha == 0.0
+    assert clk.advance(1.0 / 60.0) == 2
+    assert clk.tick == 2
+
+    let bvh = build_flat_floor(10.0, 10.0, 0.0, SURFACE_PAPER)
+    let (need_n, need_t) = bvh.counts()
+    assert need_n == 1 && need_t == 2
+
+    let ok_nodes = [EMPTY_BVH_NODE; 4]
+    let ok_tris = [EMPTY_TRI; 4]
+    let ok = bvh.export_into_checked(mut ok_nodes, mut ok_tris)
+    assert !ok.truncated && ok.nodes == need_n && ok.tris == need_t
+
+    let tiny_nodes = [EMPTY_BVH_NODE; 1]
+    let tiny_tris = [EMPTY_TRI; 1]
+    let fail = bvh.export_into_checked(mut tiny_nodes, mut tiny_tris)
+    assert fail.truncated && fail.nodes == 0 && fail.tris == 0
+}

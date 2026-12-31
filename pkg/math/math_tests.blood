@@ -124,3 +124,15 @@ test "quat_rotate, quat_slerp, and quat_from_to handle 90 and 180 degree arcs" {
     assert near(rmid.y, 0.7071)
     assert near(powf(0.02, 0.5), sqrtf(0.02))
 }
+
+test "clampf guards nan and infinities explicitly" {
+    let z = 0.0f32
+    let nan = z / z
+    let pos_inf = 1.0f32 / z
+    let neg_inf = -1.0f32 / z
+    assert clampf(nan, 0.0, 1.0) == 0.0
+    assert clampf(nan, -2.5, 4.0) == -2.5
+    assert clampf(neg_inf, -1.0, 1.0) == -1.0
+    assert clampf(pos_inf, -1.0, 1.0) == 1.0
+    assert clampf(0.4, 0.0, 1.0) == 0.4
+}
