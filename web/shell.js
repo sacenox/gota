@@ -13,6 +13,27 @@ const SPECIAL_KEYS = {
   Backspace: 263,
 };
 
+const SCANCODE_BITS = {
+  KeyW: 1 << 0,
+  KeyA: 1 << 1,
+  KeyS: 1 << 2,
+  KeyD: 1 << 3,
+  ArrowUp: 1 << 4,
+  ArrowDown: 1 << 5,
+  ArrowLeft: 1 << 6,
+  ArrowRight: 1 << 7,
+  Space: 1 << 8,
+  ShiftLeft: 1 << 9,
+  ShiftRight: 1 << 9,
+  KeyE: 1 << 10,
+  KeyR: 1 << 11,
+  KeyQ: 1 << 12,
+  Tab: 1 << 13,
+  Escape: 1 << 14,
+  Enter: 1 << 15,
+  KeyM: 1 << 16,
+};
+
 const PREVENT_KEYS = new Set([
   'ArrowUp',
   'ArrowDown',
@@ -47,6 +68,7 @@ export async function bootGame(config) {
     audioCues = [],
     audioOptions = {},
     shaders = {},
+    pointerLock = false,
     onInit = null,
     assetOptions = null,
     onFrame = null,
@@ -111,6 +133,10 @@ export async function bootGame(config) {
     const fnResetGpu = optFn('reset_gpu_uploads');
     const fnInputKey = optFn('input_key');
     const fnInputPointer = optFn('input_pointer');
+    const fnInputScancode = optFn('input_scancode');
+    const fnInputLook = optFn('input_look');
+    const fnInputPointerLock = optFn('input_pointer_lock');
+    const fnInputGamepad = optFn('input_gamepad');
 
     const stateBytes = fnStateBytes() >>> 0;
     const cmdCap = fnCmdCap() >>> 0;
@@ -239,6 +265,11 @@ export async function bootGame(config) {
     window.addEventListener('keydown', e => {
       audio.unlock();
       if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const scanBit = SCANCODE_BITS[e.code] || 0;
+      if (scanBit) {
+        if (PREVENT_KEYS.has(e.key) || e.code === 'Space') e.preventDefault();
+        fnInputScancode?.(statePtr, scanBit, 1);
+      }
       const code = mapKeyCode(e.key);
       if (!code) return;
       if (PREVENT_KEYS.has(e.key)) e.preventDefault();
@@ -247,18 +278,40 @@ export async function bootGame(config) {
 
     window.addEventListener('keyup', e => {
       if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const scanBit = SCANCODE_BITS[e.code] || 0;
+      if (scanBit) {
+        fnInputScancode?.(statePtr, scanBit, 0);
+      }
       const code = mapKeyCode(e.key);
       if (!code) return;
       fnInputKey?.(statePtr, code, keyMods(e), 0, 0);
     });
 
+    window.addEventListener('blur', () => {
+      fnInputScancode?.(statePtr, 0xffffffff, 0);
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      const locked = document.pointerLockElement === canvas;
+      fnInputPointerLock?.(statePtr, locked ? 1 : 0);
+    });
+
     canvas.addEventListener('pointermove', e => {
+      if (document.pointerLockElement === canvas) {
+        fnInputLook?.(statePtr, e.movementX || 0, e.movementY || 0);
+        return;
+      }
       const [x, y] = pointerCoords(e);
       fnInputPointer?.(statePtr, 1, x, y, e.button || 0, 0);
     });
 
     canvas.addEventListener('pointerdown', e => {
       audio.unlock();
+      if (pointerLock && document.pointerLockElement !== canvas) {
+        try {
+          canvas.requestPointerLock?.();
+        } catch {}
+      }
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {}
@@ -279,6 +332,43 @@ export async function bootGame(config) {
 
     canvas.addEventListener('contextmenu', e => e.preventDefault());
 
+    let hadGamepad = false;
+    function pollGamepad() {
+      if (!fnInputGamepad || typeof navigator.getGamepads !== 'function') return;
+      const pads = navigator.getGamepads();
+      let gp = null;
+      if (pads) {
+        for (let i = 0; i < pads.length; i++) {
+          if (pads[i] && pads[i].connected) {
+            gp = pads[i];
+            break;
+          }
+        }
+      }
+      if (!gp) {
+        if (hadGamepad) {
+          hadGamepad = false;
+          fnInputGamepad(statePtr, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+        return;
+      }
+      hadGamepad = true;
+      const ax = gp.axes || [];
+      const bt = gp.buttons || [];
+      const lx = ax[0] || 0;
+      const ly = ax[1] || 0;
+      const rx = ax[2] || 0;
+      const ry = ax[3] || 0;
+      const lt = bt[6]?.value || 0;
+      const rt = bt[7]?.value || 0;
+      const mask =
+        (bt[0]?.pressed ? 1 : 0) |
+        ((bt[2]?.pressed || bt[5]?.pressed) ? 2 : 0) |
+        (bt[3]?.pressed ? 4 : 0) |
+        (bt[9]?.pressed ? 8 : 0);
+      fnInputGamepad(statePtr, lx, ly, rx, ry, lt, rt, mask >>> 0, 1);
+    }
+
     const api = {
       ready: true,
       assetsLoaded: gpu.getAssetCount(),
@@ -286,8 +376,22 @@ export async function bootGame(config) {
       key(code, mods = 0, down = 1, repeat = 0) {
         fnInputKey?.(statePtr, code >>> 0, mods >>> 0, down ? 1 : 0, repeat ? 1 : 0);
       },
+      scancode(mask, down = 1) {
+        fnInputScancode?.(statePtr, mask >>> 0, down ? 1 : 0);
+      },
+      look(dx, dy) {
+        fnInputLook?.(statePtr, dx, dy);
+      },
+      gamepad(lx, ly, rx, ry, lt, rt, buttons, connected = 1) {
+        fnInputGamepad?.(statePtr, lx, ly, rx, ry, lt, rt, buttons >>> 0, connected ? 1 : 0);
+      },
       pointer(kind, x, y, button = 0, wheel = 0) {
         fnInputPointer?.(statePtr, kind >>> 0, x, y, button >>> 0, wheel);
+      },
+      requestPointerLock() {
+        try {
+          canvas.requestPointerLock?.();
+        } catch {}
       },
     };
     if (typeof debugHooks === 'function') {
@@ -302,6 +406,7 @@ export async function bootGame(config) {
       lastTime = now;
       if (!contextLost) {
         resize();
+        pollGamepad();
         const written = Math.min(
           cmdCap,
           fnStep(
