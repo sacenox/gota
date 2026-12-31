@@ -190,3 +190,18 @@ test "headless EGL verifies 3D textures, shadow samplers, RGBA32F uploads, copy_
         ctx.gl.delete_texture(tex3d)
     }
 }
+
+test "translate_glsl_es300_to_330_core rewrites #version 300 es, strips precision lines, and preserves line count" {
+    let es_src = "#version 300 es\nprecision highp float;\nprecision mediump int;\nprecision highp sampler2DShadow;\nprecision highp sampler3D;\nuniform vec4 uColor;\nout vec4 fragColor;\nvoid main() {\n  fragColor = uColor;\n}\n"
+    let desktop = translate_glsl_es300_to_330_core(es_src)
+    assert desktop.starts_with("#version 330 core\n")
+    assert !desktop.contains("#version 300 es")
+    assert !desktop.contains("precision highp")
+    assert !desktop.contains("precision mediump")
+    assert desktop.contains("uniform vec4 uColor;")
+    assert desktop.contains("fragColor = uColor;")
+    assert desktop.split("\n").len() == es_src.split("\n").len()
+
+    let already = "#version 330 core\nin vec2 vUv;\nvoid main() {}\n"
+    assert translate_glsl_es300_to_330_core(already) == already
+}

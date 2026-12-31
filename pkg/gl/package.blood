@@ -12,7 +12,15 @@ Package {
             "dlsym"
             "dlclose"
             "dlerror"
+            "LoadLibraryA"
+            "GetProcAddress"
+            "FreeLibrary"
+            "GetLastError"
+            "GetModuleHandleA"
             "@indirect"
         ]
+        windows: Link {
+            libs: ["kernel32"]
+        }
     }
 }
