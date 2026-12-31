@@ -5,9 +5,10 @@ Thank you for helping build a code-first, agent-native 3D game engine in Blood.
 ## Prerequisites
 
 - **Blood `0.0.28`** (`blood --version`) — download release binaries from [anomalyco/blood/releases](https://github.com/anomalyco/blood/releases/tag/v0.0.28).
+- **`wasm-ld` (`lld`)** — required to link `wasm32-unknown-unknown` builds (`apt install lld` / `pacman -S lld` / `brew install lld`).
 - **Node.js 20+** — required for `scripts/bench.sh` and JS syntax checks (`node --check`).
-- **Chromium or Firefox** — required for live WebGL2 screenshot verification (`scripts/shots.sh`) and GPU/CPU pass profiling (`scripts/bench.sh`).
-- **Caddy** (or any static HTTP server) — serves `examples/sandbox/web/` locally.
+- **Chromium or Firefox** — required for GPU/CPU pass profiling and screenshots (`scripts/bench.sh --shots build/shots`). `scripts/shots.sh` also uses `agent-browser` and `caddy`.
+- **Static HTTP server** — `python3 -m http.server`, `npx serve`, or `caddy` to serve `examples/sandbox/web/` locally.
 
 ## Development Workflow
 
@@ -21,10 +22,8 @@ Thank you for helping build a code-first, agent-native 3D game engine in Blood.
 3. Build the sandbox WASM target and verify zero regressions in a live browser:
 
 ```bash
-cd examples/sandbox/game
-blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o ../web/sandbox.wasm
-cd ../../..
-./scripts/shots.sh
+blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o examples/sandbox/web/sandbox.wasm
+./scripts/bench.sh --browser chromium --res 1280x720 --frames 30 --shots build/bench-shots
 ```
 
 4. Benchmark GPU/CPU pass timings across Chromium and Firefox when touching `pkg/render`, `pkg/rig`, `pkg/camera`, or `web/gpu.js`:
@@ -36,7 +35,7 @@ cd ../../..
 
 ## Adding a New `gota.*` Package
 
-Before opening a large PR for a new package (such as `gota.physics`, `gota.vfx`, `gota.input`, `gota.audio3d`, `gota.nav`, or `gota.net`), check [ROADMAP.md](ROADMAP.md) and open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml) or [Discussion](https://github.com/sacenox/gota/discussions) to align on the API surface.
+Before opening a large PR for a new package (such as `gota.nav` or `gota.net`), check [ROADMAP.md](ROADMAP.md) and open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml) or [Discussion](https://github.com/sacenox/gota/discussions) to align on the API surface.
 
 Every runtime package under `pkg/<name>/` must follow these constraints:
 

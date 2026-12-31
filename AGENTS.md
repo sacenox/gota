@@ -5,7 +5,7 @@ Gota provides a code-first, agent-native 3D game engine framework written in Blo
 ## Layout
 
 - `workspace.blood` — workspace root covering `pkg/*`, `tools/*`, and `examples/sandbox/game`.
-- `pkg/` — six pure Blood runtime packages (`caps: []`, WASM32 + native): `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`.
+- `pkg/` — nine pure Blood runtime packages (`caps: []`, WASM32 + native): `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`.
 - `tools/` — three native Blood CLI tools (`caps: [.Fs, .Env, .Process, .Stdio]`): `gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`.
 - `web/` — thin, zero-dependency WebGL2 + Web Audio shell (`shell.js`, `gpu.js`, `glb.js`, `audio.js`).
 - `scripts/` — reusable test (`test-all.sh`), Baku (`baku.sh`), benchmark (`bench.sh`), and screenshot (`shots.sh`) scripts.

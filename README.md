@@ -105,7 +105,7 @@ Traditional 3D engines hide game state inside visual editors, binary scene files
 
 ### Clean Architectural Split
 
-1. **Pure Blood Runtime (`pkg/*`, `caps: []`):** Math, linear-memory render command encoding, SDF text layout, skeletal and GLB rig evaluation, spring-damped cameras, and deterministic audio cue scheduling compile cleanly for both `wasm32-unknown-unknown` and native tests with zero frame-loop heap churn.
+1. **Pure Blood Runtime (`pkg/*`, `caps: []`):** Nine pure packages—math, linear-memory render command encoding, SDF text layout, skeletal and GLB rig evaluation, spring-damped and FPS cameras, spatial/looping audio scheduling, continuous BVH/sphere/capsule physics, zero-alloc VFX, and scancode/gamepad/Pointer Lock input—compile cleanly for both `wasm32-unknown-unknown` and native tests with zero frame-loop heap churn.
 2. **Native Blood Pipeline Tools (`tools/*`):** Pure-Blood CLI utilities convert TTF fonts into SDF atlases, optimize GLB pivots/buffers/textures, emit declarative Blood asset manifests, and master/QA WAV audio.
 3. **Thin Browser Shell (`web/`):** Four zero-dependency ES modules handle WebGL2 GGX PBR rendering, 2048px PCF directional shadows, 16-bone GPU skinning, instancing, half-res bloom, ACES + FXAA, context-loss recovery, glTF 2.0/GLB loading, and Web Audio playback. Game rules, camera math, and UI layout never enter JS.
 
@@ -113,30 +113,63 @@ Traditional 3D engines hide game state inside visual editors, binary scene files
 
 ## 5-Minute Quickstart
 
-### 1. Run Gota locally
+### Prerequisites
 
-Clone the repository and run the full workspace test suite:
+- **Blood `0.0.28`** — download release binaries from [anomalyco/blood/releases/tag/v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and verify `blood --version`. On Linux x86_64:
+  ```bash
+  mkdir -p "$HOME/.blood/v0.0.28"
+  curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz | tar -xz -C "$HOME/.blood/v0.0.28"
+  export PATH="$HOME/.blood/v0.0.28:$PATH"
+  ```
+- **`wasm-ld` (`lld`)** — links `--target wasm32-unknown-unknown` binaries (`sudo apt install lld` / `sudo pacman -S lld` / `brew install lld`).
+- **Static HTTP server** — `python3 -m http.server`, `npx serve`, or `caddy`.
+- **Node.js 20+ and Chromium/Firefox** *(optional)* — needed only for GPU/CPU benchmarking (`scripts/bench.sh`).
+
+### 1. Run the Sandbox locally
+
+Clone Gota, run the full workspace test suite, build the 40 KB release WASM sandbox, and serve it:
 
 ```bash
 git clone https://github.com/sacenox/gota.git
 cd gota
 ./scripts/test-all.sh
+blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o examples/sandbox/web/sandbox.wasm
+python3 -m http.server 4190
 ```
 
-Build and launch the interactive 3D sandbox:
-
-```bash
-cd examples/sandbox/game
-blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o ../web/sandbox.wasm
-cd ../../..
-caddy file-server --root . --listen 127.0.0.1:4190
-```
+*(Or serve with Caddy: `caddy file-server --root . --listen 127.0.0.1:4190`.)*
 
 Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, pan, zoom, and trigger audio cues on the procedural arterial-red drop scene.
 
-### 2. Add Gota to a Blood game (pinned to `v0.5.0`)
+### 2. Create a new Gota game from scratch (`v0.5.0`)
 
-Add the runtime packages you need with `blood pkg add`:
+Create a fresh game folder:
+
+```bash
+mkdir -p my_game/web && cd my_game
+```
+
+Write `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []` and `v0.5.0` Git dependencies:
+
+```blood
+Package {
+    name: "my_game"
+    src: "."
+    entry: "my_game"
+    caps: []
+    ffi: Ffi { symbols: ["game_*"] }
+    deps: [
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/camera" } }
+    ]
+}
+```
+
+<details>
+<summary><strong>Add any of the 9 Gota <code>v0.5.0</code> runtime packages with <code>blood pkg add</code></strong></summary>
+
+Once `package.blood` exists in your folder, add any extra packages you need:
 
 ```bash
 blood pkg add https://github.com/sacenox/gota.git --name gota.math    --tag v0.5.0 --path pkg/math
@@ -150,36 +183,108 @@ blood pkg add https://github.com/sacenox/gota.git --name gota.vfx     --tag v0.5
 blood pkg add https://github.com/sacenox/gota.git --name gota.input   --tag v0.5.0 --path pkg/input
 ```
 
-Minimal `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []`:
+</details>
+
+Write `my_game.blood` exporting the minimal `game_*` FFI hooks required by `web/shell.js`:
 
 ```blood
-Package {
-    name: "my_game"
-    src: "."
-    entry: "my_game"
-    caps: []
-    ffi: Ffi { symbols: ["game_*"] }
-    deps: [
-        Dep { name: "gota.math",    source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/math" } }
-        Dep { name: "gota.render",  source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/render" } }
-        Dep { name: "gota.camera",  source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/camera" } }
-        Dep { name: "gota.audio",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/audio" } }
-        Dep { name: "gota.physics", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/physics" } }
-        Dep { name: "gota.vfx",     source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/vfx" } }
-        Dep { name: "gota.input",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.5.0", path: "pkg/input" } }
-    ]
+namespace my_game
+
+@repr(C)
+pub struct State {
+    pub cam: gota.camera.OrbitCamera
+    pub elapsed: f32
+    pub uploaded: u32
+}
+
+priv fn upload_cube(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
+    let mb = gota.render.MeshBuilder.begin(w)
+    let p0 = gota.math.vec3(-0.7, 0.0, -0.7)
+    let p1 = gota.math.vec3(0.7, 0.0, -0.7)
+    let p2 = gota.math.vec3(0.7, 0.0, 0.7)
+    let p3 = gota.math.vec3(-0.7, 0.0, 0.7)
+    let q0 = gota.math.vec3(-0.7, 1.4, -0.7)
+    let q1 = gota.math.vec3(0.7, 1.4, -0.7)
+    let q2 = gota.math.vec3(0.7, 1.4, 0.7)
+    let q3 = gota.math.vec3(-0.7, 1.4, 0.7)
+    let s = gota.render.SHADING_PBR
+    mb.quad(mut w, mut data, mut idx, p1, p0, q0, q1, gota.math.vec3(0.0, 0.0, -1.0), 0.85, 0.14, 0.18, s)
+    mb.quad(mut w, mut data, mut idx, p3, p2, q2, q3, gota.math.vec3(0.0, 0.0, 1.0), 0.85, 0.14, 0.18, s)
+    mb.quad(mut w, mut data, mut idx, p0, p3, q3, q0, gota.math.vec3(-1.0, 0.0, 0.0), 0.72, 0.12, 0.16, s)
+    mb.quad(mut w, mut data, mut idx, p2, p1, q1, q2, gota.math.vec3(1.0, 0.0, 0.0), 0.72, 0.12, 0.16, s)
+    mb.quad(mut w, mut data, mut idx, q0, q3, q2, q1, gota.math.vec3(0.0, 1.0, 0.0), 0.94, 0.22, 0.24, s)
+    mb.finish(mut w, mut cmd, 1)
+}
+
+@export("game_state_bytes")
+pub fn state_bytes() -> u32 { std.mem.size_of<State>().to_u32() }
+
+@export("game_cmd_capacity")
+pub fn cmd_capacity() -> u32 { gota.render.CMD_CAPACITY }
+
+@export("game_data_capacity")
+pub fn data_capacity() -> u32 { gota.render.DATA_CAPACITY }
+
+@export("game_idx_capacity")
+pub fn idx_capacity() -> u32 { gota.render.IDX_CAPACITY }
+
+@export("game_init")
+pub fn init(mut s: State) {
+    s.cam = gota.camera.OrbitCamera.new(gota.camera.default_orbit_config(gota.math.vec3(0.0, 0.7, 0.0), 6.5))
+    s.elapsed = 0.0
+    s.uploaded = 0
+}
+
+@export("game_reset_gpu_uploads")
+pub fn reset_gpu_uploads(mut s: State) { s.uploaded = 0 }
+
+@export("game_step")
+pub fn step(mut s: State, dt: f32, width: u32, height: u32, mut cmd: [u32], mut data: [f32], mut idx: [u32]) -> u32 {
+    s.elapsed += dt
+    let _ = s.cam.step(dt, 0.0, 0.0, 0.0)
+    let aspect = width.to_f32() / gota.math.maxf(height.to_f32(), 1.0)
+    let cam = s.cam.compute(aspect)
+    let key = gota.math.vec3(0.5, 0.8, 0.6).normalize()
+    let w = gota.render.CmdWriter.new()
+    if s.uploaded == 0 {
+        upload_cube(mut w, mut cmd, mut data, mut idx)
+        s.uploaded = 1
+    }
+    w.emit_clear(mut cmd, mut data, 0.04, 0.05, 0.08, 1.0)
+    w.emit_camera(mut cmd, mut data, cam.view_proj, cam.position, s.elapsed, key, 0.22, 0.0, 1.0)
+    w.emit_skybox(mut cmd, mut data, gota.math.vec3(0.10, 0.18, 0.34), gota.math.vec3(0.55, 0.66, 0.78), gota.math.vec3(0.08, 0.09, 0.12), key, gota.math.vec3(1.0, 0.92, 0.78), 0.35)
+    let model = gota.math.mat4_rotation_y(s.elapsed * 0.9)
+    w.emit_draw_mesh(mut cmd, mut data, 1, 0, model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_post_process(mut cmd, mut data, 0.95, 0.2, 0.15, 1.0)
+    w.cmd_len.to_u32()
 }
 ```
 
-### 3. Sync the zero-dependency web shell &amp; boot
+Write `web/index.html` and `web/main.js`:
 
-Copy `web/{audio,glb,gpu,shell}.js` into your game's `web/` directory (stamping `gota-web.json` with the exact Gota commit):
-
-```bash
-/path/to/gota/scripts/sync-web.sh ./web
+```html
+<!doctype html>
+<meta charset="utf-8">
+<title>My Gota Game</title>
+<style>html,body,canvas{margin:0;width:100%;height:100%;display:block;overflow:hidden;background:#0c0e14}</style>
+<canvas id="view"></canvas>
+<p id="problem" role="alert" hidden></p>
+<script type="module" src="main.js"></script>
 ```
 
-Boot the WASM binary and optional custom GLSL hooks from your `web/main.js` (see [docs/shaders.md](docs/shaders.md)):
+```js
+import { bootGame } from './shell.js';
+
+bootGame({
+  wasmUrl: 'my_game.wasm',
+  ffiPrefix: 'game',
+});
+```
+
+<details>
+<summary><strong>Optional <code>bootGame</code> assets, textures, audio, and custom shaders</strong></summary>
+
+When you add GLBs, an SDF font atlas, UI/VFX textures, WAV audio cues, or GLSL hooks ([docs/shaders.md](docs/shaders.md)), pass them to `bootGame`:
 
 ```js
 import { bootGame } from './shell.js';
@@ -197,15 +302,47 @@ bootGame({
 });
 ```
 
-### 4. Profile GPU/CPU passes across Chromium &amp; Firefox
+</details>
 
-`scripts/bench.sh` measures per-pass WebGL2 GPU/CPU timings (`EXT_disjoint_timer_query_webgl2`), draw calls, and triangle counts using Node's built-in HTTP server and browser debugging protocols:
+Pull the 4 zero-dependency web shell modules pinned to `v0.5.0` directly into `web/` (no local `gota` clone needed):
+
+```bash
+for f in audio.js glb.js gpu.js shell.js; do
+  curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.5.0/web/$f" -o "web/$f"
+done
+```
+
+*(If you keep a local `gota` clone, `/path/to/gota/scripts/sync-web.sh ./web` copies the same 4 files and stamps `web/gota-web.json` with the exact commit.)*
+
+Lock dependencies, typecheck, build the LTO WASM binary, and serve `web/`:
+
+```bash
+blood pkg lock
+blood check
+blood build my_game --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o web/my_game.wasm
+python3 -m http.server 4190 --directory web
+```
+
+Open `http://127.0.0.1:4190/` to see a lit, spinning 3D PBR cube under an atmospheric skybox in a **19 KB** WebAssembly binary.
+
+### 3. Profile GPU/CPU passes &amp; run pipeline tools
+
+Inside a `gota` checkout (after building `examples/sandbox/web/sandbox.wasm` in Step 1), `scripts/bench.sh` measures per-pass WebGL2 GPU/CPU timings (`EXT_disjoint_timer_query_webgl2`), draw calls, and triangle counts using Node's built-in HTTP server:
 
 ```bash
 ./scripts/bench.sh --help
 ./scripts/bench.sh --browser chromium --res 1280x720 --frames 30
 ./scripts/bench.sh --res 1920x1080,1280x720 --shots build/bench-shots --out build/bench.json
-./scripts/bench.sh --dir ../my-game/web --query "?shot=0" --gpu swiftshader
+./scripts/bench.sh --dir ../my_game/web --gpu swiftshader
+```
+
+Run the native Blood asset pipeline CLIs directly via `blood run`:
+
+```bash
+blood run gota.sfx_qa.main -- check examples/sandbox/web/audio/click.wav
+blood run gota.sfx_qa.main -- synth-click /tmp/click.wav
+blood run gota.font_gen.main -- --help
+blood run gota.glb_tools.main -- --help
 ```
 
 ---
