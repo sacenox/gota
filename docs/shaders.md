@@ -104,6 +104,7 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `vec3 fresnelSchlick(float cosTheta, vec3 f0)`
 - `vec3 shadeGgx(vec3 l, vec3 radiance, vec3 n, vec3 v, vec3 diffBase, vec3 f0, float a2, float k, float gvDenom)`
 - `float sampleShadowPcf(vec4 shadowPos, vec3 N, vec3 L)`
+- `vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, float roughness, float metallic)`
 
 `glb*` fragment shaders also expose:
 
@@ -118,9 +119,12 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform vec4 uCamPosTime` — `xyz` camera world position, `w` elapsed seconds.
 - `uniform vec4 uKeyDirAmbient` — `xyz` directional key light direction, `w` ambient strength.
 - `uniform vec4 uShadowParams` — `x` depth bias, `y` shadow strength (`<= 0.001` disables shadow sampling).
-- `uniform int uLightCount` — active point light count (`0..16`).
+- `uniform int uLightCount` — active scene point light count (`0..16`, `CMD_LIGHTS`).
 - `uniform vec4 uLightPosRad[16]` — `xyz` world position, `w` attenuation radius.
 - `uniform vec4 uLightColInt[16]` — `rgb` linear color, `w` intensity.
+- `uniform int uDynLightCount` — active transient dynamic point light count (`0..16`, `CMD_POINT_LIGHTS`).
+- `uniform vec4 uDynLightPosRad[16]` — `xyz` dynamic light world position, `w` attenuation radius.
+- `uniform vec4 uDynLightColInt[16]` — `rgb` dynamic light linear color, `w` intensity.
 - `uniform sampler2D uShadowMap` — 2048px directional depth map.
 
 ### GLB-Only Uniforms
@@ -169,3 +173,16 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 
 - `MeshBuilder.vert_uv` / `quad_uv` / `finish_uv` upload 12-float vertices (`VERT_UV_STRIDE = 12`: `pos3, normal3, color3, mat1, uv2`) through a 6-arg `CMD_UPLOAD_MESH`. Legacy 5-arg 10-float uploads keep `aUv = (0, 0)`.
 - `CmdWriter.emit_world_bind_tex(mut cmd, tex_id)` (`CMD_WORLD_BIND_TEX = 17`) binds a user texture (`1..31`) or unbinds (`0`) for subsequent `CMD_DRAW_MESH` commands. When `uHasWorldTex > 0.5`, `world3d` multiplies `albedo *= tex.rgb; alpha *= tex.a;` and discards pixels with `alpha < 0.01`, honoring `FLAG_ALPHA_BLEND`, `FLAG_VERTEX_ALPHA`, and `FLAG_NO_DEPTH_WRITE`.
+
+## Dynamic Point Lights & Stylized Cel-Outline Post (`v0.5.0`)
+
+### Dynamic Point Lights (`CMD_POINT_LIGHTS = 18`)
+
+- `CmdWriter.emit_point_lights(mut cmd, mut data, lights, count)` encodes up to `MAX_POINT_LIGHTS = 16` `@repr(C)` `PointLight` entries (`POINT_LIGHT_STRIDE = 8`: `pos.xyz, radius, r, g, b, intensity`) and uploads `uDynLightCount`, `uDynLightPosRad[16]`, and `uDynLightColInt[16]`.
+- `web/gpu.js` resets `uDynLightCount = 0` at the start of every frame so transient flashes (rockets, muzzle flashes, explosions) never linger when omitted, while leaving scene lights from `CMD_LIGHTS` intact.
+- Both `world3d` and `glb*` fragment shaders evaluate `evalDynamicLights(worldPos, normal, viewDir, albedo, roughness, metallic)` using smooth windowed inverse-square attenuation `(1 - (d / r)^2)^2 / (1 + 0.55 * d^2)` with GGX diffuse + specular shading. Custom `worldCustomFs`, `glbCustomFs`, and `postPbrHook` shaders can call `evalDynamicLights(...)` directly.
+
+### Stylized Ink-Outline Post-Process (`CMD_OUTLINE_CONFIG = 19`)
+
+- `sceneFbo` attaches a `DEPTH_COMPONENT24` depth texture (`sceneDepthTex`) sampled in the post-composite pass (`uDepthTex`) with zero extra geometry passes.
+- `CmdWriter.emit_outline_config(mut cmd, mut data, strength, depth_thresh, r, g, b)` enables screen-space depth-discontinuity ink outlines blended into the tonemapped frame before vignette (`strength = 0.0` default off per frame, skipping depth sampling when disabled).

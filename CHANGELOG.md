@@ -2,6 +2,15 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- **`gota.physics` (`capsule.blood`):** Added flat `@repr(C)` zero-alloc FPS character physics and projectile queries operating directly on `[BvhNode]` + `[Tri]` slices: `CapsuleConfig`, `DEFAULT_QW_CAPSULE_CONFIG`, `CapsuleBody`, `EMPTY_CAPSULE_BODY` (`new`, `feet_pos`, `eye_pos`), `CapsuleInput`, `EMPTY_CAPSULE_INPUT`, `CapsuleStepResult`, `EMPTY_CAPSULE_STEP_RESULT`, swept `bvh_cast_capsule_slices` with depenetration, `step_capsule_slices` (ground friction with `stop_speed`, coyote-time + auto-bunnyhop jumping, QuakeWorld air-strafe acceleration with `air_wish_cap`, iterative 4-plane `clip_velocity` slide-move, and `step_height` stair climbing), `ground_trace_height_slices`, `apply_radial_impulse`, and exact swept `cast_segment_capsule`.
+- **`gota.render` & `web/gpu.js`:** Added `CMD_POINT_LIGHTS` (`18`), `MAX_POINT_LIGHTS` (`16`), `POINT_LIGHT_STRIDE` (`8`), `@repr(C)` `PointLight`, `EMPTY_POINT_LIGHT`, and `CmdWriter.emit_point_lights` backed by `uDynLightCount` / `uDynLightPosRad[16]` / `uDynLightColInt[16]` and the shared `evalDynamicLights(worldPos, normal, viewDir, albedo, roughness, metallic)` GLSL helper in both `world3d` and `glb*` shaders.
+- **`gota.render` & `web/gpu.js`:** Added `CMD_OUTLINE_CONFIG` (`19`) and `CmdWriter.emit_outline_config` for optional screen-space depth-discontinuity ink silhouettes in the post-composite pass using a `DEPTH_COMPONENT24` scene depth texture (disabled by default at `strength = 0.0` with zero extra depth reads).
+- **`gota.camera` (`fps_camera.blood`):** Added `@repr(C)` `FpsCameraConfig`, `DEFAULT_FPS_CAMERA_CONFIG`, `FpsCamera`, `EMPTY_FPS_CAMERA` (`new`, `NaN`-safe `look` with `[-1.52, +1.52]` pitch clamp, `kick`, `land_punch`, `step` with strafe roll tilt, view bob, and recoil/landing decay, orthonormal `basis`, and `pose`), plus origin-centered `make_viewmodel_camera` for depth-cleared first-person weapon rendering.
+- **`gota.audio`:** Added `@repr(C)` `SpatialParams`, `NaN`-safe `spatialize_3d` (windowed inverse-distance rolloff, stereo azimuth panning, and subtle `0.85..1.0` rear damping), and `SoundQueue.push_3d` with automatic `max_dist` silence culling.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

@@ -10,9 +10,14 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## Shipped (`v0.4.0`)
+## Shipped (`v0.5.0`)
 
 - **9 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
+- **`v0.5.0` 3D FPS &amp; Stylized Action pillars:**
+  - **`gota.physics` (`capsule.blood`):** Flat `@repr(C)` zero-alloc `CapsuleBody` FPS character controller (`DEFAULT_QW_CAPSULE_CONFIG`, `bvh_cast_capsule_slices`, `step_capsule_slices` with QuakeWorld `air_wish_cap` air-strafe acceleration, coyote + auto-bunnyhop jumping, 4-plane slide-move, and `step_height` stair climbing), `ground_trace_height_slices`, `apply_radial_impulse`, and exact swept `cast_segment_capsule`.
+  - **`gota.render` + `web/gpu.js`:** `CMD_POINT_LIGHTS` (`18`) dynamic 16-light arrays (`PointLight`, `CmdWriter.emit_point_lights`, shared `evalDynamicLights` GLSL helper across `world3d` and `glb*`) and `CMD_OUTLINE_CONFIG` (`19`) screen-space depth-discontinuity cel-ink silhouettes backed by a `DEPTH_COMPONENT24` HDR scene depth texture.
+  - **`gota.camera` (`fps_camera.blood`):** `@repr(C)` `FpsCamera` (`NaN`-safe `look`, strafe roll tilt, view bob, weapon recoil + landing punch decay, orthonormal `basis`, `pose`) and origin-centered `make_viewmodel_camera` projection.
+  - **`gota.audio`:** True 3D spatial audio (`SpatialParams`, `spatialize_3d`, and `SoundQueue.push_3d`) with windowed inverse-distance rolloff, stereo azimuth panning, rear damping, and `max_dist` silence culling.
 - **Continuous 3D sphere physics (`gota.physics`):** 120 Hz `FixedClock`, flat-array `Bvh` (`query_aabb`, `raycast`, swept `cast_sphere` CCD), `SurfaceTable`, `KinematicBox` moving platforms, `TriggerVolume`, `GravityFrame` (90°/180° flips with 300 ms slerp), and `SphereBody` Schornbaum impulse solver with internal-edge seam smoothing.
 - **Zero-alloc VFX (`gota.vfx`):** Fixed-capacity `ParticlePool`, camera-facing tapered `RibbonTrail`, surface-aligned fading `DecalPool`, and per-vertex alpha `emit_to_render` batching.
 - **Action &amp; device input (`gota.input` + `web/shell.js`):** Physical scancode bitmask, Pointer Lock raw mouse deltas with spike rejection, Gamepad API polling with deadzones, queued edge actions, coyote-time, and jump-buffering.
@@ -23,7 +28,7 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## v0.5 — Renderer &amp; Crowd Performance Upgrades
+## v0.6 — Renderer &amp; Crowd Performance Upgrades
 
 High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–120 FPS on integrated GPUs.
 
@@ -41,12 +46,10 @@ High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–12
 Each package below opens a clean, self-contained area for contributors to design and build.
 
 ### `gota.physics` (Next Extensions)
-- Primitive capsules, oriented boxes, convex hulls, and multi-body contact graphs building on the `v0.4.0` BVH + swept sphere solver.
+- Oriented boxes, convex hulls, and multi-body contact graphs building on the `v0.5.0` BVH + swept sphere/capsule solvers.
 
-### `gota.audio3d` — Spatial 3D Audio &amp; Ambient Mixing
-- World-space emitters attached to `Vec3` positions and listener poses derived from `CameraPose`.
-- Distance rolloff curves, stereo/HRTF pan calculation, max-voice priority culling, and subtle Doppler/pitch variation feeding `gota.audio.SoundQueue` and Web Audio `PannerNode`.
-- Looping ambient beds with smooth zone crossfades.
+### `gota.audio` (Next Extensions)
+- HRTF pan profiles, max-voice priority culling, subtle Doppler pitch shifts, and looping ambient zones building on `v0.5.0` `spatialize_3d` / `push_3d`.
 
 ### `gota.nav` — Grid, Flow-Field &amp; NavMesh Pathfinding
 - Zero-allocation A* on 2D/3D grids with diagonal corner rules and weighted terrain costs.
