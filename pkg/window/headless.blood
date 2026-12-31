@@ -1,0 +1,59 @@
+namespace gota.window
+
+pub struct HeadlessState {
+    pub title: str
+    pub width: u32
+    pub height: u32
+    pub vsync: bool
+    pub mouse_mode: MouseMode
+    pub closed: bool
+    pub pending: Vec<Event>
+}
+
+pub fn HeadlessState.open(desc: WindowDesc) -> HeadlessState {
+    let w = if desc.width == 0 { 1u32 } else { desc.width }
+    let h = if desc.height == 0 { 1u32 } else { desc.height }
+    HeadlessState {
+        title: desc.title.clone()
+        width: w
+        height: h
+        vsync: desc.vsync
+        mouse_mode: .Visible
+        closed: false
+        pending: []
+    }
+}
+
+pub fn HeadlessState.push_event(mut s: HeadlessState, ev: Event) {
+    match ev {
+        .Resize { width, height, .. } => {
+            if width > 0 { s.width = width }
+            if height > 0 { s.height = height }
+        }
+        .CloseRequested => {
+            s.closed = true
+        }
+        _ => {}
+    }
+    s.pending.push(ev)
+}
+
+pub fn HeadlessState.poll_events(mut s: HeadlessState, mut out: Vec<Event>) {
+    for i in 0u64..s.pending.len() {
+        out.push(s.pending[i])
+    }
+    s.pending.clear()
+}
+
+pub fn HeadlessState.set_mouse_mode(mut s: HeadlessState, mode: MouseMode) {
+    s.mouse_mode = mode
+}
+
+pub fn HeadlessState.set_title(mut s: HeadlessState, title: str) {
+    s.title = title.clone()
+}
+
+pub fn HeadlessState.close(mut s: HeadlessState) {
+    s.closed = true
+    s.pending.clear()
+}
