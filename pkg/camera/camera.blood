@@ -480,11 +480,33 @@ pub fn make_shadow_view(
     gota.math.mat4_mul(proj, view)
 }
 
+pub const CHASE_MODE_FOLLOW: u32 = 0
+pub const CHASE_MODE_FINISH_ORBIT: u32 = 1
+pub const CHASE_MODE_FROZEN: u32 = 2
+
 @derive(Copy)
 pub enum ChaseMode {
     Follow
     FinishOrbit
     Frozen
+}
+
+pub fn chase_mode_to_tag(mode: ChaseMode) -> u32 {
+    match mode {
+        .Follow => CHASE_MODE_FOLLOW
+        .FinishOrbit => CHASE_MODE_FINISH_ORBIT
+        .Frozen => CHASE_MODE_FROZEN
+    }
+}
+
+pub fn chase_mode_from_tag(tag: u32) -> ChaseMode {
+    if tag == CHASE_MODE_FINISH_ORBIT {
+        .FinishOrbit
+    } else if tag == CHASE_MODE_FROZEN {
+        .Frozen
+    } else {
+        .Follow
+    }
 }
 
 @repr(C)
@@ -531,10 +553,11 @@ pub const DEFAULT_CHASE_ORBIT_CONFIG: ChaseOrbitConfig = ChaseOrbitConfig {
     look_pitch_sens: 0.004
 }
 
+@repr(C)
 @derive(Copy)
 pub struct ChaseOrbitCamera {
     pub config: ChaseOrbitConfig
-    pub mode: ChaseMode
+    pub mode: u32
     pub yaw: f32
     pub pitch: f32
     pub fov_rad: f32
@@ -548,7 +571,7 @@ pub struct ChaseOrbitCamera {
 
 pub const EMPTY_CHASE_ORBIT_CAMERA: ChaseOrbitCamera = ChaseOrbitCamera {
     config: DEFAULT_CHASE_ORBIT_CONFIG
-    mode: .Follow
+    mode: CHASE_MODE_FOLLOW
     yaw: 0.0
     pitch: 0.45
     fov_rad: 1.0471976
@@ -563,7 +586,7 @@ pub const EMPTY_CHASE_ORBIT_CAMERA: ChaseOrbitCamera = ChaseOrbitCamera {
 pub fn ChaseOrbitCamera.new(config: ChaseOrbitConfig, yaw: f32) -> ChaseOrbitCamera {
     ChaseOrbitCamera {
         config
-        mode: .Follow
+        mode: CHASE_MODE_FOLLOW
         yaw
         pitch: gota.math.clampf(config.default_pitch, config.min_pitch, config.max_pitch)
         fov_rad: config.fov_rad
@@ -576,8 +599,16 @@ pub fn ChaseOrbitCamera.new(config: ChaseOrbitConfig, yaw: f32) -> ChaseOrbitCam
     }
 }
 
+pub fn ChaseOrbitCamera.chase_mode(cam: ChaseOrbitCamera) -> ChaseMode {
+    chase_mode_from_tag(cam.mode)
+}
+
+pub fn ChaseOrbitCamera.set_mode(mut cam: ChaseOrbitCamera, mode: ChaseMode) {
+    cam.mode = chase_mode_to_tag(mode)
+}
+
 pub fn ChaseOrbitCamera.reset(mut cam: ChaseOrbitCamera, yaw: f32) {
-    cam.mode = .Follow
+    cam.mode = CHASE_MODE_FOLLOW
     cam.yaw = yaw
     cam.pitch = gota.math.clampf(cam.config.default_pitch, cam.config.min_pitch, cam.config.max_pitch)
     cam.fov_rad = cam.config.fov_rad
@@ -588,7 +619,7 @@ pub fn ChaseOrbitCamera.reset(mut cam: ChaseOrbitCamera, yaw: f32) {
 }
 
 pub fn ChaseOrbitCamera.look(mut cam: ChaseOrbitCamera, dx: f32, dy: f32) {
-    if cam.mode is .Follow {
+    if cam.mode == CHASE_MODE_FOLLOW {
         cam.yaw += dx * cam.config.look_yaw_sens
         cam.pitch = gota.math.clampf(
             cam.pitch + dy * cam.config.look_pitch_sens,
@@ -621,22 +652,22 @@ pub fn ChaseOrbitCamera.set_gravity_up(mut cam: ChaseOrbitCamera, new_up: gota.m
 }
 
 pub fn ChaseOrbitCamera.freeze_oob(mut cam: ChaseOrbitCamera, focus: gota.math.Vec3) {
-    if !(cam.mode is .Frozen) {
+    if cam.mode != CHASE_MODE_FROZEN {
         cam.frozen_eye = if cam.last_eye.dist_sq(focus) > 1.0e-4 {
             cam.last_eye
         } else {
             cam.ideal_eye(focus)
         }
-        cam.mode = .Frozen
+        cam.mode = CHASE_MODE_FROZEN
     }
 }
 
 pub fn ChaseOrbitCamera.start_finish_orbit(mut cam: ChaseOrbitCamera) {
-    cam.mode = .FinishOrbit
+    cam.mode = CHASE_MODE_FINISH_ORBIT
 }
 
 pub fn ChaseOrbitCamera.resume_follow(mut cam: ChaseOrbitCamera) {
-    cam.mode = .Follow
+    cam.mode = CHASE_MODE_FOLLOW
 }
 
 pub fn ChaseOrbitCamera.up(cam: ChaseOrbitCamera) -> gota.math.Vec3 {
@@ -659,7 +690,7 @@ pub fn ChaseOrbitCamera.step(mut cam: ChaseOrbitCamera, dt: f32, speed: f32) {
         cam.grav_t = gota.math.minf(1.0, cam.grav_t + dt / dur)
         cam.grav_rot = gota.math.quat_slerp(cam.grav_from, cam.grav_to, cam.grav_t)
     }
-    if cam.mode is .FinishOrbit {
+    if cam.mode == CHASE_MODE_FINISH_ORBIT {
         cam.yaw += cam.config.finish_orbit_speed * dt
     }
     let span = gota.math.maxf(cam.config.fov_warp_end_speed - cam.config.fov_warp_start_speed, 0.001)
@@ -670,7 +701,7 @@ pub fn ChaseOrbitCamera.step(mut cam: ChaseOrbitCamera, dt: f32, speed: f32) {
 }
 
 pub fn ChaseOrbitCamera.ideal_eye(cam: ChaseOrbitCamera, focus: gota.math.Vec3) -> gota.math.Vec3 {
-    if cam.mode is .Frozen {
+    if cam.mode == CHASE_MODE_FROZEN {
         return cam.frozen_eye
     }
     let cp = gota.math.cosf(cam.pitch)
@@ -713,7 +744,7 @@ pub fn ChaseOrbitCamera.compute_with_eye(
     let up = cam.up()
     let dist = eye.sub(focus).len()
     let base_dist = gota.math.maxf(cam.config.dist, 0.001)
-    let up_offset = if cam.mode is .Frozen {
+    let up_offset = if cam.mode == CHASE_MODE_FROZEN {
         0.0
     } else {
         cam.config.look_over_up * (dist / base_dist)

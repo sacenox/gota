@@ -119,3 +119,37 @@ test "chase orbit camera slerps gravity flips, pulls in on wall hits, warps fov,
     cam.step(0.5, 0.0)
     assert cam.yaw > y0 + 0.3
 }
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedChaseState {
+    pub cam: ChaseOrbitCamera
+    pub frame: u32
+}
+
+test "chase orbit camera embeds cleanly in repr C struct with integer mode tags" {
+    let st = EmbeddedChaseState {
+        cam: EMPTY_CHASE_ORBIT_CAMERA
+        frame: 0
+    }
+    assert std.mem.size_of<EmbeddedChaseState>() > std.mem.size_of<ChaseOrbitCamera>()
+    assert st.cam.mode == CHASE_MODE_FOLLOW
+    assert st.cam.chase_mode() is .Follow
+
+    st.cam.set_mode(.FinishOrbit)
+    assert st.cam.mode == CHASE_MODE_FINISH_ORBIT
+    assert st.cam.chase_mode() is .FinishOrbit
+
+    st.cam.set_mode(.Frozen)
+    assert st.cam.mode == CHASE_MODE_FROZEN
+    assert st.cam.chase_mode() is .Frozen
+
+    st.cam.resume_follow()
+    assert st.cam.mode == CHASE_MODE_FOLLOW
+    assert chase_mode_to_tag(.Follow) == CHASE_MODE_FOLLOW
+    assert chase_mode_to_tag(.FinishOrbit) == CHASE_MODE_FINISH_ORBIT
+    assert chase_mode_to_tag(.Frozen) == CHASE_MODE_FROZEN
+    assert chase_mode_from_tag(CHASE_MODE_FINISH_ORBIT) is .FinishOrbit
+    assert chase_mode_from_tag(CHASE_MODE_FROZEN) is .Frozen
+    assert chase_mode_from_tag(99) is .Follow
+}

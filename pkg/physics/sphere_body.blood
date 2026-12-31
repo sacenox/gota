@@ -200,9 +200,10 @@ priv fn apply_controls(
     body.vel = body.vel.add(u.scale(-body.gravity_mag * dt))
 }
 
-pub fn step_sphere(
+pub fn step_sphere_slices(
     mut body: SphereBody,
-    bvh: Bvh,
+    nodes: [BvhNode],
+    tris: [Tri],
     platforms: [KinematicBox],
     mats: SurfaceTable,
     input: SphereInput,
@@ -249,7 +250,7 @@ pub fn step_sphere(
         }
         let best_surf_vel = gota.math.ZERO
 
-        if bvh.cast_sphere(body.pos, delta, r) is .Some(sh) {
+        if bvh_cast_sphere_slices(nodes, tris, body.pos, delta, r) is .Some(sh) {
             best_hit = sh
             has_hit = true
         }
@@ -405,4 +406,15 @@ pub fn step_sphere(
         roll_speed
         slide_speed: max_slide
     }
+}
+
+pub fn step_sphere(
+    mut body: SphereBody,
+    bvh: Bvh,
+    platforms: [KinematicBox],
+    mats: SurfaceTable,
+    input: SphereInput,
+    dt: f32,
+) -> SphereStepResult {
+    step_sphere_slices(mut body, bvh.nodes, bvh.tris, platforms, mats, input, dt)
 }

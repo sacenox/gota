@@ -10,6 +10,14 @@ pub struct BvhNode {
     pub tri_count: u32
 }
 
+pub const EMPTY_BVH_NODE: BvhNode = BvhNode {
+    bounds: EMPTY_AABB
+    left: -1
+    right: -1
+    first_tri: 0
+    tri_count: 0
+}
+
 @repr(C)
 @derive(Copy)
 pub struct RayHit {
@@ -104,8 +112,25 @@ pub fn Bvh.build(src_tris: [Tri]) -> Bvh {
     Bvh { nodes: move nodes, tris: move tris }
 }
 
-pub fn Bvh.query_aabb(bvh: Bvh, query: Aabb, mut out_indices: [u32]) -> u32 {
-    if bvh.nodes.len() == 0 || out_indices.len == 0 { return 0 }
+pub fn Bvh.export_into(bvh: Bvh, mut nodes_out: [BvhNode], mut tris_out: [Tri]) -> (u64, u64) {
+    let n = std.num.min(bvh.nodes.len(), nodes_out.len)
+    for i in 0u64..n {
+        nodes_out[i] = bvh.nodes[i]
+    }
+    let t = std.num.min(bvh.tris.len(), tris_out.len)
+    for i in 0u64..t {
+        tris_out[i] = bvh.tris[i]
+    }
+    (n, t)
+}
+
+pub fn bvh_query_aabb_slices(
+    nodes: [BvhNode],
+    tris: [Tri],
+    query: Aabb,
+    mut out_indices: [u32],
+) -> u32 {
+    if nodes.len == 0 || tris.len == 0 || out_indices.len == 0 { return 0 }
     let stack = [0u32; 64]
     let sp: u64 = 1
     stack[0] = 0
@@ -113,24 +138,26 @@ pub fn Bvh.query_aabb(bvh: Bvh, query: Aabb, mut out_indices: [u32]) -> u32 {
     while sp > 0 {
         sp -= 1
         let ni = stack[sp].to_u64()
-        let node = bvh.nodes[ni]
+        if ni >= nodes.len { continue }
+        let node = nodes[ni]
         if !node.bounds.overlaps(query) { continue }
         if node.tri_count > 0 {
             let start = node.first_tri.to_u64()
-            let end = start + node.tri_count.to_u64()
+            if start >= tris.len { continue }
+            let end = std.num.min(start + node.tri_count.to_u64(), tris.len)
             for ti in start..end {
                 if written >= out_indices.len { return written.to_u32() }
-                if bvh.tris[ti].aabb().overlaps(query) {
+                if tris[ti].aabb().overlaps(query) {
                     out_indices[written] = ti.to_u32()
                     written += 1
                 }
             }
         } else {
-            if node.left >= 0 && sp < 64 {
+            if node.left >= 0 && node.left.to_u64() < nodes.len && sp < 64 {
                 stack[sp] = node.left.to_u32()
                 sp += 1
             }
-            if node.right >= 0 && sp < 64 {
+            if node.right >= 0 && node.right.to_u64() < nodes.len && sp < 64 {
                 stack[sp] = node.right.to_u32()
                 sp += 1
             }
@@ -139,8 +166,18 @@ pub fn Bvh.query_aabb(bvh: Bvh, query: Aabb, mut out_indices: [u32]) -> u32 {
     written.to_u32()
 }
 
-pub fn Bvh.raycast(bvh: Bvh, origin: gota.math.Vec3, dir: gota.math.Vec3, max_t: f32) -> Option<RayHit> {
-    if bvh.nodes.len() == 0 { return .None }
+pub fn Bvh.query_aabb(bvh: Bvh, query: Aabb, mut out_indices: [u32]) -> u32 {
+    bvh_query_aabb_slices(bvh.nodes, bvh.tris, query, mut out_indices)
+}
+
+pub fn bvh_raycast_slices(
+    nodes: [BvhNode],
+    tris: [Tri],
+    origin: gota.math.Vec3,
+    dir: gota.math.Vec3,
+    max_t: f32,
+) -> Option<RayHit> {
+    if nodes.len == 0 || tris.len == 0 { return .None }
     let unit_dir = dir.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
     let stack = [0u32; 64]
     let sp: u64 = 1
@@ -151,13 +188,15 @@ pub fn Bvh.raycast(bvh: Bvh, origin: gota.math.Vec3, dir: gota.math.Vec3, max_t:
     while sp > 0 {
         sp -= 1
         let ni = stack[sp].to_u64()
-        let node = bvh.nodes[ni]
+        if ni >= nodes.len { continue }
+        let node = nodes[ni]
         if node.bounds.ray_hit(origin, unit_dir, best_t) is .None { continue }
         if node.tri_count > 0 {
             let start = node.first_tri.to_u64()
-            let end = start + node.tri_count.to_u64()
+            if start >= tris.len { continue }
+            let end = std.num.min(start + node.tri_count.to_u64(), tris.len)
             for ti in start..end {
-                if ray_hit_tri(origin, unit_dir, best_t, bvh.tris[ti]) is .Some(t) {
+                if ray_hit_tri(origin, unit_dir, best_t, tris[ti]) is .Some(t) {
                     if t < best_t {
                         best_t = t
                         best_ti = ti
@@ -166,18 +205,18 @@ pub fn Bvh.raycast(bvh: Bvh, origin: gota.math.Vec3, dir: gota.math.Vec3, max_t:
                 }
             }
         } else {
-            if node.left >= 0 && sp < 64 {
+            if node.left >= 0 && node.left.to_u64() < nodes.len && sp < 64 {
                 stack[sp] = node.left.to_u32()
                 sp += 1
             }
-            if node.right >= 0 && sp < 64 {
+            if node.right >= 0 && node.right.to_u64() < nodes.len && sp < 64 {
                 stack[sp] = node.right.to_u32()
                 sp += 1
             }
         }
     }
     if !found { return .None }
-    let tri = bvh.tris[best_ti]
+    let tri = tris[best_ti]
     let n = if tri.normal.dot(unit_dir) > 0.0 { tri.normal.neg() } else { tri.normal }
     .Some(RayHit {
         t: best_t
@@ -189,23 +228,28 @@ pub fn Bvh.raycast(bvh: Bvh, origin: gota.math.Vec3, dir: gota.math.Vec3, max_t:
     })
 }
 
-priv fn smooth_seam_normal(
-    bvh: Bvh,
+pub fn Bvh.raycast(bvh: Bvh, origin: gota.math.Vec3, dir: gota.math.Vec3, max_t: f32) -> Option<RayHit> {
+    bvh_raycast_slices(bvh.nodes, bvh.tris, origin, dir, max_t)
+}
+
+priv fn smooth_seam_normal_slices(
+    nodes: [BvhNode],
+    tris: [Tri],
     hit: SphereHit,
     radius: f32,
 ) -> SphereHit {
-    if !hit.on_edge { return hit }
-    let tri = bvh.tris[hit.tri_index.to_u64()]
+    if !hit.on_edge || hit.tri_index.to_u64() >= tris.len { return hit }
+    let tri = tris[hit.tri_index.to_u64()]
     let probe = Aabb.from_sphere(hit.point, radius * 0.25 + 0.05)
     let neighbors = [0u32; 32]
-    let ncount = bvh.query_aabb(probe, mut neighbors)
+    let ncount = bvh_query_aabb_slices(nodes, tris, probe, mut neighbors)
     let accum = tri.normal
     let count: f32 = 1.0
     let shared_coplanar = false
     for i in 0u64..ncount.to_u64() {
         let ni = neighbors[i]
-        if ni == hit.tri_index { continue }
-        let other = bvh.tris[ni.to_u64()]
+        if ni == hit.tri_index || ni.to_u64() >= tris.len { continue }
+        let other = tris[ni.to_u64()]
         let (ocp, _) = closest_point_on_tri(hit.point, other.v0, other.v1, other.v2)
         if ocp.dist_sq(hit.point) < 0.0025 {
             let dot_n = other.normal.dot(tri.normal)
@@ -230,13 +274,14 @@ priv fn smooth_seam_normal(
     out
 }
 
-pub fn Bvh.cast_sphere(
-    bvh: Bvh,
+pub fn bvh_cast_sphere_slices(
+    nodes: [BvhNode],
+    tris: [Tri],
     start: gota.math.Vec3,
     delta: gota.math.Vec3,
     radius: f32,
 ) -> Option<SphereHit> {
-    if bvh.nodes.len() == 0 { return .None }
+    if nodes.len == 0 || tris.len == 0 { return .None }
     let end_pos = start.add(delta)
     let query = Aabb.from_sphere(start, radius).union(Aabb.from_sphere(end_pos, radius)).expand_margin(0.01)
     let stack = [0u32; 64]
@@ -257,14 +302,16 @@ pub fn Bvh.cast_sphere(
     while sp > 0 {
         sp -= 1
         let ni = stack[sp].to_u64()
-        let node = bvh.nodes[ni]
+        if ni >= nodes.len { continue }
+        let node = nodes[ni]
         if !node.bounds.overlaps(query) { continue }
         if node.tri_count > 0 {
             let s = node.first_tri.to_u64()
-            let e = s + node.tri_count.to_u64()
+            if s >= tris.len { continue }
+            let e = std.num.min(s + node.tri_count.to_u64(), tris.len)
             for ti in s..e {
                 let lim = if found { best.t } else { 1.0 }
-                if sweep_sphere_tri(start, delta, radius, bvh.tris[ti], ti.to_u32(), lim) is .Some(h) {
+                if sweep_sphere_tri(start, delta, radius, tris[ti], ti.to_u32(), lim) is .Some(h) {
                     let take = if !found {
                         true
                     } else if h.t < best.t - 1.0e-5 {
@@ -287,16 +334,25 @@ pub fn Bvh.cast_sphere(
                 }
             }
         } else {
-            if node.left >= 0 && sp < 64 {
+            if node.left >= 0 && node.left.to_u64() < nodes.len && sp < 64 {
                 stack[sp] = node.left.to_u32()
                 sp += 1
             }
-            if node.right >= 0 && sp < 64 {
+            if node.right >= 0 && node.right.to_u64() < nodes.len && sp < 64 {
                 stack[sp] = node.right.to_u32()
                 sp += 1
             }
         }
     }
     if !found { return .None }
-    .Some(smooth_seam_normal(bvh, best, radius))
+    .Some(smooth_seam_normal_slices(nodes, tris, best, radius))
+}
+
+pub fn Bvh.cast_sphere(
+    bvh: Bvh,
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+) -> Option<SphereHit> {
+    bvh_cast_sphere_slices(bvh.nodes, bvh.tris, start, delta, radius)
 }

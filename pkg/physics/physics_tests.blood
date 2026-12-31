@@ -333,3 +333,114 @@ test "gravity frame handles 90 and 180 degree flips with 300 ms slerp and pulls 
     assert body.vel.x > 9.5
     assert gota.math.absf(body.vel.y) < 0.001
 }
+
+@repr(C)
+@derive(Copy)
+priv struct FlatBvhState {
+    pub nodes: [BvhNode; 64]
+    pub tris: [Tri; 32]
+    pub node_count: u64
+    pub tri_count: u64
+}
+
+test "flat repr C bvh export_into and slice queries match Bvh methods bit-identically" {
+    let src = Vec.new<Tri>()
+    for i in 0u32..8u32 {
+        let z0 = -(i.to_f32() * 2.0)
+        let z1 = z0 - 2.0
+        let (t0, t1) = make_quad_tris(
+            gota.math.vec3(-4.0, 0.0, z0),
+            gota.math.vec3(4.0, 0.0, z0),
+            gota.math.vec3(4.0, 0.0, z1),
+            gota.math.vec3(-4.0, 0.0, z1),
+            SURFACE_PAPER,
+            i.to_i32(),
+        )
+        src.push(t0)
+        src.push(t1)
+    }
+    let (w0, w1) = make_quad_tris(
+        gota.math.vec3(-4.0, 0.0, -7.0),
+        gota.math.vec3(4.0, 0.0, -7.0),
+        gota.math.vec3(4.0, 4.0, -7.0),
+        gota.math.vec3(-4.0, 4.0, -7.0),
+        SURFACE_HIGH_GRIP,
+        42,
+    )
+    src.push(w0)
+    src.push(w1)
+
+    let bvh = Bvh.build(src)
+    let st = FlatBvhState {
+        nodes: [EMPTY_BVH_NODE; 64]
+        tris: [EMPTY_TRI; 32]
+        node_count: 0
+        tri_count: 0
+    }
+    assert std.mem.size_of<FlatBvhState>() > 0
+
+    let (nc, tc) = bvh.export_into(mut st.nodes, mut st.tris)
+    st.node_count = nc
+    st.tri_count = tc
+    assert nc == bvh.nodes.len()
+    assert tc == bvh.tris.len()
+
+    let small_nodes = [EMPTY_BVH_NODE; 2]
+    let small_tris = [EMPTY_TRI; 3]
+    let (c_nc, c_tc) = bvh.export_into(mut small_nodes, mut small_tris)
+    assert c_nc == 2
+    assert c_tc == 3
+
+    let nodes_slice = st.nodes[0..st.node_count]
+    let tris_slice = st.tris[0..st.tri_count]
+
+    let box_q = Aabb.from_min_max(gota.math.vec3(-1.0, -0.5, -8.0), gota.math.vec3(1.0, 2.0, -1.0))
+    let idx_a = [0u32; 32]
+    let idx_b = [0u32; 32]
+    let n_a = bvh.query_aabb(box_q, mut idx_a)
+    let n_b = bvh_query_aabb_slices(nodes_slice, tris_slice, box_q, mut idx_b)
+    assert n_a == n_b && n_a > 0
+    for i in 0u64..n_a.to_u64() {
+        assert idx_a[i] == idx_b[i]
+    }
+
+    let ray_o = gota.math.vec3(0.25, 1.5, 1.0)
+    let ray_d = gota.math.vec3(0.0, -0.1, -1.0)
+    let .Some(rh_a) = bvh.raycast(ray_o, ray_d, 30.0) else { assert false; return }
+    let .Some(rh_b) = bvh_raycast_slices(nodes_slice, tris_slice, ray_o, ray_d, 30.0) else { assert false; return }
+    assert rh_a.t == rh_b.t
+    assert rh_a.pos.x == rh_b.pos.x && rh_a.pos.y == rh_b.pos.y && rh_a.pos.z == rh_b.pos.z
+    assert rh_a.normal.x == rh_b.normal.x && rh_a.normal.y == rh_b.normal.y && rh_a.normal.z == rh_b.normal.z
+    assert rh_a.surface_id == rh_b.surface_id
+    assert rh_a.body_id == rh_b.body_id
+    assert rh_a.tri_index == rh_b.tri_index
+
+    assert bvh_raycast_slices(nodes_slice, tris_slice, gota.math.vec3(0.0, 10.0, 0.0), gota.math.vec3(0.0, 1.0, 0.0), 10.0) is .None
+
+    let s_start = gota.math.vec3(0.0, 0.5, -2.0)
+    let s_delta = gota.math.vec3(0.0, -0.6, -0.5)
+    let .Some(sh_a) = bvh.cast_sphere(s_start, s_delta, 0.2) else { assert false; return }
+    let .Some(sh_b) = bvh_cast_sphere_slices(nodes_slice, tris_slice, s_start, s_delta, 0.2) else { assert false; return }
+    assert sh_a.t == sh_b.t
+    assert sh_a.point.x == sh_b.point.x && sh_a.point.y == sh_b.point.y && sh_a.point.z == sh_b.point.z
+    assert sh_a.normal.x == sh_b.normal.x && sh_a.normal.y == sh_b.normal.y && sh_a.normal.z == sh_b.normal.z
+    assert sh_a.face_normal.x == sh_b.face_normal.x && sh_a.face_normal.y == sh_b.face_normal.y && sh_a.face_normal.z == sh_b.face_normal.z
+    assert sh_a.depth == sh_b.depth
+    assert sh_a.surface_id == sh_b.surface_id
+    assert sh_a.body_id == sh_b.body_id
+    assert sh_a.tri_index == sh_b.tri_index
+    assert sh_a.on_edge == sh_b.on_edge
+
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+    let body_a = SphereBody.new(gota.math.vec3(0.0, 0.2, -1.0))
+    let body_b = SphereBody.new(gota.math.vec3(0.0, 0.2, -1.0))
+    let drive = SphereInput { move_dir: gota.math.vec3(0.0, 0.0, -1.0), jump: false, boost_dir: gota.math.ZERO }
+    for _ in 0u32..30u32 {
+        let ra = step_sphere(mut body_a, bvh, plats, mats, drive, FIXED_DT)
+        let rb = step_sphere_slices(mut body_b, nodes_slice, tris_slice, plats, mats, drive, FIXED_DT)
+        assert ra.substeps == rb.substeps && ra.contacts == rb.contacts
+    }
+    assert body_a.pos.x == body_b.pos.x && body_a.pos.y == body_b.pos.y && body_a.pos.z == body_b.pos.z
+    assert body_a.vel.x == body_b.vel.x && body_a.vel.y == body_b.vel.y && body_a.vel.z == body_b.vel.z
+}

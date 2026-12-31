@@ -194,6 +194,15 @@ pub struct Tri {
     pub body_id: i32
 }
 
+pub const EMPTY_TRI: Tri = Tri {
+    v0: gota.math.ZERO
+    v1: gota.math.ZERO
+    v2: gota.math.ZERO
+    normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    surface_id: 0
+    body_id: -1
+}
+
 pub fn Tri.new(
     v0: gota.math.Vec3,
     v1: gota.math.Vec3,
