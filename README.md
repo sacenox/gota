@@ -33,30 +33,37 @@
         <img src="assets/showcase-yendor.png" alt="Yendor — 3D Blood-Moon Monolith Rogue gameplay" width="100%">
       </a>
       <br>
-      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port. Ships all 6 <code>gota.*</code> packages, 52 procedural Baku GLBs, and the generic <code>gota/web</code> shell in a <strong>310 KB</strong> release WASM running at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
+      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port. Ships 6 <code>gota.*</code> packages, 52 procedural Baku GLBs, and the generic <code>gota/web</code> shell in a <strong>310 KB</strong> release WASM running at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
     </td>
     <td width="50%">
       <a href="examples/sandbox/">
         <img src="assets/showcase-sandbox.png" alt="Gota Sandbox — procedural arterial drop studio scene" width="100%">
       </a>
       <br>
-      <strong><a href="examples/sandbox/">Gota Sandbox</a></strong> — Runnable end-to-end verification app in <strong>40 KB</strong> release WASM exercising all 6 runtime packages, custom <code>worldCustomFs</code> GLSL shading, SDF HUD layout, orbit spring camera, and Web Audio cues.
+      <strong><a href="examples/sandbox/">Gota Sandbox</a></strong> — Runnable end-to-end verification app in <strong>40 KB</strong> release WASM exercising 6 core runtime packages, custom <code>worldCustomFs</code> GLSL shading, SDF HUD layout, orbit spring camera, and Web Audio cues.
     </td>
   </tr>
 </table>
 
 <details>
-<summary><strong>More reference builds: Yendor RIP Tombstone Scene &amp; Droplets (playable live)</strong></summary>
+<summary><strong>More screenshots: Yendor RIP Tombstone Scene</strong></summary>
 <br>
 <p align="center">
   <a href="https://github.com/sacenox/yendor">
     <img src="assets/showcase-yendor-rip.png" alt="Yendor — 3D tombstone RIP screen with SDF typography and PBR altar" width="760">
   </a>
 </p>
-<ul>
-  <li><strong><a href="https://github.com/sacenox/droplets">Droplets</a></strong> (<a href="https://droplets.xonecas.io">play live</a>) — 3D tabletop miniature Lemmings-inspired puzzle game powered by <code>gota.{math,camera,audio,rig,glb_tools}</code>, backed by <strong>70+ Blood unit tests</strong> and running at <strong>84–109 FPS</strong>.</li>
-</ul>
 </details>
+
+---
+
+## Games Built with Gota
+
+| Game | Highlights | Gota Stack |
+| :--- | :--- | :--- |
+| **[Shudama (朱玉)](https://github.com/sacenox/shudama)** | 3D folded-ivory origami, sumi-ink &amp; red sealing-wax rolling-marble physics platformer (8 handcrafted courses, 120 Hz Marble Blast physics oracle, PB ghost replays, 23 procedural Baku GLBs, 20 pure-Blood SFX cues) | 8 `v0.3.1` packages (`gota.math`, `gota.render`, `gota.font`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`) + verbatim `gota/web/*` |
+| **[Yendor](https://github.com/sacenox/yendor)** | 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port (52 procedural Baku GLBs, 310 KB release WASM, 127 FPS @ 1080p on Intel UHD 770) | 6 packages (`gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`) + `gota/web/*` |
+| **[Droplets](https://github.com/sacenox/droplets)** ([play live](https://droplets.xonecas.io)) | 3D tabletop miniature Lemmings-inspired puzzle game (70+ Blood unit tests, 84–109 FPS) | 5 packages &amp; tools (`gota.math`, `gota.camera`, `gota.audio`, `gota.rig`, `gota.glb_tools`) |
 
 ---
 
