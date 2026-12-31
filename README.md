@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/sacenox/gota?style=flat-square&color=c9121e" alt="MIT License"></a>
-  <a href="https://github.com/sacenox/gota/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/sacenox/gota/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img src="https://img.shields.io/badge/Blood-0.0.28-c9121e?style=flat-square" alt="Blood 0.0.28"></a>
   <img src="https://img.shields.io/badge/Target-WASM32%20%2B%20WebGL2-1e293b?style=flat-square" alt="WASM32 + WebGL2">
   <img src="https://img.shields.io/badge/JS%20Deps-0-16a34a?style=flat-square" alt="Zero JS Deps">
