@@ -16,6 +16,9 @@ priv const X_GRAB_MASK: u32 = 0x4 | 0x8 | 0x40
 priv const X_GRAB_MODE_ASYNC: i32 = 1
 priv const XI_ALL_MASTER_DEVICES: i32 = 1
 priv const XI_RAW_MOTION: i32 = 17
+priv const XC_FLEUR: u32 = 52
+priv const XC_HAND2: u32 = 60
+priv const XC_LEFT_PTR: u32 = 68
 
 priv struct X11Procs {
     pub open_display: u64
@@ -42,6 +45,7 @@ priv struct X11Procs {
     pub warp_pointer: u64
     pub create_bitmap_from_data: u64
     pub create_pixmap_cursor: u64
+    pub create_font_cursor: u64
     pub define_cursor: u64
     pub undefine_cursor: u64
     pub free_cursor: u64
@@ -60,6 +64,7 @@ pub struct X11State {
     priv wm_delete_atom: u64
     priv blank_cursor: u64
     priv blank_pixmap: u64
+    priv shape_cursor: u64
     priv ev_buf: u64
     priv xi_opcode: i32
     priv xi_active: bool
@@ -67,6 +72,7 @@ pub struct X11State {
     pub height: u32
     pub vsync: bool
     pub mouse_mode: MouseMode
+    pub cursor_shape: CursorShape
     pub closed: bool
     priv skip_warp_once: bool
 }
@@ -106,6 +112,7 @@ priv fn load_x11_procs(lib: DynLib, xi_lib: Option<DynLib>) -> X11Procs needs { 
         warp_pointer: lib.sym("XWarpPointer")?
         create_bitmap_from_data: lib.sym("XCreateBitmapFromData")?
         create_pixmap_cursor: lib.sym("XCreatePixmapCursor")?
+        create_font_cursor: lib.sym("XCreateFontCursor")?
         define_cursor: lib.sym("XDefineCursor")?
         undefine_cursor: lib.sym("XUndefineCursor")?
         free_cursor: lib.sym("XFreeCursor")?
@@ -287,6 +294,7 @@ pub fn X11State.open(desc: WindowDesc) -> X11State needs { std.Unsafe, Dl, Windo
         wm_delete_atom: wm_delete
         blank_cursor
         blank_pixmap
+        shape_cursor: 0u64
         ev_buf
         xi_opcode
         xi_active
@@ -294,6 +302,7 @@ pub fn X11State.open(desc: WindowDesc) -> X11State needs { std.Unsafe, Dl, Windo
         height: h
         vsync: desc.vsync
         mouse_mode: .Visible
+        cursor_shape: .Default
         closed: false
         skip_warp_once: false
     }
@@ -316,15 +325,27 @@ pub fn X11State.set_mouse_mode(mut s: X11State, mode: MouseMode) needs { std.Uns
     }
     match mode {
         .Visible => {
-            let _ = WindowSys.x_undefine_cursor(s.procs.undefine_cursor, s.display, s.window)
+            if s.shape_cursor != 0u64 {
+                let _ = WindowSys.x_define_cursor(s.procs.define_cursor, s.display, s.window, s.shape_cursor)
+            } else {
+                let _ = WindowSys.x_undefine_cursor(s.procs.undefine_cursor, s.display, s.window)
+            }
         }
         .Hidden => {
-            if s.blank_cursor != 0u64 {
+            if s.shape_cursor != 0u64 {
+            let _ = WindowSys.x_free_cursor(s.procs.free_cursor, s.display, s.shape_cursor)
+            s.shape_cursor = 0u64
+        }
+        if s.blank_cursor != 0u64 {
                 let _ = WindowSys.x_define_cursor(s.procs.define_cursor, s.display, s.window, s.blank_cursor)
             }
         }
         .Captured => {
-            if s.blank_cursor != 0u64 {
+            if s.shape_cursor != 0u64 {
+            let _ = WindowSys.x_free_cursor(s.procs.free_cursor, s.display, s.shape_cursor)
+            s.shape_cursor = 0u64
+        }
+        if s.blank_cursor != 0u64 {
                 let _ = WindowSys.x_define_cursor(s.procs.define_cursor, s.display, s.window, s.blank_cursor)
             }
             let _ = WindowSys.x_grab_pointer(
@@ -344,6 +365,34 @@ pub fn X11State.set_mouse_mode(mut s: X11State, mode: MouseMode) needs { std.Uns
     }
     s.mouse_mode = mode
     let _ = WindowSys.x_flush(s.procs.flush, s.display)
+}
+
+pub fn X11State.set_cursor_shape(mut s: X11State, shape: CursorShape) needs { std.Unsafe, WindowSys } {
+    if s.cursor_shape == shape {
+        return
+    }
+    s.cursor_shape = shape
+    if s.display == 0u64 {
+        return
+    }
+    if s.shape_cursor != 0u64 {
+        let _ = WindowSys.x_free_cursor(s.procs.free_cursor, s.display, s.shape_cursor)
+        s.shape_cursor = 0u64
+    }
+    let font_id = match shape {
+        .Default => XC_LEFT_PTR
+        .Pointer => XC_HAND2
+        .Grabbing => XC_FLEUR
+    }
+    s.shape_cursor = WindowSys.x_create_font_cursor(s.procs.create_font_cursor, s.display, font_id)
+    if s.mouse_mode is .Visible {
+        if s.shape_cursor != 0u64 {
+            let _ = WindowSys.x_define_cursor(s.procs.define_cursor, s.display, s.window, s.shape_cursor)
+        } else {
+            let _ = WindowSys.x_undefine_cursor(s.procs.undefine_cursor, s.display, s.window)
+        }
+        let _ = WindowSys.x_flush(s.procs.flush, s.display)
+    }
 }
 
 pub fn X11State.set_title(mut s: X11State, title: str) needs { std.Unsafe, WindowSys } {
@@ -476,6 +525,10 @@ pub fn X11State.close(mut s: X11State) needs { std.Unsafe, Dl, WindowSys } {
         if s.mouse_mode is .Captured {
             let _ = WindowSys.x_ungrab_pointer(s.procs.ungrab_pointer, s.display, 0u64)
             s.mouse_mode = .Visible
+        }
+        if s.shape_cursor != 0u64 {
+            let _ = WindowSys.x_free_cursor(s.procs.free_cursor, s.display, s.shape_cursor)
+            s.shape_cursor = 0u64
         }
         if s.blank_cursor != 0u64 {
             let _ = WindowSys.x_free_cursor(s.procs.free_cursor, s.display, s.blank_cursor)

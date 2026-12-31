@@ -76,6 +76,7 @@ pub shareable extern service WindowSys {
     @indirect fn x_warp_pointer(fp: u64, dpy: u64, src_w: u64, dst_w: u64, src_x: i32, src_y: i32, src_w_px: u32, src_h_px: u32, dst_x: i32, dst_y: i32) -> i32
     @indirect fn x_create_bitmap_from_data(fp: u64, dpy: u64, drawable: u64, @ptr data: [u8], w: u32, h: u32) -> u64
     @indirect fn x_create_pixmap_cursor(fp: u64, dpy: u64, source: u64, mask: u64, fg: XColor, bg: XColor, x: u32, y: u32) -> u64
+    @indirect fn x_create_font_cursor(fp: u64, dpy: u64, shape: u32) -> u64
     @indirect fn x_define_cursor(fp: u64, dpy: u64, win: u64, cursor: u64) -> i32
     @indirect fn x_undefine_cursor(fp: u64, dpy: u64, win: u64) -> i32
     @indirect fn x_free_cursor(fp: u64, dpy: u64, cursor: u64) -> i32

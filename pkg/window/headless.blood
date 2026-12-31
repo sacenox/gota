@@ -6,6 +6,7 @@ pub struct HeadlessState {
     pub height: u32
     pub vsync: bool
     pub mouse_mode: MouseMode
+    pub cursor_shape: CursorShape
     pub closed: bool
     pub pending: Vec<Event>
 }
@@ -19,6 +20,7 @@ pub fn HeadlessState.open(desc: WindowDesc) -> HeadlessState {
         height: h
         vsync: desc.vsync
         mouse_mode: .Visible
+        cursor_shape: .Default
         closed: false
         pending: []
     }
@@ -47,6 +49,10 @@ pub fn HeadlessState.poll_events(mut s: HeadlessState, mut out: Vec<Event>) {
 
 pub fn HeadlessState.set_mouse_mode(mut s: HeadlessState, mode: MouseMode) {
     s.mouse_mode = mode
+}
+
+pub fn HeadlessState.set_cursor_shape(mut s: HeadlessState, shape: CursorShape) {
+    s.cursor_shape = shape
 }
 
 pub fn HeadlessState.set_title(mut s: HeadlessState, title: str) {

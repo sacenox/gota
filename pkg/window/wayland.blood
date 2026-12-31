@@ -28,6 +28,13 @@ priv const REL_PTR_DESTROY: u32 = 0
 priv const PTR_CONSTRAINTS_LOCK_POINTER: u32 = 1
 priv const LOCKED_PTR_DESTROY: u32 = 0
 priv const PTR_CONSTRAINTS_LIFETIME_PERSISTENT: u32 = 2
+priv const CURSOR_SHAPE_MGR_DESTROY: u32 = 0
+priv const CURSOR_SHAPE_MGR_GET_POINTER: u32 = 1
+priv const CURSOR_SHAPE_DEV_DESTROY: u32 = 0
+priv const CURSOR_SHAPE_DEV_SET_SHAPE: u32 = 1
+priv const WP_CURSOR_SHAPE_DEFAULT: u32 = 1
+priv const WP_CURSOR_SHAPE_POINTER: u32 = 4
+priv const WP_CURSOR_SHAPE_GRABBING: u32 = 17
 
 priv const WL_MARSHAL_FLAG_DESTROY: u32 = 1
 priv const WL_SEAT_CAP_POINTER: u32 = 1
@@ -63,6 +70,8 @@ priv struct WaylandInbox {
     pub rel_mgr_ver: u32
     pub constraints_name: u32
     pub constraints_ver: u32
+    pub cursor_shape_name: u32
+    pub cursor_shape_ver: u32
 
     pub captured: bool
     pub ping_serials: Vec<u32>
@@ -151,6 +160,8 @@ pub struct WaylandState {
     priv rel_pointer: u64
     priv ptr_constraints: u64
     priv locked_pointer: u64
+    priv cursor_shape_mgr: u64
+    priv cursor_shape_dev: u64
 
     priv xkb_ctx: u64
     priv xkb_keymap: u64
@@ -161,6 +172,7 @@ pub struct WaylandState {
     pub height: u32
     pub vsync: bool
     pub mouse_mode: MouseMode
+    pub cursor_shape: CursorShape
     pub closed: bool
 }
 
@@ -223,6 +235,9 @@ pub fn wl_dispatch_cb(box_id: u64, target: u64, opcode: u32, _msg: u64, args: u6
                 } else if iface == "zwp_pointer_constraints_v1" {
                     inbox.constraints_name = name
                     inbox.constraints_ver = ver
+                } else if iface == "wp_cursor_shape_manager_v1" {
+                    inbox.cursor_shape_name = name
+                    inbox.cursor_shape_ver = ver
                 }
             }
         } else if target == inbox.xdg_wm_base {
@@ -436,6 +451,20 @@ priv fn wl_xkb_mods(procs: WlProcs, xkb_state: u64) -> u32 needs { std.Unsafe, W
     m
 }
 
+priv fn wl_apply_cursor_shape(s: WaylandState) needs { std.Unsafe, WindowSys } {
+    if s.cursor_shape_dev == 0u64 || s.pointer_enter_serial == 0u32 || !(s.mouse_mode is .Visible) {
+        return
+    }
+    let shape_id = match s.cursor_shape {
+        .Default => WP_CURSOR_SHAPE_DEFAULT
+        .Pointer => WP_CURSOR_SHAPE_POINTER
+        .Grabbing => WP_CURSOR_SHAPE_GRABBING
+    }
+    let ver = WindowSys.wl_proxy_get_version(s.procs.proxy_get_version, s.cursor_shape_dev)
+    let args: [u64; 2] = [s.pointer_enter_serial.to_u64(), shape_id.to_u64()]
+    let _ = WindowSys.wl_proxy_marshal_array_flags(s.procs.proxy_marshal_array_flags, s.cursor_shape_dev, CURSOR_SHAPE_DEV_SET_SHAPE, 0u64, ver, 0u32, args)
+}
+
 priv fn wl_apply_cursor_visibility(s: WaylandState) needs { std.Unsafe, WindowSys } {
     if s.pointer == 0u64 {
         return
@@ -444,6 +473,8 @@ priv fn wl_apply_cursor_visibility(s: WaylandState) needs { std.Unsafe, WindowSy
         let ver = WindowSys.wl_proxy_get_version(s.procs.proxy_get_version, s.pointer)
         let args: [u64; 4] = [s.pointer_enter_serial.to_u64(), 0u64, 0u64, 0u64]
         let _ = WindowSys.wl_proxy_marshal_array_flags(s.procs.proxy_marshal_array_flags, s.pointer, WL_POINTER_SET_CURSOR, 0u64, ver, 0u32, args)
+    } else {
+        wl_apply_cursor_shape(s)
     }
 }
 
@@ -540,6 +571,11 @@ priv fn wl_drain_inbox(mut s: WaylandState, mut out: Vec<Event>) needs { std.Uns
                     .None => {}
                 }
                 wl_attach_dispatcher(s.procs, p, s.box_id)
+                if s.cursor_shape_mgr != 0u64 && s.cursor_shape_dev == 0u64 {
+                    let cs_ver = WindowSys.wl_proxy_get_version(s.procs.proxy_get_version, s.cursor_shape_mgr)
+                    let cs_args: [u64; 2] = [0u64, p]
+                    s.cursor_shape_dev = WindowSys.wl_proxy_marshal_array_flags(s.procs.proxy_marshal_array_flags, s.cursor_shape_mgr, CURSOR_SHAPE_MGR_GET_POINTER, s.tables.cursor_shape_dev, cs_ver, 0u32, cs_args)
+                }
             }
         }
         if (seat_caps & WL_SEAT_CAP_KEYBOARD) != 0u32 && s.keyboard == 0u64 {
@@ -699,6 +735,8 @@ pub fn WaylandState.open(desc: WindowDesc) -> WaylandState needs { std.Unsafe, D
         rel_mgr_ver: 0u32
         constraints_name: 0u32
         constraints_ver: 0u32
+        cursor_shape_name: 0u32
+        cursor_shape_ver: 0u32
         captured: false
         ping_serials: []
         configure_serial: 0u32
@@ -766,6 +804,7 @@ pub fn WaylandState.open(desc: WindowDesc) -> WaylandState needs { std.Unsafe, D
     let seat_ver: u32 = 0
     let rel_name: u32 = 0
     let cons_name: u32 = 0
+    let cs_name: u32 = 0
     match std.hot.try_box_take<WaylandInbox>(box_id) {
         .Some(ib) => {
             comp_name = ib.compositor_name
@@ -776,6 +815,7 @@ pub fn WaylandState.open(desc: WindowDesc) -> WaylandState needs { std.Unsafe, D
             seat_ver = ib.seat_ver
             rel_name = ib.rel_mgr_name
             cons_name = ib.constraints_name
+            cs_name = ib.cursor_shape_name
             let _ = std.hot.try_box_put<WaylandInbox>(box_id, move ib)
         }
         .None => {}
@@ -812,6 +852,8 @@ pub fn WaylandState.open(desc: WindowDesc) -> WaylandState needs { std.Unsafe, D
         rel_pointer: 0u64
         ptr_constraints: 0u64
         locked_pointer: 0u64
+        cursor_shape_mgr: 0u64
+        cursor_shape_dev: 0u64
         xkb_ctx
         xkb_keymap: 0u64
         xkb_state: 0u64
@@ -820,6 +862,7 @@ pub fn WaylandState.open(desc: WindowDesc) -> WaylandState needs { std.Unsafe, D
         height: h
         vsync: desc.vsync
         mouse_mode: .Visible
+        cursor_shape: .Default
         closed: false
     }
 
@@ -865,6 +908,9 @@ pub fn WaylandState.open(desc: WindowDesc) -> WaylandState needs { std.Unsafe, D
     }
     if cons_name != 0u32 {
         state.ptr_constraints = wl_bind_global(state.procs, state.registry, cons_name, state.tables.ptr_constraints, c"zwp_pointer_constraints_v1", 1u32)
+    }
+    if cs_name != 0u32 {
+        state.cursor_shape_mgr = wl_bind_global(state.procs, state.registry, cs_name, state.tables.cursor_shape_mgr, c"wp_cursor_shape_manager_v1", 1u32)
     }
 
     let surf_args: [u64; 1] = [0u64]
@@ -1003,6 +1049,20 @@ pub fn WaylandState.set_mouse_mode(mut s: WaylandState, mode: MouseMode) needs {
     let _ = WindowSys.wl_display_flush(s.procs.display_flush, s.display)
 }
 
+pub fn WaylandState.set_cursor_shape(mut s: WaylandState, shape: CursorShape) needs { std.Unsafe, WindowSys } {
+    if s.cursor_shape == shape {
+        return
+    }
+    s.cursor_shape = shape
+    if s.display == 0u64 {
+        return
+    }
+    wl_apply_cursor_shape(s)
+    if s.cursor_shape_dev != 0u64 {
+        let _ = WindowSys.wl_display_flush(s.procs.display_flush, s.display)
+    }
+}
+
 pub fn WaylandState.set_title(mut s: WaylandState, title: str) needs { std.Unsafe, WindowSys } {
     if s.display == 0u64 || s.xdg_toplevel == 0u64 {
         return
@@ -1059,6 +1119,18 @@ pub fn WaylandState.close(mut s: WaylandState) needs { std.Unsafe, Dl, WindowSys
         let args: [u64; 1] = [0u64]
         let _ = WindowSys.wl_proxy_marshal_array_flags(s.procs.proxy_marshal_array_flags, s.surface, WL_SURFACE_DESTROY, 0u64, ver, WL_MARSHAL_FLAG_DESTROY, args)
         s.surface = 0u64
+    }
+    if s.cursor_shape_dev != 0u64 {
+        let ver = WindowSys.wl_proxy_get_version(s.procs.proxy_get_version, s.cursor_shape_dev)
+        let args: [u64; 1] = [0u64]
+        let _ = WindowSys.wl_proxy_marshal_array_flags(s.procs.proxy_marshal_array_flags, s.cursor_shape_dev, CURSOR_SHAPE_DEV_DESTROY, 0u64, ver, WL_MARSHAL_FLAG_DESTROY, args)
+        s.cursor_shape_dev = 0u64
+    }
+    if s.cursor_shape_mgr != 0u64 {
+        let ver = WindowSys.wl_proxy_get_version(s.procs.proxy_get_version, s.cursor_shape_mgr)
+        let args: [u64; 1] = [0u64]
+        let _ = WindowSys.wl_proxy_marshal_array_flags(s.procs.proxy_marshal_array_flags, s.cursor_shape_mgr, CURSOR_SHAPE_MGR_DESTROY, 0u64, ver, WL_MARSHAL_FLAG_DESTROY, args)
+        s.cursor_shape_mgr = 0u64
     }
     if s.pointer != 0u64 {
         WindowSys.wl_proxy_destroy(s.procs.proxy_destroy, s.pointer)

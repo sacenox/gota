@@ -105,6 +105,14 @@ pub fn Window.mouse_mode(w: Window) -> MouseMode {
     }
 }
 
+pub fn Window.cursor_shape(w: Window) -> CursorShape {
+    match w.inner {
+        .Headless { state } => state.cursor_shape
+        .X11 { state } => state.cursor_shape
+        .Wayland { state } => state.cursor_shape
+    }
+}
+
 pub fn Window.should_close(w: Window) -> bool {
     match w.inner {
         .Headless { state } => state.closed
@@ -148,6 +156,26 @@ pub fn Window.set_mouse_mode(mut w: Window, mode: MouseMode) needs { std.Unsafe,
         .Wayland { state } => {
             let s = move state
             s.set_mouse_mode(mode)
+            w.inner = .Wayland { state: move s }
+        }
+    }
+}
+
+pub fn Window.set_cursor_shape(mut w: Window, shape: CursorShape) needs { std.Unsafe, WindowSys } {
+    match move w.inner {
+        .Headless { state } => {
+            let s = move state
+            s.set_cursor_shape(shape)
+            w.inner = .Headless { state: move s }
+        }
+        .X11 { state } => {
+            let s = move state
+            s.set_cursor_shape(shape)
+            w.inner = .X11 { state: move s }
+        }
+        .Wayland { state } => {
+            let s = move state
+            s.set_cursor_shape(shape)
             w.inner = .Wayland { state: move s }
         }
     }

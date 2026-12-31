@@ -81,6 +81,13 @@ test "headless window lifecycle, mouse mode, resize, and event queue" {
 
         win.set_mouse_mode(.Captured)
         assert win.mouse_mode() == .Captured
+        assert win.cursor_shape() == .Default
+        win.set_cursor_shape(.Pointer)
+        assert win.cursor_shape() == .Pointer
+        win.set_cursor_shape(.Grabbing)
+        assert win.cursor_shape() == .Grabbing
+        win.set_cursor_shape(.Default)
+        assert win.cursor_shape() == .Default
         win.set_title("Updated")
 
         win.inject_headless_event(Event.Resize { width: 800, height: 600, fb_width: 800, fb_height: 600, scale: 1.0f32 })
@@ -113,6 +120,8 @@ test "wayland protocol interface tables allocate, populate, and free cleanly" {
         assert tables.rel_ptr != 0u64
         assert tables.ptr_constraints != 0u64
         assert tables.locked_ptr != 0u64
+        assert tables.cursor_shape_mgr != 0u64
+        assert tables.cursor_shape_dev != 0u64
 
         let wm_iface = std.ffi.Ptr.from_raw<WlInterface>(tables.xdg_wm_base).read()
         assert read_cstr(wm_iface.name) == "xdg_wm_base"
@@ -124,7 +133,17 @@ test "wayland protocol interface tables allocate, populate, and free cleanly" {
         assert top_iface.method_count == 14
         assert top_iface.event_count == 4
 
+        let cs_mgr_iface = std.ffi.Ptr.from_raw<WlInterface>(tables.cursor_shape_mgr).read()
+        assert read_cstr(cs_mgr_iface.name) == "wp_cursor_shape_manager_v1"
+        assert cs_mgr_iface.method_count == 3
+
+        let cs_dev_iface = std.ffi.Ptr.from_raw<WlInterface>(tables.cursor_shape_dev).read()
+        assert read_cstr(cs_dev_iface.name) == "wp_cursor_shape_device_v1"
+        assert cs_dev_iface.method_count == 2
+
         tables.free_all()
         assert tables.xdg_wm_base == 0u64
+        assert tables.cursor_shape_mgr == 0u64
+        assert tables.cursor_shape_dev == 0u64
     }
 }

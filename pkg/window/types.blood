@@ -45,6 +45,13 @@ pub enum MouseMode {
 }
 
 @derive(Copy, Eq, Show)
+pub enum CursorShape {
+    Default
+    Pointer
+    Grabbing
+}
+
+@derive(Copy, Eq, Show)
 pub enum NativeSurface {
     Wayland { display: u64, surface: u64, egl_window: u64 }
     X11 { display: u64, window: u64 }
