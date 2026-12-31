@@ -9,11 +9,33 @@ pub const SPRITE_FLAG_SHADOW: u32 = gota.render.SPRITE_FLAG_SHADOW
 pub const SPRITE_FLAG_EMISSIVE: u32 = gota.render.SPRITE_FLAG_EMISSIVE
 pub const SPRITE_FLAG_ADDITIVE: u32 = gota.render.SPRITE_FLAG_ADDITIVE
 pub const SPRITE_FLAG_PIXEL_SNAP: u32 = gota.render.SPRITE_FLAG_PIXEL_SNAP
+pub const SPRITE_FLAG_FLIP_H: u32 = gota.render.SPRITE_FLAG_FLIP_H
+pub const SPRITE_FLAG_FLIP_V: u32 = gota.render.SPRITE_FLAG_FLIP_V
+pub const SPRITE_FLAG_TRANSPOSE: u32 = gota.render.SPRITE_FLAG_TRANSPOSE
 
 pub const AUTOTILE_N: u8 = 1
 pub const AUTOTILE_E: u8 = 2
 pub const AUTOTILE_S: u8 = 4
 pub const AUTOTILE_W: u8 = 8
+pub const AUTOTILE_NE: u8 = 16
+pub const AUTOTILE_SE: u8 = 32
+pub const AUTOTILE_SW: u8 = 64
+pub const AUTOTILE_NW: u8 = 128
+
+pub const TILE_ID_MASK: u16 = 0x0FFFu16
+pub const TILE_FLIP_H: u16 = 0x8000u16
+pub const TILE_FLIP_V: u16 = 0x4000u16
+pub const TILE_TRANSPOSE: u16 = 0x2000u16
+pub const TILE_ROT_90: u16 = 0x6000u16
+pub const TILE_ROT_180: u16 = 0xC000u16
+pub const TILE_ROT_270: u16 = 0xA000u16
+
+pub const TILE_SHAPE_ISOLATED: u8 = 0
+pub const TILE_SHAPE_END: u8 = 1
+pub const TILE_SHAPE_STRAIGHT: u8 = 2
+pub const TILE_SHAPE_CORNER: u8 = 3
+pub const TILE_SHAPE_TEE: u8 = 4
+pub const TILE_SHAPE_CROSS: u8 = 5
 
 pub const ANIM_LOOP: u32 = 0
 pub const ANIM_ONESHOT: u32 = 1
@@ -90,6 +112,7 @@ pub struct TileAtlasDesc {
     pub rows: u32
     pub sort_key: f32
     pub flags: u32
+    pub uv_inset: f32 = 0.0
 }
 
 @repr(C)
@@ -233,6 +256,39 @@ pub fn SpriteItem.quad(
         flags: SPRITE_FLAG_NONE
         sort_key
     }
+}
+
+pub fn SpriteItem.with_flip(s: SpriteItem, flip_h: bool, flip_v: bool) -> SpriteItem {
+    let out = s
+    let clear_mask = 0xffffffffu32 ^ (SPRITE_FLAG_FLIP_H | SPRITE_FLAG_FLIP_V)
+    out.flags = out.flags & clear_mask
+    if flip_h { out.flags = out.flags | SPRITE_FLAG_FLIP_H }
+    if flip_v { out.flags = out.flags | SPRITE_FLAG_FLIP_V }
+    out
+}
+
+pub fn tile_pack(id: u16, xform: u16) -> u16 {
+    (id & TILE_ID_MASK) | (xform & 0xE000u16)
+}
+
+pub fn tile_id(raw: u16) -> u16 {
+    raw & TILE_ID_MASK
+}
+
+pub fn tile_flags(raw: u16) -> u16 {
+    raw & 0xE000u16
+}
+
+pub fn tile_xform_to_sprite_flags(raw: u16) -> u32 {
+    let f: u32 = 0
+    if (raw & TILE_FLIP_H) != 0 { f = f | SPRITE_FLAG_FLIP_H }
+    if (raw & TILE_FLIP_V) != 0 { f = f | SPRITE_FLAG_FLIP_V }
+    if (raw & TILE_TRANSPOSE) != 0 { f = f | SPRITE_FLAG_TRANSPOSE }
+    f
+}
+
+pub fn half_texel_inset(atlas_px: f32) -> f32 {
+    if sprite_is_finite(atlas_px) && atlas_px > 1.0 { 0.5 / atlas_px } else { 0.0 }
 }
 
 pub fn SpriteBatch.new() -> SpriteBatch {
@@ -391,11 +447,24 @@ pub fn Tilemap2D.new(width: u32, height: u32, tile_w: f32, tile_h: f32) -> Tilem
     Tilemap2D {
         width: w_clamped
         height: h_clamped
-        tile_w: if tile_w > 0.0 { tile_w } else { 16.0 }
-        tile_h: if tile_h > 0.0 { tile_h } else { 16.0 }
+        tile_w: if sprite_is_finite(tile_w) && tile_w > 0.0 { tile_w } else { 16.0 }
+        tile_h: if sprite_is_finite(tile_h) && tile_h > 0.0 { tile_h } else { 16.0 }
         origin_x: 0.0
         origin_y: 0.0
         tiles: [0u16; 4096]
+    }
+}
+
+pub fn Tilemap2D.reset(mut m: Tilemap2D, width: u32, height: u32, tile_w: f32, tile_h: f32) {
+    let total = width.to_u64() * height.to_u64()
+    m.width = if total <= MAX_TILEMAP_CELLS { width } else { 0 }
+    m.height = if total <= MAX_TILEMAP_CELLS { height } else { 0 }
+    m.tile_w = if sprite_is_finite(tile_w) && tile_w > 0.0 { tile_w } else { 16.0 }
+    m.tile_h = if sprite_is_finite(tile_h) && tile_h > 0.0 { tile_h } else { 16.0 }
+    m.origin_x = 0.0
+    m.origin_y = 0.0
+    for i in 0u64..MAX_TILEMAP_CELLS {
+        m.tiles[i] = 0
     }
 }
 
@@ -419,27 +488,67 @@ pub fn Tilemap2D.set(mut m: Tilemap2D, x: i32, y: i32, tile_id: u16) {
     m.tiles[idx] = tile_id
 }
 
+priv fn grid_matches_id(grid: [u16], w: u32, h: u32, x: i32, y: i32, target_id: u16) -> bool {
+    if x < 0 || y < 0 { return false }
+    let ux = x.to_u32()
+    let uy = y.to_u32()
+    if ux >= w || uy >= h { return false }
+    let idx = uy.to_u64() * w.to_u64() + ux.to_u64()
+    idx < grid.len && tile_id(grid[idx]) == target_id
+}
+
 pub fn autotile_mask4(grid: [u16], w: u32, h: u32, x: i32, y: i32, solid_id: u16) -> u8 {
     if w == 0 || h == 0 { return 0 }
-    let wu = w.to_u64()
+    let target = tile_id(solid_id)
     let mask: u8 = 0
-    if y > 0 && x >= 0 && x.to_u32() < w {
-        let idx = (y - 1).to_u64() * wu + x.to_u64()
-        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_N }
+    if grid_matches_id(grid, w, h, x, y - 1, target) { mask = mask | AUTOTILE_N }
+    if grid_matches_id(grid, w, h, x + 1, y, target) { mask = mask | AUTOTILE_E }
+    if grid_matches_id(grid, w, h, x, y + 1, target) { mask = mask | AUTOTILE_S }
+    if grid_matches_id(grid, w, h, x - 1, y, target) { mask = mask | AUTOTILE_W }
+    mask
+}
+
+pub fn autotile_mask8(grid: [u16], w: u32, h: u32, x: i32, y: i32, solid_id: u16) -> u8 {
+    let mask = autotile_mask4(grid, w, h, x, y, solid_id)
+    if mask == 0 { return 0 }
+    let target = tile_id(solid_id)
+    let ne_req = AUTOTILE_N | AUTOTILE_E
+    let se_req = AUTOTILE_S | AUTOTILE_E
+    let sw_req = AUTOTILE_S | AUTOTILE_W
+    let nw_req = AUTOTILE_N | AUTOTILE_W
+    if (mask & ne_req) == ne_req && grid_matches_id(grid, w, h, x + 1, y - 1, target) {
+        mask = mask | AUTOTILE_NE
     }
-    if x + 1 >= 0 && (x + 1).to_u32() < w && y >= 0 && y.to_u32() < h {
-        let idx = y.to_u64() * wu + (x + 1).to_u64()
-        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_E }
+    if (mask & se_req) == se_req && grid_matches_id(grid, w, h, x + 1, y + 1, target) {
+        mask = mask | AUTOTILE_SE
     }
-    if y + 1 >= 0 && (y + 1).to_u32() < h && x >= 0 && x.to_u32() < w {
-        let idx = (y + 1).to_u64() * wu + x.to_u64()
-        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_S }
+    if (mask & sw_req) == sw_req && grid_matches_id(grid, w, h, x - 1, y + 1, target) {
+        mask = mask | AUTOTILE_SW
     }
-    if x > 0 && y >= 0 && y.to_u32() < h {
-        let idx = y.to_u64() * wu + (x - 1).to_u64()
-        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_W }
+    if (mask & nw_req) == nw_req && grid_matches_id(grid, w, h, x - 1, y - 1, target) {
+        mask = mask | AUTOTILE_NW
     }
     mask
+}
+
+pub fn autotile4_shape_xform(mask4: u8) -> (u8, u16) {
+    let m = mask4 & 15u8
+    if m == 0 { return (TILE_SHAPE_ISOLATED, 0u16) }
+    if m == AUTOTILE_S { return (TILE_SHAPE_END, 0u16) }
+    if m == AUTOTILE_W { return (TILE_SHAPE_END, TILE_ROT_90) }
+    if m == AUTOTILE_N { return (TILE_SHAPE_END, TILE_ROT_180) }
+    if m == AUTOTILE_E { return (TILE_SHAPE_END, TILE_ROT_270) }
+    if m == (AUTOTILE_N | AUTOTILE_S) { return (TILE_SHAPE_STRAIGHT, 0u16) }
+    if m == (AUTOTILE_E | AUTOTILE_W) { return (TILE_SHAPE_STRAIGHT, TILE_ROT_90) }
+    if m == (AUTOTILE_E | AUTOTILE_S) { return (TILE_SHAPE_CORNER, 0u16) }
+    if m == (AUTOTILE_S | AUTOTILE_W) { return (TILE_SHAPE_CORNER, TILE_ROT_90) }
+    if m == (AUTOTILE_W | AUTOTILE_N) { return (TILE_SHAPE_CORNER, TILE_ROT_180) }
+    if m == (AUTOTILE_N | AUTOTILE_E) { return (TILE_SHAPE_CORNER, TILE_ROT_270) }
+    if m == (AUTOTILE_E | AUTOTILE_S | AUTOTILE_W) { return (TILE_SHAPE_TEE, 0u16) }
+    if m == (AUTOTILE_S | AUTOTILE_W | AUTOTILE_N) { return (TILE_SHAPE_TEE, TILE_ROT_90) }
+    if m == (AUTOTILE_W | AUTOTILE_N | AUTOTILE_E) { return (TILE_SHAPE_TEE, TILE_ROT_180) }
+    if m == (AUTOTILE_N | AUTOTILE_E | AUTOTILE_S) { return (TILE_SHAPE_TEE, TILE_ROT_270) }
+    (TILE_SHAPE_CROSS, 0u16)
 }
 
 pub fn emit_tilemap_visible(
@@ -462,6 +571,9 @@ pub fn emit_tilemap_visible(
     let rows = if atlas.rows > 0 { atlas.rows } else { 1 }
     let inv_c = 1.0 / cols.to_f32()
     let inv_r = 1.0 / rows.to_f32()
+    let raw_inset = if sprite_is_finite(atlas.uv_inset) && atlas.uv_inset > 0.0 { atlas.uv_inset } else { 0.0 }
+    let inset_u = gota.math.minf(raw_inset, inv_c * 0.45)
+    let inset_v = gota.math.minf(raw_inset, inv_r * 0.45)
 
     let tx0_f = gota.math.floorf((min_x - origin_x) / tile_w)
     let ty0_f = gota.math.floorf((min_y - origin_y) / tile_h)
@@ -480,25 +592,30 @@ pub fn emit_tilemap_visible(
     let emitted: u32 = 0
     for ty in y0..=y1 {
         let row_off = ty.to_u64() * wu
-        let wy = origin_y + ty.to_f32() * tile_h
+        let wy0 = origin_y + ty.to_f32() * tile_h
+        let wy1 = origin_y + (ty + 1).to_f32() * tile_h
+        let cell_h = wy1 - wy0
         for tx in x0..=x1 {
             let idx = row_off + tx.to_u64()
             if idx >= grid.len { continue }
-            let tid = grid[idx]
+            let raw = grid[idx]
+            let tid = tile_id(raw)
             if tid == 0 { continue }
             let cell = (tid - 1).to_u32()
             let cc = (cell % cols).to_f32()
             let cr = (cell / cols).to_f32()
-            let u0 = cc * inv_c
-            let v0 = cr * inv_r
-            let u1 = (cc + 1.0) * inv_c
-            let v1 = (cr + 1.0) * inv_r
+            let u0 = cc * inv_c + inset_u
+            let v0 = cr * inv_r + inset_v
+            let u1 = (cc + 1.0) * inv_c - inset_u
+            let v1 = (cr + 1.0) * inv_r - inset_v
+            let wx0 = origin_x + tx.to_f32() * tile_w
+            let wx1 = origin_x + (tx + 1).to_f32() * tile_w
             let item = SpriteItem {
-                x: origin_x + tx.to_f32() * tile_w
-                y: wy
+                x: wx0
+                y: wy0
                 z_hop: 0.0
-                w: tile_w
-                h: tile_h
+                w: wx1 - wx0
+                h: cell_h
                 rot: 0.0
                 pivot_x: 0.0
                 pivot_y: 0.0
@@ -513,7 +630,7 @@ pub fn emit_tilemap_visible(
                 flash_mix: 0.0
                 tex_id: atlas.tex_id
                 normal_tex_id: atlas.normal_tex_id
-                flags: atlas.flags
+                flags: atlas.flags ^ tile_xform_to_sprite_flags(raw)
                 sort_key: atlas.sort_key
             }
             if batch.push(item) {

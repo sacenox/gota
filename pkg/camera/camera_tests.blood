@@ -316,3 +316,29 @@ test "camera2d rejects non-finite inputs without poisoning state" {
     cam.step(nan, 10.0, inf, nan, 1280.0, 720.0, cfg, nan)
     assert cam.x == 0.0 && cam.y == 0.0
 }
+
+test "camera2d screen_to_world_virtual removes physical-vs-virtual aim drift" {
+    let cam = EMPTY_CAMERA_2D
+    cam.x = 150.0
+    cam.y = -80.0
+    cam.zoom = 1.5
+    cam.rot_rad = 0.25
+
+    let (cx, cy) = cam.screen_to_world_virtual(960.0, 540.0, 1920.0, 1080.0, 1280.0, 720.0)
+    assert gota.math.absf(cx - 150.0) < 0.01
+    assert gota.math.absf(cy + 80.0) < 0.01
+
+    let (virt_wx, virt_wy) = cam.screen_to_world(320.0, 180.0, 1280.0, 720.0)
+    let (phys_wx, phys_wy) = cam.screen_to_world_virtual(480.0, 270.0, 1920.0, 1080.0, 1280.0, 720.0)
+    assert gota.math.absf(virt_wx - phys_wx) < 0.01
+    assert gota.math.absf(virt_wy - phys_wy) < 0.01
+
+    let (fb_x, fb_y) = cam.screen_to_world_virtual(640.0, 360.0, 1280.0, 720.0, 0.0, 0.0)
+    assert gota.math.absf(fb_x - 150.0) < 0.01
+    assert gota.math.absf(fb_y + 80.0) < 0.01
+
+    let z = 0.0f32
+    let nan = z / z
+    let (nx, ny) = cam.screen_to_world_virtual(nan, nan, 1920.0, 1080.0, 1280.0, 720.0)
+    assert gota.math.absf(nx - 150.0) < 0.01 && gota.math.absf(ny + 80.0) < 0.01
+}

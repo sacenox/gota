@@ -226,15 +226,20 @@ export async function bootGame(config) {
               }
               const texResp = await fetch(url);
               if (!texResp.ok) throw new Error(`HTTP ${texResp.status}`);
+              const premul = entry.premultiplyAlpha !== false && !entry.normal;
               const bitmap = await createImageBitmap(await texResp.blob(), {
                 imageOrientation: 'none',
                 colorSpaceConversion: 'none',
-                premultiplyAlpha: 'none',
+                premultiplyAlpha: premul ? 'premultiply' : 'none',
               });
               targetGpu.setTextureImage(id, bitmap, 2, {
                 filter: entry.filter,
                 wrap: entry.wrap,
                 srgb: entry.srgb,
+                normal: entry.normal,
+                premultiplyAlpha: premul,
+                alreadyPremultiplied: premul,
+                fixAlphaEdges: entry.fixAlphaEdges,
               });
               bitmap.close();
             } catch (err) {

@@ -173,6 +173,18 @@ pub fn TileGrid2D.new(width: u32, height: u32, tile_size: f32) -> TileGrid2D {
     }
 }
 
+pub fn TileGrid2D.reset(mut g: TileGrid2D, width: u32, height: u32, tile_size: f32) {
+    let total = width.to_u64() * height.to_u64()
+    g.width = if total <= MAX_GRID2D_CELLS { width } else { 0 }
+    g.height = if total <= MAX_GRID2D_CELLS { height } else { 0 }
+    g.tile_size = if p2d_is_finite(tile_size) && tile_size > 0.0 { tile_size } else { 16.0 }
+    g.origin_x = 0.0
+    g.origin_y = 0.0
+    for i in 0u64..MAX_GRID2D_CELLS {
+        g.tiles[i] = TILE_EMPTY
+    }
+}
+
 pub fn TileGrid2D.get(g: TileGrid2D, x: i32, y: i32) -> u8 {
     if x < 0 || y < 0 { return TILE_SOLID }
     let ux = x.to_u32()
@@ -492,6 +504,14 @@ pub fn SpatialHash2D.new(cell_size: f32) -> SpatialHash2D {
 }
 
 pub fn SpatialHash2D.clear(mut h: SpatialHash2D) {
+    for i in 0u64..SPATIAL_HASH_BUCKETS {
+        h.heads[i] = -1
+    }
+    h.count = 0
+}
+
+pub fn SpatialHash2D.reset(mut h: SpatialHash2D, cell_size: f32) {
+    h.cell_size = if p2d_is_finite(cell_size) && cell_size > 1.0 { cell_size } else { 32.0 }
     for i in 0u64..SPATIAL_HASH_BUCKETS {
         h.heads[i] = -1
     }

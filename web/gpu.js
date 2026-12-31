@@ -21,6 +21,7 @@ export const CMD_CAMERA_2D = 20;
 export const CMD_LIGHT2D_AMBIENT = 21;
 export const CMD_POINT_LIGHTS_2D = 22;
 export const CMD_SPRITE_BATCH = 23;
+export const CMD_AUDIO_MUTE = 24;
 
 export const UI_FLAG_NONE = 0;
 export const UI_FLAG_MULTIPLY = 1;
@@ -30,6 +31,9 @@ export const SPRITE_FLAG_SHADOW = 1;
 export const SPRITE_FLAG_EMISSIVE = 2;
 export const SPRITE_FLAG_ADDITIVE = 4;
 export const SPRITE_FLAG_PIXEL_SNAP = 8;
+export const SPRITE_FLAG_FLIP_H = 16;
+export const SPRITE_FLAG_FLIP_V = 32;
+export const SPRITE_FLAG_TRANSPOSE = 64;
 
 export const CLEAR_COLOR = 1;
 export const CLEAR_DEPTH = 2;
@@ -188,6 +192,7 @@ uniform vec4 uDynLightPosRad[16];
 uniform vec4 uDynLightColInt[16];
 uniform sampler2D uWorldTex;
 uniform float uHasWorldTex;
+uniform float uWorldTexPremul;
 uniform sampler2D uShadowMap;
 
 out vec4 fragColor;
@@ -291,7 +296,8 @@ void main() {
   float alpha = vColor.a;
   if (uHasWorldTex > 0.5) {
     vec4 tex = texture(uWorldTex, vUv);
-    albedo *= tex.rgb;
+    vec3 texRgb = (uWorldTexPremul > 0.5 && tex.a > 0.001) ? (tex.rgb / tex.a) : tex.rgb;
+    albedo *= texRgb;
     alpha *= tex.a;
     if (alpha < 0.01) discard;
   }
@@ -1076,6 +1082,7 @@ in vec4 vColor;
 
 uniform sampler2D uTex;
 uniform float uTexMode;
+uniform float uTexPremul;
 uniform float uMultiply;
 
 out vec4 fragColor;
@@ -1083,22 +1090,27 @@ out vec4 fragColor;
 void main() {
   vec4 outCol;
   if (vUvRect.x < 0.0) {
-    outCol = vColor;
+    outCol = vec4(vColor.rgb * vColor.a, vColor.a);
   } else if (uTexMode > 1.5) {
     float dist = texture(uTex, vUv).r;
     float w = clamp(fwidth(dist) * 0.85, 0.035, 0.14);
     float a = smoothstep(0.5 - w, 0.5 + w, dist);
     if (a < 0.01) discard;
-    outCol = vec4(vColor.rgb, vColor.a * a);
+    float fa = vColor.a * a;
+    outCol = vec4(vColor.rgb * fa, fa);
   } else if (uTexMode > 0.5) {
     vec4 s = texture(uTex, vUv);
-    outCol = vec4(vColor.rgb * s.rgb, vColor.a * s.a);
+    float fa = vColor.a * s.a;
+    vec3 rgb = uTexPremul > 0.5 ? (s.rgb * vColor.rgb * vColor.a) : (s.rgb * vColor.rgb * fa);
+    outCol = vec4(rgb, fa);
   } else {
     float mask = texture(uTex, vUv).r;
-    outCol = vec4(vColor.rgb, vColor.a * mask);
+    float fa = vColor.a * mask;
+    outCol = vec4(vColor.rgb * fa, fa);
   }
   if (uMultiply > 0.5) {
-    fragColor = vec4(mix(vec3(1.0), outCol.rgb, clamp(outCol.a, 0.0, 1.0)), 1.0);
+    float a = clamp(outCol.a, 0.0, 1.0);
+    fragColor = vec4(vec3(1.0 - a) + outCol.rgb, 1.0);
   } else {
     fragColor = outCol;
   }
@@ -1163,7 +1175,8 @@ void main() {
   float d2 = dot(vLocal, vLocal);
   if (d2 >= 1.0 || vAlpha <= 0.001) discard;
   float soft = smoothstep(1.0, 0.12, d2);
-  fragColor = vec4(0.04, 0.03, 0.06, vAlpha * soft);
+  float a = vAlpha * soft;
+  fragColor = vec4(vec3(0.04, 0.03, 0.06) * a, a);
 }
 `;
 
@@ -1177,6 +1190,7 @@ layout(location = 3) in vec4 iColor;
 layout(location = 4) in vec4 iMeta;
 
 uniform mat4 uViewProj2D;
+uniform vec2 uViewport2D;
 
 out vec3 vWorldPos;
 out vec2 vUv;
@@ -1197,22 +1211,35 @@ void main() {
   vec2 pivot = iHRotPivot.zw;
   vec2 local = (c - pivot) * size;
   float rot = iHRotPivot.y;
-  float cr = cos(rot);
-  float sr = sin(rot);
-  vec2 rotated = vec2(local.x * cr - local.y * sr, local.x * sr + local.y * cr);
+  vec2 rotated = local;
+  if (rot != 0.0) {
+    float cr = cos(rot);
+    float sr = sin(rot);
+    rotated = vec2(local.x * cr - local.y * sr, local.x * sr + local.y * cr);
+  }
   int flags = int(floor(iMeta.w + 0.5));
   vec2 basePos = vec2(iPosHopW.x, iPosHopW.y - iPosHopW.z);
-  if ((flags & 8) != 0) {
-    basePos = floor(basePos + 0.5);
-  }
   vec2 wp = basePos + rotated;
-  gl_Position = uViewProj2D * vec4(wp, 0.0, 1.0);
+  vec4 clipPos = uViewProj2D * vec4(wp, 0.0, 1.0);
+  if ((flags & 8) != 0) {
+    vec2 vp = max(uViewport2D, vec2(1.0));
+    vec2 px = (clipPos.xy * 0.5 + 0.5) * vp;
+    px = floor(px + 0.5);
+    clipPos.xy = (px / vp) * 2.0 - 1.0;
+  }
+  gl_Position = clipPos;
   vWorldPos = vec3(wp, iPosHopW.z);
-  vUv = mix(iUvRect.xy, iUvRect.zw, c);
+  bool flagFlipH = (flags & 16) != 0;
+  bool flagFlipV = (flags & 32) != 0;
+  bool flagTranspose = (flags & 64) != 0;
+  vec2 uvC = flagTranspose ? c.yx : c;
+  if (flagFlipH) uvC.x = 1.0 - uvC.x;
+  if (flagFlipV) uvC.y = 1.0 - uvC.y;
+  vUv = mix(iUvRect.xy, iUvRect.zw, uvC);
   vColor = iColor;
   vFlashFlagsRot = vec3(iMeta.x, iMeta.w, rot);
-  float fx = (size.x < 0.0 ? -1.0 : 1.0) * (iUvRect.z < iUvRect.x ? -1.0 : 1.0);
-  float fy = (size.y < 0.0 ? -1.0 : 1.0) * (iUvRect.w < iUvRect.y ? -1.0 : 1.0);
+  float fx = (size.x < 0.0 ? -1.0 : 1.0) * (iUvRect.z < iUvRect.x ? -1.0 : 1.0) * (flagFlipH ? -1.0 : 1.0);
+  float fy = (size.y < 0.0 ? -1.0 : 1.0) * (iUvRect.w < iUvRect.y ? -1.0 : 1.0) * (flagFlipV ? -1.0 : 1.0);
   vFlipSign = vec2(fx, fy);
 }
 `;
@@ -1230,6 +1257,8 @@ uniform sampler2D uTex;
 uniform sampler2D uNormalTex;
 uniform float uHasTex;
 uniform float uHasNormalTex;
+uniform float uTexPremul;
+uniform float uNormalPremul;
 uniform vec4 uAmbient2D;
 uniform int uLight2DCount;
 uniform vec4 uLight2DPosRad[32];
@@ -1239,8 +1268,11 @@ out vec4 fragColor;
 
 void main() {
   vec4 tex = uHasTex > 0.5 ? texture(uTex, vUv) : vec4(1.0);
-  vec4 base = vec4(tex.rgb * vColor.rgb, tex.a * vColor.a);
-  if (base.a < 0.01) discard;
+  float alpha = tex.a * vColor.a;
+  if (alpha < 0.01) discard;
+  vec3 premulBase = (uHasTex > 0.5 && uTexPremul > 0.5)
+    ? (tex.rgb * vColor.rgb * vColor.a)
+    : (tex.rgb * vColor.rgb * alpha);
 
   int flags = int(floor(vFlashFlagsRot.y + 0.5));
   bool isEmissive = (flags & 2) != 0;
@@ -1248,17 +1280,25 @@ void main() {
 
   vec3 col;
   if (isEmissive || isAdditive) {
-    col = base.rgb;
+    col = premulBase;
   } else {
     vec3 N = vec3(0.0, 0.0, 1.0);
     if (uHasNormalTex > 0.5) {
-      vec3 nMap = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
-      nMap.xy *= vFlipSign;
-      float cr = cos(vFlashFlagsRot.z);
-      float sr = sin(vFlashFlagsRot.z);
-      vec2 rn = vec2(nMap.x * cr - nMap.y * sr, nMap.x * sr + nMap.y * cr);
-      nMap.xy = rn;
-      N = length(nMap) > 1e-5 ? normalize(nMap) : vec3(0.0, 0.0, 1.0);
+      vec4 nTex = texture(uNormalTex, vUv);
+      if (nTex.a > 0.001) {
+        vec3 nRgb = uNormalPremul > 0.5 ? (nTex.rgb / nTex.a) : nTex.rgb;
+        vec3 nMap = nRgb * 2.0 - 1.0;
+        nMap.xy *= vFlipSign;
+        if ((flags & 64) != 0) {
+          nMap.xy = nMap.yx;
+        }
+        if (vFlashFlagsRot.z != 0.0) {
+          float cr = cos(vFlashFlagsRot.z);
+          float sr = sin(vFlashFlagsRot.z);
+          nMap.xy = vec2(nMap.x * cr - nMap.y * sr, nMap.x * sr + nMap.y * cr);
+        }
+        N = length(nMap) > 1e-5 ? normalize(nMap) : vec3(0.0, 0.0, 1.0);
+      }
     }
     vec3 lit = uAmbient2D.rgb * uAmbient2D.w;
     for (int i = 0; i < 32; i++) {
@@ -1280,12 +1320,13 @@ void main() {
         lit += colInt.rgb * (colInt.w * ndl * falloff);
       }
     }
-    col = base.rgb * lit;
+    lit = lit / (1.0 + max(lit - vec3(1.0), vec3(0.0)) * 0.45);
+    col = premulBase * lit;
   }
 
   float flash = clamp(vFlashFlagsRot.x, 0.0, 1.0);
-  col = mix(col, vec3(1.0), flash);
-  fragColor = vec4(col, base.a);
+  col = mix(col, vec3(alpha), flash);
+  fragColor = vec4(col, alpha);
 }
 `;
 
@@ -1432,6 +1473,7 @@ function queryLitUniforms(gl, prog) {
     uEmissiveMat: gl.getUniformLocation(prog, 'uEmissiveMat'),
     uUseVertAlpha: gl.getUniformLocation(prog, 'uUseVertAlpha'),
     uHasWorldTex: gl.getUniformLocation(prog, 'uHasWorldTex'),
+    uWorldTexPremul: gl.getUniformLocation(prog, 'uWorldTexPremul'),
     uCamPosTime: gl.getUniformLocation(prog, 'uCamPosTime'),
     uKeyDirAmbient: gl.getUniformLocation(prog, 'uKeyDirAmbient'),
     uLightCount: gl.getUniformLocation(prog, 'uLightCount'),
@@ -1542,6 +1584,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uViewport: gl.getUniformLocation(uiProg, 'uViewport'),
     uTex: gl.getUniformLocation(uiProg, 'uTex'),
     uTexMode: gl.getUniformLocation(uiProg, 'uTexMode'),
+    uTexPremul: gl.getUniformLocation(uiProg, 'uTexPremul'),
     uMultiply: gl.getUniformLocation(uiProg, 'uMultiply'),
   };
   gl.useProgram(ui2d.prog);
@@ -1553,6 +1596,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uViewport: gl.getUniformLocation(uiSpriteProg, 'uViewport'),
     uTex: gl.getUniformLocation(uiSpriteProg, 'uTex'),
     uTexMode: gl.getUniformLocation(uiSpriteProg, 'uTexMode'),
+    uTexPremul: gl.getUniformLocation(uiSpriteProg, 'uTexPremul'),
     uMultiply: gl.getUniformLocation(uiSpriteProg, 'uMultiply'),
   };
   gl.useProgram(uiSprites.prog);
@@ -1568,10 +1612,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   const sprite2d = {
     prog: sprite2dProg,
     uViewProj2D: gl.getUniformLocation(sprite2dProg, 'uViewProj2D'),
+    uViewport2D: gl.getUniformLocation(sprite2dProg, 'uViewport2D'),
     uTex: gl.getUniformLocation(sprite2dProg, 'uTex'),
     uNormalTex: gl.getUniformLocation(sprite2dProg, 'uNormalTex'),
     uHasTex: gl.getUniformLocation(sprite2dProg, 'uHasTex'),
     uHasNormalTex: gl.getUniformLocation(sprite2dProg, 'uHasNormalTex'),
+    uTexPremul: gl.getUniformLocation(sprite2dProg, 'uTexPremul'),
+    uNormalPremul: gl.getUniformLocation(sprite2dProg, 'uNormalPremul'),
     uAmbient2D: gl.getUniformLocation(sprite2dProg, 'uAmbient2D'),
     uLight2DCount: gl.getUniformLocation(sprite2dProg, 'uLight2DCount'),
     uLight2DPosRad: gl.getUniformLocation(sprite2dProg, 'uLight2DPosRad'),
@@ -1875,6 +1922,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       if (resolved === 1) gl.blendFunc(gl.ONE, gl.ONE);
       else if (resolved === 2) gl.blendFuncSeparate(gl.DST_COLOR, gl.ZERO, gl.ZERO, gl.ONE);
       else if (resolved === 3) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      else if (resolved === 4) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      else if (resolved === 5) gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
       else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
   }
@@ -2153,15 +2202,51 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     return mesh;
   }
 
+  function fixAlphaEdgesPixels(data, w, h) {
+    const src = new Uint8ClampedArray(data);
+    for (let y = 0; y < h; y++) {
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y + 1 < h ? y + 1 : h - 1;
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        if (src[idx + 3] !== 0) continue;
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x + 1 < w ? x + 1 : w - 1;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let n = 0;
+        for (let ny = y0; ny <= y1; ny++) {
+          for (let nx = x0; nx <= x1; nx++) {
+            const ni = (ny * w + nx) * 4;
+            if (src[ni + 3] > 0) {
+              r += src[ni];
+              g += src[ni + 1];
+              b += src[ni + 2];
+              n++;
+            }
+          }
+        }
+        if (n > 0) {
+          data[idx] = Math.round(r / n);
+          data[idx + 1] = Math.round(g / n);
+          data[idx + 2] = Math.round(b / n);
+        }
+      }
+    }
+  }
+
   function setTextureImage(texId, bitmap, format = 2, options = {}) {
     if (texId < 0 || texId >= MAX_TEXTURES || !bitmap) return;
+    const premul = format !== 3 && !(options && (options.premultiplyAlpha === false || options.normal === true));
     let slot = textures[texId];
     if (!slot) {
       const glTex = gl.createTexture();
-      slot = { glTex, format };
+      slot = { glTex, format, premultiplied: premul };
       textures[texId] = slot;
     } else {
       slot.format = format;
+      slot.premultiplied = premul;
     }
     setTex0(slot.glTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -2176,7 +2261,54 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       return;
     }
     const internalFormat = options && options.srgb === true ? gl.SRGB8_ALPHA8 : gl.RGBA8;
-    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    const isImageBitmap = typeof ImageBitmap !== 'undefined' && bitmap instanceof ImageBitmap;
+    if (premul) {
+      if (options && options.alreadyPremultiplied === true) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+      } else if (isImageBitmap && typeof document !== 'undefined' && bitmap.width > 0 && bitmap.height > 0) {
+        const scratch = document.createElement('canvas');
+        scratch.width = bitmap.width;
+        scratch.height = bitmap.height;
+        const ctx = scratch.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+          gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, scratch);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+        }
+      } else {
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      }
+    } else if (options && options.fixAlphaEdges !== false && typeof document !== 'undefined' && bitmap.width > 0 && bitmap.height > 0) {
+      const scratch = document.createElement('canvas');
+      scratch.width = bitmap.width;
+      scratch.height = bitmap.height;
+      const ctx = scratch.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0);
+        const imgData = ctx.getImageData(0, 0, scratch.width, scratch.height);
+        fixAlphaEdgesPixels(imgData.data, scratch.width, scratch.height);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          internalFormat,
+          scratch.width,
+          scratch.height,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          imgData.data,
+        );
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+      }
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    }
     if (options && options.filter === 'nearest') {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -2319,6 +2451,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     let k = startIdx;
     setProg(sprite2d.prog);
     gl.uniformMatrix4fv(sprite2d.uViewProj2D, false, vpMat);
+    gl.uniform2f(sprite2d.uViewport2D, canvas.width, canvas.height);
     gl.uniform4fv(sprite2d.uAmbient2D, ambient2d);
     gl.uniform1i(sprite2d.uLight2DCount, light2dCount);
     if (light2dCount > 0) {
@@ -2342,11 +2475,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       }
       const slot = texId >= 0 && texId < MAX_TEXTURES ? textures[texId] : null;
       const nSlot = normId >= 0 && normId < MAX_TEXTURES ? textures[normId] : null;
-      setBlend(true, additive ? 3 : 0);
+      setBlend(true, additive ? 5 : 4);
       setTexUnit(0, slot ? slot.glTex : fallbackTex);
       setTexUnit(1, nSlot ? nSlot.glTex : fallbackTex);
       gl.uniform1f(sprite2d.uHasTex, slot ? 1.0 : 0.0);
       gl.uniform1f(sprite2d.uHasNormalTex, nSlot ? 1.0 : 0.0);
+      gl.uniform1f(sprite2d.uTexPremul, slot && slot.premultiplied ? 1.0 : 0.0);
+      gl.uniform1f(sprite2d.uNormalPremul, nSlot && nSlot.premultiplied ? 1.0 : 0.0);
       setVao(sprite2dVao);
       bindSprite2dBase(k);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, runEnd - k);
@@ -2584,25 +2719,26 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           setDepthTest(false);
           setDepthWrite(false);
           setCull(false);
-          let cursor = 0;
-          while (cursor < count) {
-            const hasShadow = (Math.round(data[off + cursor * 20 + 19]) & SPRITE_FLAG_SHADOW) !== 0;
-            let segEnd = cursor + 1;
-            while (segEnd < count) {
-              const nextShadow = (Math.round(data[off + segEnd * 20 + 19]) & SPRITE_FLAG_SHADOW) !== 0;
-              if (nextShadow !== hasShadow) break;
-              segEnd++;
+          let firstShadow = -1;
+          for (let k = 0; k < count; k++) {
+            if ((Math.round(data[off + k * 20 + 19]) & SPRITE_FLAG_SHADOW) !== 0) {
+              firstShadow = k;
+              break;
             }
-            if (hasShadow) {
-              setBlend(true, 0);
-              setProg(sprite2dShadow.prog);
-              gl.uniformMatrix4fv(sprite2dShadow.uViewProj2D, false, vpMat);
-              setVao(sprite2dVao);
-              bindSprite2dBase(cursor);
-              gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, segEnd - cursor);
+          }
+          if (firstShadow < 0) {
+            drawSprite2dRuns(data, off, 0, count, vpMat);
+          } else {
+            if (firstShadow > 0) {
+              drawSprite2dRuns(data, off, 0, firstShadow, vpMat);
             }
-            drawSprite2dRuns(data, off, cursor, segEnd, vpMat);
-            cursor = segEnd;
+            setBlend(true, 4);
+            setProg(sprite2dShadow.prog);
+            gl.uniformMatrix4fv(sprite2dShadow.uViewProj2D, false, vpMat);
+            setVao(sprite2dVao);
+            bindSprite2dBase(firstShadow);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count - firstShadow);
+            drawSprite2dRuns(data, off, firstShadow, count, vpMat);
           }
         }
       } else if (op === CMD_UPLOAD_MESH && argCount >= 5) {
@@ -2645,6 +2781,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             if (world3d.uHasWorldTex !== null) {
               gl.uniform1f(world3d.uHasWorldTex, wSlot ? 1.0 : 0.0);
             }
+            if (world3d.uWorldTexPremul !== null) {
+              gl.uniform1f(world3d.uWorldTexPremul, wSlot && wSlot.premultiplied ? 1.0 : 0.0);
+            }
             setVao(mesh.vao);
             gl.drawElements(gl.TRIANGLES, mesh.idxCount, gl.UNSIGNED_INT, 0);
           }
@@ -2667,7 +2806,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(off, off + needed));
           setDepthTest(false);
           setDepthWrite(false);
-          setBlend(true, 0);
+          setBlend(true, 4);
           setCull(false);
           setProg(ui2d.prog);
           gl.uniform2f(ui2d.uViewport, canvas.width, canvas.height);
@@ -2675,6 +2814,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           setTex0(slot ? slot.glTex : fallbackTex);
           const mode = !slot ? 0.0 : slot.format === 3 ? 2.0 : slot.format === 2 ? 1.0 : 0.0;
           gl.uniform1f(ui2d.uTexMode, mode);
+          gl.uniform1f(ui2d.uTexPremul, slot && slot.premultiplied ? 1.0 : 0.0);
           gl.uniform1f(ui2d.uMultiply, 0.0);
           setVao(uiVao);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
@@ -2699,7 +2839,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           const multiply = (uiFlags & UI_FLAG_MULTIPLY) !== 0;
           setDepthTest(false);
           setDepthWrite(false);
-          setBlend(true, multiply ? 2 : 0);
+          setBlend(true, multiply ? 2 : 4);
           setCull(false);
           setProg(uiSprites.prog);
           gl.uniform2f(uiSprites.uViewport, canvas.width, canvas.height);
@@ -2707,6 +2847,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           setTex0(slot ? slot.glTex : fallbackTex);
           const mode = !slot ? 0.0 : slot.format === 3 ? 2.0 : slot.format === 2 ? 1.0 : 0.0;
           gl.uniform1f(uiSprites.uTexMode, mode);
+          gl.uniform1f(uiSprites.uTexPremul, slot && slot.premultiplied ? 1.0 : 0.0);
           gl.uniform1f(uiSprites.uMultiply, multiply ? 1.0 : 0.0);
           setVao(uiSpriteVao);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
@@ -2726,6 +2867,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           } else if (off + count * 4 <= data.length) {
             audio.updateLoops(data, count, off);
           }
+        }
+      } else if (op === CMD_AUDIO_MUTE && argCount >= 1) {
+        if (audio && typeof audio.setMuted === 'function') {
+          audio.setMuted(cmd[args] !== 0);
         }
       } else if (op === CMD_DRAW_ASSET && argCount >= 6) {
         const assetId = cmd[args];

@@ -171,3 +171,51 @@ test "ui rect degenerate insets and splits clamp cleanly to zero" {
     let (top, rest) = small.split_top(50.0, 8.0)
     assert top.h == 10.0 && rest.h == 0.0
 }
+
+test "ui drag state captures slider outside rect and theme toggle_off_text stays backwards compatible" {
+    let drag = UiDragState.new()
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 4096]
+    let w = gota.render.CmdWriter.new()
+    let r1 = rect(100.0, 100.0, 200.0, 24.0)
+    let r2 = rect(100.0, 160.0, 200.0, 24.0)
+
+    let p_down = UiPointer { x: 150.0, y: 112.0, down: true, pressed: true, released: false }
+    let s1 = draw_slider_captured(mut w, mut cmd, mut data, r1, 1, 0.0, 0.0, 100.0, p_down, mut drag, DEFAULT_UI_THEME)
+    assert drag.is_active(1) && s1.changed && s1.value > 15.0 && s1.value < 35.0
+
+    let p_outside = UiPointer { x: 340.0, y: 170.0, down: true, pressed: false, released: false }
+    let s1_out = draw_slider_captured(mut w, mut cmd, mut data, r1, 1, s1.value, 0.0, 100.0, p_outside, mut drag, DEFAULT_UI_THEME)
+    assert drag.is_active(1) && !s1_out.hovered && s1_out.changed && s1_out.value == 100.0
+
+    let s2_blocked = draw_slider_captured(mut w, mut cmd, mut data, r2, 2, 25.0, 0.0, 100.0, p_outside, mut drag, DEFAULT_UI_THEME)
+    assert !s2_blocked.changed && s2_blocked.value == 25.0 && drag.is_active(1)
+
+    let p_up = UiPointer { x: 340.0, y: 170.0, down: false, pressed: false, released: true }
+    let s1_rel = draw_slider_captured(mut w, mut cmd, mut data, r1, 1, s1_out.value, 0.0, 100.0, p_up, mut drag, DEFAULT_UI_THEME)
+    assert !drag.is_active(1) && !s1_rel.changed
+
+    let legacy_theme = UiTheme {
+        panel_bg: DEFAULT_UI_THEME.panel_bg
+        border: DEFAULT_UI_THEME.border
+        accent: DEFAULT_UI_THEME.accent
+        button_idle: DEFAULT_UI_THEME.button_idle
+        button_hover: DEFAULT_UI_THEME.button_hover
+        button_active: DEFAULT_UI_THEME.button_active
+        text: DEFAULT_UI_THEME.text
+        text_muted: DEFAULT_UI_THEME.text_muted
+        track_bg: DEFAULT_UI_THEME.track_bg
+        toggle_on: DEFAULT_UI_THEME.toggle_on
+        toggle_off: DEFAULT_UI_THEME.toggle_off
+        border_px: 2.0
+    }
+    assert legacy_theme.toggle_off_text.a == 1.0
+
+    let custom_theme = DEFAULT_UI_THEME
+    custom_theme.toggle_off_text = rgba(0.12, 0.14, 0.18, 1.0)
+    let atlas = test_atlas()
+    let data_before = w.data_len
+    let tr = draw_toggle(mut w, mut cmd, mut data, atlas, rect(10.0, 10.0, 180.0, 32.0), "MUTE", false, 16.0, EMPTY_UI_POINTER, custom_theme)
+    assert !tr.value && !tr.changed
+    assert w.data_len > data_before
+}

@@ -43,6 +43,8 @@ pub const EMPTY_UI_POINTER: UiPointer = UiPointer {
     released: false
 }
 
+pub const DEFAULT_TOGGLE_OFF_TEXT: UiColor = UiColor { r: 0.92, g: 0.94, b: 0.98, a: 1.0 }
+
 @repr(C)
 @derive(Copy)
 pub struct UiTheme {
@@ -58,6 +60,7 @@ pub struct UiTheme {
     pub toggle_on: UiColor
     pub toggle_off: UiColor
     pub border_px: f32
+    pub toggle_off_text: UiColor = DEFAULT_TOGGLE_OFF_TEXT
 }
 
 pub const DEFAULT_UI_THEME: UiTheme = UiTheme {
@@ -73,6 +76,17 @@ pub const DEFAULT_UI_THEME: UiTheme = UiTheme {
     toggle_on: UiColor { r: 0.20, g: 0.72, b: 0.42, a: 1.0 }
     toggle_off: UiColor { r: 0.26, g: 0.28, b: 0.34, a: 1.0 }
     border_px: 2.0
+    toggle_off_text: DEFAULT_TOGGLE_OFF_TEXT
+}
+
+@repr(C)
+@derive(Copy)
+pub struct UiDragState {
+    pub active_id: u32
+}
+
+pub const EMPTY_UI_DRAG_STATE: UiDragState = UiDragState {
+    active_id: 0
 }
 
 @repr(C)
@@ -266,7 +280,33 @@ pub fn draw_button(
     ButtonResult { hovered, held, clicked }
 }
 
-pub fn draw_slider(
+pub fn UiDragState.new() -> UiDragState {
+    EMPTY_UI_DRAG_STATE
+}
+
+pub fn UiDragState.clear(mut d: UiDragState) {
+    d.active_id = 0
+}
+
+pub fn UiDragState.is_active(d: UiDragState, widget_id: u32) -> bool {
+    widget_id != 0 && d.active_id == widget_id
+}
+
+pub fn UiDragState.update(mut d: UiDragState, widget_id: u32, hovered: bool, ptr: UiPointer) -> bool {
+    if widget_id == 0 { return false }
+    if d.active_id == 0 && hovered && ptr.pressed {
+        d.active_id = widget_id
+    }
+    if d.active_id == widget_id {
+        if ptr.down || ptr.pressed {
+            return true
+        }
+        d.active_id = 0
+    }
+    false
+}
+
+priv fn render_slider(
     mut w: gota.render.CmdWriter,
     mut cmd: [u32],
     mut data: [f32],
@@ -275,18 +315,19 @@ pub fn draw_slider(
     min_val: f32,
     max_val: f32,
     ptr: UiPointer,
+    hovered: bool,
+    dragging: bool,
     theme: UiTheme,
 ) -> SliderResult {
     let lo = gota.math.minf(min_val, max_val)
     let hi = gota.math.maxf(min_val, max_val)
     let span = gota.math.maxf(hi - lo, 1.0e-5)
     let cur = gota.math.clampf(value, lo, hi)
-    let hovered = r.contains(ptr.x, ptr.y)
     let changed = false
 
     let knob_w = gota.math.clampf(r.h * 0.55, 8.0, gota.math.maxf(r.w * 0.25, 8.0))
     let usable_w = gota.math.maxf(r.w - knob_w, 1.0)
-    if hovered && (ptr.pressed || ptr.down) {
+    if dragging {
         let t_new = gota.math.clampf((ptr.x - (r.x + knob_w * 0.5)) / usable_w, 0.0, 1.0)
         let v_new = lo + t_new * span
         if gota.math.absf(v_new - cur) > 1.0e-5 {
@@ -306,11 +347,45 @@ pub fn draw_slider(
     let q: u32 = 0
     q += w.push_solid_quad(mut data, r.x, track_y, r.w, track_h, theme.track_bg.r, theme.track_bg.g, theme.track_bg.b, theme.track_bg.a)
     q += w.push_solid_quad(mut data, r.x, track_y, fill_w, track_h, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a)
-    let knob_col = if hovered { theme.text } else { theme.button_hover }
+    let knob_col = if hovered || dragging { theme.text } else { theme.button_hover }
     q += push_bordered_box(mut w, mut data, knob_r, knob_col, theme.border, 1.5)
     w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
 
     SliderResult { value: cur, changed, hovered }
+}
+
+pub fn draw_slider(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: UiRect,
+    value: f32,
+    min_val: f32,
+    max_val: f32,
+    ptr: UiPointer,
+    theme: UiTheme,
+) -> SliderResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let dragging = hovered && (ptr.pressed || ptr.down)
+    render_slider(mut w, mut cmd, mut data, r, value, min_val, max_val, ptr, hovered, dragging, theme)
+}
+
+pub fn draw_slider_captured(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: UiRect,
+    widget_id: u32,
+    value: f32,
+    min_val: f32,
+    max_val: f32,
+    ptr: UiPointer,
+    mut drag: UiDragState,
+    theme: UiTheme,
+) -> SliderResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let dragging = drag.update(widget_id, hovered, ptr)
+    render_slider(mut w, mut cmd, mut data, r, value, min_val, max_val, ptr, hovered, dragging, theme)
 }
 
 pub fn draw_toggle(
@@ -351,7 +426,8 @@ pub fn draw_toggle(
     let st_w = gota.font.text_width_str(atlas, state_txt, badge_sz)
     let st_x = pill_r.x + (pill_r.w - st_w) * 0.5
     let st_y = atlas.text_y_centered(pill_r.y, pill_r.h, badge_sz)
-    let badge_style = gota.font.TextStyle.with_shadow(badge_sz, theme.text.r, theme.text.g, theme.text.b, theme.text.a)
+    let badge_col = if next_val { theme.text } else { theme.toggle_off_text }
+    let badge_style = gota.font.TextStyle.with_shadow(badge_sz, badge_col.r, badge_col.g, badge_col.b, badge_col.a)
     q += gota.font.emit_text(atlas, mut w, mut data, state_txt, st_x, st_y, badge_style)
 
     w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)

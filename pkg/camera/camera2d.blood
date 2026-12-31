@@ -269,6 +269,24 @@ pub fn Camera2D.screen_to_world(cam: Camera2D, sx: f32, sy: f32, vp_w: f32, vp_h
     (cx + dx, cy + dy)
 }
 
+pub fn Camera2D.screen_to_world_virtual(
+    cam: Camera2D,
+    sx: f32,
+    sy: f32,
+    vp_w: f32,
+    vp_h: f32,
+    virt_w: f32,
+    virt_h: f32,
+) -> (f32, f32) {
+    let pw = if cam2d_is_finite(vp_w) && vp_w > 1.0e-4 { vp_w } else { 1.0 }
+    let ph = if cam2d_is_finite(vp_h) && vp_h > 1.0e-4 { vp_h } else { 1.0 }
+    let vw = if cam2d_is_finite(virt_w) && virt_w > 1.0e-4 { virt_w } else { pw }
+    let vh = if cam2d_is_finite(virt_h) && virt_h > 1.0e-4 { virt_h } else { ph }
+    let vx = (if cam2d_is_finite(sx) { sx } else { pw * 0.5 }) * (vw / pw)
+    let vy = (if cam2d_is_finite(sy) { sy } else { ph * 0.5 }) * (vh / ph)
+    cam.screen_to_world(vx, vy, vw, vh)
+}
+
 pub fn Camera2D.visible_aabb(cam: Camera2D, vp_w: f32, vp_h: f32) -> Aabb2D {
     let (x0, y0) = cam.screen_to_world(0.0, 0.0, vp_w, vp_h)
     let (x1, y1) = cam.screen_to_world(vp_w, 0.0, vp_w, vp_h)

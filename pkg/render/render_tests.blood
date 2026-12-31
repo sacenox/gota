@@ -300,3 +300,17 @@ test "cmd writer encodes 2d camera, ambient, 32-clamped point lights, and sprite
     assert data[sp_off.to_u64() + 18] == 3.0
     assert data[sp_off.to_u64() + 19] == (SPRITE_FLAG_SHADOW | SPRITE_FLAG_ADDITIVE).to_f32()
 }
+
+test "cmd writer encodes CMD_AUDIO_MUTE and sprite flip flags have expected bit values" {
+    assert SPRITE_FLAG_FLIP_H == 16
+    assert SPRITE_FLAG_FLIP_V == 32
+    assert SPRITE_FLAG_TRANSPOSE == 64
+
+    let cmd = [0u32; 16]
+    let w = CmdWriter.new()
+    w.emit_audio_mute(mut cmd, true)
+    w.emit_audio_mute(mut cmd, false)
+    assert w.cmd_len == 6
+    assert cmd[0] == CMD_AUDIO_MUTE && cmd[1] == 1 && cmd[2] == 1
+    assert cmd[3] == CMD_AUDIO_MUTE && cmd[4] == 1 && cmd[5] == 0
+}

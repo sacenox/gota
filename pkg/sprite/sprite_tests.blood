@@ -242,3 +242,80 @@ test "emit_tilemap_visible handles negative origin and empty visibility cleanly"
     let miss = emit_tilemap_visible(grid, 2, 2, 0.0, 0.0, 16.0, 16.0, mut batch_miss, 500.0, 500.0, 600.0, 600.0, atlas)
     assert miss == 0
 }
+
+test "sprite item with_flip sets and clears flip flags declaratively while preserving other flags" {
+    let base = SpriteItem.quad(10.0, 20.0, 32.0, 32.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    base.flags = SPRITE_FLAG_SHADOW | SPRITE_FLAG_PIXEL_SNAP
+
+    let fh = base.with_flip(true, false)
+    assert (fh.flags & SPRITE_FLAG_FLIP_H) != 0
+    assert (fh.flags & SPRITE_FLAG_FLIP_V) == 0
+    assert (fh.flags & SPRITE_FLAG_SHADOW) != 0
+    assert (fh.flags & SPRITE_FLAG_PIXEL_SNAP) != 0
+
+    let fhv = fh.with_flip(true, true)
+    assert (fhv.flags & SPRITE_FLAG_FLIP_H) != 0
+    assert (fhv.flags & SPRITE_FLAG_FLIP_V) != 0
+
+    let cleared = fhv.with_flip(false, false)
+    assert cleared.flags == (SPRITE_FLAG_SHADOW | SPRITE_FLAG_PIXEL_SNAP)
+}
+
+test "tilemap2d orientation flags, 8-bit autotile, shape xform, uv_inset, and in-place reset" {
+    let tm = Tilemap2D.new(5, 5, 24.0, 24.0)
+    tm.set(2, 2, tile_pack(3, TILE_ROT_90))
+    tm.set(2, 1, tile_pack(3, TILE_FLIP_H))
+    tm.set(3, 2, tile_pack(3, TILE_ROT_180))
+    tm.set(3, 1, tile_pack(3, TILE_ROT_270))
+    tm.set(1, 3, tile_pack(3, TILE_FLIP_V))
+
+    assert tile_id(tm.get(2, 2)) == 3
+    assert tile_flags(tm.get(2, 2)) == TILE_ROT_90
+    assert tile_xform_to_sprite_flags(TILE_ROT_90) == (SPRITE_FLAG_TRANSPOSE | SPRITE_FLAG_FLIP_V)
+    assert tile_xform_to_sprite_flags(TILE_ROT_180) == (SPRITE_FLAG_FLIP_H | SPRITE_FLAG_FLIP_V)
+    assert tile_xform_to_sprite_flags(TILE_ROT_270) == (SPRITE_FLAG_TRANSPOSE | SPRITE_FLAG_FLIP_H)
+
+    let m8 = autotile_mask8(tm.tiles, 5, 5, 2, 2, 3)
+    assert m8 == (AUTOTILE_N | AUTOTILE_E | AUTOTILE_NE)
+    assert (m8 & AUTOTILE_SW) == 0
+
+    let (sh_iso, xf_iso) = autotile4_shape_xform(0)
+    assert sh_iso == TILE_SHAPE_ISOLATED && xf_iso == 0
+    let (sh_end, xf_end) = autotile4_shape_xform(AUTOTILE_W)
+    assert sh_end == TILE_SHAPE_END && xf_end == TILE_ROT_90
+    let (sh_str, xf_str) = autotile4_shape_xform(AUTOTILE_E | AUTOTILE_W)
+    assert sh_str == TILE_SHAPE_STRAIGHT && xf_str == TILE_ROT_90
+    let (sh_cor, xf_cor) = autotile4_shape_xform(AUTOTILE_N | AUTOTILE_E)
+    assert sh_cor == TILE_SHAPE_CORNER && xf_cor == TILE_ROT_270
+    let (sh_tee, xf_tee) = autotile4_shape_xform(AUTOTILE_W | AUTOTILE_N | AUTOTILE_E)
+    assert sh_tee == TILE_SHAPE_TEE && xf_tee == TILE_ROT_180
+    let (sh_x, xf_x) = autotile4_shape_xform(AUTOTILE_N | AUTOTILE_E | AUTOTILE_S | AUTOTILE_W)
+    assert sh_x == TILE_SHAPE_CROSS && xf_x == 0
+
+    let inset = half_texel_inset(512.0)
+    assert gota.math.absf(inset - (0.5 / 512.0)) < 1.0e-6
+    let batch = SpriteBatch.new()
+    let atlas = TileAtlasDesc {
+        tex_id: 1
+        normal_tex_id: 2
+        cols: 4
+        rows: 4
+        sort_key: -100.0
+        flags: SPRITE_FLAG_PIXEL_SNAP
+        uv_inset: inset
+    }
+    let emitted = tm.emit_visible(mut batch, 0.0, 0.0, 120.0, 120.0, atlas)
+    assert emitted == 5
+    let first = batch.items[0]
+    assert gota.math.absf(first.u0 - (0.5 + inset)) < 1.0e-6
+    assert gota.math.absf(first.u1 - (0.75 - inset)) < 1.0e-6
+    assert (first.flags & SPRITE_FLAG_PIXEL_SNAP) != 0
+    assert (first.flags & SPRITE_FLAG_FLIP_H) != 0
+    assert gota.math.absf((batch.items[0].x + batch.items[0].w) - batch.items[1].x) < 1.0e-6
+
+    tm.origin_x = 12.0
+    tm.reset(8, 6, 32.0, 32.0)
+    assert tm.width == 8 && tm.height == 6 && tm.tile_w == 32.0 && tm.tile_h == 32.0
+    assert tm.origin_x == 0.0 && tm.origin_y == 0.0
+    assert tm.get(2, 2) == 0 && tm.get(3, 1) == 0
+}

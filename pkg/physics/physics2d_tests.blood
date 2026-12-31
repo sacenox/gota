@@ -217,3 +217,26 @@ test "move_and_slide_aabb moves in negative directions and resolves solid wall c
     assert res.hit_x && res.normal_x == 1.0
     assert b.x >= 48.0 + 5.0
 }
+
+test "tilegrid2d and spatialhash2d reset in place without leaving stale state" {
+    let g = TileGrid2D.new(8, 8, 16.0)
+    g.origin_x = 10.0
+    g.origin_y = -20.0
+    g.set(3, 4, TILE_SOLID)
+    assert g.get(3, 4) == TILE_SOLID
+
+    g.reset(12, 10, 32.0)
+    assert g.width == 12 && g.height == 10 && g.tile_size == 32.0
+    assert g.origin_x == 0.0 && g.origin_y == 0.0
+    assert g.get(3, 4) == TILE_EMPTY
+
+    let sh = SpatialHash2D.new(32.0)
+    assert sh.insert(42, 16.0, 16.0, 8.0)
+    assert sh.count > 0
+    sh.reset(64.0)
+    assert sh.cell_size == 64.0 && sh.count == 0
+    let out = [0u32; 8]
+    assert sh.query_circle(16.0, 16.0, 40.0, mut out) == 0
+    assert sh.insert(99, 60.0, 60.0, 4.0)
+    assert sh.query_circle(60.0, 60.0, 8.0, mut out) == 1 && out[0] == 99
+}
