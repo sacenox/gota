@@ -1,74 +1,99 @@
 <p align="center">
-  <img src="assets/gota.svg" alt="Gota" width="76" height="76">
+  <img src="assets/gota.svg" alt="Gota" width="84" height="84">
 </p>
 
-<h1 align="center">Gota</h1>
+<h1 align="center">gota</h1>
 
 <p align="center">
-  Code-first, agent-native 3D game engine framework written in <strong>Blood</strong> (<code>0.0.28</code>) for WebAssembly and native targets, paired with a zero-dependency WebGL2 + Web Audio shell.
+  <strong>Code-first, agent-native 3D game engine framework in Blood &rarr; WebAssembly + WebGL2</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/sacenox/gota?style=flat-square&color=c9121e" alt="MIT License"></a>
+  <a href="https://github.com/sacenox/gota/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/sacenox/gota/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img src="https://img.shields.io/badge/Blood-0.0.28-c9121e?style=flat-square" alt="Blood 0.0.28"></a>
+  <img src="https://img.shields.io/badge/Target-WASM32%20%2B%20WebGL2-1e293b?style=flat-square" alt="WASM32 + WebGL2">
+  <img src="https://img.shields.io/badge/JS%20Deps-0-16a34a?style=flat-square" alt="Zero JS Deps">
+  <a href="https://github.com/sacenox/gota/releases"><img src="https://img.shields.io/github/v/release/sacenox/gota?style=flat-square&color=c9121e" alt="GitHub Release"></a>
+  <a href="https://github.com/sacenox/gota/discussions"><img src="https://img.shields.io/github/discussions/sacenox/gota?style=flat-square&color=3b82f6" alt="GitHub Discussions"></a>
+</p>
+
+<p align="center">
+  Pure <code>caps: []</code> Blood packages compiled to tiny LTO WebAssembly binaries, paired with a zero-dependency WebGL2 PBR + Web Audio browser shell and automated headless GPU benchmarking.
 </p>
 
 ---
 
-## Architecture
+## Visual Showcase
 
-Gota splits every game along a clean declarative boundary:
+<table>
+  <tr>
+    <td width="50%">
+      <a href="https://github.com/sacenox/yendor">
+        <img src="assets/showcase-yendor.png" alt="Yendor — 3D Blood-Moon Monolith Rogue gameplay" width="100%">
+      </a>
+      <br>
+      <strong><a href="https://github.com/sacenox/yendor">Yendor</a></strong> — 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port. Ships all 6 <code>gota.*</code> packages, 52 procedural Baku GLBs, and the generic <code>gota/web</code> shell in a <strong>310 KB</strong> release WASM running at <strong>127 FPS @ 1080p</strong> (Intel UHD 770).
+    </td>
+    <td width="50%">
+      <a href="examples/sandbox/">
+        <img src="assets/showcase-sandbox.png" alt="Gota Sandbox — procedural arterial drop studio scene" width="100%">
+      </a>
+      <br>
+      <strong><a href="examples/sandbox/">Gota Sandbox</a></strong> — Runnable end-to-end verification app in <strong>40 KB</strong> release WASM exercising all 6 runtime packages, custom <code>worldCustomFs</code> GLSL shading, SDF HUD layout, orbit spring camera, and Web Audio cues.
+    </td>
+  </tr>
+</table>
 
-1. **Pure Blood Runtime (`pkg/*`, `caps: []`):** Math, linear-memory render command encoding, SDF text layout, skeletal & GLB rig evaluation, spring-damped camera control, and deterministic audio cue scheduling compile together into a single LTO-optimized `wasm32-unknown-unknown` binary.
-2. **Native Blood Pipeline Tools (`tools/*`):** Pure-Blood CLI generators and validators for TrueType-to-SDF font atlases, GLB pivot/bufferView/texture optimization + declarative manifest codegen, and WAV mastering + automated audio QA.
-3. **Thin Browser Shell (`web/`):** Zero-dependency WebGL2 PBR renderer (GGX, 2048px PCF directional shadows, GPU skinning, instancing, half-res bloom, ACES + FXAA, context-loss recovery), glTF 2.0/GLB loader, and Web Audio playback with `DynamicsCompressorNode`.
+<details>
+<summary><strong>More reference builds: Yendor RIP Tombstone Scene &amp; Droplets (playable live)</strong></summary>
+<br>
+<p align="center">
+  <a href="https://github.com/sacenox/yendor">
+    <img src="assets/showcase-yendor-rip.png" alt="Yendor — 3D tombstone RIP screen with SDF typography and PBR altar" width="760">
+  </a>
+</p>
+<ul>
+  <li><strong><a href="https://github.com/sacenox/droplets">Droplets</a></strong> (<a href="https://droplets.xonecas.io">play live</a>) — 3D tabletop miniature Lemmings-inspired puzzle game powered by <code>gota.{math,camera,audio,rig,glb_tools}</code>, backed by <strong>70+ Blood unit tests</strong> and running at <strong>84–109 FPS</strong>.</li>
+</ul>
+</details>
 
-## Packages
+---
 
-### Runtime (`pkg/*`, `caps: []`, WASM32 + Native)
+## Why Gota? (Code-First for Coding Agents)
 
-| Package | Namespace | Purpose |
+Traditional 3D engines hide game state inside visual editors, binary scene files, and inspector clicks. Coding agents cannot reliably diff, test, or reason about editor clicks. Gota flips the stack so every subsystem lives in plain, deterministic, inspectable Blood code.
+
+| Concern | GUI-First Engines (Godot / Unity / Unreal) | Gota (Code-First &amp; Agent-Native) |
 | :--- | :--- | :--- |
-| `pkg/math` | `gota.math` | `@repr(C)` `Vec3`, `Quat`, `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` (`ZERO_SPRING`, `ONE_SPRING`) |
-| `pkg/render` | `gota.render` | Zero-GC linear-memory `CmdWriter` (including `emit_sound_queue`), procedural `MeshBuilder`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
-| `pkg/font` | `gota.font` | Data-driven `FontAtlas`, optional `TextStyle` drop shadow, SDF text measurement and quad emission |
-| `pkg/rig` | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, TRS + morph-target clip sampler and cross-clip blender |
-| `pkg/camera` | `gota.camera` | `CameraPose`, `CameraOutput`, const-constructible `OrbitCamera` (asymmetric & zoom-coupled pan bounds, configurable drag/wheel sensitivity), `IsoFollowCamera`, crane-arc transitions, texel-snapped `make_shadow_view` |
-| `pkg/audio` | `gota.audio` | Zero-dependency `@derive(Copy)` `SoundQueue` (`EMPTY_SOUND_QUEUE`), `merge_into`, per-cue cooldowns, xorshift32 pitch/gain jitter, parameterized stereo pan, mute toggle, flat `[cue_id, vol, pitch, pan]` `write_out` |
+| **Scene &amp; Game State** | Inspector hierarchies, `.tscn`/`.prefab` diffs, hidden editor state | Plain Blood structs and pure `caps: []` runtime packages |
+| **Testing &amp; Oracles** | Manual playtesting or fragile UI harness scripts | Fast headless `blood test` unit oracles on native targets with zero GPU required |
+| **Rendering Boundary** | Deep OO scene-graph coupling across native plugins | Flat linear-memory WASM &harr; WebGL2 command ABI (`gota.render.CmdWriter`) |
+| **3D Assets &amp; Rigs** | Point-and-click Blender exports and manual rig tweaks | Procedural Baku GLBs + pure-Blood `gota.glb_tools` pivot/texture/manifest CLI |
+| **Web Delivery** | Heavy JS bundlers, megabyte runtimes, npm dependency trees | 4 zero-dependency ES modules (`web/*.js`) + 40–310 KB LTO `.wasm` binaries |
+| **Performance &amp; Visual QA** | Ad-hoc profiler clicks | One-command `scripts/shots.sh` screenshots + `scripts/bench.sh` Chromium/Firefox GPU pass profiling |
 
-### Native CLI Tools (`tools/*`)
+### Clean Architectural Split
 
-| Package | Namespace | Purpose |
-| :--- | :--- | :--- |
-| `tools/font_gen` | `gota.font_gen` | Pure-Blood TTF parser & SDF atlas PNG + `pub const FONT_ATLAS: gota.font.FontAtlas` Blood code generator (`--ttf`, `--out-png`, `--out-blood`, `--namespace`, `--const`, `--cell`, `--em`, `--spread`, `--baseline`) |
-| `tools/glb_tools` | `gota.glb_tools` | GLB binary R/W, Z-up→Y-up `pivots`, `pivots-pack` bufferView deduplication, configurable `optimize-textures`, declarative `gen-manifest` (`assets.json` → `manifest.json` + Blood `ASSET_*`/rig codegen) |
-| `tools/sfx_qa` | `gota.sfx_qa` | Parameterized PCM-16 WAV encoder/decoder, `finalize_oneshot` mastering (DC removal, cosine fade, soft-clip, peak normalize), automated clip/NaN/click QA checker, and test click synthesis |
+1. **Pure Blood Runtime (`pkg/*`, `caps: []`):** Math, linear-memory render command encoding, SDF text layout, skeletal and GLB rig evaluation, spring-damped cameras, and deterministic audio cue scheduling compile cleanly for both `wasm32-unknown-unknown` and native tests with zero frame-loop heap churn.
+2. **Native Blood Pipeline Tools (`tools/*`):** Pure-Blood CLI utilities convert TTF fonts into SDF atlases, optimize GLB pivots/buffers/textures, emit declarative Blood asset manifests, and master/QA WAV audio.
+3. **Thin Browser Shell (`web/`):** Four zero-dependency ES modules handle WebGL2 GGX PBR rendering, 2048px PCF directional shadows, 16-bone GPU skinning, instancing, half-res bloom, ACES + FXAA, context-loss recovery, glTF 2.0/GLB loading, and Web Audio playback. Game rules, camera math, and UI layout never enter JS.
 
-### Browser Shell (`web/`) & Scripts (`scripts/`)
+---
 
-| Path | Role |
-| :--- | :--- |
-| `web/shell.js` | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, audioCues, audioOptions, shaders, onInit, assetOptions, onFrame, persistence, debugHooks })` |
-| `web/gpu.js` | WebGL2 command executor with GGX PBR, 2048px PCF shadow map, 16-bone skinning, instancing, half-res bloom, ACES + FXAA, and custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
-| `web/glb.js` | Standalone glTF 2.0 / GLB loader preserving rest TRS, local bounds, optional `TANGENT`, `doubleSided: "gltf" \| true \| false`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
-| `web/audio.js` | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, smooth mute, stereo pan |
-| `scripts/test-all.sh` | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
-| `scripts/baku.sh` | Baku (`ba`) + Blood toolchain wrapper |
-| `scripts/shots.sh` | Readiness-polled headless Chromium WebGL2 screenshot harness |
-| `scripts/bench.sh` | Portable WebGL2 GPU/CPU pass-timing profiler for Chromium and Firefox (`--help` for options) |
-| `scripts/sync-web.sh` | Copies `web/{audio,glb,gpu,shell}.js` into a consuming game's web directory with a `gota-web.json` commit stamp |
+## 5-Minute Quickstart
 
-## Games Built with Gota
+### 1. Run Gota locally
 
-Reference implementations built on Gota:
-
-- **[Yendor](https://github.com/sacenox/yendor)** — *Blood-Moon Monolith*: a 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port using all 6 `gota.{math,render,font,rig,camera,audio}` packages and the generic `gota/web` WebGL2/WebAudio shell.
-- **[Droplets](https://github.com/sacenox/droplets)** ([play live](https://droplets.xonecas.io)) — a 3D tabletop miniature Lemmings-inspired puzzle game using `gota.{math,camera,audio,rig,glb_tools}`.
-
-## Quickstart
-
-Run the full test suite across all runtime packages, tools, and sandbox:
+Clone the repository and run the full workspace test suite:
 
 ```bash
+git clone https://github.com/sacenox/gota.git
+cd gota
 ./scripts/test-all.sh
 ```
 
-Build and run the sandbox example:
+Build and launch the interactive 3D sandbox:
 
 ```bash
 cd examples/sandbox/game
@@ -77,34 +102,125 @@ cd ../../..
 caddy file-server --root . --listen 127.0.0.1:4190
 ```
 
-Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, zoom, and trigger audio cues on the procedural arterial-red drop studio scene.
+Open `http://127.0.0.1:4190/examples/sandbox/web/` to orbit, pan, zoom, and trigger audio cues on the procedural arterial-red drop scene.
 
-## Benchmarking
+### 2. Add Gota to a Blood game (pinned to `v0.2.0`)
 
-`scripts/bench.sh` measures WebGL2 GPU/CPU timings, per-pass shader breakdowns (via `EXT_disjoint_timer_query_webgl2`), and draw/triangle counts across Chromium and Firefox using Node's built-in HTTP server and browser debugging protocols.
+Add the runtime packages you need with `blood pkg add`:
 
-Inspect all CLI flags:
+```bash
+blood pkg add https://github.com/sacenox/gota.git --name gota.math   --tag v0.2.0 --path pkg/math
+blood pkg add https://github.com/sacenox/gota.git --name gota.render --tag v0.2.0 --path pkg/render
+blood pkg add https://github.com/sacenox/gota.git --name gota.font   --tag v0.2.0 --path pkg/font
+blood pkg add https://github.com/sacenox/gota.git --name gota.rig    --tag v0.2.0 --path pkg/rig
+blood pkg add https://github.com/sacenox/gota.git --name gota.camera --tag v0.2.0 --path pkg/camera
+blood pkg add https://github.com/sacenox/gota.git --name gota.audio  --tag v0.2.0 --path pkg/audio
+```
+
+Minimal `package.blood` targeting `wasm32-unknown-unknown` with pure `caps: []`:
+
+```blood
+Package {
+    name: "my_game"
+    src: "."
+    entry: "my_game"
+    caps: []
+    ffi: Ffi { symbols: ["game_*"] }
+    deps: [
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/camera" } }
+        Dep { name: "gota.audio",  source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.2.0", path: "pkg/audio" } }
+    ]
+}
+```
+
+### 3. Sync the zero-dependency web shell &amp; boot
+
+Copy `web/{audio,glb,gpu,shell}.js` into your game's `web/` directory (stamping `gota-web.json` with the exact Gota commit):
+
+```bash
+/path/to/gota/scripts/sync-web.sh ./web
+```
+
+Boot the WASM binary and optional custom GLSL hooks from your `web/main.js` (see [docs/shaders.md](docs/shaders.md)):
+
+```js
+import { bootGame } from './shell.js';
+
+bootGame({
+  wasmUrl: 'my_game.wasm',
+  ffiPrefix: 'game',
+  manifestUrl: 'assets/manifest.json',
+  fontUrl: 'textures/font-sdf.png',
+  audioCues: [null, 'audio/click.wav'],
+});
+```
+
+### 4. Profile GPU/CPU passes across Chromium &amp; Firefox
+
+`scripts/bench.sh` measures per-pass WebGL2 GPU/CPU timings (`EXT_disjoint_timer_query_webgl2`), draw calls, and triangle counts using Node's built-in HTTP server and browser debugging protocols:
 
 ```bash
 ./scripts/bench.sh --help
-```
-
-Example invocations:
-
-```bash
-# Quick Chromium smoke run against examples/sandbox
 ./scripts/bench.sh --browser chromium --res 1280x720 --frames 30
-
-# Full 1080p + 720p sweep across both browsers with JSON output and screenshots
 ./scripts/bench.sh --res 1920x1080,1280x720 --shots build/bench-shots --out build/bench.json
-
-# Benchmark another game directory with a query string and software WebGL fallback
 ./scripts/bench.sh --dir ../my-game/web --query "?shot=0" --gpu swiftshader
-
-# Benchmark an already-running local dev server
-./scripts/bench.sh --url http://127.0.0.1:4190/examples/sandbox/web/ --browser chromium
 ```
+
+---
+
+## Package &amp; Tooling Matrix
+
+### Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
+
+| Package | Namespace | Capabilities &amp; Highlights |
+| :--- | :--- | :--- |
+| [`pkg/math`](pkg/math) | `gota.math` | `@repr(C)` `Vec3`, `Quat`, `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` (`ZERO_SPRING`, `ONE_SPRING`) |
+| [`pkg/render`](pkg/render) | `gota.render` | Zero-GC linear-memory `CmdWriter` (with `emit_sound_queue`), procedural `MeshBuilder`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
+| [`pkg/font`](pkg/font) | `gota.font` | Data-driven `FontAtlas`, optional `TextStyle` drop shadow, SDF text measurement and quad emission |
+| [`pkg/rig`](pkg/rig) | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, TRS + morph-target clip sampler and cross-clip blender |
+| [`pkg/camera`](pkg/camera) | `gota.camera` | `CameraPose`, `CameraOutput`, const-constructible `OrbitCamera` (asymmetric and zoom-coupled pan bounds, configurable drag/wheel sensitivity), `IsoFollowCamera`, crane-arc transitions, texel-snapped `make_shadow_view` |
+| [`pkg/audio`](pkg/audio) | `gota.audio` | Zero-dependency `@derive(Copy)` `SoundQueue` (`EMPTY_SOUND_QUEUE`), `merge_into`, per-cue cooldowns, xorshift32 pitch/gain jitter, stereo pan, mute toggle, flat `[cue_id, vol, pitch, pan]` `write_out` |
+
+### Native CLI Tools (`tools/*`)
+
+| Tool | Namespace | Purpose |
+| :--- | :--- | :--- |
+| [`tools/font_gen`](tools/font_gen) | `gota.font_gen` | Pure-Blood TTF parser &amp; SDF atlas PNG + `pub const FONT_ATLAS: gota.font.FontAtlas` Blood codegen (`--ttf`, `--out-png`, `--out-blood`, `--namespace`, `--const`, `--cell`, `--em`, `--spread`, `--baseline`) |
+| [`tools/glb_tools`](tools/glb_tools) | `gota.glb_tools` | GLB binary R/W, Z-up &rarr; Y-up `pivots`, `pivots-pack` bufferView deduplication, configurable `optimize-textures`, declarative `gen-manifest` (`assets.json` &rarr; `manifest.json` + Blood `ASSET_*`/rig codegen) |
+| [`tools/sfx_qa`](tools/sfx_qa) | `gota.sfx_qa` | Parameterized PCM-16 WAV encoder/decoder, `finalize_oneshot` mastering (DC removal, cosine fade, soft-clip, peak normalize), automated clip/NaN/click QA checker, test click synthesis |
+
+### Browser Shell (`web/`) &amp; Automation (`scripts/`)
+
+| Path | Role |
+| :--- | :--- |
+| [`web/shell.js`](web/shell.js) | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, audioCues, audioOptions, shaders, onInit, assetOptions, onFrame, persistence, debugHooks })` |
+| [`web/gpu.js`](web/gpu.js) | WebGL2 command executor: GGX PBR, 2048px PCF directional shadows, 16-bone skinning, instancing, half-res bloom, ACES + FXAA, context-loss recovery, custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
+| [`web/glb.js`](web/glb.js) | Standalone glTF 2.0 / GLB loader preserving rest TRS, local bounds, optional `TANGENT`, `doubleSided: "gltf" \| true \| false`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
+| [`web/audio.js`](web/audio.js) | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, smooth mute, stereo pan |
+| [`scripts/test-all.sh`](scripts/test-all.sh) | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
+| [`scripts/baku.sh`](scripts/baku.sh) | Baku (`ba`) + Blood toolchain wrapper for procedural 3D modeling |
+| [`scripts/shots.sh`](scripts/shots.sh) | Readiness-polled headless Chromium WebGL2 screenshot harness |
+| [`scripts/bench.sh`](scripts/bench.sh) | Portable WebGL2 GPU/CPU pass-timing profiler for Chromium and Firefox |
+| [`scripts/sync-web.sh`](scripts/sync-web.sh) | Syncs `web/{audio,glb,gpu,shell}.js` into a consuming game with a `gota-web.json` commit stamp |
+
+---
+
+## Contributing &amp; Roadmap
+
+Gota grows toward a complete, modular, agent-native replacement for GUI-heavy 3D engines. Upcoming high-impact milestones include:
+
+- **v0.3 Renderer Upgrades:** RGBA32F instanced pose-texture GPU skinning for crowds, split static/dynamic shadow cascades, and frustum culling in `gota.render`.
+- **New Pure-Blood Packages (`caps: []`):** `gota.physics`, `gota.vfx`, `gota.input`, `gota.audio3d`, `gota.nav`, and `gota.net`.
+
+Explore the full plan and claim a milestone:
+
+- **[ROADMAP.md](ROADMAP.md)** — Detailed architecture targets for upcoming packages and v0.3 renderer features.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Dev setup, adding a `gota.*` package, working with coding agents via [AGENTS.md](AGENTS.md), and PR checklist.
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history (`v0.2.0`, `v0.1.0`).
+- **[GitHub Discussions](https://github.com/sacenox/gota/discussions)** — Design proposals, showcases, and Blood game-dev Q&amp;A.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT &mdash; see [LICENSE](LICENSE).
