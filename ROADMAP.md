@@ -10,19 +10,20 @@ Every runtime package under `pkg/*` upholds three invariants:
 
 ---
 
-## Shipped (`v0.3.1`)
+## Shipped (`v0.4.0`)
 
 - **9 pure `caps: []` runtime packages:** `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, and `gota.input`.
 - **Continuous 3D sphere physics (`gota.physics`):** 120 Hz `FixedClock`, flat-array `Bvh` (`query_aabb`, `raycast`, swept `cast_sphere` CCD), `SurfaceTable`, `KinematicBox` moving platforms, `TriggerVolume`, `GravityFrame` (90°/180° flips with 300 ms slerp), and `SphereBody` Schornbaum impulse solver with internal-edge seam smoothing.
 - **Zero-alloc VFX (`gota.vfx`):** Fixed-capacity `ParticlePool`, camera-facing tapered `RibbonTrail`, surface-aligned fading `DecalPool`, and per-vertex alpha `emit_to_render` batching.
 - **Action &amp; device input (`gota.input` + `web/shell.js`):** Physical scancode bitmask, Pointer Lock raw mouse deltas with spike rejection, Gamepad API polling with deadzones, queued edge actions, coyote-time, and jump-buffering.
 - **Camera, audio &amp; atmospheric upgrades:** Gravity-aware `ChaseOrbitCamera`, continuous looping `LoopBank` / `CMD_AUDIO_LOOPS`, procedural atmospheric `CMD_SKYBOX`, slice-based zero-alloc rig evaluation (`eval_pose_slices` / `blend_pose_slices`), and `OrbitConfig` `wheel_pull` / `wheel_recenter`.
-- **`v0.3.1` ergonomics &amp; showcase validation:** `@repr(C)` `ChaseOrbitCamera`, slice-backed BVH queries (`bvh_query_aabb_slices`, `bvh_raycast_slices`, `bvh_cast_sphere_slices`, `step_sphere_slices`), conditional Pointer Lock in `web/shell.js`, and 0644 `gota.font_gen` outputs — dogfooded end-to-end by **[Shudama (朱玉)](https://github.com/sacenox/shudama)** (8 `v0.3.1` packages + verbatim `gota/web/*`).
+- **`v0.3.1` ergonomics:** `@repr(C)` `ChaseOrbitCamera`, slice-backed BVH queries (`bvh_query_aabb_slices`, `bvh_raycast_slices`, `bvh_cast_sphere_slices`, `step_sphere_slices`), conditional Pointer Lock in `web/shell.js`, and `0644` `gota.font_gen` outputs.
+- **`v0.4.0` textured UI, multi-texture registry &amp; textured 3D VFX:** Parallel `texId = 1..31` texture registry (`bootGame({ textures })`), `CMD_UI_SPRITES` (rotated, 9-slice, and multiply-blended 2D quads), rotated SDF text (`emit_text_rot` / `emit_text_bytes_rot`), `CMD_WORLD_BIND_TEX` + stride-12 textured `MeshBuilder` (`vert_uv` / `quad_uv` / `finish_uv`), UV-mapped `ParticlePool`/`DecalPool`, surface-aligned `RibbonTrail.emit_surface_mesh`, checked BVH export (`Bvh.export_into_checked`), and `NaN`/non-finite input guards — dogfooded end-to-end by **[Shudama (朱玉)](https://github.com/sacenox/shudama)** (8 `v0.4.0` packages + verbatim `gota/web/*`, multi-texture artisanal washi HUD, 120 Hz Marble Blast physics, surface-aligned sumi-ink trails, &gt; 100 FPS @ 1080p on Intel UHD 770).
 - Native Blood asset pipeline tools (`gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`), zero-dependency WebGL2 PBR + Web Audio shell, and portable Chromium/Firefox benchmarking (`scripts/bench.sh`).
 
 ---
 
-## v0.4 — Renderer &amp; Crowd Performance Upgrades
+## v0.5 — Renderer &amp; Crowd Performance Upgrades
 
 High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–120 FPS on integrated GPUs.
 
@@ -40,7 +41,7 @@ High-impact upgrades targeting 100+ animated 3D entities at locked 1080p 60–12
 Each package below opens a clean, self-contained area for contributors to design and build.
 
 ### `gota.physics` (Next Extensions)
-- Primitive capsules, oriented boxes, convex hulls, and multi-body contact graphs building on the `v0.3.1` BVH + swept sphere solver.
+- Primitive capsules, oriented boxes, convex hulls, and multi-body contact graphs building on the `v0.4.0` BVH + swept sphere solver.
 
 ### `gota.audio3d` — Spatial 3D Audio &amp; Ambient Mixing
 - World-space emitters attached to `Vec3` positions and listener poses derived from `CameraPose`.
