@@ -2,6 +2,13 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.8.4] - 2026-12-31
+
+### Changed
+- Migrated the workspace, all 12 pure `caps: []` runtime packages, all 4 native Linux host packages (`window`, `gl`, `audio_out`, `native_host`), all 3 CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), all WASM and native examples, `scripts/baku.sh`, and documentation (`README.md`, `CONTRIBUTING.md`, `ROADMAP.md`, `AGENTS.md`, `docs/native-host.md`, `pkg/*/README.md`) to Blood `0.0.29` (`#60aab0c7`).
+- Updated `examples/sandbox/game/sandbox.blood` HUD subtitle to display Blood `0.0.29`.
+- Cleared internal `unmarked_copy` and `manual_for_else` lint advice in `pkg/physics/capsule.blood` (`@derive(Copy)` on private `SlideMoveOut` and `for ... else` search loops) and `pkg/sprite/sprite.blood` (`SpriteBatch.sort`).
+
 ## [0.8.3] - 2026-12-31
 
 ### Added

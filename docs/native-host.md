@@ -4,18 +4,18 @@
 
 ## Dual-Target Workspace Layout
 
-Blood `0.0.28` restricts `std.Unsafe` in `.Git` dependencies, so native launchers vendor `pkg/{window,gl,audio_out,native_host}` under `native/vendor/gota/` while the game simulation package keeps `caps: []` and imports pure runtime packages from git tags.
+Blood `0.0.29` restricts `std.Unsafe` in `.Git` dependencies, so native launchers vendor `pkg/{window,gl,audio_out,native_host}` under `native/vendor/gota/` while the game simulation package keeps `caps: []` and imports pure runtime packages from git tags.
 
 Sync the four native packages into `native/vendor/gota/`, rewrite `native_host/package.blood`'s five pure `caps: []` dependencies to match `--tag` (or local paths when omitted), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.8.3
+./scripts/sync-native.sh /path/to/my_game --tag v0.8.4
 ```
 
 Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `shell.js`) with `0644` permissions:
 
 ```bash
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.8.3
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.8.4
 ```
 
 Configure the game root `workspace.blood` to cover the pure simulation package, the vendored native host packages, and the native desktop binary:
@@ -44,7 +44,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.3", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.4", path: "pkg/render" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }

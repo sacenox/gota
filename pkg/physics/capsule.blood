@@ -445,16 +445,16 @@ priv fn smooth_capsule_seam_normal(
     let probe = Aabb.from_sphere(hit.point, radius * 0.25 + 0.05)
     let neighbors = [0u32; 32]
     let ncount = bvh_query_aabb_slices(nodes, tris, probe, mut neighbors)
-    let shared_coplanar = false
-    for i in 0u64..ncount.to_u64() {
+    let shared_coplanar = for i in 0u64..ncount.to_u64() {
         let ni = neighbors[i]
         if ni == hit.tri_index || ni.to_u64() >= tris.len { continue }
         let other = tris[ni.to_u64()]
         let (ocp, _) = closest_point_on_tri(hit.point, other.v0, other.v1, other.v2)
         if ocp.dist_sq(hit.point) < 0.0025 && other.normal.dot(tri.normal) > 0.99 {
-            shared_coplanar = true
-            break
+            break true
         }
+    } else {
+        false
     }
     let out = hit
     if shared_coplanar && tri.normal.dot(hit.normal) > 0.5 {
@@ -545,6 +545,7 @@ priv fn clip_velocity(vel: gota.math.Vec3, normal: gota.math.Vec3, overbounce: f
     out
 }
 
+@derive(Copy)
 priv struct SlideMoveOut {
     pub pos: gota.math.Vec3
     pub vel: gota.math.Vec3
@@ -610,33 +611,33 @@ priv fn slide_move_slices(
             wall_normal = n
         }
 
-        let dup = false
-        for pi in 0u64..num_planes {
+        let dup = for pi in 0u64..num_planes {
             if planes[pi].dot(n) > 0.99 {
-                dup = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !dup && num_planes < CAPSULE_MAX_CLIP_PLANES {
             planes[num_planes] = n
             num_planes += 1
         }
 
-        let resolved = false
-        for i in 0u64..num_planes {
+        let resolved = for i in 0u64..num_planes {
             let cand = clip_velocity(vel, planes[i], 1.001)
-            let ok = true
-            for j in 0u64..num_planes {
+            let ok = for j in 0u64..num_planes {
                 if j != i && cand.dot(planes[j]) < -1.0e-4 {
-                    ok = false
-                    break
+                    break false
                 }
+            } else {
+                true
             }
             if ok {
                 vel = cand
-                resolved = true
-                break
+                break true
             }
+        } else {
+            false
         }
 
         if !resolved {
@@ -649,12 +650,12 @@ priv fn slide_move_slices(
                         if dlen > 1.0e-5 {
                             let udir = dir.scale(1.0 / dlen)
                             let cand = udir.scale(vel.dot(udir))
-                            let ok = true
-                            for k in 0u64..num_planes {
+                            let ok = for k in 0u64..num_planes {
                                 if cand.dot(planes[k]) < -1.0e-4 {
-                                    ok = false
-                                    break
+                                    break false
                                 }
+                            } else {
+                                true
                             }
                             if ok {
                                 vel = cand

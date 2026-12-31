@@ -1,6 +1,6 @@
 # `gota.gltf`
 
-Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser in Blood (`0.0.28`) with zero host or engine dependencies.
+Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser in Blood (`0.0.29`) with zero host or engine dependencies.
 
 ## Capabilities
 

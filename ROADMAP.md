@@ -2,11 +2,11 @@
 
 Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` and native). Runtime packages under `pkg/*` declare `caps: []` with zero frame-loop heap allocation, while `web/*.js` stays a thin zero-dependency WebGL2 and Web Audio shell.
 
-## Shipped (`v0.1.0` through `v0.8.3`)
+## Shipped (`v0.1.0` through `v0.8.4`)
 
-`v0.8.3` ships 12 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`), 4 native Linux platform and host packages (`window`, `gl`, `audio_out`, `native_host`) with runtime `dlopen` loading and zero link-time OS `.so` dependencies, three native CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), a 2D and 3D WebGL2 + Web Audio browser shell, `sync-web.sh` and `sync-native.sh` vendor sync scripts, single-source `shaders/*.glsl` loading with headless EGL validation, IMA-ADPCM WAV audio, Wayland HiDPI scaling, API reference docs (`docs/`), and runnable browser and native examples. Five live WebGL2 games run on Gota: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
+`v0.8.4` targets Blood `0.0.29` and ships 12 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`), 4 native Linux platform and host packages (`window`, `gl`, `audio_out`, `native_host`) with runtime `dlopen` loading and zero link-time OS `.so` dependencies, three native CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), a 2D and 3D WebGL2 + Web Audio browser shell, `sync-web.sh` and `sync-native.sh` vendor sync scripts, single-source `shaders/*.glsl` loading with headless EGL validation, IMA-ADPCM WAV audio, Wayland HiDPI scaling, API reference docs (`docs/`), and runnable browser and native examples. Five live WebGL2 games run on Gota: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
 
-See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.8.3`.
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.8.4`.
 
 ## v0.9 - Multiplayer (`gota.net`, Issue #12)
 

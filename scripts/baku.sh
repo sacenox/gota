@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-BLOOD="${BLOOD:-$HOME/.blood/toolchains/v0.0.28/blood}"
+BLOOD="${BLOOD:-$HOME/.blood/toolchains/v0.0.29/blood}"
 if [ ! -x "$BLOOD" ]; then
   BLOOD="$(command -v blood)"
 fi

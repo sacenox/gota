@@ -311,12 +311,12 @@ pub fn SpriteBatch.sort(mut b: SpriteBatch) {
     let n = std.num.min(b.count.to_u64(), MAX_SPRITES)
     if n <= 1 { return }
 
-    let already_sorted = true
-    for i in 1u64..n {
+    let already_sorted = for i in 1u64..n {
         if b.items[i - 1].sort_key > b.items[i].sort_key {
-            already_sorted = false
-            break
+            break false
         }
+    } else {
+        true
     }
     if already_sorted { return }
 

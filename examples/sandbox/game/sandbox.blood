@@ -367,7 +367,7 @@ pub fn State.step(
     let title = "GOTA SANDBOX"
     let title_sz: f32 = 24.0
     let title_w = gota.font.text_width_str(atlas, title, title_sz)
-    let sub = "BLOOD 0.0.28  |  WASM32 + WEBGL2 PBR + SDF"
+    let sub = "BLOOD 0.0.29  |  WASM32 + WEBGL2 PBR + SDF"
     let sub_sz: f32 = 12.5
     let sub_w = gota.font.text_width_str(atlas, sub, sub_sz)
     let header_w = gota.math.maxf(title_w, sub_w) + 34.0
