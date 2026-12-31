@@ -1,0 +1,605 @@
+namespace gota_native_triangle
+
+@derive(Show)
+pub struct AppError {
+    pub message: str
+}
+
+priv struct CliConfig {
+    pub backend: gota.window.DisplayBackend
+    pub frames: u64
+    pub dump_png: str
+    pub width: u32
+    pub height: u32
+    pub vsync: bool
+    pub show_help: bool
+}
+
+priv const BACKDROP_VS: str = "#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+out vec2 vUv;
+void main() {
+    vUv = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.999, 1.0);
+}
+"
+
+priv const BACKDROP_FS: str = "#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform float uTime;
+uniform vec2 uRes;
+out vec4 fragColor;
+void main() {
+    vec2 p = (vUv - 0.5) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
+    float r = length(p);
+    float pulse = 0.5 + 0.5 * sin(uTime * 1.8);
+    vec3 deepObsidian = vec3(0.035, 0.024, 0.042);
+    vec3 emberGlow = vec3(0.36, 0.03, 0.07) * exp(-r * r * 5.2) * (0.78 + 0.22 * pulse);
+    vec3 halo = vec3(0.55, 0.07, 0.14) * exp(-pow((r - 0.34) * 9.0, 2.0)) * 0.28;
+    float grid = smoothstep(0.965, 1.0, max(abs(sin(p.x * 28.0)), abs(sin(p.y * 28.0))));
+    vec3 col = deepObsidian + emberGlow + halo + vec3(0.14, 0.02, 0.04) * grid * exp(-r * 2.8) * 0.35;
+    float vig = 1.0 - smoothstep(0.35, 1.08, r);
+    col *= 0.42 + 0.58 * vig;
+    fragColor = vec4(col, 1.0);
+}
+"
+
+priv const CRYSTAL_VS: str = "#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aColor;
+uniform float uTime;
+uniform vec2 uRes;
+uniform vec2 uTilt;
+out vec3 vNormal;
+out vec3 vWorldPos;
+out vec3 vColor;
+out vec3 vLocalPos;
+void main() {
+    float yaw = 0.48 * sin(uTime * 1.15) + uTilt.x;
+    float pitch = 0.16 * cos(uTime * 0.9) + uTilt.y;
+    float cy = cos(yaw), sy = sin(yaw);
+    float cp = cos(pitch), sp = sin(pitch);
+
+    vec3 p = aPos;
+    vec3 n = aNormal;
+
+    vec3 p1 = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
+    vec3 n1 = vec3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
+
+    vec3 p2 = vec3(p1.x, p1.y * cp - p1.z * sp, p1.y * sp + p1.z * cp);
+    vec3 n2 = vec3(n1.x, n1.y * cp - n1.z * sp, n1.y * sp + n1.z * cp);
+
+    float aspect = uRes.x / max(uRes.y, 1.0);
+    float zCam = 2.45 - p2.z;
+    float fovScale = 1.95;
+    vec2 ndc = vec2(p2.x * fovScale / (zCam * aspect), p2.y * fovScale / zCam);
+    float depth = clamp((zCam - 0.5) / 5.0, 0.0, 1.0) * 2.0 - 1.0;
+
+    vNormal = normalize(n2);
+    vWorldPos = p2;
+    vColor = aColor;
+    vLocalPos = aPos;
+    gl_Position = vec4(ndc, depth, 1.0);
+}
+"
+
+priv const CRYSTAL_FS: str = "#version 300 es
+precision highp float;
+in vec3 vNormal;
+in vec3 vWorldPos;
+in vec3 vColor;
+in vec3 vLocalPos;
+uniform float uTime;
+out vec4 fragColor;
+void main() {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(vec3(0.0, 0.0, 2.45) - vWorldPos);
+    vec3 L1 = normalize(vec3(0.65, 0.85, 1.1));
+    vec3 L2 = normalize(vec3(-0.85, -0.4, 0.75));
+
+    float diff1 = max(dot(N, L1), 0.0);
+    float diff2 = max(dot(N, L2), 0.0);
+    vec3 H1 = normalize(L1 + V);
+    vec3 H2 = normalize(L2 + V);
+    float spec1 = pow(max(dot(N, H1), 0.0), 72.0);
+    float spec2 = pow(max(dot(N, H2), 0.0), 28.0);
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+
+    float vein = 0.5 + 0.5 * sin(vLocalPos.y * 16.0 - uTime * 3.2 + vLocalPos.x * 10.0);
+    vec3 innerCore = vec3(0.65, 0.015, 0.04) * (0.25 + 0.55 * vein) * exp(-length(vLocalPos.xy) * 2.6);
+
+    vec3 ruby = vec3(vColor.r * 0.9, vColor.g * 0.14, vColor.b * 0.22);
+    vec3 baseCol = ruby * (0.14 + 1.05 * diff1 + 0.28 * diff2);
+    vec3 rimCol = vec3(0.95, 0.08, 0.14) * fresnel * 0.9;
+    vec3 specCol = vec3(1.0, 0.72, 0.68) * spec1 * 1.45 + vec3(0.9, 0.12, 0.2) * spec2 * 0.45;
+
+    vec3 linearCol = baseCol + innerCore + rimCol + specCol;
+    vec3 tone = linearCol / (linearCol + vec3(0.85));
+    vec3 srgb = pow(max(tone, vec3(0.0)), vec3(1.0 / 2.2));
+    fragColor = vec4(srgb, 1.0);
+}
+"
+
+priv fn push_tri_facet(
+    mut verts: Vec<f32>,
+    ax: f32, ay: f32, az: f32,
+    bx: f32, by: f32, bz: f32,
+    cx: f32, cy: f32, cz: f32,
+    r: f32, g: f32, b: f32,
+) {
+    let ux = bx - ax
+    let uy = by - ay
+    let uz = bz - az
+    let vx = cx - ax
+    let vy = cy - ay
+    let vz = cz - az
+    let nx = uy * vz - uz * vy
+    let ny = uz * vx - ux * vz
+    let nz = ux * vy - uy * vx
+    let len = std.f64.sqrt((nx * nx + ny * ny + nz * nz).to_f64()).to_f32()
+    let inv = if len > 0.0001f32 { 1.0f32 / len } else { 1.0f32 }
+    let nnx = nx * inv
+    let nny = ny * inv
+    let nnz = nz * inv
+
+    let pts: [f32; 27] = [
+        ax, ay, az, nnx, nny, nnz, r, g, b,
+        bx, by, bz, nnx, nny, nnz, r, g, b,
+        cx, cy, cz, nnx, nny, nnz, r, g, b,
+    ]
+    for i in 0u64..27u64 {
+        verts.push(pts[i])
+    }
+}
+
+priv fn build_blood_crystal_mesh() -> Vec<f32> {
+    let v: Vec<f32> = []
+
+    let top_x = 0.0f32
+    let top_y = 0.78f32
+    let top_z = 0.0f32
+
+    let bl_x = -0.68f32
+    let bl_y = -0.46f32
+    let bl_z = 0.0f32
+
+    let br_x = 0.68f32
+    let br_y = -0.46f32
+    let br_z = 0.0f32
+
+    let f_x = 0.0f32
+    let f_y = 0.02f32
+    let f_z = 0.28f32
+
+    let k_x = 0.0f32
+    let k_y = 0.02f32
+    let k_z = -0.28f32
+
+    push_tri_facet(mut v, top_x, top_y, top_z, bl_x, bl_y, bl_z, f_x, f_y, f_z, 0.88f32, 0.06f32, 0.14f32)
+    push_tri_facet(mut v, bl_x, bl_y, bl_z, br_x, br_y, br_z, f_x, f_y, f_z, 0.68f32, 0.03f32, 0.10f32)
+    push_tri_facet(mut v, br_x, br_y, br_z, top_x, top_y, top_z, f_x, f_y, f_z, 0.96f32, 0.10f32, 0.20f32)
+
+    push_tri_facet(mut v, bl_x, bl_y, bl_z, top_x, top_y, top_z, k_x, k_y, k_z, 0.72f32, 0.04f32, 0.12f32)
+    push_tri_facet(mut v, br_x, br_y, br_z, bl_x, bl_y, bl_z, k_x, k_y, k_z, 0.56f32, 0.02f32, 0.09f32)
+    push_tri_facet(mut v, top_x, top_y, top_z, br_x, br_y, br_z, k_x, k_y, k_z, 0.82f32, 0.07f32, 0.16f32)
+
+    let it_x = 0.0f32
+    let it_y = 0.34f32
+    let it_z = 0.24f32
+    let ibl_x = -0.26f32
+    let ibl_y = -0.18f32
+    let ibl_z = 0.24f32
+    let ibr_x = 0.26f32
+    let ibr_y = -0.18f32
+    let ibr_z = 0.24f32
+    let tip_x = 0.0f32
+    let tip_y = 0.02f32
+    let tip_z = 0.42f32
+
+    push_tri_facet(mut v, it_x, it_y, it_z, ibl_x, ibl_y, ibl_z, tip_x, tip_y, tip_z, 1.0f32, 0.24f32, 0.30f32)
+    push_tri_facet(mut v, ibl_x, ibl_y, ibl_z, ibr_x, ibr_y, ibr_z, tip_x, tip_y, tip_z, 0.86f32, 0.12f32, 0.18f32)
+    push_tri_facet(mut v, ibr_x, ibr_y, ibr_z, it_x, it_y, it_z, tip_x, tip_y, tip_z, 1.0f32, 0.32f32, 0.38f32)
+
+    let btip_z = -0.42f32
+    let bit_z = -0.24f32
+    push_tri_facet(mut v, ibl_x, ibl_y, bit_z, it_x, it_y, bit_z, tip_x, tip_y, btip_z, 0.94f32, 0.18f32, 0.26f32)
+    push_tri_facet(mut v, ibr_x, ibr_y, bit_z, ibl_x, ibl_y, bit_z, tip_x, tip_y, btip_z, 0.78f32, 0.09f32, 0.15f32)
+    push_tri_facet(mut v, it_x, it_y, bit_z, ibr_x, ibr_y, bit_z, tip_x, tip_y, btip_z, 0.98f32, 0.24f32, 0.32f32)
+
+    v
+}
+
+priv fn parent_dir(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() <= 1u64 {
+        return ""
+    }
+    let dirs: Vec<str> = []
+    for i in 0u64..(parts.len() - 1u64) {
+        dirs.push(parts[i].clone())
+    }
+    std.text.join(dirs, "/")
+}
+
+priv fn fmt_f64_1(v: f64) -> str {
+    let scaled = std.f64.round(v * 10.0).to_u64()
+    let whole = scaled / 10u64
+    let frac = scaled % 10u64
+    "$whole.$frac"
+}
+
+priv fn parse_cli(args: [str]) -> CliConfig fails { AppError, std.Malformed, std.Overflow, gota.window.WindowError } {
+    let backend = gota.window.DisplayBackend.Auto
+    let frames: u64 = 0u64
+    let dump_png = ""
+    let width: u32 = 1280u32
+    let height: u32 = 720u32
+    let vsync = true
+    let vsync_set = false
+    let show_help = false
+
+    let i: u64 = 0u64
+    while i < args.len {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            show_help = true
+            i += 1u64
+        } else if a == "--display" && i + 1u64 < args.len {
+            backend = gota.window.DisplayBackend.parse(args[i + 1u64])?
+            i += 2u64
+        } else if a == "--frames" && i + 1u64 < args.len {
+            frames = std.num.parse_u64(args[i + 1u64])?
+            i += 2u64
+        } else if a == "--dump-png" && i + 1u64 < args.len {
+            dump_png = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--width" && i + 1u64 < args.len {
+            width = std.num.parse_u32(args[i + 1u64])?
+            i += 2u64
+        } else if a == "--height" && i + 1u64 < args.len {
+            height = std.num.parse_u32(args[i + 1u64])?
+            i += 2u64
+        } else if a == "--vsync" {
+            vsync = true
+            vsync_set = true
+            i += 1u64
+        } else if a == "--no-vsync" {
+            vsync = false
+            vsync_set = true
+            i += 1u64
+        } else {
+            fail AppError { message: "Unknown or incomplete argument '$a'. Pass --help for usage." }
+        }
+    }
+
+    if frames > 0u64 && !vsync_set {
+        vsync = false
+    }
+
+    CliConfig {
+        backend
+        frames
+        dump_png: move dump_png
+        width
+        height
+        vsync
+        show_help
+    }
+}
+
+priv fn run_app(cfg: CliConfig) -> u8 needs { std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys } fails { gota.window.WindowError, gota.gl.GlError, std.sys.IoError } {
+    let win = gota.window.Window.open(gota.window.WindowDesc {
+        title: "Gota Phase 1 — Native Crimson Crystal"
+        width: cfg.width
+        height: cfg.height
+        resizable: true
+        vsync: cfg.vsync
+        backend: cfg.backend
+    })?
+    defer win.close()
+
+    let ctx = gota.gl.GlContext.create(win.native_surface(), win.fb_width(), win.fb_height(), cfg.vsync)?
+    defer ctx.destroy()
+
+    let info = ctx.gl.renderer_info()
+    let backend_name = win.backend().name()
+    std.sys.Stdio.write_out("Backend: $backend_name (${win.fb_width()}x${win.fb_height()}, vsync=${cfg.vsync})\n")?
+    std.sys.Stdio.write_out("EGL: ${ctx.egl_vendor()} / ${ctx.egl_version()}\n")?
+    std.sys.Stdio.write_out("GPU Renderer: ${info.renderer}\n")?
+    std.sys.Stdio.write_out("GL Version: ${info.version} (${info.glsl_version})\n")?
+
+    let offscreen_fbo: u32 = 0u32
+    let offscreen_tex: u32 = 0u32
+    let offscreen_depth: u32 = 0u32
+    if !ctx.has_surface() {
+        offscreen_fbo = ctx.gl.create_framebuffer()
+        offscreen_tex = ctx.gl.create_texture()
+        offscreen_depth = ctx.gl.create_renderbuffer()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, offscreen_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), win.fb_width().to_i32(), win.fb_height().to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_LINEAR)
+        ctx.gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_LINEAR)
+        ctx.gl.bind_renderbuffer(gota.gl.GL_RENDERBUFFER, offscreen_depth)
+        ctx.gl.renderbuffer_storage(gota.gl.GL_RENDERBUFFER, gota.gl.GL_DEPTH_COMPONENT24, win.fb_width().to_i32(), win.fb_height().to_i32())
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, offscreen_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, offscreen_tex, 0)
+        ctx.gl.framebuffer_renderbuffer(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_DEPTH_ATTACHMENT, gota.gl.GL_RENDERBUFFER, offscreen_depth)
+        let fb_status = ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER)
+        if fb_status != gota.gl.GL_FRAMEBUFFER_COMPLETE {
+            fail gota.gl.GlError.FramebufferIncomplete { status: fb_status }
+        }
+    }
+
+    let bg_prog = ctx.gl.link_program(BACKDROP_VS, BACKDROP_FS)?
+    let bg_u_time = ctx.gl.get_uniform_location(bg_prog, "uTime")
+    let bg_u_res = ctx.gl.get_uniform_location(bg_prog, "uRes")
+
+    let bg_vao = ctx.gl.create_vertex_array()
+    let bg_vbo = ctx.gl.create_buffer()
+    ctx.gl.bind_vertex_array(bg_vao)
+    ctx.gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, bg_vbo)
+    let bg_verts: [f32; 6] = [
+        -1.0f32, -1.0f32,
+         3.0f32, -1.0f32,
+        -1.0f32,  3.0f32,
+    ]
+    ctx.gl.buffer_data_f32(gota.gl.GL_ARRAY_BUFFER, bg_verts, gota.gl.GL_STATIC_DRAW)
+    ctx.gl.enable_vertex_attrib_array(0u32)
+    ctx.gl.vertex_attrib_pointer(0u32, 2, gota.gl.GL_FLOAT, false, 8, 0u64)
+
+    let crystal_prog = ctx.gl.link_program(CRYSTAL_VS, CRYSTAL_FS)?
+    let cr_u_time = ctx.gl.get_uniform_location(crystal_prog, "uTime")
+    let cr_u_res = ctx.gl.get_uniform_location(crystal_prog, "uRes")
+    let cr_u_tilt = ctx.gl.get_uniform_location(crystal_prog, "uTilt")
+
+    let mesh = build_blood_crystal_mesh()
+    let vert_count = (mesh.len() / 9u64).to_i32()
+    let cr_vao = ctx.gl.create_vertex_array()
+    let cr_vbo = ctx.gl.create_buffer()
+    ctx.gl.bind_vertex_array(cr_vao)
+    ctx.gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, cr_vbo)
+    ctx.gl.buffer_data_f32(gota.gl.GL_ARRAY_BUFFER, mesh.view_of(), gota.gl.GL_STATIC_DRAW)
+    ctx.gl.enable_vertex_attrib_array(0u32)
+    ctx.gl.vertex_attrib_pointer(0u32, 3, gota.gl.GL_FLOAT, false, 36, 0u64)
+    ctx.gl.enable_vertex_attrib_array(1u32)
+    ctx.gl.vertex_attrib_pointer(1u32, 3, gota.gl.GL_FLOAT, false, 36, 12u64)
+    ctx.gl.enable_vertex_attrib_array(2u32)
+    ctx.gl.vertex_attrib_pointer(2u32, 3, gota.gl.GL_FLOAT, false, 36, 24u64)
+    ctx.gl.check_error("setup_geometry")?
+
+    let events: Vec<gota.window.Event> = []
+    let cur_w = win.fb_width()
+    let cur_h = win.fb_height()
+    let tilt_x: f32 = 0.0f32
+    let tilt_y: f32 = 0.0f32
+    let rendered: u64 = 0u64
+    let start_ns = std.perf.now_ns()
+
+    while !win.should_close() {
+        events.clear()
+        win.poll_events(mut events)
+        for i in 0u64..events.len() {
+            match events[i] {
+                .CloseRequested => {
+                    win.request_close()
+                }
+                .Resize { fb_width, fb_height, .. } => {
+                    if fb_width > 0u32 && fb_height > 0u32 {
+                        cur_w = fb_width
+                        cur_h = fb_height
+                        ctx.resize_surface(cur_w, cur_h)?
+                    }
+                }
+                .KeyDown { keycode, .. } => {
+                    if keycode == gota.window.KEY_ESCAPE {
+                        win.request_close()
+                    } else if keycode == gota.window.KEY_TAB {
+                        let next_mode = if win.mouse_mode() is .Captured {
+                            gota.window.MouseMode.Visible
+                        } else {
+                            gota.window.MouseMode.Captured
+                        }
+                        win.set_mouse_mode(next_mode)
+                    }
+                }
+                .MouseDelta { dx, dy } => {
+                    tilt_x += dx * 0.004f32
+                    tilt_y = std.f64.clamp((tilt_y + dy * 0.004f32).to_f64(), -0.8, 0.8).to_f32()
+                }
+                _ => {}
+            }
+        }
+        if win.should_close() {
+            break
+        }
+
+        let t: f32 = if cfg.frames > 0u64 {
+            0.35f32 + rendered.to_f32() * 0.016f32
+        } else {
+            ((std.perf.now_ns() - start_ns).to_f64() / 1_000_000_000.0).to_f32()
+        }
+
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, offscreen_fbo)
+        ctx.gl.viewport(0, 0, cur_w.to_i32(), cur_h.to_i32())
+        ctx.gl.clear_color(0.03f32, 0.02f32, 0.04f32, 1.0f32)
+        ctx.gl.clear(gota.gl.GL_COLOR_BUFFER_BIT | gota.gl.GL_DEPTH_BUFFER_BIT)
+
+        ctx.gl.disable(gota.gl.GL_DEPTH_TEST)
+        ctx.gl.use_program(bg_prog)
+        ctx.gl.uniform1f(bg_u_time, t)
+        ctx.gl.uniform2f(bg_u_res, cur_w.to_f32(), cur_h.to_f32())
+        ctx.gl.bind_vertex_array(bg_vao)
+        ctx.gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
+
+        ctx.gl.enable(gota.gl.GL_DEPTH_TEST)
+        ctx.gl.depth_func(gota.gl.GL_LEQUAL)
+        ctx.gl.use_program(crystal_prog)
+        ctx.gl.uniform1f(cr_u_time, t)
+        ctx.gl.uniform2f(cr_u_res, cur_w.to_f32(), cur_h.to_f32())
+        ctx.gl.uniform2f(cr_u_tilt, tilt_x, tilt_y)
+        ctx.gl.bind_vertex_array(cr_vao)
+        ctx.gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, vert_count)
+
+        rendered += 1u64
+        let is_final = cfg.frames > 0u64 && rendered >= cfg.frames
+
+        if is_final && cfg.dump_png.len() > 0u64 {
+            ctx.gl.finish()
+            let pixels = ctx.gl.read_pixels_rgba(0, 0, cur_w, cur_h)
+            let png = encode_rgba_png_flipped(cur_w, cur_h, pixels.view_of())
+            let dir = parent_dir(cfg.dump_png)
+            if dir.len() > 0u64 {
+                std.sys.Fs.make_dir_all(dir)?
+            }
+            std.sys.Fs.write(cfg.dump_png, png)?
+            std.sys.Stdio.write_out("Saved PNG: ${cfg.dump_png} (${cur_w}x${cur_h})\n")?
+        }
+
+        ctx.swap_buffers()?
+
+        if is_final {
+            break
+        }
+    }
+
+    let elapsed_ns = std.perf.now_ns() - start_ns
+    let secs = if elapsed_ns > 0u64 { elapsed_ns.to_f64() / 1_000_000_000.0 } else { 0.000001 }
+    let fps = rendered.to_f64() / secs
+    std.sys.Stdio.write_out("Rendered $rendered frames in ${fmt_f64_1(secs * 1000.0)} ms (${fmt_f64_1(fps)} FPS)\n")?
+
+    ctx.gl.check_error("shutdown")?
+    ctx.gl.delete_buffer(bg_vbo)
+    ctx.gl.delete_vertex_array(bg_vao)
+    ctx.gl.delete_program(bg_prog)
+    ctx.gl.delete_buffer(cr_vbo)
+    ctx.gl.delete_vertex_array(cr_vao)
+    ctx.gl.delete_program(crystal_prog)
+    if offscreen_fbo != 0u32 {
+        ctx.gl.delete_framebuffer(offscreen_fbo)
+        ctx.gl.delete_texture(offscreen_tex)
+        ctx.gl.delete_renderbuffer(offscreen_depth)
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys } {
+        let args = std.os.args()
+        let cfg = try { parse_cli(args.view_of())? } catch {
+            AppError { message } => {
+                std.sys.Stdio.eprintln("native_triangle: $message")
+                return 2u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("native_triangle: malformed numeric argument")
+                return 2u8
+            }
+            std.Overflow {} => {
+                std.sys.Stdio.eprintln("native_triangle: numeric argument overflow")
+                return 2u8
+            }
+            gota.window.WindowError.UnsupportedBackend { name } => {
+                std.sys.Stdio.eprintln("native_triangle: unsupported display backend '$name' (expected auto|wayland|x11|headless)")
+                return 2u8
+            }
+            gota.window.WindowError.LibraryLoadFailed { name, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed loading '$name': $detail")
+                return 1u8
+            }
+            gota.window.WindowError.SymbolMissing { library, symbol } => {
+                std.sys.Stdio.eprintln("native_triangle: missing symbol '$symbol' in '$library'")
+                return 1u8
+            }
+            gota.window.WindowError.DisplayConnectFailed { backend, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed connecting to $backend: $detail")
+                return 1u8
+            }
+            gota.window.WindowError.WindowCreateFailed { backend, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed creating $backend window: $detail")
+                return 1u8
+            }
+            gota.window.WindowError.InvalidState { detail } => {
+                std.sys.Stdio.eprintln("native_triangle: invalid window state: $detail")
+                return 1u8
+            }
+        }
+
+        if cfg.show_help {
+            return try {
+                std.sys.Stdio.write_out("Usage: native_triangle [--display auto|wayland|x11|headless] [--frames N] [--dump-png <path>] [--width W] [--height H] [--vsync|--no-vsync]\n")?
+                0u8
+            } catch {
+                std.sys.IoError { .. } => 1u8
+            }
+        }
+
+        try {
+            run_app(cfg)?
+        } catch {
+            gota.window.WindowError.LibraryLoadFailed { name, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed loading '$name': $detail")
+                1u8
+            }
+            gota.window.WindowError.SymbolMissing { library, symbol } => {
+                std.sys.Stdio.eprintln("native_triangle: missing symbol '$symbol' in '$library'")
+                1u8
+            }
+            gota.window.WindowError.DisplayConnectFailed { backend, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed connecting to $backend: $detail")
+                1u8
+            }
+            gota.window.WindowError.WindowCreateFailed { backend, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed creating $backend window: $detail")
+                1u8
+            }
+            gota.window.WindowError.UnsupportedBackend { name } => {
+                std.sys.Stdio.eprintln("native_triangle: unsupported backend '$name'")
+                1u8
+            }
+            gota.window.WindowError.InvalidState { detail } => {
+                std.sys.Stdio.eprintln("native_triangle: invalid window state: $detail")
+                1u8
+            }
+            gota.gl.GlError.LibraryLoadFailed { name, detail } => {
+                std.sys.Stdio.eprintln("native_triangle: failed loading '$name': $detail")
+                1u8
+            }
+            gota.gl.GlError.SymbolMissing { library, symbol } => {
+                std.sys.Stdio.eprintln("native_triangle: missing GL symbol '$symbol' in '$library'")
+                1u8
+            }
+            gota.gl.GlError.EglFailed { step, code } => {
+                std.sys.Stdio.eprintln("native_triangle: EGL failed at $step (code $code)")
+                1u8
+            }
+            gota.gl.GlError.ShaderCompileFailed { stage, log } => {
+                std.sys.Stdio.eprintln("native_triangle: $stage shader compile failed:\n$log")
+                1u8
+            }
+            gota.gl.GlError.ProgramLinkFailed { log } => {
+                std.sys.Stdio.eprintln("native_triangle: program link failed:\n$log")
+                1u8
+            }
+            gota.gl.GlError.FramebufferIncomplete { status } => {
+                std.sys.Stdio.eprintln("native_triangle: framebuffer incomplete (status $status)")
+                1u8
+            }
+            gota.gl.GlError.GlRuntimeError { label, code } => {
+                std.sys.Stdio.eprintln("native_triangle: GL error at $label (code $code)")
+                1u8
+            }
+            gota.gl.GlError.InvalidState { detail } => {
+                std.sys.Stdio.eprintln("native_triangle: invalid GL state: $detail")
+                1u8
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("native_triangle: IO error on '$path': $kind")
+                1u8
+            }
+        }
+    }
+}

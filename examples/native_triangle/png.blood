@@ -1,0 +1,57 @@
+namespace gota_native_triangle
+
+priv fn crc32_bytes(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFFu32
+    for i in 0u64..data.len {
+        crc = crc ^ data[i].to_u32()
+        for _ in 0u32..8u32 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1) ^ 0xEDB88320u32
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFFu32
+}
+
+priv fn push_png_chunk(mut out: std.bytes.Bytes, tag: str, payload: [u8]) {
+    out.push_u32_be(payload.len.to_u32())
+    let crc_buf = std.bytes.Bytes.with_capacity(4u64 + payload.len)
+    crc_buf.push_str(tag)
+    crc_buf.push_bytes(payload)
+    let crc = crc32_bytes(crc_buf.view_of())
+    out.push_bytes(crc_buf.view_of())
+    out.push_u32_be(crc)
+}
+
+pub fn encode_rgba_png_flipped(w: u32, h: u32, rgba_bottom_up: [u8]) -> Vec<u8> {
+    let row_bytes = w.to_u64() * 4u64
+    let raw = std.bytes.Bytes.with_capacity(h.to_u64() * (row_bytes + 1u64))
+    for y in 0u64..h.to_u64() {
+        raw.push_byte(0u8)
+        let src_y = h.to_u64() - 1u64 - y
+        let base = src_y * row_bytes
+        raw.push_bytes(rgba_bottom_up[base..(base + row_bytes)])
+    }
+    let idat = std.compress.deflate.deflate_zlib(raw.view_of())
+
+    let out = std.bytes.Bytes.with_capacity(idat.len() + 128u64)
+    let sig: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    out.push_bytes(sig)
+
+    let ihdr = std.bytes.Bytes.with_capacity(13u64)
+    ihdr.push_u32_be(w)
+    ihdr.push_u32_be(h)
+    ihdr.push_byte(8u8)
+    ihdr.push_byte(6u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    push_png_chunk(mut out, "IHDR", ihdr.view_of())
+    push_png_chunk(mut out, "IDAT", idat.view_of())
+
+    let empty: [u8; 0] = []
+    push_png_chunk(mut out, "IEND", empty)
+    std.bytes.Bytes.into_vec(move out)
+}
