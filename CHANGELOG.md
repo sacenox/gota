@@ -2,6 +2,21 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.9.2] - 2026-12-31
+
+### Added
+- `scripts/build-windows.ps1` and `docs/native-host.md`: added a one-command Windows release build script for all five native `.exe` binaries (`native_triangle.exe`, `native_2d.exe`, `native_3d.exe`, `native_sandbox.exe`, and `native_coop_lobby.exe`) and documented `GOTA_OPENGL_DLL` and `PATH` Mesa lookup for headless VMs and CI runners.
+
+### Fixed
+- `pkg/gl` (`wgl.blood`, `sys.blood`, `package.blood`): resolved `GOTA_OPENGL_DLL`, exe-local `opengl32.dll`, and non-`System32` `PATH` `opengl32.dll` candidates via `SearchPathA` + `LoadLibraryExA(LOAD_WITH_ALTERED_SEARCH_PATH)` while preserving native hardware ICD loading on standard Windows PCs; kept process-lifetime `opengl32.dll`/`gdi32.dll`/`user32.dll` handles loaded on context teardown to prevent Mesa D3D12 ICD unload crashes (`0xc0000005`).
+- `tools/glb_tools/manifest.blood`, `tools/font_gen/main.blood`, `tools/sfx_qa/main.blood`, and `examples/native_{triangle,2d,3d,sandbox}/main.blood`: replaced hardcoded `"/"` `parent_dir` splits with `std.path.parent` so Windows backslash paths create output directories reliably, and updated example CLI help strings to list `win32` and `wasapi`.
+- `pkg/gl/gl_tests.blood`, `pkg/window/window_tests.blood`, `pkg/native_host/host_tests.blood`, and `tools/glb_tools/glb_tools_tests.blood`: made dynlib, backend resolution, desktop GL version checks, `LOCALAPPDATA` state-path checks, and JSON test fixture paths cross-platform so all 158 workspace tests pass natively on Windows 11 (`x86_64-pc-windows-msvc`) and Linux.
+
+## [0.9.1] - 2026-12-31
+
+### Added
+- `pkg/window`, `pkg/gl`, `pkg/audio_out`, and `pkg/native_host` (#15, #16): added Win32 windowing with `DisplayMode` (`Windowed`, `Borderless`, `Fullscreen`), WGL OpenGL 3.3 Core context creation with automatic GLSL ES 3.00 to 330 Core shader translation, runtime-loaded shared-mode event-driven WASAPI audio output, `HostCli` display mode flags, `%LOCALAPPDATA%` state path resolution, and vendored test exclusion in `scripts/sync-native.sh`.
+
 ## [0.9.0] - 2026-12-31
 
 ### Added

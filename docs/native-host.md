@@ -12,13 +12,13 @@ Blood `0.0.29` restricts `std.Unsafe` in `.Git` dependencies, so native launcher
 Sync the four native packages into `native/vendor/gota/`, exclude `*_tests.blood` so external workspace `blood test` runs cleanly without `gota` repo fixtures, rewrite `native_host/package.blood`'s six pure `caps: []` dependencies to match `--tag` (or local paths when omitted), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.9.1
+./scripts/sync-native.sh /path/to/my_game --tag v0.9.2
 ```
 
 Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `net.js`, `shell.js`) with `0644` permissions:
 
 ```bash
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.9.1
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.9.2
 ```
 
 Configure the game root `workspace.blood` to cover the pure simulation package, the vendored native host packages, and the native desktop binary:
@@ -47,8 +47,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.1", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.1", path: "pkg/net" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.2", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.2", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
@@ -74,6 +74,14 @@ blood pkg lock
 blood check
 blood build my_game_native.main --release -o build\my_game_native.exe
 ```
+
+To build all five in-repo Windows `.exe` demos (`native_triangle.exe`, `native_2d.exe`, `native_3d.exe`, `native_sandbox.exe`, and `native_coop_lobby.exe`) in one command on Windows:
+
+```powershell
+pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build
+```
+
+On Windows systems with NVIDIA, AMD, or Intel GPUs, `gota.gl` loads the system `opengl32.dll` directly. On VMs or CI runners without a hardware OpenGL ICD, either copy Mesa's `opengl32.dll` (and its gallium DLLs) beside the `.exe`, prepend the Mesa directory to `PATH`, or set `GOTA_OPENGL_DLL=C:\path\to\opengl32.dll`; `gota.gl` loads that DLL with `LOAD_WITH_ALTERED_SEARCH_PATH`.
 
 To verify Windows codegen from Linux without linking, emit LLVM IR for `windows-x64`:
 
