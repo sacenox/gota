@@ -217,3 +217,86 @@ test "cmd writer encodes dynamic point lights with clamp and cel outline config"
     assert data[out_data_at + 3] == 0.04
     assert data[out_data_at + 4] == 0.06
 }
+
+test "mesh builder has_geometry tracks empty vs populated meshes" {
+    let data = [0.0f32; 128]
+    let idx = [0u32; 32]
+    let w = CmdWriter.new()
+    let mb = MeshBuilder.begin(w)
+    assert !mb.has_geometry()
+    let up = gota.math.vec3(0.0, 1.0, 0.0)
+    mb.quad(
+        mut w, mut data, mut idx,
+        gota.math.vec3(-1.0, 0.0, -1.0),
+        gota.math.vec3(1.0, 0.0, -1.0),
+        gota.math.vec3(1.0, 0.0, 1.0),
+        gota.math.vec3(-1.0, 0.0, 1.0),
+        up, 1.0, 1.0, 1.0, SHADING_PBR,
+    )
+    assert mb.has_geometry()
+}
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedLight2DArray {
+    pub lights: [PointLight2D; 32]
+}
+
+test "cmd writer encodes 2d camera, ambient, 32-clamped point lights, and sprite batch" {
+    let holder = EmbeddedLight2DArray { lights: [EMPTY_POINT_LIGHT_2D; 32] }
+    assert std.mem.size_of<EmbeddedLight2DArray>() == 32 * 8 * 4
+
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 512]
+    let w = CmdWriter.new()
+
+    w.emit_camera_2d(mut cmd, mut data, 320.0, 180.0, 2.0, 0.1, 1280.0, 720.0)
+    assert cmd[0] == CMD_CAMERA_2D
+    assert cmd[1] == 1
+    assert cmd[2] == 0
+    assert data[0] == 320.0 && data[1] == 180.0 && data[2] == 2.0 && data[4] == 1280.0
+
+    let amb_cmd = w.cmd_len
+    let amb_off = w.data_len
+    w.emit_light2d_ambient(mut cmd, mut data, 0.35, 0.38, 0.48, 0.75, 0.22, 0.04, 1.5)
+    assert cmd[amb_cmd] == CMD_LIGHT2D_AMBIENT
+    assert cmd[amb_cmd + 2] == amb_off.to_u32()
+    assert data[amb_off + 3] == 0.75 && data[amb_off + 4] == 0.22 && data[amb_off + 6] == 1.5
+
+    let lights = [EMPTY_POINT_LIGHT_2D; 40]
+    for i in 0u64..40u64 {
+        lights[i] = PointLight2D {
+            x: i.to_f32() * 10.0
+            y: 40.0
+            z_height: 24.0
+            radius: 160.0
+            r: 1.0
+            g: 0.7
+            b: 0.3
+            intensity: 1.8
+        }
+    }
+    let pl_cmd = w.cmd_len
+    w.emit_point_lights_2d(mut cmd, mut data, lights, 40)
+    assert cmd[pl_cmd] == CMD_POINT_LIGHTS_2D
+    assert cmd[pl_cmd + 2] == MAX_POINT_LIGHTS_2D
+
+    let sp_off = w.data_len.to_u32()
+    assert w.push_sprite_2d(
+        mut data,
+        64.0, 96.0, 8.0, 32.0, 32.0, 0.5,
+        0.5, 1.0,
+        0.0, 0.0, 1.0, 1.0,
+        1.0, 0.9, 0.8, 1.0,
+        0.4, 2, 3, SPRITE_FLAG_SHADOW | SPRITE_FLAG_ADDITIVE,
+    )
+    let sp_cmd = w.cmd_len
+    w.emit_sprite_batch(mut cmd, 1, sp_off)
+    assert cmd[sp_cmd] == CMD_SPRITE_BATCH
+    assert cmd[sp_cmd + 2] == 1
+    assert cmd[sp_cmd + 3] == sp_off
+    assert data[sp_off.to_u64() + 16] == 0.4
+    assert data[sp_off.to_u64() + 17] == 2.0
+    assert data[sp_off.to_u64() + 18] == 3.0
+    assert data[sp_off.to_u64() + 19] == (SPRITE_FLAG_SHADOW | SPRITE_FLAG_ADDITIVE).to_f32()
+}

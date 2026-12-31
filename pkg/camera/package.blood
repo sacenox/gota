@@ -4,5 +4,6 @@ Package {
     caps: []
     deps: [
         Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
     ]
 }

@@ -1,0 +1,219 @@
+namespace gota.physics
+
+test "tilegrid2d move_and_slide_aabb blocks solids, slides on walls, and hops chasms and half walls when in_air" {
+    let g = TileGrid2D.new(10, 10, 16.0)
+    for x in 0i32..10i32 {
+        g.set(x, 0, TILE_SOLID)
+        g.set(x, 9, TILE_SOLID)
+    }
+    for y in 0i32..10i32 {
+        g.set(0, y, TILE_SOLID)
+        g.set(9, y, TILE_SOLID)
+    }
+    g.set(4, 3, TILE_HALF_WALL)
+    g.set(5, 3, TILE_CHASM)
+    g.set(3, 5, TILE_SLIP)
+    g.set(4, 5, TILE_HAZARD)
+
+    let b = Body2D {
+        x: 56.0
+        y: 56.0
+        half_w: 5.0
+        half_h: 5.0
+        vx: 100.0
+        vy: 40.0
+        kb_x: 0.0
+        kb_y: 0.0
+        in_air: false
+    }
+    let r1 = move_and_slide_aabb(g, mut b, 0.2, 8.0)
+    assert r1.hit_x
+    assert r1.normal_x == -1.0
+    assert !r1.hit_y
+    assert b.x < 64.0 - 5.0
+    assert b.y > 56.0
+
+    b.x = 56.0
+    b.y = 56.0
+    b.vx = 180.0
+    b.vy = 0.0
+    b.in_air = true
+    let r2 = move_and_slide_aabb(g, mut b, 0.2, 8.0)
+    assert !r2.hit_x
+    assert b.x > 80.0
+    assert r2.over_chasm
+
+    let slip_b = EMPTY_BODY_2D
+    slip_b.x = 56.0
+    slip_b.y = 88.0
+    slip_b.apply_knockback(80.0, 0.0)
+    let r_slip = move_and_slide_aabb(g, mut slip_b, 0.05, 10.0)
+    assert r_slip.on_slip
+    assert slip_b.kb_x < 80.0 && slip_b.kb_x > 0.0
+
+    let haz_b = EMPTY_BODY_2D
+    haz_b.x = 72.0
+    haz_b.y = 88.0
+    let r_haz = move_and_slide_aabb(g, mut haz_b, 0.016, 10.0)
+    assert r_haz.on_hazard
+}
+
+test "raycast_grid_2d performs exact DDA with normal and half-wall toggle" {
+    let g = TileGrid2D.new(12, 12, 16.0)
+    g.set(4, 2, TILE_HALF_WALL)
+    g.set(7, 2, TILE_SOLID)
+
+    let h_half = raycast_grid_2d(g, 24.0, 40.0, 1.0, 0.0, 200.0, true)
+    assert h_half.hit
+    assert h_half.tile_x == 4 && h_half.tile_y == 2
+    assert h_half.tile_kind == TILE_HALF_WALL
+    assert gota.math.absf(h_half.t - 40.0) < 0.01
+    assert h_half.normal_x == -1.0 && h_half.normal_y == 0.0
+
+    let h_solid = raycast_grid_2d(g, 24.0, 40.0, 1.0, 0.0, 200.0, false)
+    assert h_solid.hit
+    assert h_solid.tile_x == 7 && h_solid.tile_y == 2
+    assert h_solid.tile_kind == TILE_SOLID
+    assert gota.math.absf(h_solid.t - 88.0) < 0.01
+
+    let h_short = raycast_grid_2d(g, 24.0, 40.0, 1.0, 0.0, 30.0, true)
+    assert !h_short.hit
+}
+
+test "spatial hash 2d queries circle and aabb with multi-cell deduplication" {
+    let sh = SpatialHash2D.new(32.0)
+    assert sh.insert(10, 16.0, 16.0, 6.0)
+    assert sh.insert(20, 32.0, 32.0, 20.0)
+    assert sh.insert(30, 140.0, 140.0, 6.0)
+
+    let ids = [0u32; 16]
+    let n = sh.query_circle(24.0, 24.0, 12.0, mut ids)
+    assert n == 2
+    assert (ids[0] == 10 && ids[1] == 20) || (ids[0] == 20 && ids[1] == 10)
+
+    let box_ids = [0u32; 16]
+    let nb = sh.query_aabb(130.0, 130.0, 150.0, 150.0, mut box_ids)
+    assert nb == 1
+    assert box_ids[0] == 30
+
+    sh.clear()
+    assert sh.count == 0
+    assert sh.query_circle(24.0, 24.0, 50.0, mut ids) == 0
+}
+
+test "sweep_circle_vs_grid prevents fast bullet tunneling and returns exact bounce normals" {
+    let g = TileGrid2D.new(16, 16, 16.0)
+    g.set(5, 4, TILE_SOLID)
+    g.set(5, 5, TILE_SOLID)
+
+    let fast = sweep_circle_vs_grid(g, 24.0, 72.0, 200.0, 0.0, 4.0, false)
+    assert fast.hit
+    assert fast.tile_x == 5 && fast.tile_y == 4
+    assert gota.math.absf(fast.x - 76.0) < 0.05
+    assert gota.math.absf(fast.normal_x + 1.0) < 0.01
+    assert gota.math.absf(fast.normal_y) < 0.01
+
+    let corner = sweep_circle_vs_grid(g, 64.0, 48.0, 30.0, 30.0, 4.0, false)
+    assert corner.hit
+    assert corner.tile_x == 5 && corner.tile_y == 4
+    assert corner.normal_x < -0.5 && corner.normal_y < -0.5
+}
+
+test "hitstop clock freezes frames cleanly and preserves leftover dt on unfreeze" {
+    let hs = HitstopClock.with_max(0.06)
+    assert !hs.is_frozen()
+    assert gota.math.absf(hs.step(0.016) - 0.016) < 0.0001
+
+    hs.trigger(0.04)
+    assert hs.is_frozen()
+    hs.trigger(0.02)
+    assert gota.math.absf(hs.remaining - 0.04) < 0.0001
+    hs.trigger(0.25)
+    assert gota.math.absf(hs.remaining - 0.06) < 0.0001
+
+    assert hs.step(0.03) == 0.0
+    assert hs.is_frozen()
+    let rem = hs.step(0.05)
+    assert !hs.is_frozen()
+    assert gota.math.absf(rem - 0.02) < 0.0001
+}
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedPhysics2DState {
+    pub grid: TileGrid2D
+    pub body: Body2D
+    pub hash: SpatialHash2D
+    pub hitstop: HitstopClock
+}
+
+test "physics2d structs embed in repr C state and guard non-finite inputs" {
+    let st = EmbeddedPhysics2DState {
+        grid: EMPTY_TILE_GRID_2D
+        body: EMPTY_BODY_2D
+        hash: EMPTY_SPATIAL_HASH_2D
+        hitstop: EMPTY_HITSTOP_CLOCK
+    }
+    assert std.mem.size_of<EmbeddedPhysics2DState>() > std.mem.size_of<SpatialHash2D>()
+    assert st.hash.count == 0
+
+    let z = 0.0f32
+    let nan = z / z
+    let g = TileGrid2D.new(8, 8, 16.0)
+    let b = EMPTY_BODY_2D
+    let r = move_and_slide_aabb(g, mut b, nan, 5.0)
+    assert !r.hit_x && !r.hit_y
+    let rh = raycast_grid_2d(g, 16.0, 16.0, nan, 1.0, 100.0, true)
+    assert !rh.hit
+    let sh = sweep_circle_vs_grid(g, 16.0, 16.0, nan, 0.0, 4.0, true)
+    assert !sh.hit
+}
+
+test "raycast_grid_2d diagonal ray hits exact cell and starting inside solid returns t zero" {
+    let g = TileGrid2D.new(10, 10, 16.0)
+    g.set(3, 3, TILE_SOLID)
+    let diag = raycast_grid_2d(g, 8.0, 8.0, 1.0, 1.0, 200.0, false)
+    assert diag.hit
+    assert diag.tile_x == 3 && diag.tile_y == 3
+    let expected_t = 40.0 * gota.math.sqrtf(2.0)
+    assert gota.math.absf(diag.t - expected_t) < 0.05
+
+    let inside = raycast_grid_2d(g, 56.0, 56.0, 1.0, 0.0, 50.0, false)
+    assert inside.hit && inside.t == 0.0 && inside.tile_kind == TILE_SOLID
+}
+
+test "spatial hash 2d handles negative world coordinates and sweep_circle_vs_grid respects hit_half_walls" {
+    let sh = SpatialHash2D.new(32.0)
+    assert sh.insert(7, -48.0, -96.0, 8.0)
+    assert sh.insert(8, -40.0, -90.0, 8.0)
+    let out = [0u32; 8]
+    let n = sh.query_circle(-44.0, -93.0, 10.0, mut out)
+    assert n == 2
+
+    let g = TileGrid2D.new(10, 10, 16.0)
+    g.set(3, 2, TILE_HALF_WALL)
+    let pass_over = sweep_circle_vs_grid(g, 16.0, 40.0, 100.0, 0.0, 4.0, false)
+    assert !pass_over.hit
+    let blocked = sweep_circle_vs_grid(g, 16.0, 40.0, 100.0, 0.0, 4.0, true)
+    assert blocked.hit && blocked.tile_kind == TILE_HALF_WALL
+}
+
+test "move_and_slide_aabb moves in negative directions and resolves solid wall collisions cleanly" {
+    let g = TileGrid2D.new(10, 10, 16.0)
+    g.set(2, 4, TILE_SOLID)
+    g.set(4, 2, TILE_SOLID)
+    let b = Body2D {
+        x: 64.0
+        y: 72.0
+        half_w: 5.0
+        half_h: 5.0
+        vx: -200.0
+        vy: -200.0
+        kb_x: 0.0
+        kb_y: 0.0
+        in_air: false
+    }
+    let res = move_and_slide_aabb(g, mut b, 0.15, 0.0)
+    assert res.hit_x && res.normal_x == 1.0
+    assert b.x >= 48.0 + 5.0
+}

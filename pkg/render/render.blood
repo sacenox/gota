@@ -21,9 +21,22 @@ pub const CMD_UI_SPRITES: u32 = 16
 pub const CMD_WORLD_BIND_TEX: u32 = 17
 pub const CMD_POINT_LIGHTS: u32 = 18
 pub const CMD_OUTLINE_CONFIG: u32 = 19
+pub const CMD_CAMERA_2D: u32 = 20
+pub const CMD_LIGHT2D_AMBIENT: u32 = 21
+pub const CMD_POINT_LIGHTS_2D: u32 = 22
+pub const CMD_SPRITE_BATCH: u32 = 23
 
 pub const MAX_POINT_LIGHTS: u32 = 16
 pub const POINT_LIGHT_STRIDE: u64 = 8
+pub const MAX_POINT_LIGHTS_2D: u32 = 32
+pub const POINT_LIGHT_2D_STRIDE: u64 = 8
+pub const SPRITE_2D_STRIDE: u64 = 20
+
+pub const SPRITE_FLAG_NONE: u32 = 0
+pub const SPRITE_FLAG_SHADOW: u32 = 1
+pub const SPRITE_FLAG_EMISSIVE: u32 = 2
+pub const SPRITE_FLAG_ADDITIVE: u32 = 4
+pub const SPRITE_FLAG_PIXEL_SNAP: u32 = 8
 
 pub const UI_FLAG_NONE: u32 = 0
 pub const UI_FLAG_MULTIPLY: u32 = 1
@@ -71,6 +84,30 @@ pub struct PointLight {
 
 pub const EMPTY_POINT_LIGHT: PointLight = PointLight {
     pos: gota.math.ZERO
+    radius: 0.0
+    r: 0.0
+    g: 0.0
+    b: 0.0
+    intensity: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PointLight2D {
+    pub x: f32
+    pub y: f32
+    pub z_height: f32
+    pub radius: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub intensity: f32
+}
+
+pub const EMPTY_POINT_LIGHT_2D: PointLight2D = PointLight2D {
+    x: 0.0
+    y: 0.0
+    z_height: 0.0
     radius: 0.0
     r: 0.0
     g: 0.0
@@ -352,6 +389,137 @@ pub fn CmdWriter.emit_outline_config(
     data[w.data_len + 4] = b
     w.data_len += 5
     w.push_cmd1(mut cmd, CMD_OUTLINE_CONFIG, off)
+}
+
+pub fn CmdWriter.emit_camera_2d(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    center_x: f32,
+    center_y: f32,
+    zoom: f32,
+    rot_rad: f32,
+    virtual_w: f32,
+    virtual_h: f32,
+) {
+    if w.data_len + 6 > data.len { return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = center_x
+    data[w.data_len + 1] = center_y
+    data[w.data_len + 2] = zoom
+    data[w.data_len + 3] = rot_rad
+    data[w.data_len + 4] = virtual_w
+    data[w.data_len + 5] = virtual_h
+    w.data_len += 6
+    w.push_cmd1(mut cmd, CMD_CAMERA_2D, off)
+}
+
+pub fn CmdWriter.emit_light2d_ambient(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: f32,
+    g: f32,
+    b: f32,
+    intensity: f32,
+    vignette: f32,
+    grain: f32,
+    chromatic_split: f32,
+) {
+    if w.data_len + 8 > data.len { return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = r
+    data[w.data_len + 1] = g
+    data[w.data_len + 2] = b
+    data[w.data_len + 3] = intensity
+    data[w.data_len + 4] = vignette
+    data[w.data_len + 5] = grain
+    data[w.data_len + 6] = chromatic_split
+    data[w.data_len + 7] = 0.0
+    w.data_len += 8
+    w.push_cmd1(mut cmd, CMD_LIGHT2D_AMBIENT, off)
+}
+
+pub fn CmdWriter.emit_point_lights_2d(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    lights: [PointLight2D],
+    count: u32,
+) {
+    let lim = std.num.min(lights.len, MAX_POINT_LIGHTS_2D.to_u64())
+    let c = std.num.min(count.to_u64(), lim)
+    if w.data_len + c * POINT_LIGHT_2D_STRIDE > data.len { return }
+    let off = w.data_len.to_u32()
+    for i in 0u64..c {
+        let l = lights[i]
+        let at = w.data_len
+        data[at] = l.x
+        data[at + 1] = l.y
+        data[at + 2] = l.z_height
+        data[at + 3] = l.radius
+        data[at + 4] = l.r
+        data[at + 5] = l.g
+        data[at + 6] = l.b
+        data[at + 7] = l.intensity
+        w.data_len += POINT_LIGHT_2D_STRIDE
+    }
+    w.push_cmd2(mut cmd, CMD_POINT_LIGHTS_2D, c.to_u32(), off)
+}
+
+pub fn CmdWriter.push_sprite_2d(
+    mut w: CmdWriter,
+    mut data: [f32],
+    x: f32,
+    y: f32,
+    z_hop: f32,
+    width: f32,
+    height: f32,
+    rot: f32,
+    pivot_x: f32,
+    pivot_y: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    flash_mix: f32,
+    tex_id: i32,
+    normal_tex_id: i32,
+    flags: u32,
+) -> bool {
+    if w.data_len + SPRITE_2D_STRIDE > data.len { return false }
+    let at = w.data_len
+    data[at] = x
+    data[at + 1] = y
+    data[at + 2] = z_hop
+    data[at + 3] = width
+    data[at + 4] = height
+    data[at + 5] = rot
+    data[at + 6] = pivot_x
+    data[at + 7] = pivot_y
+    data[at + 8] = u0
+    data[at + 9] = v0
+    data[at + 10] = u1
+    data[at + 11] = v1
+    data[at + 12] = r
+    data[at + 13] = g
+    data[at + 14] = b
+    data[at + 15] = a
+    data[at + 16] = flash_mix
+    data[at + 17] = tex_id.to_f32()
+    data[at + 18] = normal_tex_id.to_f32()
+    data[at + 19] = flags.to_f32()
+    w.data_len += SPRITE_2D_STRIDE
+    true
+}
+
+pub fn CmdWriter.emit_sprite_batch(mut w: CmdWriter, mut cmd: [u32], sprite_count: u32, data_off: u32) {
+    if sprite_count == 0 { return }
+    w.push_cmd2(mut cmd, CMD_SPRITE_BATCH, sprite_count, data_off)
 }
 
 pub fn CmdWriter.emit_world_bind_tex(mut w: CmdWriter, mut cmd: [u32], tex_id: u32) {
@@ -730,6 +898,10 @@ pub fn MeshBuilder.begin(w: CmdWriter) -> MeshBuilder {
         verts: 0
         indices: 0
     }
+}
+
+pub fn MeshBuilder.has_geometry(mb: MeshBuilder) -> bool {
+    mb.verts > 0 && mb.indices > 0
 }
 
 pub fn MeshBuilder.finish(mb: MeshBuilder, mut w: CmdWriter, mut cmd: [u32], mesh_id: u32) {

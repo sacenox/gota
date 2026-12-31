@@ -1,0 +1,481 @@
+namespace gota.ui
+
+pub const ROOM_HIDDEN: u8 = 0
+pub const ROOM_SEEN: u8 = 1
+pub const ROOM_CURRENT: u8 = 2
+pub const ROOM_BOSS: u8 = 3
+pub const ROOM_SHOP: u8 = 4
+pub const ROOM_TREASURE: u8 = 5
+
+@repr(C)
+@derive(Copy)
+pub struct UiColor {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct UiRect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct UiPointer {
+    pub x: f32
+    pub y: f32
+    pub down: bool
+    pub pressed: bool
+    pub released: bool
+}
+
+pub const EMPTY_UI_POINTER: UiPointer = UiPointer {
+    x: -10000.0
+    y: -10000.0
+    down: false
+    pressed: false
+    released: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct UiTheme {
+    pub panel_bg: UiColor
+    pub border: UiColor
+    pub accent: UiColor
+    pub button_idle: UiColor
+    pub button_hover: UiColor
+    pub button_active: UiColor
+    pub text: UiColor
+    pub text_muted: UiColor
+    pub track_bg: UiColor
+    pub toggle_on: UiColor
+    pub toggle_off: UiColor
+    pub border_px: f32
+}
+
+pub const DEFAULT_UI_THEME: UiTheme = UiTheme {
+    panel_bg: UiColor { r: 0.09, g: 0.10, b: 0.14, a: 0.92 }
+    border: UiColor { r: 0.34, g: 0.38, b: 0.48, a: 0.95 }
+    accent: UiColor { r: 0.85, g: 0.18, b: 0.24, a: 1.0 }
+    button_idle: UiColor { r: 0.14, g: 0.16, b: 0.22, a: 0.95 }
+    button_hover: UiColor { r: 0.22, g: 0.25, b: 0.34, a: 0.98 }
+    button_active: UiColor { r: 0.72, g: 0.14, b: 0.20, a: 1.0 }
+    text: UiColor { r: 0.95, g: 0.96, b: 0.98, a: 1.0 }
+    text_muted: UiColor { r: 0.68, g: 0.72, b: 0.80, a: 0.92 }
+    track_bg: UiColor { r: 0.07, g: 0.08, b: 0.11, a: 0.95 }
+    toggle_on: UiColor { r: 0.20, g: 0.72, b: 0.42, a: 1.0 }
+    toggle_off: UiColor { r: 0.26, g: 0.28, b: 0.34, a: 1.0 }
+    border_px: 2.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ButtonResult {
+    pub hovered: bool
+    pub held: bool
+    pub clicked: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SliderResult {
+    pub value: f32
+    pub changed: bool
+    pub hovered: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ToggleResult {
+    pub value: bool
+    pub changed: bool
+    pub hovered: bool
+}
+
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> UiColor {
+    UiColor { r, g, b, a }
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> UiRect {
+    UiRect { x, y, w, h }
+}
+
+pub fn UiRect.inset_xy(r: UiRect, pad_x: f32, pad_y: f32) -> UiRect {
+    let px = gota.math.maxf(pad_x, 0.0)
+    let py = gota.math.maxf(pad_y, 0.0)
+    let nw = gota.math.maxf(0.0, r.w - px * 2.0)
+    let nh = gota.math.maxf(0.0, r.h - py * 2.0)
+    let ox = gota.math.minf(px, r.w * 0.5)
+    let oy = gota.math.minf(py, r.h * 0.5)
+    UiRect { x: r.x + ox, y: r.y + oy, w: nw, h: nh }
+}
+
+pub fn UiRect.inset(r: UiRect, pad: f32) -> UiRect {
+    r.inset_xy(pad, pad)
+}
+
+pub fn UiRect.split_top(r: UiRect, h: f32, gap: f32) -> (UiRect, UiRect) {
+    let th = gota.math.clampf(h, 0.0, gota.math.maxf(r.h, 0.0))
+    let g = gota.math.maxf(gap, 0.0)
+    let rem_y = r.y + th + g
+    let rem_h = gota.math.maxf(0.0, r.h - th - g)
+    (UiRect { x: r.x, y: r.y, w: r.w, h: th }, UiRect { x: r.x, y: rem_y, w: r.w, h: rem_h })
+}
+
+pub fn UiRect.split_bottom(r: UiRect, h: f32, gap: f32) -> (UiRect, UiRect) {
+    let bh = gota.math.clampf(h, 0.0, gota.math.maxf(r.h, 0.0))
+    let g = gota.math.maxf(gap, 0.0)
+    let rem_h = gota.math.maxf(0.0, r.h - bh - g)
+    (UiRect { x: r.x, y: r.y + r.h - bh, w: r.w, h: bh }, UiRect { x: r.x, y: r.y, w: r.w, h: rem_h })
+}
+
+pub fn UiRect.split_left(r: UiRect, w: f32, gap: f32) -> (UiRect, UiRect) {
+    let lw = gota.math.clampf(w, 0.0, gota.math.maxf(r.w, 0.0))
+    let g = gota.math.maxf(gap, 0.0)
+    let rem_x = r.x + lw + g
+    let rem_w = gota.math.maxf(0.0, r.w - lw - g)
+    (UiRect { x: r.x, y: r.y, w: lw, h: r.h }, UiRect { x: rem_x, y: r.y, w: rem_w, h: r.h })
+}
+
+pub fn UiRect.split_right(r: UiRect, w: f32, gap: f32) -> (UiRect, UiRect) {
+    let rw = gota.math.clampf(w, 0.0, gota.math.maxf(r.w, 0.0))
+    let g = gota.math.maxf(gap, 0.0)
+    let rem_w = gota.math.maxf(0.0, r.w - rw - g)
+    (UiRect { x: r.x + r.w - rw, y: r.y, w: rw, h: r.h }, UiRect { x: r.x, y: r.y, w: rem_w, h: r.h })
+}
+
+pub fn UiRect.grid_cell(r: UiRect, cols: u32, rows: u32, col: u32, row: u32, gap_x: f32, gap_y: f32) -> UiRect {
+    let c = if cols > 0 { cols } else { 1 }
+    let ro = if rows > 0 { rows } else { 1 }
+    let gx = gota.math.maxf(gap_x, 0.0)
+    let gy = gota.math.maxf(gap_y, 0.0)
+    let cw = gota.math.maxf(0.0, (r.w - gx * (c - 1).to_f32()) / c.to_f32())
+    let ch = gota.math.maxf(0.0, (r.h - gy * (ro - 1).to_f32()) / ro.to_f32())
+    UiRect {
+        x: r.x + col.to_f32() * (cw + gx)
+        y: r.y + row.to_f32() * (ch + gy)
+        w: cw
+        h: ch
+    }
+}
+
+pub fn UiRect.align_center(r: UiRect, w: f32, h: f32) -> UiRect {
+    let cw = gota.math.maxf(w, 0.0)
+    let ch = gota.math.maxf(h, 0.0)
+    UiRect {
+        x: r.x + (r.w - cw) * 0.5
+        y: r.y + (r.h - ch) * 0.5
+        w: cw
+        h: ch
+    }
+}
+
+pub fn UiRect.contains(r: UiRect, px: f32, py: f32) -> bool {
+    px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
+priv fn push_bordered_box(
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    r: UiRect,
+    fill: UiColor,
+    border: UiColor,
+    border_px: f32,
+) -> u32 {
+    let q: u32 = 0
+    let bp = gota.math.maxf(border_px, 0.0)
+    if bp > 0.0 && border.a > 0.001 {
+        q += w.push_solid_quad(mut data, r.x, r.y, r.w, r.h, border.r, border.g, border.b, border.a)
+        let inner = r.inset(bp)
+        if inner.w > 0.0 && inner.h > 0.0 && fill.a > 0.001 {
+            q += w.push_solid_quad(mut data, inner.x, inner.y, inner.w, inner.h, fill.r, fill.g, fill.b, fill.a)
+        }
+    } else if fill.a > 0.001 {
+        q += w.push_solid_quad(mut data, r.x, r.y, r.w, r.h, fill.r, fill.g, fill.b, fill.a)
+    }
+    q
+}
+
+pub fn draw_nine_slice_rect(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: UiRect,
+    tex_id: u32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    border_px: f32,
+    border_u: f32,
+    border_v: f32,
+    col: UiColor,
+) -> u32 {
+    let off = w.data_len.to_u32()
+    let count = w.push_ui_nine_slice(
+        mut data,
+        r.x, r.y, r.w, r.h,
+        u0, v0, u1, v1,
+        border_px, border_u, border_v,
+        col.r, col.g, col.b, col.a,
+    )
+    w.emit_ui_sprites(mut cmd, tex_id, gota.render.UI_FLAG_NONE, count, off)
+    count
+}
+
+pub fn draw_button(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    label: str,
+    font_size: f32,
+    ptr: UiPointer,
+    theme: UiTheme,
+) -> ButtonResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let held = hovered && ptr.down
+    let clicked = hovered && ptr.released
+
+    let bg = if held {
+        theme.button_active
+    } else if hovered {
+        theme.button_hover
+    } else {
+        theme.button_idle
+    }
+    let bcol = if hovered { theme.accent } else { theme.border }
+
+    let off = w.data_len.to_u32()
+    let q = push_bordered_box(mut w, mut data, r, bg, bcol, theme.border_px)
+    let tw = gota.font.text_width_str(atlas, label, font_size)
+    let tx = r.x + (r.w - tw) * 0.5
+    let ty = atlas.text_y_centered(r.y, r.h, font_size)
+    let style = gota.font.TextStyle.with_shadow(font_size, theme.text.r, theme.text.g, theme.text.b, theme.text.a)
+    q += gota.font.emit_text(atlas, mut w, mut data, label, tx, ty, style)
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+
+    ButtonResult { hovered, held, clicked }
+}
+
+pub fn draw_slider(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: UiRect,
+    value: f32,
+    min_val: f32,
+    max_val: f32,
+    ptr: UiPointer,
+    theme: UiTheme,
+) -> SliderResult {
+    let lo = gota.math.minf(min_val, max_val)
+    let hi = gota.math.maxf(min_val, max_val)
+    let span = gota.math.maxf(hi - lo, 1.0e-5)
+    let cur = gota.math.clampf(value, lo, hi)
+    let hovered = r.contains(ptr.x, ptr.y)
+    let changed = false
+
+    let knob_w = gota.math.clampf(r.h * 0.55, 8.0, gota.math.maxf(r.w * 0.25, 8.0))
+    let usable_w = gota.math.maxf(r.w - knob_w, 1.0)
+    if hovered && (ptr.pressed || ptr.down) {
+        let t_new = gota.math.clampf((ptr.x - (r.x + knob_w * 0.5)) / usable_w, 0.0, 1.0)
+        let v_new = lo + t_new * span
+        if gota.math.absf(v_new - cur) > 1.0e-5 {
+            cur = v_new
+            changed = true
+        }
+    }
+
+    let t = gota.math.clampf((cur - lo) / span, 0.0, 1.0)
+    let track_h = gota.math.maxf(4.0, r.h * 0.30)
+    let track_y = r.y + (r.h - track_h) * 0.5
+    let fill_w = knob_w * 0.5 + t * usable_w
+    let knob_x = r.x + t * usable_w
+    let knob_r = UiRect { x: knob_x, y: r.y + 1.0, w: knob_w, h: gota.math.maxf(r.h - 2.0, 4.0) }
+
+    let off = w.data_len.to_u32()
+    let q: u32 = 0
+    q += w.push_solid_quad(mut data, r.x, track_y, r.w, track_h, theme.track_bg.r, theme.track_bg.g, theme.track_bg.b, theme.track_bg.a)
+    q += w.push_solid_quad(mut data, r.x, track_y, fill_w, track_h, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a)
+    let knob_col = if hovered { theme.text } else { theme.button_hover }
+    q += push_bordered_box(mut w, mut data, knob_r, knob_col, theme.border, 1.5)
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+
+    SliderResult { value: cur, changed, hovered }
+}
+
+pub fn draw_toggle(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    label: str,
+    value: bool,
+    font_size: f32,
+    ptr: UiPointer,
+    theme: UiTheme,
+) -> ToggleResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let next_val = value
+    let changed = false
+    if hovered && ptr.released {
+        next_val = !value
+        changed = true
+    }
+
+    let pill_w = gota.math.clampf(r.h * 2.1, 46.0, r.w * 0.45)
+    let (pill_r, label_r) = r.split_right(pill_w, 8.0)
+    let pill_bg = if next_val { theme.toggle_on } else { theme.toggle_off }
+    let border_col = if hovered { theme.accent } else { theme.border }
+    let state_txt = if next_val { "ON" } else { "OFF" }
+
+    let off = w.data_len.to_u32()
+    let q: u32 = 0
+    q += push_bordered_box(mut w, mut data, pill_r, pill_bg, border_col, theme.border_px)
+
+    let label_y = atlas.text_y_centered(label_r.y, label_r.h, font_size)
+    let label_style = gota.font.TextStyle.plain(font_size, theme.text.r, theme.text.g, theme.text.b, theme.text.a)
+    q += gota.font.emit_text(atlas, mut w, mut data, label, label_r.x, label_y, label_style)
+
+    let badge_sz = font_size * 0.85
+    let st_w = gota.font.text_width_str(atlas, state_txt, badge_sz)
+    let st_x = pill_r.x + (pill_r.w - st_w) * 0.5
+    let st_y = atlas.text_y_centered(pill_r.y, pill_r.h, badge_sz)
+    let badge_style = gota.font.TextStyle.with_shadow(badge_sz, theme.text.r, theme.text.g, theme.text.b, theme.text.a)
+    q += gota.font.emit_text(atlas, mut w, mut data, state_txt, st_x, st_y, badge_style)
+
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+    ToggleResult { value: next_val, changed, hovered }
+}
+
+pub fn draw_segmented_bar(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: UiRect,
+    ratio: f32,
+    segments: u32,
+    fill: UiColor,
+    bg: UiColor,
+    border: UiColor,
+) {
+    let t = gota.math.clampf(ratio, 0.0, 1.0)
+    let bp: f32 = 2.0
+    let inner = r.inset(bp)
+    let off = w.data_len.to_u32()
+    let q: u32 = 0
+    q += push_bordered_box(mut w, mut data, r, bg, border, bp)
+    let fw = inner.w * t
+    if fw > 0.5 && inner.h > 0.0 {
+        q += w.push_solid_quad(mut data, inner.x, inner.y, fw, inner.h, fill.r, fill.g, fill.b, fill.a)
+    }
+    if segments > 1 && inner.w > 2.0 {
+        let seg_f = segments.to_f32()
+        for i in 1u32..segments {
+            let nx = inner.x + (i.to_f32() / seg_f) * inner.w - 1.0
+            q += w.push_solid_quad(mut data, nx, inner.y, 2.0, inner.h, border.r, border.g, border.b, border.a)
+        }
+    }
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+}
+
+pub fn draw_minimap_grid(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    r: UiRect,
+    cells: [u8],
+    cols: u32,
+    rows: u32,
+    gap: f32,
+) {
+    if cols == 0 || rows == 0 { return }
+    let off = w.data_len.to_u32()
+    let q: u32 = 0
+    let cu = cols.to_u64()
+    for row in 0u32..rows {
+        for col in 0u32..cols {
+            let idx = row.to_u64() * cu + col.to_u64()
+            if idx >= cells.len { continue }
+            let state = cells[idx]
+            if state == ROOM_HIDDEN { continue }
+            let cell_r = r.grid_cell(cols, rows, col, row, gap, gap)
+            if state == ROOM_CURRENT {
+                q += push_bordered_box(
+                    mut w, mut data, cell_r,
+                    rgba(0.95, 0.96, 1.0, 0.98),
+                    rgba(0.92, 0.22, 0.28, 1.0),
+                    2.0,
+                )
+            } else if state == ROOM_BOSS {
+                q += w.push_solid_quad(mut data, cell_r.x, cell_r.y, cell_r.w, cell_r.h, 0.86, 0.16, 0.20, 0.92)
+            } else if state == ROOM_SHOP {
+                q += w.push_solid_quad(mut data, cell_r.x, cell_r.y, cell_r.w, cell_r.h, 0.24, 0.68, 0.88, 0.90)
+            } else if state == ROOM_TREASURE {
+                q += w.push_solid_quad(mut data, cell_r.x, cell_r.y, cell_r.w, cell_r.h, 0.92, 0.74, 0.22, 0.92)
+            } else {
+                q += w.push_solid_quad(mut data, cell_r.x, cell_r.y, cell_r.w, cell_r.h, 0.44, 0.48, 0.58, 0.78)
+            }
+        }
+    }
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+}
+
+pub fn draw_banner_toast(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    title: str,
+    subtitle: str,
+    font_size: f32,
+    alpha: f32,
+    theme: UiTheme,
+) {
+    let a = gota.math.clampf(alpha, 0.0, 1.0)
+    if a <= 0.01 { return }
+    let bg = rgba(theme.panel_bg.r, theme.panel_bg.g, theme.panel_bg.b, theme.panel_bg.a * a)
+    let border = rgba(theme.border.r, theme.border.g, theme.border.b, theme.border.a * a)
+    let accent = rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a * a)
+
+    let off = w.data_len.to_u32()
+    let q: u32 = 0
+    q += push_bordered_box(mut w, mut data, r, bg, border, theme.border_px)
+    let stripe_h = gota.math.clampf(r.h * 0.09, 2.0, 4.0)
+    q += w.push_solid_quad(mut data, r.x, r.y, r.w, stripe_h, accent.r, accent.g, accent.b, accent.a)
+
+    let has_sub = subtitle.len() > 0
+    let title_box = if has_sub {
+        UiRect { x: r.x, y: r.y + stripe_h, w: r.w, h: (r.h - stripe_h) * 0.58 }
+    } else {
+        UiRect { x: r.x, y: r.y + stripe_h, w: r.w, h: r.h - stripe_h }
+    }
+    let tw = gota.font.text_width_str(atlas, title, font_size)
+    let tx = title_box.x + (title_box.w - tw) * 0.5
+    let ty = atlas.text_y_centered(title_box.y, title_box.h, font_size)
+    let t_style = gota.font.TextStyle.with_shadow(font_size, theme.text.r, theme.text.g, theme.text.b, theme.text.a * a)
+    q += gota.font.emit_text(atlas, mut w, mut data, title, tx, ty, t_style)
+
+    if has_sub {
+        let sub_sz = font_size * 0.72
+        let sub_box = UiRect { x: r.x, y: title_box.y + title_box.h, w: r.w, h: r.h - stripe_h - title_box.h }
+        let sw = gota.font.text_width_str(atlas, subtitle, sub_sz)
+        let sx = sub_box.x + (sub_box.w - sw) * 0.5
+        let sy = atlas.text_y_centered(sub_box.y, sub_box.h, sub_sz)
+        let s_style = gota.font.TextStyle.plain(sub_sz, theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, theme.text_muted.a * a)
+        q += gota.font.emit_text(atlas, mut w, mut data, subtitle, sx, sy, s_style)
+    }
+
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+}

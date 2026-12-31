@@ -1,0 +1,296 @@
+namespace gota.camera
+
+@repr(C)
+@derive(Copy)
+pub struct Aabb2D {
+    pub min_x: f32
+    pub min_y: f32
+    pub max_x: f32
+    pub max_y: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Camera2DConfig {
+    pub follow_omega: f32
+    pub lookahead_max: f32
+    pub lookahead_scale: f32
+    pub lookahead_omega: f32
+    pub player_pad_x: f32
+    pub player_pad_y: f32
+    pub trauma_decay: f32
+    pub shake_max_px: f32
+    pub shake_max_rot: f32
+    pub recoil_decay: f32
+    pub zoom_decay: f32
+    pub base_zoom: f32
+    pub min_zoom: f32
+    pub max_zoom: f32
+    pub pixel_snap: bool
+}
+
+pub const DEFAULT_CAMERA_2D_CONFIG: Camera2DConfig = Camera2DConfig {
+    follow_omega: 10.0
+    lookahead_max: 96.0
+    lookahead_scale: 0.25
+    lookahead_omega: 12.0
+    player_pad_x: 96.0
+    player_pad_y: 72.0
+    trauma_decay: 1.8
+    shake_max_px: 14.0
+    shake_max_rot: 0.035
+    recoil_decay: 16.0
+    zoom_decay: 10.0
+    base_zoom: 1.0
+    min_zoom: 0.25
+    max_zoom: 8.0
+    pixel_snap: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Camera2D {
+    pub x: f32
+    pub y: f32
+    pub zoom: f32
+    pub rot_rad: f32
+    pub lookahead_x: f32
+    pub lookahead_y: f32
+    pub recoil_x: f32
+    pub recoil_y: f32
+    pub zoom_offset: f32
+    pub trauma: f32
+    pub shake_time: f32
+    pub shake_x: f32
+    pub shake_y: f32
+    pub shake_rot: f32
+    pub pixel_snap: bool
+}
+
+pub const EMPTY_CAMERA_2D: Camera2D = Camera2D {
+    x: 0.0
+    y: 0.0
+    zoom: 1.0
+    rot_rad: 0.0
+    lookahead_x: 0.0
+    lookahead_y: 0.0
+    recoil_x: 0.0
+    recoil_y: 0.0
+    zoom_offset: 0.0
+    trauma: 0.0
+    shake_time: 0.0
+    shake_x: 0.0
+    shake_y: 0.0
+    shake_rot: 0.0
+    pixel_snap: false
+}
+
+priv fn cam2d_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+priv fn cam2d_noise(t: f32, seed: f32) -> f32 {
+    let a = gota.math.sinf(t * 23.17 + seed * 3.1) * 0.55
+    let b = gota.math.sinf(t * 53.71 + seed * 7.7) * 0.30
+    let c = gota.math.cosf(t * 97.43 - seed * 11.3) * 0.15
+    a + b + c
+}
+
+pub fn Camera2D.new(x: f32, y: f32, cfg: Camera2DConfig) -> Camera2D {
+    let sx = if cam2d_is_finite(x) { x } else { 0.0 }
+    let sy = if cam2d_is_finite(y) { y } else { 0.0 }
+    let lo = if cam2d_is_finite(cfg.min_zoom) && cfg.min_zoom > 0.05 { cfg.min_zoom } else { 0.05 }
+    let hi = if cam2d_is_finite(cfg.max_zoom) && cfg.max_zoom >= lo { cfg.max_zoom } else { 8.0 }
+    let z = if cam2d_is_finite(cfg.base_zoom) && cfg.base_zoom > 0.05 {
+        gota.math.clampf(cfg.base_zoom, lo, hi)
+    } else {
+        1.0
+    }
+    Camera2D {
+        x: sx
+        y: sy
+        zoom: z
+        rot_rad: 0.0
+        lookahead_x: 0.0
+        lookahead_y: 0.0
+        recoil_x: 0.0
+        recoil_y: 0.0
+        zoom_offset: 0.0
+        trauma: 0.0
+        shake_time: 0.0
+        shake_x: 0.0
+        shake_y: 0.0
+        shake_rot: 0.0
+        pixel_snap: cfg.pixel_snap
+    }
+}
+
+pub fn Camera2D.add_trauma(mut cam: Camera2D, amount: f32) {
+    if !cam2d_is_finite(amount) || amount <= 0.0 { return }
+    cam.trauma = gota.math.clampf(cam.trauma + amount, 0.0, 1.0)
+}
+
+pub fn Camera2D.push(mut cam: Camera2D, angle_rad: f32, force: f32) {
+    if !cam2d_is_finite(angle_rad) || !cam2d_is_finite(force) { return }
+    cam.recoil_x += gota.math.cosf(angle_rad) * force
+    cam.recoil_y += gota.math.sinf(angle_rad) * force
+}
+
+pub fn Camera2D.zoom_punch(mut cam: Camera2D, delta: f32) {
+    if !cam2d_is_finite(delta) { return }
+    cam.zoom_offset = gota.math.clampf(cam.zoom_offset + delta, -2.0, 2.0)
+}
+
+pub fn Camera2D.effective_zoom(cam: Camera2D) -> f32 {
+    let base = if cam2d_is_finite(cam.zoom) && cam.zoom > 0.05 { cam.zoom } else { 1.0 }
+    let off = if cam2d_is_finite(cam.zoom_offset) { cam.zoom_offset } else { 0.0 }
+    gota.math.maxf(0.05, base + off)
+}
+
+pub fn Camera2D.effective_rot(cam: Camera2D) -> f32 {
+    let r = if cam2d_is_finite(cam.rot_rad) { cam.rot_rad } else { 0.0 }
+    let sr = if cam2d_is_finite(cam.shake_rot) { cam.shake_rot } else { 0.0 }
+    r + sr
+}
+
+pub fn Camera2D.render_center(cam: Camera2D) -> (f32, f32) {
+    let rx = cam.x + cam.recoil_x + cam.shake_x
+    let ry = cam.y + cam.recoil_y + cam.shake_y
+    if cam.pixel_snap {
+        (gota.math.floorf(rx + 0.5), gota.math.floorf(ry + 0.5))
+    } else {
+        (rx, ry)
+    }
+}
+
+pub fn Camera2D.step(
+    mut cam: Camera2D,
+    target_x: f32,
+    target_y: f32,
+    aim_world_x: f32,
+    aim_world_y: f32,
+    vp_w: f32,
+    vp_h: f32,
+    cfg: Camera2DConfig,
+    dt: f32,
+) {
+    if !cam2d_is_finite(dt) || dt <= 0.0 || dt > 1.0 { return }
+    let tx = if cam2d_is_finite(target_x) { target_x } else { cam.x }
+    let ty = if cam2d_is_finite(target_y) { target_y } else { cam.y }
+    let ax = if cam2d_is_finite(aim_world_x) { aim_world_x } else { tx }
+    let ay = if cam2d_is_finite(aim_world_y) { aim_world_y } else { ty }
+
+    let lo_z = if cam2d_is_finite(cfg.min_zoom) && cfg.min_zoom > 0.05 { cfg.min_zoom } else { 0.05 }
+    let hi_z = if cam2d_is_finite(cfg.max_zoom) && cfg.max_zoom >= lo_z { cfg.max_zoom } else { 8.0 }
+    if !(cam.zoom > 0.05) {
+        cam.zoom = gota.math.clampf(cfg.base_zoom, lo_z, hi_z)
+    } else {
+        cam.zoom = gota.math.clampf(cam.zoom, lo_z, hi_z)
+    }
+    cam.pixel_snap = cfg.pixel_snap
+
+    let raw_lx = (ax - tx) * gota.math.maxf(cfg.lookahead_scale, 0.0)
+    let raw_ly = (ay - ty) * gota.math.maxf(cfg.lookahead_scale, 0.0)
+    let max_la = gota.math.maxf(cfg.lookahead_max, 0.0)
+    let la_len = gota.math.sqrtf(raw_lx * raw_lx + raw_ly * raw_ly)
+    let goal_lx = if la_len > max_la && la_len > 1.0e-5 { raw_lx * (max_la / la_len) } else { raw_lx }
+    let goal_ly = if la_len > max_la && la_len > 1.0e-5 { raw_ly * (max_la / la_len) } else { raw_ly }
+
+    let la_alpha = 1.0 - gota.math.expf(-gota.math.maxf(cfg.lookahead_omega, 0.1) * dt)
+    cam.lookahead_x = gota.math.lerpf(cam.lookahead_x, goal_lx, la_alpha)
+    cam.lookahead_y = gota.math.lerpf(cam.lookahead_y, goal_ly, la_alpha)
+
+    let follow_alpha = 1.0 - gota.math.expf(-gota.math.maxf(cfg.follow_omega, 0.1) * dt)
+    cam.x = gota.math.lerpf(cam.x, tx + cam.lookahead_x, follow_alpha)
+    cam.y = gota.math.lerpf(cam.y, ty + cam.lookahead_y, follow_alpha)
+
+    let eff_z = cam.effective_zoom()
+    if cam2d_is_finite(vp_w) && vp_w > 1.0 && cam2d_is_finite(vp_h) && vp_h > 1.0 {
+        let half_w = (vp_w * 0.5) / eff_z
+        let half_h = (vp_h * 0.5) / eff_z
+        let pad_x = gota.math.clampf(cfg.player_pad_x / eff_z, 0.0, half_w)
+        let pad_y = gota.math.clampf(cfg.player_pad_y / eff_z, 0.0, half_h)
+        let max_off_x = gota.math.maxf(0.0, half_w - pad_x)
+        let max_off_y = gota.math.maxf(0.0, half_h - pad_y)
+        cam.x = gota.math.clampf(cam.x, tx - max_off_x, tx + max_off_x)
+        cam.y = gota.math.clampf(cam.y, ty - max_off_y, ty + max_off_y)
+    }
+
+    let rec_decay = gota.math.expf(-gota.math.maxf(cfg.recoil_decay, 0.1) * dt)
+    cam.recoil_x *= rec_decay
+    cam.recoil_y *= rec_decay
+    if gota.math.absf(cam.recoil_x) < 1.0e-4 { cam.recoil_x = 0.0 }
+    if gota.math.absf(cam.recoil_y) < 1.0e-4 { cam.recoil_y = 0.0 }
+
+    let z_decay = gota.math.expf(-gota.math.maxf(cfg.zoom_decay, 0.1) * dt)
+    cam.zoom_offset *= z_decay
+    if gota.math.absf(cam.zoom_offset) < 1.0e-5 { cam.zoom_offset = 0.0 }
+
+    cam.shake_time += dt
+    if cam.shake_time > 1000.0 {
+        cam.shake_time -= 1000.0
+    }
+    if cam.trauma > 0.0 {
+        let shake = cam.trauma * cam.trauma
+        cam.shake_x = cam2d_noise(cam.shake_time, 1.0) * cfg.shake_max_px * shake
+        cam.shake_y = cam2d_noise(cam.shake_time, 2.7) * cfg.shake_max_px * shake
+        cam.shake_rot = cam2d_noise(cam.shake_time, 5.3) * cfg.shake_max_rot * shake
+        cam.trauma = gota.math.maxf(0.0, cam.trauma - gota.math.maxf(cfg.trauma_decay, 0.0) * dt)
+    } else {
+        cam.shake_x = 0.0
+        cam.shake_y = 0.0
+        cam.shake_rot = 0.0
+    }
+}
+
+pub fn Camera2D.world_to_screen(cam: Camera2D, wx: f32, wy: f32, vp_w: f32, vp_h: f32) -> (f32, f32) {
+    let (cx, cy) = cam.render_center()
+    let z = cam.effective_zoom()
+    let r = cam.effective_rot()
+    let cr = gota.math.cosf(r)
+    let sr = gota.math.sinf(r)
+    let dx = wx - cx
+    let dy = wy - cy
+    let rx = dx * cr + dy * sr
+    let ry = -dx * sr + dy * cr
+    (vp_w * 0.5 + rx * z, vp_h * 0.5 + ry * z)
+}
+
+pub fn Camera2D.screen_to_world(cam: Camera2D, sx: f32, sy: f32, vp_w: f32, vp_h: f32) -> (f32, f32) {
+    let (cx, cy) = cam.render_center()
+    let z = cam.effective_zoom()
+    let r = cam.effective_rot()
+    let cr = gota.math.cosf(r)
+    let sr = gota.math.sinf(r)
+    let rx = (sx - vp_w * 0.5) / z
+    let ry = (sy - vp_h * 0.5) / z
+    let dx = rx * cr - ry * sr
+    let dy = rx * sr + ry * cr
+    (cx + dx, cy + dy)
+}
+
+pub fn Camera2D.visible_aabb(cam: Camera2D, vp_w: f32, vp_h: f32) -> Aabb2D {
+    let (x0, y0) = cam.screen_to_world(0.0, 0.0, vp_w, vp_h)
+    let (x1, y1) = cam.screen_to_world(vp_w, 0.0, vp_w, vp_h)
+    let (x2, y2) = cam.screen_to_world(vp_w, vp_h, vp_w, vp_h)
+    let (x3, y3) = cam.screen_to_world(0.0, vp_h, vp_w, vp_h)
+    let min_x = gota.math.minf(gota.math.minf(x0, x1), gota.math.minf(x2, x3))
+    let max_x = gota.math.maxf(gota.math.maxf(x0, x1), gota.math.maxf(x2, x3))
+    let min_y = gota.math.minf(gota.math.minf(y0, y1), gota.math.minf(y2, y3))
+    let max_y = gota.math.maxf(gota.math.maxf(y0, y1), gota.math.maxf(y2, y3))
+    Aabb2D { min_x, min_y, max_x, max_y }
+}
+
+pub fn Camera2D.emit(
+    cam: Camera2D,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    virtual_w: f32,
+    virtual_h: f32,
+) {
+    let (cx, cy) = cam.render_center()
+    let z = cam.effective_zoom()
+    let r = cam.effective_rot()
+    w.emit_camera_2d(mut cmd, mut data, cx, cy, z, r, virtual_w, virtual_h)
+}

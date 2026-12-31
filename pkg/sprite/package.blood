@@ -1,0 +1,9 @@
+Package {
+    name: "gota.sprite"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+    ]
+}

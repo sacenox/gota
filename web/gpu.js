@@ -17,9 +17,19 @@ export const CMD_UI_SPRITES = 16;
 export const CMD_WORLD_BIND_TEX = 17;
 export const CMD_POINT_LIGHTS = 18;
 export const CMD_OUTLINE_CONFIG = 19;
+export const CMD_CAMERA_2D = 20;
+export const CMD_LIGHT2D_AMBIENT = 21;
+export const CMD_POINT_LIGHTS_2D = 22;
+export const CMD_SPRITE_BATCH = 23;
 
 export const UI_FLAG_NONE = 0;
 export const UI_FLAG_MULTIPLY = 1;
+
+export const SPRITE_FLAG_NONE = 0;
+export const SPRITE_FLAG_SHADOW = 1;
+export const SPRITE_FLAG_EMISSIVE = 2;
+export const SPRITE_FLAG_ADDITIVE = 4;
+export const SPRITE_FLAG_PIXEL_SNAP = 8;
 
 export const CLEAR_COLOR = 1;
 export const CLEAR_DEPTH = 2;
@@ -28,6 +38,7 @@ export const CLEAR_BOTH = 3;
 const MAX_MESHES = 64;
 const MAX_TEXTURES = 32;
 const MAX_LIGHTS = 16;
+const MAX_LIGHTS_2D = 32;
 const MAX_ASSETS = 128;
 const MAX_BONES = 16;
 const SHADOW_SIZE = 2048;
@@ -1094,6 +1105,239 @@ void main() {
 }
 `;
 
+const SPRITE2D_SHADOW_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec4 iPosHopW;
+layout(location = 1) in vec4 iHRotPivot;
+layout(location = 3) in vec4 iColor;
+layout(location = 4) in vec4 iMeta;
+
+uniform mat4 uViewProj2D;
+
+out vec2 vLocal;
+out float vAlpha;
+
+const vec2 CORNERS[4] = vec2[4](
+  vec2(-1.0, -1.0),
+  vec2(1.0, -1.0),
+  vec2(-1.0, 1.0),
+  vec2(1.0, 1.0)
+);
+
+void main() {
+  int flags = int(floor(iMeta.w + 0.5));
+  if ((flags & 1) == 0 || iColor.a <= 0.001) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vLocal = vec2(2.0);
+    vAlpha = 0.0;
+    return;
+  }
+  vec2 c = CORNERS[gl_VertexID];
+  float aw = abs(iPosHopW.w);
+  float ah = abs(iHRotPivot.x);
+  float hop = max(iPosHopW.z, 0.0);
+  float shrink = clamp(1.0 - hop * 0.008, 0.45, 1.0);
+  float rx = aw * 0.36 * shrink;
+  float ry = ah * 0.14 * shrink;
+  vec2 foot = vec2(
+    iPosHopW.x + (0.5 - iHRotPivot.z) * aw,
+    iPosHopW.y + (1.0 - iHRotPivot.w) * ah
+  );
+  vec2 wp = foot + c * vec2(rx, ry);
+  gl_Position = uViewProj2D * vec4(wp, 0.0, 1.0);
+  vLocal = c;
+  vAlpha = 0.38 * iColor.a * clamp(1.0 - hop * 0.006, 0.35, 1.0);
+}
+`;
+
+const SPRITE2D_SHADOW_FS = `#version 300 es
+precision highp float;
+
+in vec2 vLocal;
+in float vAlpha;
+
+out vec4 fragColor;
+
+void main() {
+  float d2 = dot(vLocal, vLocal);
+  if (d2 >= 1.0 || vAlpha <= 0.001) discard;
+  float soft = smoothstep(1.0, 0.12, d2);
+  fragColor = vec4(0.04, 0.03, 0.06, vAlpha * soft);
+}
+`;
+
+const SPRITE2D_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec4 iPosHopW;
+layout(location = 1) in vec4 iHRotPivot;
+layout(location = 2) in vec4 iUvRect;
+layout(location = 3) in vec4 iColor;
+layout(location = 4) in vec4 iMeta;
+
+uniform mat4 uViewProj2D;
+
+out vec3 vWorldPos;
+out vec2 vUv;
+out vec4 vColor;
+out vec3 vFlashFlagsRot;
+out vec2 vFlipSign;
+
+const vec2 CORNERS[4] = vec2[4](
+  vec2(0.0, 0.0),
+  vec2(1.0, 0.0),
+  vec2(0.0, 1.0),
+  vec2(1.0, 1.0)
+);
+
+void main() {
+  vec2 c = CORNERS[gl_VertexID];
+  vec2 size = vec2(iPosHopW.w, iHRotPivot.x);
+  vec2 pivot = iHRotPivot.zw;
+  vec2 local = (c - pivot) * size;
+  float rot = iHRotPivot.y;
+  float cr = cos(rot);
+  float sr = sin(rot);
+  vec2 rotated = vec2(local.x * cr - local.y * sr, local.x * sr + local.y * cr);
+  int flags = int(floor(iMeta.w + 0.5));
+  vec2 basePos = vec2(iPosHopW.x, iPosHopW.y - iPosHopW.z);
+  if ((flags & 8) != 0) {
+    basePos = floor(basePos + 0.5);
+  }
+  vec2 wp = basePos + rotated;
+  gl_Position = uViewProj2D * vec4(wp, 0.0, 1.0);
+  vWorldPos = vec3(wp, iPosHopW.z);
+  vUv = mix(iUvRect.xy, iUvRect.zw, c);
+  vColor = iColor;
+  vFlashFlagsRot = vec3(iMeta.x, iMeta.w, rot);
+  float fx = (size.x < 0.0 ? -1.0 : 1.0) * (iUvRect.z < iUvRect.x ? -1.0 : 1.0);
+  float fy = (size.y < 0.0 ? -1.0 : 1.0) * (iUvRect.w < iUvRect.y ? -1.0 : 1.0);
+  vFlipSign = vec2(fx, fy);
+}
+`;
+
+const SPRITE2D_FS = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec2 vUv;
+in vec4 vColor;
+in vec3 vFlashFlagsRot;
+in vec2 vFlipSign;
+
+uniform sampler2D uTex;
+uniform sampler2D uNormalTex;
+uniform float uHasTex;
+uniform float uHasNormalTex;
+uniform vec4 uAmbient2D;
+uniform int uLight2DCount;
+uniform vec4 uLight2DPosRad[32];
+uniform vec4 uLight2DColInt[32];
+
+out vec4 fragColor;
+
+void main() {
+  vec4 tex = uHasTex > 0.5 ? texture(uTex, vUv) : vec4(1.0);
+  vec4 base = vec4(tex.rgb * vColor.rgb, tex.a * vColor.a);
+  if (base.a < 0.01) discard;
+
+  int flags = int(floor(vFlashFlagsRot.y + 0.5));
+  bool isEmissive = (flags & 2) != 0;
+  bool isAdditive = (flags & 4) != 0;
+
+  vec3 col;
+  if (isEmissive || isAdditive) {
+    col = base.rgb;
+  } else {
+    vec3 N = vec3(0.0, 0.0, 1.0);
+    if (uHasNormalTex > 0.5) {
+      vec3 nMap = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
+      nMap.xy *= vFlipSign;
+      float cr = cos(vFlashFlagsRot.z);
+      float sr = sin(vFlashFlagsRot.z);
+      vec2 rn = vec2(nMap.x * cr - nMap.y * sr, nMap.x * sr + nMap.y * cr);
+      nMap.xy = rn;
+      N = length(nMap) > 1e-5 ? normalize(nMap) : vec3(0.0, 0.0, 1.0);
+    }
+    vec3 lit = uAmbient2D.rgb * uAmbient2D.w;
+    for (int i = 0; i < 32; i++) {
+      if (i >= uLight2DCount) break;
+      vec4 posRad = uLight2DPosRad[i];
+      vec4 colInt = uLight2DColInt[i];
+      float rad = max(posRad.w, 0.001);
+      vec2 dxy = posRad.xy - vWorldPos.xy;
+      float d2 = dot(dxy, dxy);
+      if (d2 < rad * rad) {
+        float d2d = sqrt(d2);
+        vec3 toL = vec3(dxy, posRad.z - vWorldPos.z);
+        float len3 = length(toL);
+        vec3 L = len3 > 1e-4 ? (toL / len3) : vec3(0.0, 0.0, 1.0);
+        float ndl = max(dot(N, L), 0.0);
+        float ratio = d2d / rad;
+        float falloff = max(1.0 - ratio * ratio, 0.0);
+        falloff = falloff * falloff;
+        lit += colInt.rgb * (colInt.w * ndl * falloff);
+      }
+    }
+    col = base.rgb * lit;
+  }
+
+  float flash = clamp(vFlashFlagsRot.x, 0.0, 1.0);
+  col = mix(col, vec3(1.0), flash);
+  fragColor = vec4(col, base.a);
+}
+`;
+
+const POST_2D_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uSceneTex;
+uniform vec2 uInvRes;
+uniform vec4 uPost2DParams;
+
+out vec4 fragColor;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+  float vigStr = uPost2DParams.x;
+  float grainStr = uPost2DParams.y;
+  float chromaPx = uPost2DParams.z;
+  float timeSeed = uPost2DParams.w;
+
+  vec3 col;
+  if (chromaPx > 0.001) {
+    vec2 dir = (vUv - 0.5) * chromaPx * uInvRes;
+    float r = texture(uSceneTex, clamp(vUv + dir, vec2(0.0), vec2(1.0))).r;
+    float g = texture(uSceneTex, vUv).g;
+    float b = texture(uSceneTex, clamp(vUv - dir, vec2(0.0), vec2(1.0))).b;
+    col = vec3(r, g, b);
+  } else {
+    col = texture(uSceneTex, vUv).rgb;
+  }
+
+  if (vigStr > 0.001) {
+    vec2 d = vUv * 2.0 - 1.0;
+    float vig = 1.0 - dot(d * vec2(0.85, 0.92), d * vec2(0.85, 0.92)) * vigStr;
+    col *= clamp(vig, 0.35, 1.0);
+  }
+
+  if (grainStr > 0.001) {
+    float n = hash12(gl_FragCoord.xy + vec2(fract(timeSeed) * 197.3, fract(timeSeed * 1.37) * 311.7)) - 0.5;
+    col += vec3(n * grainStr);
+  }
+
+  fragColor = vec4(clamp(col, vec3(0.0), vec3(1.0)), 1.0);
+}
+`;
+
 function compileShader(gl, type, source, label) {
   const shader = gl.createShader(type);
   gl.shaderSource(shader, source);
@@ -1230,7 +1474,8 @@ function queryGlbUniforms(gl, prog) {
   return base;
 }
 
-export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
+export function createGpuShell(gl, canvas, audio = null, shaders = {}, options = {}) {
+  const mode2dDefault = Boolean(options && options.mode2d);
   const hasHdrFbo = Boolean(gl.getExtension('EXT_color_buffer_float'));
 
   const shadowStatic = queryShadowUniforms(gl, linkProgram(gl, SHADOW_STATIC_VS, SHADOW_FS, 'shadowStatic'));
@@ -1312,6 +1557,39 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
   };
   gl.useProgram(uiSprites.prog);
   gl.uniform1i(uiSprites.uTex, 0);
+
+  const sprite2dShadowProg = linkProgram(gl, SPRITE2D_SHADOW_VS, SPRITE2D_SHADOW_FS, 'sprite2dShadow');
+  const sprite2dShadow = {
+    prog: sprite2dShadowProg,
+    uViewProj2D: gl.getUniformLocation(sprite2dShadowProg, 'uViewProj2D'),
+  };
+
+  const sprite2dProg = linkProgram(gl, SPRITE2D_VS, SPRITE2D_FS, 'sprite2d');
+  const sprite2d = {
+    prog: sprite2dProg,
+    uViewProj2D: gl.getUniformLocation(sprite2dProg, 'uViewProj2D'),
+    uTex: gl.getUniformLocation(sprite2dProg, 'uTex'),
+    uNormalTex: gl.getUniformLocation(sprite2dProg, 'uNormalTex'),
+    uHasTex: gl.getUniformLocation(sprite2dProg, 'uHasTex'),
+    uHasNormalTex: gl.getUniformLocation(sprite2dProg, 'uHasNormalTex'),
+    uAmbient2D: gl.getUniformLocation(sprite2dProg, 'uAmbient2D'),
+    uLight2DCount: gl.getUniformLocation(sprite2dProg, 'uLight2DCount'),
+    uLight2DPosRad: gl.getUniformLocation(sprite2dProg, 'uLight2DPosRad'),
+    uLight2DColInt: gl.getUniformLocation(sprite2dProg, 'uLight2DColInt'),
+  };
+  gl.useProgram(sprite2d.prog);
+  gl.uniform1i(sprite2d.uTex, 0);
+  gl.uniform1i(sprite2d.uNormalTex, 1);
+
+  const post2dProg = linkProgram(gl, FULLSCREEN_VS, POST_2D_FS, 'post2d');
+  const post2dPass = {
+    prog: post2dProg,
+    uSceneTex: gl.getUniformLocation(post2dProg, 'uSceneTex'),
+    uInvRes: gl.getUniformLocation(post2dProg, 'uInvRes'),
+    uPost2DParams: gl.getUniformLocation(post2dProg, 'uPost2DParams'),
+  };
+  gl.useProgram(post2dPass.prog);
+  gl.uniform1i(post2dPass.uSceneTex, 0);
   gl.useProgram(null);
 
   const emptyVao = gl.createVertexArray();
@@ -1476,6 +1754,20 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
   gl.enableVertexAttribArray(3);
   gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 64, 48);
   gl.vertexAttribDivisor(3, 1);
+
+  const sprite2dVbo = gl.createBuffer();
+  let sprite2dCapFloats = 2048 * 20;
+  gl.bindBuffer(gl.ARRAY_BUFFER, sprite2dVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, sprite2dCapFloats * 4, gl.DYNAMIC_DRAW);
+
+  const sprite2dVao = gl.createVertexArray();
+  gl.bindVertexArray(sprite2dVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, sprite2dVbo);
+  for (let loc = 0; loc < 5; loc++) {
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 80, loc * 16);
+    gl.vertexAttribDivisor(loc, 1);
+  }
   gl.bindVertexArray(null);
   gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
@@ -1515,6 +1807,15 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
 
   const outlineParams = new Float32Array([0.0, 0.25, 0.0, 0.0]);
   const outlineColor = new Float32Array([0.06, 0.05, 0.07]);
+
+  const cam2dViewProj = new Float32Array(IDENTITY_MAT4);
+  let hasCam2d = false;
+  const ambient2d = new Float32Array([1.0, 1.0, 1.0, 1.0]);
+  const post2dParams = new Float32Array([0.0, 0.0, 0.0, 0.0]);
+  const light2dPosRad = new Float32Array(MAX_LIGHTS_2D * 4);
+  const light2dColInt = new Float32Array(MAX_LIGHTS_2D * 4);
+  let light2dCount = 0;
+  let frameCounter = 0;
 
   const boneScratch = new Float32Array(MAX_BONES * 16);
   const identityBones = new Float32Array(MAX_BONES * 16);
@@ -1573,6 +1874,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
       stBlendMode = resolved;
       if (resolved === 1) gl.blendFunc(gl.ONE, gl.ONE);
       else if (resolved === 2) gl.blendFuncSeparate(gl.DST_COLOR, gl.ZERO, gl.ZERO, gl.ONE);
+      else if (resolved === 3) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
   }
@@ -1954,9 +2256,121 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
     return n;
   }
 
+  function runPost2D() {
+    if (!usingSceneFbo || !sceneFbo) return;
+    usingSceneFbo = false;
+    setDepthTest(false);
+    setDepthWrite(false);
+    setBlend(false);
+    setCull(false);
+    setVao(emptyVao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    setProg(post2dPass.prog);
+    setTexUnit(0, sceneColorTex);
+    gl.uniform2f(post2dPass.uInvRes, 1.0 / Math.max(1, canvas.width), 1.0 / Math.max(1, canvas.height));
+    gl.uniform4f(
+      post2dPass.uPost2DParams,
+      post2dParams[0],
+      post2dParams[1],
+      post2dParams[2],
+      frameCounter * 0.0166667,
+    );
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function buildCam2dMatrix(out, cx, cy, zoom, rotRad, vw, vh) {
+    const z = Math.max(zoom, 1e-4);
+    const hw = Math.max((vw > 0 ? vw : canvas.width) * 0.5, 1e-4);
+    const hh = Math.max((vh > 0 ? vh : canvas.height) * 0.5, 1e-4);
+    const c = Math.cos(rotRad);
+    const s = Math.sin(rotRad);
+    const sx = z / hw;
+    const sy = -z / hh;
+    out[0] = c * sx;
+    out[1] = -s * sy;
+    out[2] = 0;
+    out[3] = 0;
+    out[4] = s * sx;
+    out[5] = c * sy;
+    out[6] = 0;
+    out[7] = 0;
+    out[8] = 0;
+    out[9] = 0;
+    out[10] = 1;
+    out[11] = 0;
+    out[12] = (-cx * c - cy * s) * sx;
+    out[13] = (cx * s - cy * c) * sy;
+    out[14] = 0;
+    out[15] = 1;
+  }
+
+  function bindSprite2dBase(startIdx) {
+    const baseBytes = startIdx * 80;
+    gl.bindBuffer(gl.ARRAY_BUFFER, sprite2dVbo);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 80, baseBytes);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 80, baseBytes + 16);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 80, baseBytes + 32);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 80, baseBytes + 48);
+    gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 80, baseBytes + 64);
+  }
+
+  function drawSprite2dRuns(data, off, startIdx, endIdx, vpMat) {
+    let k = startIdx;
+    setProg(sprite2d.prog);
+    gl.uniformMatrix4fv(sprite2d.uViewProj2D, false, vpMat);
+    gl.uniform4fv(sprite2d.uAmbient2D, ambient2d);
+    gl.uniform1i(sprite2d.uLight2DCount, light2dCount);
+    if (light2dCount > 0) {
+      gl.uniform4fv(sprite2d.uLight2DPosRad, light2dPosRad);
+      gl.uniform4fv(sprite2d.uLight2DColInt, light2dColInt);
+    }
+    while (k < endIdx) {
+      const base = off + k * 20;
+      const texId = Math.round(data[base + 17]);
+      const normId = Math.round(data[base + 18]);
+      const flags = Math.round(data[base + 19]);
+      const additive = (flags & SPRITE_FLAG_ADDITIVE) !== 0;
+      let runEnd = k + 1;
+      while (runEnd < endIdx) {
+        const nb = off + runEnd * 20;
+        const nTex = Math.round(data[nb + 17]);
+        const nNorm = Math.round(data[nb + 18]);
+        const nAdd = (Math.round(data[nb + 19]) & SPRITE_FLAG_ADDITIVE) !== 0;
+        if (nTex !== texId || nNorm !== normId || nAdd !== additive) break;
+        runEnd++;
+      }
+      const slot = texId >= 0 && texId < MAX_TEXTURES ? textures[texId] : null;
+      const nSlot = normId >= 0 && normId < MAX_TEXTURES ? textures[normId] : null;
+      setBlend(true, additive ? 3 : 0);
+      setTexUnit(0, slot ? slot.glTex : fallbackTex);
+      setTexUnit(1, nSlot ? nSlot.glTex : fallbackTex);
+      gl.uniform1f(sprite2d.uHasTex, slot ? 1.0 : 0.0);
+      gl.uniform1f(sprite2d.uHasNormalTex, nSlot ? 1.0 : 0.0);
+      setVao(sprite2dVao);
+      bindSprite2dBase(k);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, runEnd - k);
+      k = runEnd;
+    }
+    setTexUnit(1, null);
+  }
+
   function execute(cmd, written, data, idx) {
+    frameCounter++;
     inShadowPass = false;
     usingSceneFbo = false;
+    let used2dPass = mode2dDefault;
+    let used3dPass = false;
+    hasCam2d = false;
+    ambient2d[0] = 1.0;
+    ambient2d[1] = 1.0;
+    ambient2d[2] = 1.0;
+    ambient2d[3] = 1.0;
+    post2dParams[0] = 0.0;
+    post2dParams[1] = 0.0;
+    post2dParams[2] = 0.0;
+    post2dParams[3] = 0.0;
+    light2dCount = 0;
     let worldTexId = 0;
     if (shadowParams[1] !== 0.0) {
       shadowParams[1] = 0.0;
@@ -2008,9 +2422,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
             usingSceneFbo = false;
           }
-          gl.activeTexture(gl.TEXTURE4);
-          gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-          gl.activeTexture(gl.TEXTURE0);
+          if (!mode2dDefault) {
+            gl.activeTexture(gl.TEXTURE4);
+            gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+            gl.activeTexture(gl.TEXTURE0);
+          }
         }
         let mask = 0;
         if ((clearFlags & CLEAR_COLOR) !== 0 && off + 4 <= data.length) {
@@ -2033,6 +2449,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
       } else if (op === CMD_SKYBOX && argCount >= 1) {
         const off = cmd[args];
         if (!inShadowPass && off + 16 <= data.length) {
+          used3dPass = true;
           if (camInvVersion !== camVersion) {
             invertMat4(camInvViewProj, camViewProj);
             camInvVersion = camVersion;
@@ -2107,6 +2524,87 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
           outlineColor[1] = data[off + 3];
           outlineColor[2] = data[off + 4];
         }
+      } else if (op === CMD_CAMERA_2D && argCount >= 1) {
+        const off = cmd[args];
+        if (off + 6 <= data.length) {
+          buildCam2dMatrix(
+            cam2dViewProj,
+            data[off],
+            data[off + 1],
+            data[off + 2],
+            data[off + 3],
+            data[off + 4],
+            data[off + 5],
+          );
+          hasCam2d = true;
+          used2dPass = true;
+        }
+      } else if (op === CMD_LIGHT2D_AMBIENT && argCount >= 1) {
+        const off = cmd[args];
+        if (off + 7 <= data.length) {
+          ambient2d[0] = data[off];
+          ambient2d[1] = data[off + 1];
+          ambient2d[2] = data[off + 2];
+          ambient2d[3] = data[off + 3];
+          post2dParams[0] = data[off + 4];
+          post2dParams[1] = data[off + 5];
+          post2dParams[2] = data[off + 6];
+        }
+      } else if (op === CMD_POINT_LIGHTS_2D && argCount >= 2) {
+        const count = Math.min(MAX_LIGHTS_2D, cmd[args]);
+        const off = cmd[args + 1];
+        if (off + count * 8 <= data.length) {
+          light2dCount = count;
+          for (let k = 0; k < count; k++) {
+            const s = off + k * 8;
+            const d = k * 4;
+            light2dPosRad[d] = data[s];
+            light2dPosRad[d + 1] = data[s + 1];
+            light2dPosRad[d + 2] = data[s + 2];
+            light2dPosRad[d + 3] = data[s + 3];
+            light2dColInt[d] = data[s + 4];
+            light2dColInt[d + 1] = data[s + 5];
+            light2dColInt[d + 2] = data[s + 6];
+            light2dColInt[d + 3] = data[s + 7];
+          }
+        }
+      } else if (op === CMD_SPRITE_BATCH && argCount >= 2) {
+        const count = cmd[args];
+        const off = cmd[args + 1];
+        const needed = count * 20;
+        if (!inShadowPass && count > 0 && off + needed <= data.length) {
+          used2dPass = true;
+          gl.bindBuffer(gl.ARRAY_BUFFER, sprite2dVbo);
+          if (needed > sprite2dCapFloats) {
+            sprite2dCapFloats = Math.max(needed, sprite2dCapFloats * 2);
+            gl.bufferData(gl.ARRAY_BUFFER, sprite2dCapFloats * 4, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(off, off + needed));
+          const vpMat = hasCam2d ? cam2dViewProj : camViewProj;
+          setDepthTest(false);
+          setDepthWrite(false);
+          setCull(false);
+          let cursor = 0;
+          while (cursor < count) {
+            const hasShadow = (Math.round(data[off + cursor * 20 + 19]) & SPRITE_FLAG_SHADOW) !== 0;
+            let segEnd = cursor + 1;
+            while (segEnd < count) {
+              const nextShadow = (Math.round(data[off + segEnd * 20 + 19]) & SPRITE_FLAG_SHADOW) !== 0;
+              if (nextShadow !== hasShadow) break;
+              segEnd++;
+            }
+            if (hasShadow) {
+              setBlend(true, 0);
+              setProg(sprite2dShadow.prog);
+              gl.uniformMatrix4fv(sprite2dShadow.uViewProj2D, false, vpMat);
+              setVao(sprite2dVao);
+              bindSprite2dBase(cursor);
+              gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, segEnd - cursor);
+            }
+            drawSprite2dRuns(data, off, cursor, segEnd, vpMat);
+            cursor = segEnd;
+          }
+        }
       } else if (op === CMD_UPLOAD_MESH && argCount >= 5) {
         const stride = argCount >= 6 ? cmd[args + 5] : 10;
         uploadMesh(cmd[args], cmd[args + 1], cmd[args + 2], data, cmd[args + 3], idx, cmd[args + 4], stride);
@@ -2132,6 +2630,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
               gl.drawElements(gl.TRIANGLES, mesh.idxCount, gl.UNSIGNED_INT, 0);
             }
           } else {
+            used3dPass = true;
             applyDrawFlags(flags);
             setProg(world3d.prog);
             syncLitUniforms(world3d);
@@ -2152,7 +2651,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
         }
       } else if (op === CMD_UI_QUADS && argCount >= 3) {
         if (usingSceneFbo) {
-          runPostProcess(0.95, 0.35, 0.35, 1.0);
+          if (used2dPass && !used3dPass) runPost2D();
+          else runPostProcess(0.95, 0.35, 0.35, 1.0);
         }
         const texId = cmd[args];
         const count = cmd[args + 1];
@@ -2181,7 +2681,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
         }
       } else if (op === CMD_UI_SPRITES && argCount >= 4) {
         if (usingSceneFbo) {
-          runPostProcess(0.95, 0.35, 0.35, 1.0);
+          if (used2dPass && !used3dPass) runPost2D();
+          else runPostProcess(0.95, 0.35, 0.35, 1.0);
         }
         const texId = cmd[args];
         const uiFlags = cmd[args + 1];
@@ -2254,6 +2755,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
               drawShadowParts(shadowStatic, asset, partMask, 0);
             }
           } else if (boneCount > 0) {
+            used3dPass = true;
             const bc = Math.min(MAX_BONES, boneCount);
             if (skinOff + bc * 16 <= data.length) {
               boneScratch.set(identityBones);
@@ -2267,6 +2769,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
               drawGlbParts(glbSkin3d, asset, partMask, flags, 0);
             }
           } else {
+            used3dPass = true;
             setProg(glb3d.prog);
             syncLitUniforms(glb3d);
             gl.uniformMatrix4fv(glb3d.uModel, false, data.subarray(off, off + 16));
@@ -2294,6 +2797,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
             syncShadowUniforms(shadowInst);
             drawShadowParts(shadowInst, asset, 0xffffffff, count);
           } else {
+            used3dPass = true;
             setProg(glbInst3d.prog);
             syncLitUniforms(glbInst3d);
             drawGlbParts(glbInst3d, asset, 0xffffffff, flags, count);
@@ -2309,7 +2813,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}) {
       gl.disable(gl.POLYGON_OFFSET_FILL);
     }
     if (usingSceneFbo) {
-      runPostProcess(0.95, 0.35, 0.35, 1.0);
+      if (used2dPass && !used3dPass) runPost2D();
+      else runPostProcess(0.95, 0.35, 0.35, 1.0);
     }
   }
 

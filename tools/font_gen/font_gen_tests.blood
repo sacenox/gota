@@ -27,6 +27,7 @@ test "format_atlas_blood emits pub const FontAtlas with baseline" {
     assert src.contains("namespace demo")
     assert src.contains("pub const FONT_ATLAS: gota.font.FontAtlas = gota.font.FontAtlas {")
     assert src.contains("baseline_y: 24.5000")
+    assert src.contains("cap_height_ratio: 0.6500")
 }
 
 test "write_readable_bytes writes world-readable 0644 files and upgrades existing 0600 files" {

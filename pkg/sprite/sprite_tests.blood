@@ -1,0 +1,244 @@
+namespace gota.sprite
+
+test "sprite batch sorts deterministically across small and large counts and preserves tie order" {
+    let b = SpriteBatch.new()
+    assert b.push(SpriteItem.quad(1.0, 30.0, 16.0, 16.0, 1.0, 0.0, 0.0, 1.0, sort_key_layer_y(1, 30.0)))
+    assert b.push(SpriteItem.quad(2.0, 10.0, 16.0, 16.0, 0.0, 1.0, 0.0, 1.0, sort_key_layer_y(1, 10.0)))
+    assert b.push(SpriteItem.quad(3.0, 99.0, 16.0, 16.0, 0.0, 0.0, 1.0, 1.0, sort_key_layer_y(0, 99.0)))
+    assert b.push(SpriteItem.quad(4.0, 10.0, 16.0, 16.0, 1.0, 1.0, 0.0, 1.0, sort_key_layer_y(1, 10.0)))
+    b.sort()
+    assert b.items[0].x == 3.0
+    assert b.items[1].x == 2.0
+    assert b.items[2].x == 4.0
+    assert b.items[3].x == 1.0
+
+    let big = SpriteBatch.new()
+    for i in 0u32..120u32 {
+        let key = ((119 - i) / 4).to_f32()
+        assert big.push(SpriteItem.quad(i.to_f32(), 0.0, 8.0, 8.0, 1.0, 1.0, 1.0, 1.0, key))
+    }
+    big.sort()
+    for i in 1u64..120u64 {
+        let prev = big.items[i - 1]
+        let cur = big.items[i]
+        assert prev.sort_key <= cur.sort_key
+        if prev.sort_key == cur.sort_key {
+            assert prev.x < cur.x
+        }
+    }
+}
+
+test "sprite batch flush encodes CMD_SPRITE_BATCH and clears batch" {
+    let b = SpriteBatch.new()
+    let s0 = SpriteItem {
+        x: 120.0
+        y: 80.0
+        z_hop: 12.0
+        w: -32.0
+        h: 48.0
+        rot: 0.25
+        pivot_x: 0.5
+        pivot_y: 1.0
+        u0: 0.0
+        v0: 0.0
+        u1: 0.5
+        v1: 0.5
+        r: 0.9
+        g: 0.8
+        b: 0.7
+        a: 1.0
+        flash_mix: 0.75
+        tex_id: 2
+        normal_tex_id: 3
+        flags: SPRITE_FLAG_SHADOW | SPRITE_FLAG_EMISSIVE
+        sort_key: 20.0
+    }
+    let s1 = SpriteItem.quad(10.0, 10.0, 16.0, 16.0, 1.0, 1.0, 1.0, 1.0, 5.0)
+    assert b.push(s0)
+    assert b.push(s1)
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 128]
+    let w = gota.render.CmdWriter.new()
+    let emitted = b.flush(mut w, mut cmd, mut data)
+    assert emitted == 2
+    assert b.count == 0
+    assert cmd[0] == gota.render.CMD_SPRITE_BATCH
+    assert cmd[1] == 2
+    assert cmd[2] == 2
+    assert cmd[3] == 0
+    assert w.data_len == 40
+    assert data[0] == 10.0
+    assert data[20] == 120.0
+    assert data[22] == 12.0
+    assert data[23] == -32.0
+    assert data[36] == 0.75
+    assert data[37] == 2.0
+    assert data[38] == 3.0
+    assert data[39] == (SPRITE_FLAG_SHADOW | SPRITE_FLAG_EMISSIVE).to_f32()
+}
+
+test "tilemap2d autotile mask4 computes cardinal neighbors and emit_visible culls to camera aabb" {
+    let tm = Tilemap2D.new(6, 6, 16.0, 16.0)
+    tm.set(2, 2, 1)
+    tm.set(2, 1, 1)
+    tm.set(3, 2, 1)
+    tm.set(2, 3, 1)
+    tm.set(1, 2, 1)
+    tm.set(5, 5, 4)
+
+    assert tm.get(2, 2) == 1
+    assert tm.get(-1, 0) == 0
+    assert tm.get(6, 0) == 0
+
+    let center_mask = autotile_mask4(tm.tiles, 6, 6, 2, 2, 1)
+    assert center_mask == (AUTOTILE_N | AUTOTILE_E | AUTOTILE_S | AUTOTILE_W)
+
+    let north_mask = autotile_mask4(tm.tiles, 6, 6, 2, 1, 1)
+    assert north_mask == AUTOTILE_S
+
+    let corner_mask = autotile_mask4(tm.tiles, 6, 6, 5, 5, 1)
+    assert corner_mask == 0
+
+    let batch = SpriteBatch.new()
+    let atlas = TileAtlasDesc {
+        tex_id: 1
+        normal_tex_id: -1
+        cols: 4
+        rows: 4
+        sort_key: -1000.0
+        flags: SPRITE_FLAG_NONE
+    }
+    let visible = tm.emit_visible(mut batch, 16.0, 16.0, 63.0, 63.0, atlas)
+    assert visible == 5
+    assert batch.count == 5
+
+    let batch2 = SpriteBatch.new()
+    let far = tm.emit_visible(mut batch2, 80.0, 80.0, 96.0, 96.0, atlas)
+    assert far == 1
+    assert gota.math.absf(batch2.items[0].u0 - 0.75) < 0.0001
+    assert gota.math.absf(batch2.items[0].u1 - 1.0) < 0.0001
+}
+
+test "anim2d handles loop, oneshot, pingpong, and uv slicing" {
+    let lp = Anim2D.new(4, 10.0, ANIM_LOOP)
+    assert lp.step(0.05) == 0
+    assert lp.step(0.10) == 1
+    assert lp.step(0.30) == 0
+    assert !lp.finished
+
+    let os = Anim2D.new(3, 10.0, ANIM_ONESHOT)
+    assert os.step(0.12) == 1
+    assert !os.finished
+    assert os.step(0.50) == 2
+    assert os.finished
+    os.reset()
+    assert os.frame == 0 && !os.finished
+
+    let pp = Anim2D.new(4, 10.0, ANIM_PINGPONG)
+    assert pp.step(0.0) == 0
+    assert pp.step(0.10) == 1
+    assert pp.step(0.10) == 2
+    assert pp.step(0.10) == 3
+    assert pp.step(0.10) == 2
+    assert pp.step(0.10) == 1
+    assert pp.step(0.10) == 0
+
+    let (u0, v0, u1, v1) = pp.uv_rect(4, 2, 1)
+    assert gota.math.absf(u0 - 0.25) < 0.0001
+    assert gota.math.absf(v0 - 0.0) < 0.0001
+    assert gota.math.absf(u1 - 0.50) < 0.0001
+    assert gota.math.absf(v1 - 0.50) < 0.0001
+}
+
+test "decal ring 2d wraps at 256 entries and emits oldest to newest" {
+    let ring = DecalRing2D.new()
+    for i in 0u32..260u32 {
+        let dec = EMPTY_DECAL_2D
+        dec.x = i.to_f32()
+        dec.y = 10.0
+        dec.w = 8.0
+        dec.h = 8.0
+        ring.push(dec)
+    }
+    assert ring.count == 256
+    assert ring.head == 4
+
+    let batch = SpriteBatch.new()
+    let n = ring.emit(mut batch, -50.0)
+    assert n == 256
+    assert batch.items[0].x == 4.0
+    assert batch.items[255].x == 259.0
+
+    ring.clear()
+    assert ring.count == 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedSpriteState {
+    pub batch: SpriteBatch
+    pub map: Tilemap2D
+    pub anim: Anim2D
+    pub decals: DecalRing2D
+}
+
+test "sprite structs embed cleanly in repr C state and guard non-finite inputs" {
+    let st = EmbeddedSpriteState {
+        batch: EMPTY_SPRITE_BATCH
+        map: EMPTY_TILEMAP_2D
+        anim: EMPTY_ANIM_2D
+        decals: EMPTY_DECAL_RING_2D
+    }
+    assert std.mem.size_of<EmbeddedSpriteState>() > std.mem.size_of<SpriteBatch>()
+    assert st.batch.count == 0
+
+    let z = 0.0f32
+    let nan = z / z
+    assert sort_key_layer_y(2, nan) == 200000.0
+
+    let anim = Anim2D.new(4, 10.0, ANIM_LOOP)
+    assert anim.step(nan) == 0
+    assert anim.step(-1.0) == 0
+}
+
+test "sprite batch flush handles tiny output buffer without panic and flush_unsorted preserves order" {
+    let b = SpriteBatch.new()
+    assert b.push(SpriteItem.quad(1.0, 2.0, 10.0, 10.0, 1.0, 1.0, 1.0, 1.0, 50.0))
+    assert b.push(SpriteItem.quad(3.0, 4.0, 10.0, 10.0, 1.0, 1.0, 1.0, 1.0, 10.0))
+
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 40]
+    let w = gota.render.CmdWriter.new()
+    let n = b.flush_unsorted(mut w, mut cmd, mut data)
+    assert n == 2
+    assert data[0] == 1.0 && data[20] == 3.0
+
+    assert b.push(SpriteItem.quad(5.0, 6.0, 10.0, 10.0, 1.0, 1.0, 1.0, 1.0, 1.0))
+    assert b.push(SpriteItem.quad(7.0, 8.0, 10.0, 10.0, 1.0, 1.0, 1.0, 1.0, 2.0))
+    let tiny = [0.0f32; 25]
+    let w2 = gota.render.CmdWriter.new()
+    let n2 = b.flush(mut w2, mut cmd, mut tiny)
+    assert n2 == 1
+}
+
+test "emit_tilemap_visible handles negative origin and empty visibility cleanly" {
+    let grid = [1u16, 2u16, 0u16, 3u16]
+    let batch = SpriteBatch.new()
+    let atlas = TileAtlasDesc {
+        tex_id: 1
+        normal_tex_id: 2
+        cols: 2
+        rows: 2
+        sort_key: -100.0
+        flags: SPRITE_FLAG_NONE
+    }
+    let n = emit_tilemap_visible(grid, 2, 2, -32.0, -32.0, 16.0, 16.0, mut batch, -40.0, -40.0, 10.0, 10.0, atlas)
+    assert n == 3
+    assert batch.items[0].x == -32.0 && batch.items[0].y == -32.0
+    assert batch.items[0].normal_tex_id == 2
+
+    let batch_miss = SpriteBatch.new()
+    let miss = emit_tilemap_visible(grid, 2, 2, 0.0, 0.0, 16.0, 16.0, mut batch_miss, 500.0, 500.0, 600.0, 600.0, atlas)
+    assert miss == 0
+}

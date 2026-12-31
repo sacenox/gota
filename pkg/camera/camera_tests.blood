@@ -219,3 +219,100 @@ test "fps camera embeds in repr C state, clamps pitch, rejects nan, keeps orthon
     assert vm.view.m[0] == 1.0 && vm.view.m[5] == 1.0 && vm.view.m[10] == 1.0 && vm.view.m[15] == 1.0
     assert vm.view_proj.m[11] == -1.0
 }
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedCam2DState {
+    pub cfg: Camera2DConfig
+    pub cam: Camera2D
+    pub tick: u32
+}
+
+test "camera2d embeds in repr C state, follows target, clamps lookahead within player bounds" {
+    let st = EmbeddedCam2DState {
+        cfg: DEFAULT_CAMERA_2D_CONFIG
+        cam: EMPTY_CAMERA_2D
+        tick: 0
+    }
+    assert std.mem.size_of<EmbeddedCam2DState>() > std.mem.size_of<Camera2D>()
+
+    let cfg = DEFAULT_CAMERA_2D_CONFIG
+    cfg.lookahead_max = 600.0
+    cfg.lookahead_scale = 1.0
+    cfg.player_pad_x = 120.0
+    cfg.player_pad_y = 90.0
+    let cam = Camera2D.new(0.0, 0.0, cfg)
+
+    for _ in 0u32..120u32 {
+        cam.step(100.0, 50.0, 2000.0, 50.0, 640.0, 360.0, cfg, 1.0 / 60.0)
+    }
+    let (psx, psy) = cam.world_to_screen(100.0, 50.0, 640.0, 360.0)
+    assert psx >= cfg.player_pad_x - 0.5 && psx <= 640.0 - cfg.player_pad_x + 0.5
+    assert psy >= cfg.player_pad_y - 0.5 && psy <= 360.0 - cfg.player_pad_y + 0.5
+    assert cam.x > 100.0
+}
+
+test "camera2d trauma shake, directional recoil, zoom punch, pixel snap, and emit" {
+    let cfg = DEFAULT_CAMERA_2D_CONFIG
+    cfg.pixel_snap = true
+    let cam = Camera2D.new(10.3, 20.7, cfg)
+    let (sx, sy) = cam.render_center()
+    assert sx == 10.0 && sy == 21.0
+
+    cam.add_trauma(0.8)
+    cam.push(0.0, 20.0)
+    cam.zoom_punch(0.25)
+    assert cam.trauma > 0.79
+    assert gota.math.absf(cam.recoil_x - 20.0) < 0.001
+    assert gota.math.absf(cam.effective_zoom() - 1.25) < 0.001
+
+    cam.step(10.3, 20.7, 10.3, 20.7, 1280.0, 720.0, cfg, 1.0 / 60.0)
+    assert cam.trauma < 0.8
+
+    for _ in 0u32..120u32 {
+        cam.step(10.3, 20.7, 10.3, 20.7, 1280.0, 720.0, cfg, 1.0 / 60.0)
+    }
+    assert cam.trauma == 0.0
+    assert cam.shake_x == 0.0 && cam.shake_y == 0.0 && cam.shake_rot == 0.0
+    assert cam.recoil_x == 0.0 && cam.zoom_offset == 0.0
+
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 32]
+    let w = gota.render.CmdWriter.new()
+    cam.emit(mut w, mut cmd, mut data, 1280.0, 720.0)
+    assert cmd[0] == gota.render.CMD_CAMERA_2D
+    assert data[4] == 1280.0 && data[5] == 720.0
+}
+
+test "camera2d screen_to_world, world_to_screen, and visible_aabb round-trip under zoom and rotation" {
+    let cam = EMPTY_CAMERA_2D
+    cam.x = 240.0
+    cam.y = -120.0
+    cam.zoom = 1.75
+    cam.rot_rad = 0.42
+
+    let (sx, sy) = cam.world_to_screen(310.0, -45.0, 1280.0, 720.0)
+    let (wx, wy) = cam.screen_to_world(sx, sy, 1280.0, 720.0)
+    assert gota.math.absf(wx - 310.0) < 0.01
+    assert gota.math.absf(wy + 45.0) < 0.01
+
+    let aabb = cam.visible_aabb(1280.0, 720.0)
+    assert aabb.min_x < 240.0 && aabb.max_x > 240.0
+    assert aabb.min_y < -120.0 && aabb.max_y > -120.0
+    assert (aabb.max_x - aabb.min_x) > 1280.0 / 1.75
+}
+
+test "camera2d rejects non-finite inputs without poisoning state" {
+    let cfg = DEFAULT_CAMERA_2D_CONFIG
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+    let cam = Camera2D.new(nan, inf, cfg)
+    assert cam.x == 0.0 && cam.y == 0.0
+    cam.add_trauma(nan)
+    cam.push(nan, 10.0)
+    cam.zoom_punch(inf)
+    assert cam.trauma == 0.0 && cam.recoil_x == 0.0 && cam.zoom_offset == 0.0
+    cam.step(nan, 10.0, inf, nan, 1280.0, 720.0, cfg, nan)
+    assert cam.x == 0.0 && cam.y == 0.0
+}

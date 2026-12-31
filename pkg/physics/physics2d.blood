@@ -1,0 +1,875 @@
+namespace gota.physics
+
+pub const TILE_EMPTY: u8 = 0
+pub const TILE_SOLID: u8 = 1
+pub const TILE_HALF_WALL: u8 = 2
+pub const TILE_CHASM: u8 = 3
+pub const TILE_SLIP: u8 = 4
+pub const TILE_HAZARD: u8 = 5
+
+pub const MAX_GRID2D_CELLS: u64 = 4096
+pub const SPATIAL_HASH_BUCKETS: u64 = 256
+pub const SPATIAL_HASH_MAX_ENTRIES: u64 = 1024
+
+@repr(C)
+@derive(Copy)
+pub struct TileGrid2D {
+    pub width: u32
+    pub height: u32
+    pub tile_size: f32
+    pub origin_x: f32
+    pub origin_y: f32
+    pub tiles: [u8; 4096]
+}
+
+pub const EMPTY_TILE_GRID_2D: TileGrid2D = TileGrid2D {
+    width: 0
+    height: 0
+    tile_size: 16.0
+    origin_x: 0.0
+    origin_y: 0.0
+    tiles: [0u8; 4096]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Body2D {
+    pub x: f32
+    pub y: f32
+    pub half_w: f32
+    pub half_h: f32
+    pub vx: f32
+    pub vy: f32
+    pub kb_x: f32
+    pub kb_y: f32
+    pub in_air: bool
+}
+
+pub const EMPTY_BODY_2D: Body2D = Body2D {
+    x: 0.0
+    y: 0.0
+    half_w: 6.0
+    half_h: 6.0
+    vx: 0.0
+    vy: 0.0
+    kb_x: 0.0
+    kb_y: 0.0
+    in_air: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Move2DResult {
+    pub hit_x: bool
+    pub hit_y: bool
+    pub normal_x: f32
+    pub normal_y: f32
+    pub on_slip: bool
+    pub on_hazard: bool
+    pub over_chasm: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct RayHit2D {
+    pub hit: bool
+    pub t: f32
+    pub x: f32
+    pub y: f32
+    pub normal_x: f32
+    pub normal_y: f32
+    pub tile_x: i32
+    pub tile_y: i32
+    pub tile_kind: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SweepHit2D {
+    pub hit: bool
+    pub toi: f32
+    pub x: f32
+    pub y: f32
+    pub normal_x: f32
+    pub normal_y: f32
+    pub tile_x: i32
+    pub tile_y: i32
+    pub tile_kind: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SpatialEntry2D {
+    pub id: u32
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub next: i32
+}
+
+pub const EMPTY_SPATIAL_ENTRY_2D: SpatialEntry2D = SpatialEntry2D {
+    id: 0
+    x: 0.0
+    y: 0.0
+    radius: 0.0
+    next: -1
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SpatialHash2D {
+    pub cell_size: f32
+    pub heads: [i32; 256]
+    pub entries: [SpatialEntry2D; 1024]
+    pub count: u32
+}
+
+pub const EMPTY_SPATIAL_HASH_2D: SpatialHash2D = SpatialHash2D {
+    cell_size: 32.0
+    heads: [-1i32; 256]
+    entries: [EMPTY_SPATIAL_ENTRY_2D; 1024]
+    count: 0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct HitstopClock {
+    pub remaining: f32
+    pub max_duration: f32
+}
+
+pub const EMPTY_HITSTOP_CLOCK: HitstopClock = HitstopClock {
+    remaining: 0.0
+    max_duration: 0.08
+}
+
+priv fn p2d_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+pub fn tile_blocks_body(tile: u8, in_air: bool) -> bool {
+    if tile == TILE_SOLID { return true }
+    if !in_air && (tile == TILE_HALF_WALL || tile == TILE_CHASM) { return true }
+    false
+}
+
+pub fn tile_blocks_ray(tile: u8, hit_half_walls: bool) -> bool {
+    if tile == TILE_SOLID { return true }
+    if hit_half_walls && tile == TILE_HALF_WALL { return true }
+    false
+}
+
+pub fn TileGrid2D.new(width: u32, height: u32, tile_size: f32) -> TileGrid2D {
+    let total = width.to_u64() * height.to_u64()
+    let w = if total <= MAX_GRID2D_CELLS { width } else { 0 }
+    let h = if total <= MAX_GRID2D_CELLS { height } else { 0 }
+    TileGrid2D {
+        width: w
+        height: h
+        tile_size: if p2d_is_finite(tile_size) && tile_size > 0.0 { tile_size } else { 16.0 }
+        origin_x: 0.0
+        origin_y: 0.0
+        tiles: [0u8; 4096]
+    }
+}
+
+pub fn TileGrid2D.get(g: TileGrid2D, x: i32, y: i32) -> u8 {
+    if x < 0 || y < 0 { return TILE_SOLID }
+    let ux = x.to_u32()
+    let uy = y.to_u32()
+    if ux >= g.width || uy >= g.height { return TILE_SOLID }
+    let idx = uy.to_u64() * g.width.to_u64() + ux.to_u64()
+    if idx >= MAX_GRID2D_CELLS { return TILE_SOLID }
+    g.tiles[idx]
+}
+
+pub fn TileGrid2D.set(mut g: TileGrid2D, x: i32, y: i32, tile: u8) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u32()
+    let uy = y.to_u32()
+    if ux >= g.width || uy >= g.height { return }
+    let idx = uy.to_u64() * g.width.to_u64() + ux.to_u64()
+    if idx >= MAX_GRID2D_CELLS { return }
+    g.tiles[idx] = tile
+}
+
+pub fn TileGrid2D.tile_at_world(g: TileGrid2D, wx: f32, wy: f32) -> u8 {
+    if g.width == 0 || g.height == 0 || g.tile_size <= 0.0 { return TILE_EMPTY }
+    let tx = gota.math.floorf((wx - g.origin_x) / g.tile_size).to_i32()
+    let ty = gota.math.floorf((wy - g.origin_y) / g.tile_size).to_i32()
+    g.get(tx, ty)
+}
+
+pub fn Body2D.apply_knockback(mut b: Body2D, ix: f32, iy: f32) {
+    if p2d_is_finite(ix) { b.kb_x += ix }
+    if p2d_is_finite(iy) { b.kb_y += iy }
+}
+
+pub fn move_and_slide_aabb(
+    grid: TileGrid2D,
+    mut body: Body2D,
+    dt: f32,
+    kb_decay: f32,
+) -> Move2DResult {
+    let res = Move2DResult {
+        hit_x: false
+        hit_y: false
+        normal_x: 0.0
+        normal_y: 0.0
+        on_slip: false
+        on_hazard: false
+        over_chasm: false
+    }
+    if !p2d_is_finite(dt) || dt <= 0.0 || dt > 1.0 || grid.tile_size <= 0.0 || grid.width == 0 || grid.height == 0 {
+        return res
+    }
+    let ts = grid.tile_size
+    let eps: f32 = 0.001
+    let hw = gota.math.maxf(body.half_w, 0.01)
+    let hh = gota.math.maxf(body.half_h, 0.01)
+
+    let dx = (body.vx + body.kb_x) * dt
+    let dy = (body.vy + body.kb_y) * dt
+
+    if p2d_is_finite(dx) && gota.math.absf(dx) > 1.0e-7 {
+        let next_x = body.x + dx
+        let ty0 = gota.math.floorf(((body.y - hh + eps) - grid.origin_y) / ts).to_i32()
+        let ty1 = gota.math.floorf(((body.y + hh - eps) - grid.origin_y) / ts).to_i32()
+        if dx > 0.0 {
+            let tx0 = gota.math.floorf(((body.x + hw) - grid.origin_x) / ts).to_i32()
+            let tx1 = gota.math.floorf(((next_x + hw) - grid.origin_x) / ts).to_i32()
+            let blocked = false
+            let hit_tx = tx1
+            for tx in tx0..=tx1 {
+                for ty in ty0..=ty1 {
+                    if tile_blocks_body(grid.get(tx, ty), body.in_air) {
+                        blocked = true
+                        hit_tx = tx
+                        break
+                    }
+                }
+                if blocked { break }
+            }
+            if blocked {
+                body.x = grid.origin_x + hit_tx.to_f32() * ts - hw - eps
+                body.vx = 0.0
+                body.kb_x = 0.0
+                res.hit_x = true
+                res.normal_x = -1.0
+            } else {
+                body.x = next_x
+            }
+        } else {
+            let tx0 = gota.math.floorf(((body.x - hw) - grid.origin_x) / ts).to_i32()
+            let tx1 = gota.math.floorf(((next_x - hw) - grid.origin_x) / ts).to_i32()
+            let blocked = false
+            let hit_tx = tx1
+            let tx = tx0
+            while tx >= tx1 {
+                for ty in ty0..=ty1 {
+                    if tile_blocks_body(grid.get(tx, ty), body.in_air) {
+                        blocked = true
+                        hit_tx = tx
+                        break
+                    }
+                }
+                if blocked { break }
+                tx -= 1
+            }
+            if blocked {
+                body.x = grid.origin_x + (hit_tx + 1).to_f32() * ts + hw + eps
+                body.vx = 0.0
+                body.kb_x = 0.0
+                res.hit_x = true
+                res.normal_x = 1.0
+            } else {
+                body.x = next_x
+            }
+        }
+    }
+
+    if p2d_is_finite(dy) && gota.math.absf(dy) > 1.0e-7 {
+        let next_y = body.y + dy
+        let tx0 = gota.math.floorf(((body.x - hw + eps) - grid.origin_x) / ts).to_i32()
+        let tx1 = gota.math.floorf(((body.x + hw - eps) - grid.origin_x) / ts).to_i32()
+        if dy > 0.0 {
+            let ty0 = gota.math.floorf(((body.y + hh) - grid.origin_y) / ts).to_i32()
+            let ty1 = gota.math.floorf(((next_y + hh) - grid.origin_y) / ts).to_i32()
+            let blocked = false
+            let hit_ty = ty1
+            for ty in ty0..=ty1 {
+                for tx in tx0..=tx1 {
+                    if tile_blocks_body(grid.get(tx, ty), body.in_air) {
+                        blocked = true
+                        hit_ty = ty
+                        break
+                    }
+                }
+                if blocked { break }
+            }
+            if blocked {
+                body.y = grid.origin_y + hit_ty.to_f32() * ts - hh - eps
+                body.vy = 0.0
+                body.kb_y = 0.0
+                res.hit_y = true
+                res.normal_y = -1.0
+            } else {
+                body.y = next_y
+            }
+        } else {
+            let ty0 = gota.math.floorf(((body.y - hh) - grid.origin_y) / ts).to_i32()
+            let ty1 = gota.math.floorf(((next_y - hh) - grid.origin_y) / ts).to_i32()
+            let blocked = false
+            let hit_ty = ty1
+            let ty = ty0
+            while ty >= ty1 {
+                for tx in tx0..=tx1 {
+                    if tile_blocks_body(grid.get(tx, ty), body.in_air) {
+                        blocked = true
+                        hit_ty = ty
+                        break
+                    }
+                }
+                if blocked { break }
+                ty -= 1
+            }
+            if blocked {
+                body.y = grid.origin_y + (hit_ty + 1).to_f32() * ts + hh + eps
+                body.vy = 0.0
+                body.kb_y = 0.0
+                res.hit_y = true
+                res.normal_y = 1.0
+            } else {
+                body.y = next_y
+            }
+        }
+    }
+
+    if p2d_is_finite(kb_decay) && kb_decay > 0.0 {
+        let decay = gota.math.expf(-kb_decay * dt)
+        body.kb_x *= decay
+        body.kb_y *= decay
+        if gota.math.absf(body.kb_x) < 1.0e-3 { body.kb_x = 0.0 }
+        if gota.math.absf(body.kb_y) < 1.0e-3 { body.kb_y = 0.0 }
+    }
+
+    let under = grid.tile_at_world(body.x, body.y)
+    res.on_slip = under == TILE_SLIP
+    res.on_hazard = under == TILE_HAZARD
+    res.over_chasm = under == TILE_CHASM
+    res
+}
+
+pub fn raycast_grid_2d(
+    grid: TileGrid2D,
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    max_dist: f32,
+    hit_half_walls: bool,
+) -> RayHit2D {
+    let miss = RayHit2D {
+        hit: false
+        t: max_dist
+        x: ox
+        y: oy
+        normal_x: 0.0
+        normal_y: 0.0
+        tile_x: 0
+        tile_y: 0
+        tile_kind: TILE_EMPTY
+    }
+    if grid.width == 0 || grid.height == 0 || grid.tile_size <= 0.0 { return miss }
+    if !p2d_is_finite(ox) || !p2d_is_finite(oy) || !p2d_is_finite(dx) || !p2d_is_finite(dy) || !p2d_is_finite(max_dist) || max_dist <= 0.0 {
+        return miss
+    }
+    let len = gota.math.sqrtf(dx * dx + dy * dy)
+    if len <= 1.0e-7 { return miss }
+    let ndx = dx / len
+    let ndy = dy / len
+    let ts = grid.tile_size
+
+    let gx = (ox - grid.origin_x) / ts
+    let gy = (oy - grid.origin_y) / ts
+    let cx = gota.math.floorf(gx).to_i32()
+    let cy = gota.math.floorf(gy).to_i32()
+
+    let start_tile = grid.get(cx, cy)
+    if tile_blocks_ray(start_tile, hit_half_walls) {
+        return RayHit2D {
+            hit: true
+            t: 0.0
+            x: ox
+            y: oy
+            normal_x: -ndx
+            normal_y: -ndy
+            tile_x: cx
+            tile_y: cy
+            tile_kind: start_tile
+        }
+    }
+
+    let step_x: i32 = if ndx > 0.0 { 1 } else if ndx < 0.0 { -1 } else { 0 }
+    let step_y: i32 = if ndy > 0.0 { 1 } else if ndy < 0.0 { -1 } else { 0 }
+    let t_delta_x = if gota.math.absf(ndx) > 1.0e-7 { ts / gota.math.absf(ndx) } else { 1.0e30 }
+    let t_delta_y = if gota.math.absf(ndy) > 1.0e-7 { ts / gota.math.absf(ndy) } else { 1.0e30 }
+
+    let t_max_x = if step_x > 0 {
+        ((cx + 1).to_f32() - gx) * ts / ndx
+    } else if step_x < 0 {
+        (gx - cx.to_f32()) * ts / (-ndx)
+    } else {
+        1.0e30
+    }
+    let t_max_y = if step_y > 0 {
+        ((cy + 1).to_f32() - gy) * ts / ndy
+    } else if step_y < 0 {
+        (gy - cy.to_f32()) * ts / (-ndy)
+    } else {
+        1.0e30
+    }
+
+    let max_steps: u32 = (grid.width + grid.height) * 2 + 8
+    for _ in 0u32..max_steps {
+        let hit_t: f32 = 0.0
+        let nx: f32 = 0.0
+        let ny: f32 = 0.0
+        if t_max_x < t_max_y {
+            hit_t = t_max_x
+            if hit_t > max_dist { break }
+            cx += step_x
+            t_max_x += t_delta_x
+            nx = (-step_x).to_f32()
+        } else {
+            hit_t = t_max_y
+            if hit_t > max_dist { break }
+            cy += step_y
+            t_max_y += t_delta_y
+            ny = (-step_y).to_f32()
+        }
+        let tk = grid.get(cx, cy)
+        if tile_blocks_ray(tk, hit_half_walls) {
+            return RayHit2D {
+                hit: true
+                t: hit_t
+                x: ox + ndx * hit_t
+                y: oy + ndy * hit_t
+                normal_x: nx
+                normal_y: ny
+                tile_x: cx
+                tile_y: cy
+                tile_kind: tk
+            }
+        }
+    }
+
+    RayHit2D {
+        hit: false
+        t: max_dist
+        x: ox + ndx * max_dist
+        y: oy + ndy * max_dist
+        normal_x: 0.0
+        normal_y: 0.0
+        tile_x: cx
+        tile_y: cy
+        tile_kind: TILE_EMPTY
+    }
+}
+
+priv fn spatial_bucket(cx: i32, cy: i32) -> u64 {
+    let h = (cx * 73856093) ^ (cy * 19349663)
+    (h & 255).to_u64()
+}
+
+pub fn SpatialHash2D.new(cell_size: f32) -> SpatialHash2D {
+    SpatialHash2D {
+        cell_size: if p2d_is_finite(cell_size) && cell_size > 1.0 { cell_size } else { 32.0 }
+        heads: [-1i32; 256]
+        entries: [EMPTY_SPATIAL_ENTRY_2D; 1024]
+        count: 0
+    }
+}
+
+pub fn SpatialHash2D.clear(mut h: SpatialHash2D) {
+    for i in 0u64..SPATIAL_HASH_BUCKETS {
+        h.heads[i] = -1
+    }
+    h.count = 0
+}
+
+pub fn SpatialHash2D.insert(mut h: SpatialHash2D, id: u32, x: f32, y: f32, radius: f32) -> bool {
+    if !p2d_is_finite(x) || !p2d_is_finite(y) || !p2d_is_finite(radius) { return false }
+    let cs = if h.cell_size > 1.0 { h.cell_size } else { 32.0 }
+    let r = gota.math.maxf(radius, 0.0)
+    let cx0 = gota.math.floorf((x - r) / cs).to_i32()
+    let cy0 = gota.math.floorf((y - r) / cs).to_i32()
+    let cx1 = gota.math.floorf((x + r) / cs).to_i32()
+    let cy1 = gota.math.floorf((y + r) / cs).to_i32()
+    let inserted = false
+    for cy in cy0..=cy1 {
+        for cx in cx0..=cx1 {
+            let slot = h.count.to_u64()
+            if slot >= SPATIAL_HASH_MAX_ENTRIES { return inserted }
+            let b = spatial_bucket(cx, cy)
+            let prev = h.heads[b]
+            h.entries[slot] = SpatialEntry2D {
+                id
+                x
+                y
+                radius: r
+                next: prev
+            }
+            h.heads[b] = slot.to_i32()
+            h.count += 1
+            inserted = true
+        }
+    }
+    inserted
+}
+
+priv fn slice_contains_u32(buf: [u32], count: u64, val: u32) -> bool {
+    for i in 0u64..count {
+        if buf[i] == val { return true }
+    }
+    false
+}
+
+pub fn SpatialHash2D.query_circle(
+    h: SpatialHash2D,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    mut out_ids: [u32],
+) -> u32 {
+    if !p2d_is_finite(cx) || !p2d_is_finite(cy) || !p2d_is_finite(radius) || radius < 0.0 || out_ids.len == 0 {
+        return 0
+    }
+    let cs = if h.cell_size > 1.0 { h.cell_size } else { 32.0 }
+    let x0 = gota.math.floorf((cx - radius) / cs).to_i32()
+    let y0 = gota.math.floorf((cy - radius) / cs).to_i32()
+    let x1 = gota.math.floorf((cx + radius) / cs).to_i32()
+    let y1 = gota.math.floorf((cy + radius) / cs).to_i32()
+    let found: u64 = 0
+    for gy in y0..=y1 {
+        for gx in x0..=x1 {
+            let cur = h.heads[spatial_bucket(gx, gy)]
+            while cur >= 0 {
+                let e = h.entries[cur.to_u64()]
+                let ex = e.x - cx
+                let ey = e.y - cy
+                let rr = radius + e.radius
+                if ex * ex + ey * ey <= rr * rr {
+                    if !slice_contains_u32(out_ids, found, e.id) {
+                        out_ids[found] = e.id
+                        found += 1
+                        if found >= out_ids.len { return found.to_u32() }
+                    }
+                }
+                cur = e.next
+            }
+        }
+    }
+    found.to_u32()
+}
+
+pub fn SpatialHash2D.query_aabb(
+    h: SpatialHash2D,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    mut out_ids: [u32],
+) -> u32 {
+    if !p2d_is_finite(min_x) || !p2d_is_finite(min_y) || !p2d_is_finite(max_x) || !p2d_is_finite(max_y) || out_ids.len == 0 {
+        return 0
+    }
+    let cs = if h.cell_size > 1.0 { h.cell_size } else { 32.0 }
+    let x0 = gota.math.floorf(min_x / cs).to_i32()
+    let y0 = gota.math.floorf(min_y / cs).to_i32()
+    let x1 = gota.math.floorf(max_x / cs).to_i32()
+    let y1 = gota.math.floorf(max_y / cs).to_i32()
+    let found: u64 = 0
+    for gy in y0..=y1 {
+        for gx in x0..=x1 {
+            let cur = h.heads[spatial_bucket(gx, gy)]
+            while cur >= 0 {
+                let e = h.entries[cur.to_u64()]
+                let qx = gota.math.clampf(e.x, min_x, max_x)
+                let qy = gota.math.clampf(e.y, min_y, max_y)
+                let dx = e.x - qx
+                let dy = e.y - qy
+                if dx * dx + dy * dy <= e.radius * e.radius {
+                    if !slice_contains_u32(out_ids, found, e.id) {
+                        out_ids[found] = e.id
+                        found += 1
+                        if found >= out_ids.len { return found.to_u32() }
+                    }
+                }
+                cur = e.next
+            }
+        }
+    }
+    found.to_u32()
+}
+
+priv fn ray_aabb_2d_slab(
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> (bool, f32, f32, f32) {
+    let t_min: f32 = 0.0
+    let t_max: f32 = 1.0
+    let nx: f32 = 0.0
+    let ny: f32 = 0.0
+
+    if gota.math.absf(dx) < 1.0e-8 {
+        if ox < min_x || ox > max_x { return (false, 1.0, 0.0, 0.0) }
+    } else {
+        let inv = 1.0 / dx
+        let t0 = (min_x - ox) * inv
+        let t1 = (max_x - ox) * inv
+        let hit_n: f32 = -1.0
+        let lo = t0
+        let hi = t1
+        if lo > hi {
+            lo = t1
+            hi = t0
+            hit_n = 1.0
+        }
+        if lo > t_min {
+            t_min = lo
+            nx = hit_n
+            ny = 0.0
+        }
+        t_max = gota.math.minf(t_max, hi)
+        if t_min > t_max { return (false, 1.0, 0.0, 0.0) }
+    }
+
+    if gota.math.absf(dy) < 1.0e-8 {
+        if oy < min_y || oy > max_y { return (false, 1.0, 0.0, 0.0) }
+    } else {
+        let inv = 1.0 / dy
+        let t0 = (min_y - oy) * inv
+        let t1 = (max_y - oy) * inv
+        let hit_n: f32 = -1.0
+        let lo = t0
+        let hi = t1
+        if lo > hi {
+            lo = t1
+            hi = t0
+            hit_n = 1.0
+        }
+        if lo > t_min {
+            t_min = lo
+            nx = 0.0
+            ny = hit_n
+        }
+        t_max = gota.math.minf(t_max, hi)
+        if t_min > t_max { return (false, 1.0, 0.0, 0.0) }
+    }
+
+    (true, t_min, nx, ny)
+}
+
+priv fn ray_circle_2d(
+    ox: f32,
+    oy: f32,
+    dx: f32,
+    dy: f32,
+    cx: f32,
+    cy: f32,
+    r: f32,
+) -> (bool, f32, f32, f32) {
+    let fx = ox - cx
+    let fy = oy - cy
+    let a = dx * dx + dy * dy
+    if a < 1.0e-10 {
+        if fx * fx + fy * fy <= r * r {
+            let l = gota.math.sqrtf(fx * fx + fy * fy)
+            if l > 1.0e-6 { return (true, 0.0, fx / l, fy / l) }
+            return (true, 0.0, 0.0, -1.0)
+        }
+        return (false, 1.0, 0.0, 0.0)
+    }
+    let b = 2.0 * (fx * dx + fy * dy)
+    let c = fx * fx + fy * fy - r * r
+    if c <= 0.0 {
+        let l = gota.math.sqrtf(fx * fx + fy * fy)
+        if l > 1.0e-6 { return (true, 0.0, fx / l, fy / l) }
+        return (true, 0.0, 0.0, -1.0)
+    }
+    let disc = b * b - 4.0 * a * c
+    if disc < 0.0 { return (false, 1.0, 0.0, 0.0) }
+    let t = (-b - gota.math.sqrtf(disc)) / (2.0 * a)
+    if t < 0.0 || t > 1.0 { return (false, 1.0, 0.0, 0.0) }
+    let hx = ox + dx * t - cx
+    let hy = oy + dy * t - cy
+    let l = gota.math.sqrtf(hx * hx + hy * hy)
+    if l > 1.0e-6 { (true, t, hx / l, hy / l) } else { (true, t, 0.0, -1.0) }
+}
+
+priv fn sweep_circle_vs_tile(
+    x0: f32,
+    y0: f32,
+    dx: f32,
+    dy: f32,
+    r: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> (bool, f32, f32, f32) {
+    let best_hit = false
+    let best_t: f32 = 2.0
+    let best_nx: f32 = 0.0
+    let best_ny: f32 = 0.0
+
+    let (h1, t1, nx1, ny1) = ray_aabb_2d_slab(x0, y0, dx, dy, min_x - r, min_y, max_x + r, max_y)
+    if h1 && t1 < best_t {
+        best_hit = true
+        best_t = t1
+        best_nx = nx1
+        best_ny = ny1
+    }
+
+    let (h2, t2, nx2, ny2) = ray_aabb_2d_slab(x0, y0, dx, dy, min_x, min_y - r, max_x, max_y + r)
+    if h2 && t2 < best_t {
+        best_hit = true
+        best_t = t2
+        best_nx = nx2
+        best_ny = ny2
+    }
+
+    let cxs = [min_x, max_x, min_x, max_x]
+    let cys = [min_y, min_y, max_y, max_y]
+    for i in 0u64..4u64 {
+        let (hc, tc, nxc, nyc) = ray_circle_2d(x0, y0, dx, dy, cxs[i], cys[i], r)
+        if hc && tc < best_t {
+            best_hit = true
+            best_t = tc
+            best_nx = nxc
+            best_ny = nyc
+        }
+    }
+
+    if best_hit && best_nx == 0.0 && best_ny == 0.0 {
+        let len = gota.math.sqrtf(dx * dx + dy * dy)
+        if len > 1.0e-6 {
+            best_nx = -dx / len
+            best_ny = -dy / len
+        } else {
+            best_ny = -1.0
+        }
+    }
+
+    (best_hit, best_t, best_nx, best_ny)
+}
+
+pub fn sweep_circle_vs_grid(
+    grid: TileGrid2D,
+    x0: f32,
+    y0: f32,
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    hit_half_walls: bool,
+) -> SweepHit2D {
+    let miss = SweepHit2D {
+        hit: false
+        toi: 1.0
+        x: x0 + dx
+        y: y0 + dy
+        normal_x: 0.0
+        normal_y: 0.0
+        tile_x: 0
+        tile_y: 0
+        tile_kind: TILE_EMPTY
+    }
+    if grid.width == 0 || grid.height == 0 || grid.tile_size <= 0.0 { return miss }
+    if !p2d_is_finite(x0) || !p2d_is_finite(y0) || !p2d_is_finite(dx) || !p2d_is_finite(dy) || !p2d_is_finite(radius) {
+        return miss
+    }
+    let r = gota.math.maxf(radius, 0.0)
+    let ts = grid.tile_size
+    let min_wx = gota.math.minf(x0, x0 + dx) - r
+    let max_wx = gota.math.maxf(x0, x0 + dx) + r
+    let min_wy = gota.math.minf(y0, y0 + dy) - r
+    let max_wy = gota.math.maxf(y0, y0 + dy) + r
+
+    let tx0 = gota.math.floorf((min_wx - grid.origin_x) / ts).to_i32()
+    let ty0 = gota.math.floorf((min_wy - grid.origin_y) / ts).to_i32()
+    let tx1 = gota.math.floorf((max_wx - grid.origin_x) / ts).to_i32()
+    let ty1 = gota.math.floorf((max_wy - grid.origin_y) / ts).to_i32()
+
+    let best = miss
+    best.toi = 2.0
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let tk = grid.get(tx, ty)
+            if !tile_blocks_ray(tk, hit_half_walls) { continue }
+            let bx0 = grid.origin_x + tx.to_f32() * ts
+            let by0 = grid.origin_y + ty.to_f32() * ts
+            let (h, toi, nx, ny) = sweep_circle_vs_tile(x0, y0, dx, dy, r, bx0, by0, bx0 + ts, by0 + ts)
+            if h && toi < best.toi {
+                best.hit = true
+                best.toi = toi
+                best.x = x0 + dx * toi
+                best.y = y0 + dy * toi
+                best.normal_x = nx
+                best.normal_y = ny
+                best.tile_x = tx
+                best.tile_y = ty
+                best.tile_kind = tk
+            }
+        }
+    }
+    if !best.hit {
+        best.toi = 1.0
+    }
+    best
+}
+
+pub fn HitstopClock.new() -> HitstopClock {
+    EMPTY_HITSTOP_CLOCK
+}
+
+pub fn HitstopClock.with_max(max_duration: f32) -> HitstopClock {
+    HitstopClock {
+        remaining: 0.0
+        max_duration: if p2d_is_finite(max_duration) && max_duration > 0.0 { max_duration } else { 0.08 }
+    }
+}
+
+pub fn HitstopClock.trigger(mut h: HitstopClock, sec: f32) {
+    if !p2d_is_finite(sec) || sec <= 0.0 { return }
+    let lim = if p2d_is_finite(h.max_duration) && h.max_duration > 0.0 { h.max_duration } else { 0.08 }
+    let clamped = gota.math.clampf(sec, 0.0, lim)
+    if clamped > h.remaining {
+        h.remaining = clamped
+    }
+}
+
+pub fn HitstopClock.is_frozen(h: HitstopClock) -> bool {
+    h.remaining > 0.0
+}
+
+pub fn HitstopClock.step(mut h: HitstopClock, dt: f32) -> f32 {
+    if !p2d_is_finite(dt) || dt <= 0.0 { return 0.0 }
+    if h.remaining <= 0.0 {
+        h.remaining = 0.0
+        return dt
+    }
+    if dt < h.remaining {
+        h.remaining -= dt
+        return 0.0
+    }
+    let leftover = dt - h.remaining
+    h.remaining = 0.0
+    leftover
+}

@@ -54,3 +54,37 @@ test "emit_text_rot and emit_text_bytes_rot emit centered rotated sdf sprites" {
     assert n_sh == 6
     assert cw_sh.data_len == 6 * gota.render.UI_SPRITE_STRIDE
 }
+
+test "optical cap_height_ratio defaults cleanly and centers text within half a pixel" {
+    let atlas = sample_atlas()
+    assert gota.math.absf(atlas.cap_height_ratio - DEFAULT_CAP_HEIGHT_RATIO) < 0.0001
+    assert gota.math.absf(text_cap_h(20.0) - 14.3) < 0.001
+    assert gota.math.absf(text_y_centered(100.0, 40.0, 20.0) - 112.85) < 0.01
+
+    let rect_y: f32 = 100.0
+    let rect_h: f32 = 44.0
+    let sz: f32 = 22.0
+    let y = atlas.text_y_centered(rect_y, rect_h, sz)
+    let cell_scale = sz / atlas.em_px
+    let y_baseline = y + atlas.ascent_px * cell_scale
+    let y_cap_top = y_baseline - atlas.text_cap_h(sz)
+    let optical_mid = (y_cap_top + y_baseline) * 0.5
+    assert gota.math.absf(optical_mid - (rect_y + rect_h * 0.5)) < 0.001
+
+    let custom = FontAtlas {
+        atlas_w: 512.0
+        atlas_h: 192.0
+        cell_px: 32.0
+        cols: 16
+        em_px: 20.0
+        baseline_y: 24.5
+        ascent_px: 13.0
+        advances: [0.60; 95]
+        offsets_x: [-0.45; 95]
+        cap_height_ratio: 0.74
+    }
+    let y2 = custom.text_y_centered(80.0, 50.0, 20.0)
+    let base2 = y2 + custom.ascent_px
+    let top2 = base2 - custom.text_cap_h(20.0)
+    assert gota.math.absf((top2 + base2) * 0.5 - 105.0) < 0.001
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "gota.ui"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.font", caps: [] }
+    ]
+}

@@ -1,0 +1,672 @@
+namespace gota.sprite
+
+pub const MAX_SPRITES: u64 = 2048
+pub const MAX_TILEMAP_CELLS: u64 = 4096
+pub const MAX_DECALS_2D: u64 = 256
+
+pub const SPRITE_FLAG_NONE: u32 = gota.render.SPRITE_FLAG_NONE
+pub const SPRITE_FLAG_SHADOW: u32 = gota.render.SPRITE_FLAG_SHADOW
+pub const SPRITE_FLAG_EMISSIVE: u32 = gota.render.SPRITE_FLAG_EMISSIVE
+pub const SPRITE_FLAG_ADDITIVE: u32 = gota.render.SPRITE_FLAG_ADDITIVE
+pub const SPRITE_FLAG_PIXEL_SNAP: u32 = gota.render.SPRITE_FLAG_PIXEL_SNAP
+
+pub const AUTOTILE_N: u8 = 1
+pub const AUTOTILE_E: u8 = 2
+pub const AUTOTILE_S: u8 = 4
+pub const AUTOTILE_W: u8 = 8
+
+pub const ANIM_LOOP: u32 = 0
+pub const ANIM_ONESHOT: u32 = 1
+pub const ANIM_PINGPONG: u32 = 2
+
+@repr(C)
+@derive(Copy)
+pub struct SpriteItem {
+    pub x: f32
+    pub y: f32
+    pub z_hop: f32
+    pub w: f32
+    pub h: f32
+    pub rot: f32
+    pub pivot_x: f32
+    pub pivot_y: f32
+    pub u0: f32
+    pub v0: f32
+    pub u1: f32
+    pub v1: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+    pub flash_mix: f32
+    pub tex_id: i32
+    pub normal_tex_id: i32
+    pub flags: u32
+    pub sort_key: f32
+}
+
+pub const EMPTY_SPRITE_ITEM: SpriteItem = SpriteItem {
+    x: 0.0
+    y: 0.0
+    z_hop: 0.0
+    w: 0.0
+    h: 0.0
+    rot: 0.0
+    pivot_x: 0.5
+    pivot_y: 0.5
+    u0: 0.0
+    v0: 0.0
+    u1: 1.0
+    v1: 1.0
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    a: 1.0
+    flash_mix: 0.0
+    tex_id: -1
+    normal_tex_id: -1
+    flags: SPRITE_FLAG_NONE
+    sort_key: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SpriteBatch {
+    pub items: [SpriteItem; 2048]
+    pub count: u32
+}
+
+pub const EMPTY_SPRITE_BATCH: SpriteBatch = SpriteBatch {
+    items: [EMPTY_SPRITE_ITEM; 2048]
+    count: 0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TileAtlasDesc {
+    pub tex_id: i32
+    pub normal_tex_id: i32
+    pub cols: u32
+    pub rows: u32
+    pub sort_key: f32
+    pub flags: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Tilemap2D {
+    pub width: u32
+    pub height: u32
+    pub tile_w: f32
+    pub tile_h: f32
+    pub origin_x: f32
+    pub origin_y: f32
+    pub tiles: [u16; 4096]
+}
+
+pub const EMPTY_TILEMAP_2D: Tilemap2D = Tilemap2D {
+    width: 0
+    height: 0
+    tile_w: 16.0
+    tile_h: 16.0
+    origin_x: 0.0
+    origin_y: 0.0
+    tiles: [0u16; 4096]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Anim2D {
+    pub frame_count: u32
+    pub fps: f32
+    pub mode: u32
+    pub elapsed: f32
+    pub frame: u32
+    pub finished: bool
+}
+
+pub const EMPTY_ANIM_2D: Anim2D = Anim2D {
+    frame_count: 1
+    fps: 12.0
+    mode: ANIM_LOOP
+    elapsed: 0.0
+    frame: 0
+    finished: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Decal2D {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub rot: f32
+    pub u0: f32
+    pub v0: f32
+    pub u1: f32
+    pub v1: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+    pub tex_id: i32
+    pub normal_tex_id: i32
+    pub flags: u32
+    pub active: bool
+}
+
+pub const EMPTY_DECAL_2D: Decal2D = Decal2D {
+    x: 0.0
+    y: 0.0
+    w: 0.0
+    h: 0.0
+    rot: 0.0
+    u0: 0.0
+    v0: 0.0
+    u1: 1.0
+    v1: 1.0
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    a: 1.0
+    tex_id: -1
+    normal_tex_id: -1
+    flags: SPRITE_FLAG_NONE
+    active: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DecalRing2D {
+    pub items: [Decal2D; 256]
+    pub head: u32
+    pub count: u32
+}
+
+pub const EMPTY_DECAL_RING_2D: DecalRing2D = DecalRing2D {
+    items: [EMPTY_DECAL_2D; 256]
+    head: 0
+    count: 0
+}
+
+priv fn sprite_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+pub fn sort_key_layer_y(layer: i32, y: f32) -> f32 {
+    let sy = if sprite_is_finite(y) { gota.math.clampf(y, -49999.0, 49999.0) } else { 0.0 }
+    layer.to_f32() * 100000.0 + sy
+}
+
+pub fn SpriteItem.quad(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    sort_key: f32,
+) -> SpriteItem {
+    SpriteItem {
+        x
+        y
+        z_hop: 0.0
+        w
+        h
+        rot: 0.0
+        pivot_x: 0.5
+        pivot_y: 0.5
+        u0: 0.0
+        v0: 0.0
+        u1: 1.0
+        v1: 1.0
+        r
+        g
+        b
+        a
+        flash_mix: 0.0
+        tex_id: -1
+        normal_tex_id: -1
+        flags: SPRITE_FLAG_NONE
+        sort_key
+    }
+}
+
+pub fn SpriteBatch.new() -> SpriteBatch {
+    EMPTY_SPRITE_BATCH
+}
+
+pub fn SpriteBatch.clear(mut b: SpriteBatch) {
+    b.count = 0
+}
+
+pub fn SpriteBatch.push(mut b: SpriteBatch, item: SpriteItem) -> bool {
+    let idx = b.count.to_u64()
+    if idx >= MAX_SPRITES { return false }
+    b.items[idx] = item
+    b.count += 1
+    true
+}
+
+pub fn SpriteBatch.sort(mut b: SpriteBatch) {
+    let n = std.num.min(b.count.to_u64(), MAX_SPRITES)
+    if n <= 1 { return }
+
+    let already_sorted = true
+    for i in 1u64..n {
+        if b.items[i - 1].sort_key > b.items[i].sort_key {
+            already_sorted = false
+            break
+        }
+    }
+    if already_sorted { return }
+
+    if n <= 48 {
+        for i in 1u64..n {
+            let key_item = b.items[i]
+            let j = i
+            while j > 0 && b.items[j - 1].sort_key > key_item.sort_key {
+                b.items[j] = b.items[j - 1]
+                j -= 1
+            }
+            b.items[j] = key_item
+        }
+        return
+    }
+
+    let order = [0u16; 2048]
+    let tmp = [0u16; 2048]
+    for i in 0u64..n {
+        order[i] = i.to_u16()
+    }
+
+    let width: u64 = 1
+    while width < n {
+        let left: u64 = 0
+        while left < n {
+            let mid = std.num.min(left + width, n)
+            let right = std.num.min(left + width * 2, n)
+            let i = left
+            let j = mid
+            let k = left
+            while i < mid && j < right {
+                let ki = b.items[order[i].to_u64()].sort_key
+                let kj = b.items[order[j].to_u64()].sort_key
+                if ki <= kj {
+                    tmp[k] = order[i]
+                    i += 1
+                } else {
+                    tmp[k] = order[j]
+                    j += 1
+                }
+                k += 1
+            }
+            while i < mid {
+                tmp[k] = order[i]
+                i += 1
+                k += 1
+            }
+            while j < right {
+                tmp[k] = order[j]
+                j += 1
+                k += 1
+            }
+            left += width * 2
+        }
+        for p in 0u64..n {
+            order[p] = tmp[p]
+        }
+        width *= 2
+    }
+
+    for i in 0u64..n {
+        let target = order[i].to_u64()
+        if target == i { continue }
+        let cur = i
+        let saved = b.items[i]
+        while order[cur].to_u64() != i {
+            let next = order[cur].to_u64()
+            b.items[cur] = b.items[next]
+            order[cur] = cur.to_u16()
+            cur = next
+        }
+        b.items[cur] = saved
+        order[cur] = cur.to_u16()
+    }
+}
+
+pub fn SpriteBatch.flush_unsorted(
+    mut b: SpriteBatch,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+) -> u32 {
+    let n = std.num.min(b.count.to_u64(), MAX_SPRITES)
+    if n == 0 {
+        b.count = 0
+        return 0
+    }
+    let off = w.data_len.to_u32()
+    let written: u32 = 0
+    for i in 0u64..n {
+        let s = b.items[i]
+        if w.push_sprite_2d(
+            mut data,
+            s.x, s.y, s.z_hop, s.w, s.h, s.rot,
+            s.pivot_x, s.pivot_y,
+            s.u0, s.v0, s.u1, s.v1,
+            s.r, s.g, s.b, s.a,
+            s.flash_mix,
+            s.tex_id,
+            s.normal_tex_id,
+            s.flags,
+        ) {
+            written += 1
+        } else {
+            break
+        }
+    }
+    w.emit_sprite_batch(mut cmd, written, off)
+    b.count = 0
+    written
+}
+
+pub fn SpriteBatch.flush(
+    mut b: SpriteBatch,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+) -> u32 {
+    b.sort()
+    b.flush_unsorted(mut w, mut cmd, mut data)
+}
+
+pub fn Tilemap2D.new(width: u32, height: u32, tile_w: f32, tile_h: f32) -> Tilemap2D {
+    let total = width.to_u64() * height.to_u64()
+    let w_clamped = if total <= MAX_TILEMAP_CELLS { width } else { 0 }
+    let h_clamped = if total <= MAX_TILEMAP_CELLS { height } else { 0 }
+    Tilemap2D {
+        width: w_clamped
+        height: h_clamped
+        tile_w: if tile_w > 0.0 { tile_w } else { 16.0 }
+        tile_h: if tile_h > 0.0 { tile_h } else { 16.0 }
+        origin_x: 0.0
+        origin_y: 0.0
+        tiles: [0u16; 4096]
+    }
+}
+
+pub fn Tilemap2D.get(m: Tilemap2D, x: i32, y: i32) -> u16 {
+    if x < 0 || y < 0 { return 0 }
+    let ux = x.to_u32()
+    let uy = y.to_u32()
+    if ux >= m.width || uy >= m.height { return 0 }
+    let idx = uy.to_u64() * m.width.to_u64() + ux.to_u64()
+    if idx >= MAX_TILEMAP_CELLS { return 0 }
+    m.tiles[idx]
+}
+
+pub fn Tilemap2D.set(mut m: Tilemap2D, x: i32, y: i32, tile_id: u16) {
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u32()
+    let uy = y.to_u32()
+    if ux >= m.width || uy >= m.height { return }
+    let idx = uy.to_u64() * m.width.to_u64() + ux.to_u64()
+    if idx >= MAX_TILEMAP_CELLS { return }
+    m.tiles[idx] = tile_id
+}
+
+pub fn autotile_mask4(grid: [u16], w: u32, h: u32, x: i32, y: i32, solid_id: u16) -> u8 {
+    if w == 0 || h == 0 { return 0 }
+    let wu = w.to_u64()
+    let mask: u8 = 0
+    if y > 0 && x >= 0 && x.to_u32() < w {
+        let idx = (y - 1).to_u64() * wu + x.to_u64()
+        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_N }
+    }
+    if x + 1 >= 0 && (x + 1).to_u32() < w && y >= 0 && y.to_u32() < h {
+        let idx = y.to_u64() * wu + (x + 1).to_u64()
+        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_E }
+    }
+    if y + 1 >= 0 && (y + 1).to_u32() < h && x >= 0 && x.to_u32() < w {
+        let idx = (y + 1).to_u64() * wu + x.to_u64()
+        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_S }
+    }
+    if x > 0 && y >= 0 && y.to_u32() < h {
+        let idx = y.to_u64() * wu + (x - 1).to_u64()
+        if idx < grid.len && grid[idx] == solid_id { mask = mask | AUTOTILE_W }
+    }
+    mask
+}
+
+pub fn emit_tilemap_visible(
+    grid: [u16],
+    width: u32,
+    height: u32,
+    origin_x: f32,
+    origin_y: f32,
+    tile_w: f32,
+    tile_h: f32,
+    mut batch: SpriteBatch,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    atlas: TileAtlasDesc,
+) -> u32 {
+    if width == 0 || height == 0 || tile_w <= 0.0 || tile_h <= 0.0 { return 0 }
+    let cols = if atlas.cols > 0 { atlas.cols } else { 1 }
+    let rows = if atlas.rows > 0 { atlas.rows } else { 1 }
+    let inv_c = 1.0 / cols.to_f32()
+    let inv_r = 1.0 / rows.to_f32()
+
+    let tx0_f = gota.math.floorf((min_x - origin_x) / tile_w)
+    let ty0_f = gota.math.floorf((min_y - origin_y) / tile_h)
+    let tx1_f = gota.math.floorf((max_x - origin_x) / tile_w)
+    let ty1_f = gota.math.floorf((max_y - origin_y) / tile_h)
+
+    let x0 = if tx0_f < 0.0 { 0i32 } else { tx0_f.to_i32() }
+    let y0 = if ty0_f < 0.0 { 0i32 } else { ty0_f.to_i32() }
+    let max_xi = (width - 1).to_i32()
+    let max_yi = (height - 1).to_i32()
+    let x1 = if tx1_f > max_xi.to_f32() { max_xi } else { tx1_f.to_i32() }
+    let y1 = if ty1_f > max_yi.to_f32() { max_yi } else { ty1_f.to_i32() }
+    if x1 < x0 || y1 < y0 { return 0 }
+
+    let wu = width.to_u64()
+    let emitted: u32 = 0
+    for ty in y0..=y1 {
+        let row_off = ty.to_u64() * wu
+        let wy = origin_y + ty.to_f32() * tile_h
+        for tx in x0..=x1 {
+            let idx = row_off + tx.to_u64()
+            if idx >= grid.len { continue }
+            let tid = grid[idx]
+            if tid == 0 { continue }
+            let cell = (tid - 1).to_u32()
+            let cc = (cell % cols).to_f32()
+            let cr = (cell / cols).to_f32()
+            let u0 = cc * inv_c
+            let v0 = cr * inv_r
+            let u1 = (cc + 1.0) * inv_c
+            let v1 = (cr + 1.0) * inv_r
+            let item = SpriteItem {
+                x: origin_x + tx.to_f32() * tile_w
+                y: wy
+                z_hop: 0.0
+                w: tile_w
+                h: tile_h
+                rot: 0.0
+                pivot_x: 0.0
+                pivot_y: 0.0
+                u0
+                v0
+                u1
+                v1
+                r: 1.0
+                g: 1.0
+                b: 1.0
+                a: 1.0
+                flash_mix: 0.0
+                tex_id: atlas.tex_id
+                normal_tex_id: atlas.normal_tex_id
+                flags: atlas.flags
+                sort_key: atlas.sort_key
+            }
+            if batch.push(item) {
+                emitted += 1
+            } else {
+                return emitted
+            }
+        }
+    }
+    emitted
+}
+
+pub fn Tilemap2D.emit_visible(
+    m: Tilemap2D,
+    mut batch: SpriteBatch,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    atlas: TileAtlasDesc,
+) -> u32 {
+    emit_tilemap_visible(
+        m.tiles,
+        m.width,
+        m.height,
+        m.origin_x,
+        m.origin_y,
+        m.tile_w,
+        m.tile_h,
+        mut batch,
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        atlas,
+    )
+}
+
+pub fn Anim2D.new(frame_count: u32, fps: f32, mode: u32) -> Anim2D {
+    Anim2D {
+        frame_count: if frame_count > 0 { frame_count } else { 1 }
+        fps: if sprite_is_finite(fps) && fps > 0.0 { fps } else { 1.0 }
+        mode
+        elapsed: 0.0
+        frame: 0
+        finished: false
+    }
+}
+
+pub fn Anim2D.reset(mut a: Anim2D) {
+    a.elapsed = 0.0
+    a.frame = 0
+    a.finished = false
+}
+
+pub fn Anim2D.step(mut a: Anim2D, dt: f32) -> u32 {
+    if a.frame_count <= 1 {
+        a.frame = 0
+        if a.mode == ANIM_ONESHOT { a.finished = true }
+        return 0
+    }
+    if sprite_is_finite(dt) && dt > 0.0 && sprite_is_finite(a.fps) && a.fps > 0.0 {
+        a.elapsed += dt
+    }
+    let raw = gota.math.floorf(a.elapsed * a.fps).to_u32()
+    if a.mode == ANIM_ONESHOT {
+        if raw >= a.frame_count - 1 {
+            a.frame = a.frame_count - 1
+            a.finished = true
+        } else {
+            a.frame = raw
+            a.finished = false
+        }
+    } else if a.mode == ANIM_PINGPONG {
+        let cycle = (a.frame_count - 1) * 2
+        let pos = raw % cycle
+        a.frame = if pos < a.frame_count { pos } else { cycle - pos }
+        a.finished = false
+    } else {
+        a.frame = raw % a.frame_count
+        a.finished = false
+    }
+    a.frame
+}
+
+pub fn Anim2D.uv_rect(a: Anim2D, cols: u32, rows: u32, first_cell: u32) -> (f32, f32, f32, f32) {
+    let c = if cols > 0 { cols } else { 1 }
+    let r = if rows > 0 { rows } else { 1 }
+    let cell = first_cell + a.frame
+    let col = (cell % c).to_f32()
+    let row = (cell / c).to_f32()
+    let inv_c = 1.0 / c.to_f32()
+    let inv_r = 1.0 / r.to_f32()
+    (col * inv_c, row * inv_r, (col + 1.0) * inv_c, (row + 1.0) * inv_r)
+}
+
+pub fn DecalRing2D.new() -> DecalRing2D {
+    EMPTY_DECAL_RING_2D
+}
+
+pub fn DecalRing2D.clear(mut d: DecalRing2D) {
+    d.head = 0
+    d.count = 0
+}
+
+pub fn DecalRing2D.push(mut d: DecalRing2D, decal: Decal2D) {
+    let slot = d.head.to_u64() % MAX_DECALS_2D
+    let stored = decal
+    stored.active = true
+    d.items[slot] = stored
+    d.head = ((slot + 1) % MAX_DECALS_2D).to_u32()
+    if d.count.to_u64() < MAX_DECALS_2D {
+        d.count += 1
+    }
+}
+
+pub fn DecalRing2D.emit(d: DecalRing2D, mut batch: SpriteBatch, sort_key: f32) -> u32 {
+    let n = std.num.min(d.count.to_u64(), MAX_DECALS_2D)
+    if n == 0 { return 0 }
+    let start = if n == MAX_DECALS_2D { d.head.to_u64() % MAX_DECALS_2D } else { 0u64 }
+    let emitted: u32 = 0
+    for i in 0u64..n {
+        let idx = (start + i) % MAX_DECALS_2D
+        let dec = d.items[idx]
+        if !dec.active { continue }
+        let item = SpriteItem {
+            x: dec.x
+            y: dec.y
+            z_hop: 0.0
+            w: dec.w
+            h: dec.h
+            rot: dec.rot
+            pivot_x: 0.5
+            pivot_y: 0.5
+            u0: dec.u0
+            v0: dec.v0
+            u1: dec.u1
+            v1: dec.v1
+            r: dec.r
+            g: dec.g
+            b: dec.b
+            a: dec.a
+            flash_mix: 0.0
+            tex_id: dec.tex_id
+            normal_tex_id: dec.normal_tex_id
+            flags: dec.flags
+            sort_key
+        }
+        if batch.push(item) {
+            emitted += 1
+        } else {
+            break
+        }
+    }
+    emitted
+}

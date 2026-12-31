@@ -81,6 +81,7 @@ export async function bootGame(config) {
     audioCues = [],
     audioOptions = {},
     shaders = {},
+    mode2d = false,
     pointerLock = false,
     wantsPointerLock = null,
     onInit = null,
@@ -191,7 +192,7 @@ export async function bootGame(config) {
     onInit?.({ blood, statePtr, canvas });
 
     const audio = createAudioShell(audioCues, audioOptions);
-    let gpu = createGpuShell(gl, canvas, audio, shaders);
+    let gpu = createGpuShell(gl, canvas, audio, shaders, { mode2d });
     let contextLost = false;
 
     const textureEntries = normalizeTextures(textures);
@@ -286,7 +287,7 @@ export async function bootGame(config) {
 
     canvas.addEventListener('webglcontextrestored', async () => {
       try {
-        gpu = createGpuShell(gl, canvas, audio, shaders);
+        gpu = createGpuShell(gl, canvas, audio, shaders, { mode2d });
         await loadAllAssets(gpu);
         fnResetGpu?.(statePtr);
         if (window[globalName]) {
@@ -384,7 +385,7 @@ export async function bootGame(config) {
       audio.unlock();
       if (shouldLockPointer() && document.pointerLockElement !== canvas) {
         try {
-          canvas.requestPointerLock?.();
+          Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
         } catch {}
       }
       try {
@@ -466,7 +467,7 @@ export async function bootGame(config) {
       },
       requestPointerLock() {
         try {
-          canvas.requestPointerLock?.();
+          Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
         } catch {}
       },
     };
