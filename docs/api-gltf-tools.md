@@ -1,0 +1,68 @@
+# glTF 2.0, Collision Binary, and `glb_tools` Reference
+
+`pkg/gltf` (`caps: []`), `pkg/physics/collision_io.blood` (`caps: []`), and `tools/glb_tools` form a shared pure-Blood asset pipeline used across WASM games, native hosts, and offline build tools.
+
+## `gota.gltf` Parser (`pkg/gltf`, `caps: []`)
+
+`parse_glb(bytes: [u8]) -> GlbDocument fails { GltfError }` parses binary glTF 2.0 (`.glb`) files directly in pure Blood without host capabilities.
+
+| Type / Function | Contents / Behavior |
+| :--- | :--- |
+| `GlbDocument` | Holds `meshes: Vec<Mesh>`, `nodes: Vec<Node>`, `scene_roots: Vec<u32>`, `skins: Vec<Skin>`, `materials: Vec<Material>`, and `images: Vec<EmbeddedImage>` |
+| `Primitive` | Stores `positions` (`VEC3`), `normals` (`VEC3`), `tangents` (`VEC4`, `has_tangents`), `uvs` (`VEC2`), `colors` (`VEC4`), `joints` / `weights` (`has_skin`), `indices`, `min` / `max` position bounds (`has_bounds`), `morph_targets: Vec<MorphTarget>`, `material_index`, and `mode` |
+| `MorphTarget` | Stores per-target `POSITION` and `NORMAL` delta arrays |
+| `Material` | Extracts `base_color_factor`, `metallic_factor`, `roughness_factor`, `emissive_factor`, `emissive_strength` (`KHR_materials_emissive_strength`), `transmission_factor` (`KHR_materials_transmission`), `normal_scale`, `alpha_mode` (`.Opaque`, `.Mask`, `.Blend`), `alpha_cutoff`, `double_sided`, and image indices |
+| `extract_world_triangles(doc, root_xform) -> Vec<GltfTriangle>` | Walks the scene node hierarchy, multiplies `root_xform` with each node transform, preserves outward winding under negative-scale determinants, and drops degenerate faces |
+| `extract_world_triangle_coords(doc, root_xform) -> Vec<f32>` | Flattens extracted world triangles into `9 * N` floats (`v0.xyz, v1.xyz, v2.xyz`) ready for `gota.physics.push_flat_triangles` |
+| `transform_point_mat4(m, p) -> [f32; 3]` | Transforms a 3D point by a column-major 4x4 matrix |
+
+## `.gcol` Binary Collision Format (`pkg/physics`)
+
+`pkg/physics/collision_io.blood` (`caps: []`) loads pre-extracted collision triangles into `gota.physics.Tri` vectors for `Bvh.build` and `Bvh.export_into`:
+
+| Symbol | Role |
+| :--- | :--- |
+| `GCOL_MAGIC: u32 = 0x4C4F4347` | Little-endian `"GCOL"` header magic (`GCOL_VERSION = 1`, `GCOL_HEADER_BYTES = 16`, `GCOL_TRI_BYTES = 40`) |
+| `push_flat_triangles(coords, surface_id, body_id, mut tris) -> u32` | Appends non-degenerate `Tri` entries from flat `9 * N` coordinates |
+| `encode_collision_bin(tris) -> Vec<u8>` | Serializes a 16-byte header (`magic, version, count, reserved`) followed by 40 bytes per triangle (`v0, v1, v2` as 9 little-endian `f32` plus `surface_id: u32`) |
+| `load_collision_bin(bytes, mut tris) -> Option<u32>` | Validates header magic, version, and byte length, then appends all `Tri` entries with `body_id = -1` |
+
+## `tools/glb_tools` CLI
+
+Build or run `tools/glb_tools` (`blood run gota.glb_tools -- <subcommand> ...`):
+
+### `collision`
+
+Exports a single `.glb` or a JSON scene instance list into a zero-comment `caps: []` Blood source file and an optional `.gcol` binary:
+
+```bash
+blood run gota.glb_tools -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
+```
+
+Generated Blood modules export `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)`.
+
+Scene JSON files accept an array (or `{"instances": [...]}`) of entries with `path`, optional `position` (`[x, y, z]`), `rotation` (`[rx, ry, rz]` radians) or `yaw`, `scale` (number or `[sx, sy, sz]`), and `surface_id`.
+
+### `gen-manifest`
+
+Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset/rig constants from a declarative `assets.json` specification:
+
+```bash
+blood run gota.glb_tools -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
+```
+
+### `pivots` and `pivots-pack`
+
+Re-centers mesh pivots in a `.glb` from one or more inspect JSON files (`pivots-pack` also deduplicates buffer views):
+
+```bash
+blood run gota.glb_tools -- pivots-pack model.glb inspect.json
+```
+
+### `optimize-textures`
+
+Resizes and re-encodes embedded GLB textures to power-of-two bounds to shrink download size and GPU memory:
+
+```bash
+blood run gota.glb_tools -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
+```

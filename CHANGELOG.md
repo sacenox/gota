@@ -2,6 +2,24 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.8.3] - 2026-12-31
+
+### Added
+- `scripts/sync-native.sh` and `scripts/sync-web.sh`: added `scripts/sync-native.sh <dest> [--tag vX.Y.Z]` copying `pkg/{window,gl,audio_out,native_host}` into `<dest>/native/vendor/gota/` with `0644` permissions and a `gota-native.json` version/commit stamp; updated `scripts/sync-web.sh` with `0644` permissions and `--tag vX.Y.Z` support via local `git archive` or GitHub tarball fallback.
+- `pkg/native_host` (`shader_hooks.blood`) and `web/shell.js` / `web/gpu.js`: added `ShaderHooks.load_dir(dir)` loading optional `{world_custom,glb_pre_sample,glb_custom,post_pbr,post_process,sprite2d_custom}.glsl` files, `validate_shader_hooks_3d(hooks)` and `validate_shader_hooks_2d(hooks)` headless EGL GLSL validators, `bootGame({ shadersDir, shaderUrls })` parallel loader in `web/shell.js`, and `sprite2dCustomFs` support in `web/gpu.js`.
+- `pkg/audio_out` (`wav.blood`): added pure-Blood IMA-ADPCM (`0x0011`, mono and stereo) WAV decoding and encoding (`encode_wav_ima_adpcm`) alongside `load_audio_file(path)` with `.mp3` to sibling `.wav` fallback.
+- `pkg/render` (`render.blood`): added backwards-compatible `overflowed: bool = false` on `CmdWriter` and `MeshBuilder` (set on every bounds bailout) plus `MeshBuilder.finish_checked` and `MeshBuilder.finish_uv_checked`.
+- `pkg/native_host` (`host_util.blood`, `png.blood`, `renderer_3d.blood`): added opt-in `HostCli.parse`, `HostCli.usage`, `resolve_asset_dir`, `load_wav_cues`, `dump_framebuffer_png`, and `xdg_state_path`; ported `fix_alpha_edges_rgba` for straight-alpha and normal-map uploads in `Renderer2D` and `Renderer3D`; added `Renderer3D.load_manifest_dir_with(..., default_ds)`.
+- `pkg/native_host` (`input_bridge.blood`): added right and middle mouse button tracking (`right_*`, `middle_*`), `MOD_CTRL | MOD_ALT | MOD_SUPER` scancode guards matching `web/shell.js`, and `keysym_to_ascii(keycode, mods)`.
+- `pkg/window` (`wayland_proto.blood`, `wayland.blood`, `headless.blood`, `window.blood`): wired Wayland HiDPI scaling (`wl_output.scale`, `wl_surface.preferred_buffer_scale`, `wp_fractional_scale_v1`, `wp_viewporter`) into `Window.scale()`, `Window.fb_width()`, `Window.fb_height()`, and pointer coordinates.
+- `tools/font_gen` (`main.blood`): added hairline SDF glyph detection (`HAIRLINE_SDF_MIN_PEAK = 180`, `find_hairline_glyphs`), stderr warnings on printable ASCII glyphs (`33..126`) below peak `180`, and `--strict` failure mode.
+- `docs/native-host.md`, `docs/api-gltf-tools.md`, `docs/boot-game.md`, `README.md`, and `ROADMAP.md`: documented the `v0.8.x` native Linux host, dual-target `State.new()` / `State.init()` convention, `gota.gltf`, `.gcol` binary collision, `glb_tools`, and upcoming `v0.9` / `v0.10` roadmap milestones.
+
+### Fixed
+- `pkg/native_host` (`assets.blood`): tracked explicit `id` presence in `parse_asset_manifest` via `el.opt_field("id")` so assets with `id: 0` load cleanly instead of dropping silently.
+- `web/gpu.js` and `pkg/native_host` (`shaders_3d.blood`): scaled `CMD_OUTLINE_CONFIG` depth sample step by `max(1.0, uResolution.y / 720.0)` for resolution-consistent ink outlines across WebGL2 and native.
+- `pkg/physics` (`physics2d.blood`): annotated `spatial_bucket` with `@overflow(wrap)` to clear `unchecked_hash_mul` lint warnings.
+
 ## [0.8.2] - 2026-12-31
 
 ### Added

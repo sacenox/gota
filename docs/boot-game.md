@@ -25,7 +25,10 @@ const api = await bootGame({
     glbCustomFs: '...',
     postPbrHook: '...',
     postProcessFs: '...',
+    sprite2dCustomFs: '...',
   },
+  shadersDir: 'shaders',
+  shaderUrls: null,
   mode2d: false,
   pointerLock: false,
   wantsPointerLock: null,
@@ -49,7 +52,9 @@ const api = await bootGame({
 | `textures` | `null` | Array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or `{ [id]: url \| config }` for `texId = 1..31` |
 | `audioCues` | `[]` | 1-indexed array of WAV/audio URLs (`audioCues[0] = null`; cue ID `1` maps to `audioCues[1]`) |
 | `audioOptions` | `{}` | Forwarded to `createAudioShell`: `{ masterGain?: number, debounceMs?: number, autoPreload?: boolean }` |
-| `shaders` | `{}` | GLSL ES 3.00 hook snippets (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`) — see [docs/shaders.md](shaders.md) |
+| `shaders` | `{}` | Inline GLSL ES 3.00 hook snippets (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`, `sprite2dCustomFs`); see [docs/shaders.md](shaders.md) |
+| `shadersDir` | `null` | Base directory for optional shared `.glsl` hook files (`world_custom.glsl`, `glb_pre_sample.glsl`, `glb_custom.glsl`, `post_pbr.glsl`, `post_process.glsl`, `sprite2d_custom.glsl`), fetched in parallel and skipped on `404` |
+| `shaderUrls` | `null` | Optional map of hook keys (such as `{ worldCustomFs: 'shaders/world_custom.glsl' }`) fetched in parallel; fails boot on non-2xx responses |
 | `mode2d` | `false` | Skips 3D shadow texture binding on `CMD_CLEAR` and selects 2D post-processing when no 3D commands run |
 | `pointerLock` | `false` | Requests Pointer Lock on canvas click; queries `${ffiPrefix}_wants_pointer_lock(statePtr)` or `gota_wants_pointer_lock(statePtr)` when exported and releases Pointer Lock after `step` when it returns `0` |
 | `wantsPointerLock` | `null` | Optional `(blood, statePtr) => boolean` override taking priority over `pointerLock` |
@@ -81,8 +86,12 @@ const api = await bootGame({
 - `${ffiPrefix}_input_gamepad(state_ptr, lx, ly, rx, ry, lt, rt, buttons, connected)` — polled each frame from `navigator.getGamepads()`.
 - `${ffiPrefix}_wants_pointer_lock(state_ptr) -> u32` (or `gota_wants_pointer_lock`) — controls dynamic Pointer Lock acquisition and automatic `document.exitPointerLock()` release.
 
+## Dual-Target `State.new()` and `State.init()` Convention
+
+Games targeting both WebAssembly (`web/shell.js`) and Linux native (`pkg/native_host`) define both `State.new() -> State` and `State.init(mut s: State)`. `${ffiPrefix}_init(mut s)` calls `s.init()` on zeroed WASM linear memory, while the native launcher constructs `State` on the stack with `State.new()`. See [docs/native-host.md](native-host.md) for the complete dual-target layout.
+
 ## Lifecycle & Context Loss
 
-- **Resize:** Every frame synchronizes `canvas.width` / `canvas.height` to `Math.round(clientWidth * min(devicePixelRatio, 2))`.
-- **Context loss & recovery:** On `webglcontextlost`, `bootGame` pauses stepping and displays a recovery message in `#problem`. On `webglcontextrestored`, `bootGame` rebuilds `createGpuShell`, reloads `fontUrl`, `textures`, and `manifestUrl` in parallel, calls `${ffiPrefix}_reset_gpu_uploads`, and resumes stepping cleanly.
-- **Audio unlock:** First `keydown` or `pointerdown` unlocks `AudioContext`, while `OfflineAudioContext` pre-decodes all `audioCues` upfront during boot.
+- Framebuffer resize runs every frame, synchronizing `canvas.width` and `canvas.height` to `Math.round(clientWidth * min(devicePixelRatio, 2))`.
+- On `webglcontextlost`, `bootGame` pauses stepping and displays a recovery message in `#problem`. On `webglcontextrestored`, `bootGame` rebuilds `createGpuShell` with the resolved shader hooks, reloads `fontUrl`, `textures`, and `manifestUrl` in parallel, calls `${ffiPrefix}_reset_gpu_uploads`, and resumes stepping cleanly.
+- The first `keydown` or `pointerdown` unlocks `AudioContext`, while `OfflineAudioContext` pre-decodes all `audioCues` upfront during boot.

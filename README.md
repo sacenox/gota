@@ -9,7 +9,7 @@ Gota provides 2D and 3D game engine packages written in [Blood](https://github.c
 
 ## Status & Limitations
 
-- Pre-alpha (`v0.8.1`) targeting Blood `0.0.28`; APIs still shift between minor releases.
+- Pre-alpha (`v0.8.3`) targeting Blood `0.0.28`; APIs still shift between minor releases.
 - Ships both a browser WebGL2 shell (`web/`) and a native Linux host (`pkg/native_host` + `pkg/{window,gl,audio_out}`) with zero link-time OS `.so` dependencies; macOS and Windows native backends remain unplanned for now.
 - Ships no visual scene editor by design; games define scenes, UI layout, and asset manifests in Blood code.
 - Current renderer ceilings: 16 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per draw, and a single 2048px directional shadow map.
@@ -57,9 +57,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.1", path: "pkg/math" } }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.1", path: "pkg/render" } }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.1", path: "pkg/camera" } }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.3", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.3", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.3", path: "pkg/camera" } }
     ]
 }
 ```
@@ -134,7 +134,7 @@ pub fn step(mut s: State, dt: f32, width: u32, height: u32, mut cmd: [u32], mut 
 }
 ```
 
-Add `web/index.html` (importing `web/main.js` with `import { bootGame } from './shell.js'; bootGame({ wasmUrl: 'my_game.wasm', ffiPrefix: 'game' });`), fetch the `v0.8.1` shell files, compile, and serve:
+Add `web/index.html` (importing `web/main.js` with `import { bootGame } from './shell.js'; bootGame({ wasmUrl: 'my_game.wasm', ffiPrefix: 'game' });`), fetch the `v0.8.3` shell files, compile, and serve:
 
 ```html
 <!doctype html>
@@ -145,7 +145,7 @@ Add `web/index.html` (importing `web/main.js` with `import { bootGame } from './
 ```
 
 ```bash
-for f in audio.js glb.js gpu.js shell.js; do curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.8.1/web/$f" -o "web/$f"; done
+for f in audio.js glb.js gpu.js shell.js; do curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.8.3/web/$f" -o "web/$f"; done
 blood pkg lock && blood check
 blood build my_game --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o web/my_game.wasm
 python3 -m http.server 4190 --directory web
@@ -166,14 +166,14 @@ python3 -m http.server 4190 --directory web
 | [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz fixed clock, 2D tile-grid/spatial-hash/CCD, 3D BVH, sphere and FPS capsule solvers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/vfx`](pkg/vfx) | `gota.vfx` | Fixed-capacity particle pool, ribbon trails, and fading decals ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask, gamepad deadzone, Pointer Lock deltas, coyote/jump timers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
-| [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser and world-triangle extractor for meshes, skins, PBR materials, and embedded images |
-| [`pkg/window`](pkg/window) | `gota.window` | Standalone runtime-loaded (`dlopen`) Linux Wayland, X11, and Headless windowing with FPS pointer capture |
+| [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser and world-triangle extractor ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
+| [`pkg/window`](pkg/window) | `gota.window` | Standalone runtime-loaded (`dlopen`) Linux Wayland (HiDPI), X11, and Headless windowing with FPS pointer capture and cursor shapes |
 | [`pkg/gl`](pkg/gl) | `gota.gl` | Standalone runtime-loaded EGL 1.5 context manager and dynamic GLES 3.0 proc loader (`@indirect fn`) |
-| [`pkg/audio_out`](pkg/audio_out) | `gota.audio_out` | Standalone runtime-loaded PipeWire/PulseAudio, ALSA, and Null mixer with pure-Blood WAV decoder |
-| [`pkg/native_host`](pkg/native_host) | `gota.native_host` | Native Linux 2D/3D PBR, shadow, skybox, UI, post-process, `ShaderHooks`, and audio `CmdWriter` executor (`Renderer2D`, `Renderer3D`) |
-| [`tools/`](tools/) | `font_gen`, `glb_tools`, `sfx_qa` | Native Blood CLIs for TTF-to-SDF atlases, GLB pivots/manifests/textures/collision export, and WAV mastering/QA |
+| [`pkg/audio_out`](pkg/audio_out) | `gota.audio_out` | Standalone runtime-loaded PipeWire/PulseAudio, ALSA, and Null mixer with pure-Blood PCM/float32/IMA-ADPCM WAV decoder |
+| [`pkg/native_host`](pkg/native_host) | `gota.native_host` | Native Linux 2D/3D PBR, shadow, skybox, UI, post-process, `ShaderHooks`, `HostCli`, and audio `CmdWriter` executor ([docs/native-host.md](docs/native-host.md)) |
+| [`tools/`](tools/) | `font_gen`, `glb_tools`, `sfx_qa` | Native Blood CLIs for TTF-to-SDF atlases, GLB pivots/manifests/textures/collision export ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)), and WAV mastering/QA |
 | [`web/`](web/) | `shell.js`, `gpu.js`, `glb.js`, `audio.js` | Zero-dependency WebGL2 PBR/2D renderer, glTF 2.0 loader, Web Audio shell ([docs/boot-game.md](docs/boot-game.md), [docs/shaders.md](docs/shaders.md)) |
-| [`scripts/`](scripts/) | `test-all.sh`, `build.sh`, `shots.sh`, `bench.sh` | Workspace tests, WASM builds, headless Chromium screenshots, and GPU/CPU pass profiling |
+| [`scripts/`](scripts/) | `test-all.sh`, `build.sh`, `sync-web.sh`, `sync-native.sh`, `shots.sh`, `bench.sh` | Workspace tests, WASM builds, web/native vendor sync, headless Chromium screenshots, and GPU/CPU pass profiling |
 
 ## Project Links & License
 
