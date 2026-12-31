@@ -19,6 +19,8 @@ test "pack_glb and read_glb round-trip and pivots-pack deduplicates bufferViews"
         std.sys.write_text(inspect_path, inspect_str)?
 
         run_pivots(glb_path, [inspect_path], true)?
+        let glb_stat = std.sys.Fs.stat(glb_path)?
+        assert (glb_stat.mode & 0o777u16) == 0o644u16
         let reread = read_glb(glb_path)?
         assert reread.bin.len() == 4
         let doc = std.json.Cursor.new(reread.json)
@@ -55,6 +57,10 @@ test "gen-manifest emits manifest.json and Blood bindings from declarative asset
 
         let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
         assert ac == 1 && rc == 1
+        let mstat = std.sys.Fs.stat(out_manifest)?
+        let bstat = std.sys.Fs.stat(out_blood)?
+        assert (mstat.mode & 0o777u16) == 0o644u16
+        assert (bstat.mode & 0o777u16) == 0o644u16
         let mtxt = std.sys.Fs.read_text(out_manifest)?
         let btxt = std.sys.Fs.read_text(out_blood)?
         assert mtxt.contains("\"doubleSided\": true")
@@ -94,6 +100,11 @@ test "collision pipeline extracts chrome_pillar and grate GLBs into BVH for rayc
             surface_id: 0u32
         })?
         assert tc > 10u64 && nc > 0u64
+
+        let blood_stat = std.sys.Fs.stat(out_blood)?
+        let gcol_stat = std.sys.Fs.stat(out_bin)?
+        assert (blood_stat.mode & 0o777u16) == 0o644u16
+        assert (gcol_stat.mode & 0o777u16) == 0o644u16
 
         let blood_txt = std.sys.Fs.read_text(out_blood)?
         assert blood_txt.contains("namespace demo_col")

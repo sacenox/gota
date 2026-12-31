@@ -260,5 +260,5 @@ pub fn run_pivots(model_path: str, inspection_paths: [str], dedup_views: bool) n
     let final_bin = if dedup_views { std.bytes.Bytes.into_vec(move packed_bin) } else { glb.bin }
     let final_json = std.bytes.Bytes.into_vec(move out_json)
     let out_bytes = pack_glb(final_json, final_bin)
-    std.sys.Fs.write_atomic(model_path, out_bytes)?
+    write_readable_bytes(model_path, out_bytes.view_of())?
 }

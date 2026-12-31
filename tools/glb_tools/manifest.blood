@@ -130,7 +130,7 @@ pub fn run_gen_manifest(
     let bdir = parent_dir_of(out_blood_path)
     if bdir.len() > 0 { std.sys.Fs.make_dir_all(bdir)? }
 
-    std.sys.write_text(out_manifest_path, manifest)?
-    std.sys.write_text(out_blood_path, blood)?
+    write_readable_text(out_manifest_path, manifest)?
+    write_readable_text(out_blood_path, blood)?
     (assets.len(), rigs.len())
 }

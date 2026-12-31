@@ -196,13 +196,13 @@ pub fn run_collision(cfg: CollisionConfig) -> (u64, u64) needs { std.sys.Fs } fa
         let bdir = parent_dir_of(cfg.out_blood)
         if bdir.len() > 0u64 { std.sys.Fs.make_dir_all(bdir)? }
         let code = emit_collision_blood(ns, tris.view_of(), node_count)
-        std.sys.write_text(cfg.out_blood, code)?
+        write_readable_text(cfg.out_blood, code)?
     }
     if cfg.out_bin.len() > 0u64 {
         let odir = parent_dir_of(cfg.out_bin)
         if odir.len() > 0u64 { std.sys.Fs.make_dir_all(odir)? }
         let bin = gota.physics.encode_collision_bin(tris.view_of())
-        std.sys.Fs.write(cfg.out_bin, bin)?
+        write_readable_bytes(cfg.out_bin, bin.view_of())?
     }
     (tri_count, node_count)
 }

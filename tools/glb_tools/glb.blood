@@ -3,6 +3,29 @@ namespace gota.glb_tools
 pub const GLB_MAGIC: u32 = 0x46546c67
 pub const JSON_CHUNK: u32 = 0x4e4f534a
 pub const BIN_CHUNK: u32 = 0x004e4942
+pub const OUTPUT_FILE_MODE: u32 = 0o644
+
+pub fn write_readable_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.path.OsPath.from_str("$path.tmp")
+    if std.sys.Fs.exists_os(tmp)? {
+        std.sys.Fs.remove_os(tmp)?
+    }
+    let fd = std.sys.Fs.open_mode_os(tmp, .Truncate, OUTPUT_FILE_MODE)?
+    let wr = try {
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    let cl = try {
+        std.sys.Fs.close(move fd)?
+    }
+    wr?
+    cl?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+}
+
+pub fn write_readable_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(text)
+    write_readable_bytes(path, bytes.view_of())?
+}
 
 pub struct ToolError {
     pub message: str

@@ -388,6 +388,6 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
     out_json.push_byte(125u8)
 
     let out_bytes = pack_glb(out_json.view_of(), rebuilt.view_of())
-    std.sys.Fs.write_atomic(path, out_bytes)?
+    write_readable_bytes(path, out_bytes.view_of())?
     (d0, out_bytes.len(), before_vram, after_vram)
 }
