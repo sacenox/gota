@@ -1,0 +1,110 @@
+namespace gota.native_host
+
+test "pure-Blood PNG encode and decode roundtrip preserves RGBA pixels and premultiplies cleanly" {
+    let pixels: [u8; 16] = [
+        200u8, 100u8, 50u8, 255u8,
+        200u8, 100u8, 50u8, 128u8,
+        0u8, 255u8, 128u8, 255u8,
+        10u8, 20u8, 30u8, 0u8,
+    ]
+    let png = encode_rgba_png(2u32, 2u32, pixels)
+    let img = decode_png(png.view_of())?
+    assert img.width == 2u32
+    assert img.height == 2u32
+    assert img.channels == 4u8
+    assert img.pixels.len() == 16u64
+    assert img.pixels[0u64] == 200u8
+    assert img.pixels[7u64] == 128u8
+    assert img.pixels[9u64] == 255u8
+
+    let p = img.pixels
+    let n = p.len()
+    premultiply_rgba(mut p.slice_mut(0u64, n))
+    assert p[4u64] >= 99u8 && p[4u64] <= 101u8
+    assert p[12u64] == 0u8 && p[13u64] == 0u8 && p[14u64] == 0u8
+}
+
+test "InputBridge translates window events into gota.input and gota.ui state" {
+    let bridge = InputBridge.new(1280u32, 720u32)
+    bridge.begin_frame()
+    let evs: [gota.window.Event; 6] = [
+        gota.window.Event.KeyDown { scancode: 17u32, keycode: 0x0077u32, mods: 0u32 },
+        gota.window.Event.MouseMove { x: 320.0f32, y: 180.0f32 },
+        gota.window.Event.MouseButton { button: gota.window.MOUSE_LEFT, down: true },
+        gota.window.Event.MouseDelta { dx: 12.0f32, dy: -4.0f32 },
+        gota.window.Event.MouseWheel { dx: 0.0f32, dy: 2.0f32 },
+        gota.window.Event.Resize { width: 1920u32, height: 1080u32, fb_width: 1920u32, fb_height: 1080u32, scale: 1.0f32 },
+    ]
+    bridge.apply_events(evs)
+    assert bridge.input.is_key_down(gota.input.KEY_W)
+    assert bridge.pointer.x == 320.0f32 && bridge.pointer.y == 180.0f32
+    assert bridge.pointer.down && bridge.pointer.pressed
+    assert bridge.input.look_dx == 12.0f32 && bridge.input.look_dy == -4.0f32
+    assert bridge.wheel_dy == 2.0f32
+    assert bridge.resized && bridge.fb_width == 1920u32 && bridge.fb_height == 1080u32
+}
+
+test "Renderer2D executes normal-mapped sprite batch, 2D lights, post process, and UI quads on headless GPU" {
+    provide { std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, 128u32, 128u32, false)?
+        defer ctx.destroy()
+
+        let out_fbo = ctx.gl.create_framebuffer()
+        let out_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, out_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), 128, 128, 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, out_tex, 0)
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let r2d = Renderer2D.create(ctx.gl, 128u32, 128u32)?
+        defer r2d.destroy(ctx.gl)
+
+        let white: [u8; 4] = [230u8, 220u8, 220u8, 255u8]
+        let flat_n: [u8; 4] = [128u8, 128u8, 255u8, 255u8]
+        r2d.upload_texture_pixels(ctx.gl, 1u32, 1u32, 1u32, 4u8, white, TextureOptions {})?
+        r2d.upload_texture_pixels(ctx.gl, 2u32, 1u32, 1u32, 4u8, flat_n, TextureOptions { normal: true })?
+
+        let cmd = Vec.filled<u32>(256u64, 0u32)
+        let data = Vec.filled<f32>(1024u64, 0.0f32)
+        let w = gota.render.CmdWriter.new()
+        w.emit_clear(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 0.04f32, 0.04f32, 0.08f32, 1.0f32)
+        w.emit_camera_2d(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 0.0f32, 0.0f32, 1.0f32, 0.0f32, 128.0f32, 128.0f32)
+        w.emit_light2d_ambient(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 0.1f32, 0.1f32, 0.15f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32)
+
+        let lights: [gota.render.PointLight2D; 1] = [
+            gota.render.PointLight2D { x: 0.0f32, y: 0.0f32, z_height: 48.0f32, radius: 140.0f32, r: 1.0f32, g: 0.2f32, b: 0.2f32, intensity: 1.2f32 },
+        ]
+        w.emit_point_lights_2d(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), lights, 1u32)
+
+        let sp_off = w.data_len.to_u32()
+        let _ = w.push_sprite_2d(
+            mut data.slice_mut(0u64, 1024u64),
+            0.0f32, 0.0f32, 0.0f32, 80.0f32, 80.0f32, 0.0f32, 0.5f32, 0.5f32,
+            0.0f32, 0.0f32, 1.0f32, 1.0f32,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 1, 2, gota.render.SPRITE_FLAG_SHADOW | gota.render.SPRITE_FLAG_FLIP_H,
+        )
+        w.emit_sprite_batch(mut cmd.slice_mut(0u64, 256u64), 1u32, sp_off)
+        w.emit_post_process(mut cmd.slice_mut(0u64, 256u64), mut data.slice_mut(0u64, 1024u64), 0.85f32, 0.25f32, 0.1f32, 1.0f32)
+
+        let ui_off = w.data_len.to_u32()
+        let qn = w.push_solid_quad(mut data.slice_mut(0u64, 1024u64), 4.0f32, 4.0f32, 16.0f32, 16.0f32, 0.1f32, 0.9f32, 0.3f32, 1.0f32)
+        w.emit_ui_quads(mut cmd.slice_mut(0u64, 256u64), 0u32, qn, ui_off)
+
+        r2d.execute(ctx.gl, cmd.view_of(), w.cmd_len, data.view_of(), w.data_len, out_fbo)
+        ctx.gl.check_error("renderer2d_test")?
+
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px = ctx.gl.read_pixels_rgba(0, 0, 128u32, 128u32)
+        let center = (64u64 * 128u64 + 64u64) * 4u64
+        assert px[center] > 140u8
+        assert px[center] > px[center + 2u64] + 60u8
+
+        let ui_px = (120u64 * 128u64 + 10u64) * 4u64
+        assert px[ui_px + 1u64] > 200u8
+
+        ctx.gl.delete_framebuffer(out_fbo)
+        ctx.gl.delete_texture(out_tex)
+    }
+}
