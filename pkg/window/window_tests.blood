@@ -29,14 +29,55 @@ test "display backend parser recognizes all modes and rejects invalid names" {
     assert DisplayBackend.parse("auto")? == .Auto
     assert DisplayBackend.parse("WAYLAND")? == .Wayland
     assert DisplayBackend.parse("x11")? == .X11
+    assert DisplayBackend.parse("win32")? == .Win32
+    assert DisplayBackend.parse("WINDOWS")? == .Win32
     assert DisplayBackend.parse("headless")? == .Headless
     assert DisplayBackend.parse("  ")? == .Auto
+    assert DisplayBackend.Win32.name() == "win32"
+
+    assert DisplayMode.parse("windowed")? == .Windowed
+    assert DisplayMode.parse("BORDERLESS")? == .Borderless
+    assert DisplayMode.parse("fullscreen")? == .Fullscreen
+    assert DisplayMode.parse(" ")? == .Windowed
+    assert DisplayMode.Windowed.name() == "windowed"
+    assert DisplayMode.Borderless.name() == "borderless"
+    assert DisplayMode.Fullscreen.name() == "fullscreen"
 
     let bad = match (try DisplayBackend.parse("bogus")) {
         .Err(WindowError.UnsupportedBackend { .. }) => true
         _ => false
     }
     assert bad
+
+    let bad_mode = match (try DisplayMode.parse("invalid")) {
+        .Err(WindowError.UnsupportedBackend { .. }) => true
+        _ => false
+    }
+    assert bad_mode
+}
+
+test "win32 utf16 roundtrip, vk mapping, and NativeSurface.Win32 equality" {
+    let units = utf8_to_utf16_nul("Gota Engine")
+    assert units.len() == 12u64
+    assert units[11u64] == 0u16
+    assert utf16_to_utf8(units.view_of()) == "Gota Engine"
+
+    let empty_u = utf8_to_utf16_nul("")
+    assert empty_u.len() == 1u64 && empty_u[0u64] == 0u16
+    assert utf16_to_utf8(empty_u.view_of()) == ""
+
+    assert win32_vk_to_keysym(0x1Bu32) == KEY_ESCAPE
+    assert win32_vk_to_keysym(0x09u32) == KEY_TAB
+    assert win32_vk_to_keysym(0x0Du32) == KEY_RETURN
+    assert win32_vk_to_keysym(0x20u32) == KEY_SPACE
+    assert win32_vk_to_keysym(0x57u32) == 0x0077u32
+    assert win32_vk_to_keysym(0x35u32) == 0x0035u32
+    assert win32_vk_to_keysym(0x65u32) == 0xffb5u32
+    assert win32_vk_to_keysym(0x10u32) == 0xffe1u32
+
+    let s1 = NativeSurface.Win32 { hwnd: 0x1000u64, hdc: 0x2000u64 }
+    let s2 = NativeSurface.Win32 { hwnd: 0x1000u64, hdc: 0x2000u64 }
+    assert s1 == s2
 }
 
 test "display backend env resolution honors BLOOD_DISPLAY then WAYLAND_DISPLAY then DISPLAY then Headless" {
@@ -77,6 +118,13 @@ test "headless window lifecycle, mouse mode, resize, and event queue" {
         assert win.fb_height() == 480u32
         assert !win.vsync()
         assert win.mouse_mode() == .Visible
+        assert win.display_mode() == .Windowed
+        win.set_display_mode(.Borderless)
+        assert win.display_mode() == .Borderless
+        win.set_display_mode(.Fullscreen)
+        assert win.display_mode() == .Fullscreen
+        win.set_display_mode(.Windowed)
+        assert win.display_mode() == .Windowed
         assert !win.should_close()
 
         win.set_mouse_mode(.Captured)
@@ -137,6 +185,17 @@ test "wayland protocol interface tables allocate, populate, and free cleanly" {
         assert tables.frac_scale != 0u64
         assert tables.viewporter != 0u64
         assert tables.viewport != 0u64
+        assert tables.decoration_mgr != 0u64
+        assert tables.toplevel_decoration != 0u64
+
+        let dec_mgr_iface = std.ffi.Ptr.from_raw<WlInterface>(tables.decoration_mgr).read()
+        assert read_cstr(dec_mgr_iface.name) == "zxdg_decoration_manager_v1"
+        assert dec_mgr_iface.method_count == 2
+
+        let dec_iface = std.ffi.Ptr.from_raw<WlInterface>(tables.toplevel_decoration).read()
+        assert read_cstr(dec_iface.name) == "zxdg_toplevel_decoration_v1"
+        assert dec_iface.method_count == 3
+        assert dec_iface.event_count == 1
 
         let wm_iface = std.ffi.Ptr.from_raw<WlInterface>(tables.xdg_wm_base).read()
         assert read_cstr(wm_iface.name) == "xdg_wm_base"
