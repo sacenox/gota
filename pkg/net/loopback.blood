@@ -1,0 +1,554 @@
+namespace gota.net
+
+pub const LOOPBACK_MAX_PEERS: u64 = 8
+pub const LOOPBACK_QUEUE_CAP: u64 = 128
+pub const LOOPBACK_PAYLOAD_CAP: u64 = 512
+
+@repr(C)
+@derive(Copy)
+pub struct LoopbackConfig {
+    pub latency_ms: u32
+    pub jitter_ms: u32
+    pub drop_pct_x10: u16
+    pub reorder_pct_x10: u16
+    pub seed: u64
+}
+
+pub const DEFAULT_LOOPBACK_CONFIG: LoopbackConfig = LoopbackConfig {
+    latency_ms: 15
+    jitter_ms: 0
+    drop_pct_x10: 0
+    reorder_pct_x10: 0
+    seed: 0x9e37_79b9_7f4a_7c15u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct LoopbackPacket {
+    pub active: bool
+    pub from_peer: u32
+    pub to_slot: u32
+    pub channel_raw: u8
+    pub deliver_at_ms: u64
+    pub seq_order: u64
+    pub payload_len: u32
+    pub payload: [u8; 512]
+}
+
+priv const EMPTY_LOOPBACK_PKT: LoopbackPacket = LoopbackPacket {
+    active: false
+    from_peer: 0
+    to_slot: 0
+    channel_raw: 0
+    deliver_at_ms: 0
+    seq_order: 0
+    payload_len: 0
+    payload: [0u8; 512]
+}
+
+@repr(C)
+pub struct LoopbackPeer {
+    pub active: bool
+    pub peer_id: u32
+    pub display_name: FixedBytes32
+    pub in_room: bool
+    pub inbox: NetInbox
+    pub outbox: NetOutbox
+}
+
+@repr(C)
+pub struct LoopbackNet {
+    pub cfg: LoopbackConfig
+    pub now_ms: u64
+    pub rng_state: u64
+    pub next_peer_id: u32
+    pub next_room_seq: u32
+    pub next_pkt_order: u64
+    pub host_slot: i32
+    pub room_open: bool
+    pub room_max_players: u8
+    pub room_code: FixedBytes64
+    pub invite_url: FixedBytes192
+    pub room_meta: FixedBytes128
+    pub clipboard: FixedBytes192
+    pub dropped_packets: u32
+    pub reordered_packets: u32
+    pub delivered_packets: u32
+    pub invite_overlay_opens: u32
+    pub peers: [LoopbackPeer; 8]
+    priv queue: [LoopbackPacket; 128]
+    priv last_reliable_ms: [u64; 64]
+}
+
+priv fn new_loopback_peer() -> LoopbackPeer {
+    LoopbackPeer {
+        active: false
+        peer_id: 0
+        display_name: EMPTY_BYTES32
+        in_room: false
+        inbox: NetInbox.new()
+        outbox: NetOutbox.new()
+    }
+}
+
+pub fn LoopbackNet.new(cfg: LoopbackConfig) -> LoopbackNet {
+    let seed = if cfg.seed == 0u64 { 0x9e37_79b9_7f4a_7c15u64 } else { cfg.seed }
+    LoopbackNet {
+        cfg
+        now_ms: 0
+        rng_state: seed
+        next_peer_id: 1
+        next_room_seq: 1000
+        next_pkt_order: 1
+        host_slot: -1
+        room_open: false
+        room_max_players: 0
+        room_code: EMPTY_BYTES64
+        invite_url: EMPTY_BYTES192
+        room_meta: EMPTY_BYTES128
+        clipboard: EMPTY_BYTES192
+        dropped_packets: 0
+        reordered_packets: 0
+        delivered_packets: 0
+        invite_overlay_opens: 0
+        peers: [
+            new_loopback_peer(),
+            new_loopback_peer(),
+            new_loopback_peer(),
+            new_loopback_peer(),
+            new_loopback_peer(),
+            new_loopback_peer(),
+            new_loopback_peer(),
+            new_loopback_peer(),
+        ]
+        queue: [EMPTY_LOOPBACK_PKT; 128]
+        last_reliable_ms: [0u64; 64]
+    }
+}
+
+priv fn LoopbackNet.next_rand(mut net: LoopbackNet) -> u64 {
+    let x = net.rng_state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    net.rng_state = x
+    x
+}
+
+pub fn LoopbackNet.add_peer(mut net: LoopbackNet) -> Option<u32> {
+    for i in 0u64..LOOPBACK_MAX_PEERS {
+        if !net.peers[i].active {
+            net.peers[i].active = true
+            net.peers[i].peer_id = 0
+            net.peers[i].display_name = EMPTY_BYTES32
+            net.peers[i].in_room = false
+            net.peers[i].inbox.reset()
+            net.peers[i].outbox.clear()
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+pub fn LoopbackNet.set_startup_invite(mut net: LoopbackNet, slot: u32, invite: str) {
+    let idx = slot.to_u64()
+    if idx < LOOPBACK_MAX_PEERS && net.peers[idx].active {
+        net.peers[idx].inbox.startup_invite = FixedBytes192.from_str(invite)
+    }
+}
+
+priv fn make_room_code(seq: u32) -> FixedBytes64 {
+    let out = EMPTY_BYTES64
+    out.data[0] = 71u8
+    out.data[1] = 79u8
+    out.data[2] = 84u8
+    out.data[3] = 65u8
+    out.data[4] = 45u8
+    let v = seq % 10000u32
+    out.data[5] = (48u32 + ((v / 1000u32) % 10u32)).to_u8()
+    out.data[6] = (48u32 + ((v / 100u32) % 10u32)).to_u8()
+    out.data[7] = (48u32 + ((v / 10u32) % 10u32)).to_u8()
+    out.data[8] = (48u32 + (v % 10u32)).to_u8()
+    out.len = 9u32
+    out
+}
+
+priv fn make_invite_url(code: FixedBytes64) -> FixedBytes192 {
+    let prefix = "https://gota.local/?join="
+    let out = EMPTY_BYTES192
+    let p = prefix.len()
+    for i in 0u64..p {
+        out.data[i] = prefix.byte(i)
+    }
+    let c = code.len.to_u64()
+    let total = if p + c < 192u64 { p + c } else { 192u64 }
+    for i in 0u64..(total - p) {
+        out.data[p + i] = code.data[i]
+    }
+    out.len = total.to_u32()
+    out
+}
+
+priv fn extract_code_from_invite(invite: FixedBytes192) -> FixedBytes64 {
+    let n = invite.len.to_u64()
+    let start: u64 = 0u64
+    if n >= 5u64 {
+        for i in 0u64..(n - 4u64) {
+            if invite.data[i] == 106u8
+                && invite.data[i + 1] == 111u8
+                && invite.data[i + 2] == 105u8
+                && invite.data[i + 3] == 110u8
+                && invite.data[i + 4] == 61u8
+            {
+                start = i + 5u64
+                break
+            }
+        }
+    }
+    let out = EMPTY_BYTES64
+    let j: u64 = 0u64
+    for i in start..n {
+        let ch = invite.data[i]
+        if ch == 38u8 || ch == 35u8 || ch == 32u8 {
+            break
+        }
+        if j < 64u64 {
+            out.data[j] = ch
+            j += 1u64
+        }
+    }
+    out.len = j.to_u32()
+    out
+}
+
+priv fn LoopbackNet.room_player_count(net: LoopbackNet) -> u8 {
+    let c: u8 = 0u8
+    for i in 0u64..LOOPBACK_MAX_PEERS {
+        if net.peers[i].active && net.peers[i].in_room {
+            c += 1u8
+        }
+    }
+    c
+}
+
+priv fn LoopbackNet.sync_room_headers(mut net: LoopbackNet) {
+    let count = net.room_player_count()
+    let host_pid = if net.host_slot >= 0 { net.peers[net.host_slot.to_u64()].peer_id } else { 0u32 }
+    let rtt = (net.cfg.latency_ms * 2u32).to_u16()
+    for i in 0u64..LOOPBACK_MAX_PEERS {
+        if !net.peers[i].active || !net.peers[i].in_room { continue }
+        let is_h = i.to_i32() == net.host_slot
+        net.peers[i].inbox.set_state(if is_h { .Hosting } else { .Connected })
+        net.peers[i].inbox.local_peer_id = net.peers[i].peer_id
+        net.peers[i].inbox.host_peer_id = host_pid
+        net.peers[i].inbox.is_host = is_h
+        net.peers[i].inbox.lobby_open = net.room_open
+        net.peers[i].inbox.player_count = count
+        net.peers[i].inbox.max_players = net.room_max_players
+        net.peers[i].inbox.room_code = net.room_code
+        net.peers[i].inbox.invite_url = net.invite_url
+        net.peers[i].inbox.lobby_meta = net.room_meta
+        net.peers[i].inbox.clear_peer_stats()
+        for j in 0u64..LOOPBACK_MAX_PEERS {
+            if !net.peers[j].active || !net.peers[j].in_room { continue }
+            let peer_rtt = if i == j { 0u16 } else { rtt }
+            let peer_loss = if i == j { 0u16 } else { net.cfg.drop_pct_x10 }
+            net.peers[i].inbox.upsert_peer_stats(PeerStats {
+                peer_id: net.peers[j].peer_id
+                connected: true
+                is_host: j.to_i32() == net.host_slot
+                rtt_ms: peer_rtt
+                loss_pct_x10: peer_loss
+            })
+        }
+    }
+}
+
+priv fn LoopbackNet.enqueue_packet(
+    mut net: LoopbackNet,
+    from_slot: u32,
+    to_slot: u32,
+    channel: Channel,
+    payload: [u8],
+    payload_len: u64,
+) {
+    if payload_len > LOOPBACK_PAYLOAD_CAP {
+        return
+    }
+    let from_pid = net.peers[from_slot.to_u64()].peer_id
+    if channel is .Unreliable {
+        if net.cfg.drop_pct_x10 > 0u16 {
+            let roll = (net.next_rand() % 1000u64).to_u16()
+            if roll < net.cfg.drop_pct_x10 {
+                net.dropped_packets += 1u32
+                return
+            }
+        }
+    }
+    let delay = net.cfg.latency_ms.to_u64()
+    if net.cfg.jitter_ms > 0u32 {
+        delay += net.next_rand() % (net.cfg.jitter_ms.to_u64() + 1u64)
+    }
+    if channel is .Unreliable && net.cfg.reorder_pct_x10 > 0u16 {
+        let roll = (net.next_rand() % 1000u64).to_u16()
+        if roll < net.cfg.reorder_pct_x10 {
+            delay += (net.cfg.latency_ms.to_u64() + 15u64)
+            net.reordered_packets += 1u32
+        }
+    }
+    let deliver_at = net.now_ms + delay
+    if channel is .Reliable {
+        let pair_idx = from_slot.to_u64() * LOOPBACK_MAX_PEERS + to_slot.to_u64()
+        if deliver_at < net.last_reliable_ms[pair_idx] {
+            deliver_at = net.last_reliable_ms[pair_idx]
+        }
+        net.last_reliable_ms[pair_idx] = deliver_at
+    }
+    for i in 0u64..LOOPBACK_QUEUE_CAP {
+        if !net.queue[i].active {
+            net.queue[i].active = true
+            net.queue[i].from_peer = from_pid
+            net.queue[i].to_slot = to_slot
+            net.queue[i].channel_raw = channel.to_u8()
+            net.queue[i].deliver_at_ms = deliver_at
+            net.queue[i].seq_order = net.next_pkt_order
+            net.next_pkt_order += 1u64
+            net.queue[i].payload_len = payload_len.to_u32()
+            for j in 0u64..payload_len {
+                net.queue[i].payload[j] = payload[j]
+            }
+            return
+        }
+    }
+}
+
+pub fn LoopbackNet.disconnect_peer(mut net: LoopbackNet, slot: u32, reason: LeaveReason) {
+    let idx = slot.to_u64()
+    if idx >= LOOPBACK_MAX_PEERS || !net.peers[idx].active || !net.peers[idx].in_room {
+        return
+    }
+    let leaving_pid = net.peers[idx].peer_id
+    let was_host = idx.to_i32() == net.host_slot
+    net.peers[idx].in_room = false
+    net.peers[idx].inbox.set_state(.Idle)
+    net.peers[idx].inbox.is_host = false
+    net.peers[idx].inbox.room_code = EMPTY_BYTES64
+    net.peers[idx].inbox.invite_url = EMPTY_BYTES192
+    net.peers[idx].inbox.clear_peer_stats()
+
+    if was_host {
+        net.host_slot = -1
+        net.room_open = false
+        net.room_code = EMPTY_BYTES64
+        net.invite_url = EMPTY_BYTES192
+        net.room_meta = EMPTY_BYTES128
+        for q in 0u64..LOOPBACK_QUEUE_CAP {
+            net.queue[q].active = false
+        }
+        for i in 0u64..LOOPBACK_MAX_PEERS {
+            if net.peers[i].active && net.peers[i].in_room {
+                net.peers[i].in_room = false
+                net.peers[i].inbox.set_state(.Idle)
+                net.peers[i].inbox.is_host = false
+                net.peers[i].inbox.room_code = EMPTY_BYTES64
+                net.peers[i].inbox.invite_url = EMPTY_BYTES192
+                net.peers[i].inbox.clear_peer_stats()
+                net.peers[i].inbox.push_event(.HostDisconnected)
+            }
+        }
+    } else {
+        for i in 0u64..LOOPBACK_MAX_PEERS {
+            if net.peers[i].active && net.peers[i].in_room {
+                net.peers[i].inbox.push_event(.PeerLeft { peer_id: leaving_pid, reason })
+            }
+        }
+        net.sync_room_headers()
+    }
+}
+
+priv fn LoopbackNet.handle_peer_outbox(mut net: LoopbackNet, slot: u32) {
+    let idx = slot.to_u64()
+    let cmd_count = net.peers[idx].outbox.cmd_count.to_u64()
+    for c in 0u64..cmd_count {
+        let cmd = net.peers[idx].outbox.cmd(c)
+        match cmd {
+            .HostLobby { max_players, display_name, meta } => {
+                if net.peers[idx].in_room {
+                    net.disconnect_peer(slot, .Left)
+                }
+                let pid = net.next_peer_id
+                net.next_peer_id += 1u32
+                net.peers[idx].peer_id = pid
+                net.peers[idx].display_name = display_name
+                net.peers[idx].in_room = true
+                net.host_slot = slot.to_i32()
+                net.room_open = true
+                net.room_max_players = max_players
+                net.room_code = make_room_code(net.next_room_seq)
+                net.next_room_seq += 1u32
+                net.invite_url = make_invite_url(net.room_code)
+                net.room_meta = meta
+                net.sync_room_headers()
+                net.peers[idx].inbox.push_event(.PeerJoined {
+                    peer_id: pid
+                    is_host: true
+                    display_name
+                })
+            }
+            .JoinLobby { code_or_url, display_name } => {
+                let code = extract_code_from_invite(code_or_url)
+                if net.host_slot < 0 || !code.equals(net.room_code) {
+                    net.peers[idx].inbox.set_state(.Error)
+                    net.peers[idx].inbox.push_event(.ErrorRaised {
+                        code: 404u16
+                        detail: FixedBytes64.from_str("Room code not found")
+                    })
+                    continue
+                }
+                if !net.room_open || net.room_player_count() >= net.room_max_players {
+                    net.peers[idx].inbox.set_state(.Error)
+                    net.peers[idx].inbox.push_event(.ErrorRaised {
+                        code: 403u16
+                        detail: FixedBytes64.from_str("Lobby full or closed")
+                    })
+                    continue
+                }
+                let pid = net.next_peer_id
+                net.next_peer_id += 1u32
+                net.peers[idx].peer_id = pid
+                net.peers[idx].display_name = display_name
+                net.peers[idx].in_room = true
+                net.sync_room_headers()
+                for j in 0u64..LOOPBACK_MAX_PEERS {
+                    if !net.peers[j].active || !net.peers[j].in_room { continue }
+                    if j == idx { continue }
+                    net.peers[idx].inbox.push_event(.PeerJoined {
+                        peer_id: net.peers[j].peer_id
+                        is_host: j.to_i32() == net.host_slot
+                        display_name: net.peers[j].display_name
+                    })
+                    net.peers[j].inbox.push_event(.PeerJoined {
+                        peer_id: pid
+                        is_host: false
+                        display_name
+                    })
+                }
+                net.peers[idx].inbox.push_event(.PeerJoined {
+                    peer_id: pid
+                    is_host: false
+                    display_name
+                })
+            }
+            .LeaveLobby => {
+                net.disconnect_peer(slot, .Left)
+            }
+            .SetLobbyMeta { open, player_count, meta } => {
+                if slot.to_i32() == net.host_slot {
+                    net.room_open = open
+                    net.room_meta = meta
+                    let actual_count = if player_count > 0u8 { player_count } else { net.room_player_count() }
+                    net.sync_room_headers()
+                    for j in 0u64..LOOPBACK_MAX_PEERS {
+                        if !net.peers[j].active || !net.peers[j].in_room { continue }
+                        net.peers[j].inbox.player_count = actual_count
+                        net.peers[j].inbox.push_event(.LobbyMetaUpdated {
+                            state: net.peers[j].inbox.state()
+                            open
+                            player_count: actual_count
+                            max_players: net.room_max_players
+                            meta
+                        })
+                    }
+                }
+            }
+            .OpenInviteOverlay => {
+                net.invite_overlay_opens += 1u32
+                if !net.invite_url.is_empty() {
+                    net.clipboard = net.invite_url
+                }
+            }
+            .SendPacket { target, channel, payload_offset, payload_len } => {
+                if !net.peers[idx].in_room { continue }
+                let tmp = [0u8; 512]
+                let n = net.peers[idx].outbox.read_payload(payload_offset, payload_len, mut tmp).to_u64()
+                if n == 0u64 && payload_len > 0u32 { continue }
+                match target {
+                    .Host => {
+                        if net.host_slot >= 0 && net.host_slot != slot.to_i32() {
+                            net.enqueue_packet(slot, net.host_slot.to_u32(), channel, tmp, n)
+                        }
+                    }
+                    .Broadcast => {
+                        for j in 0u64..LOOPBACK_MAX_PEERS {
+                            if j == idx || !net.peers[j].active || !net.peers[j].in_room { continue }
+                            net.enqueue_packet(slot, j.to_u32(), channel, tmp, n)
+                        }
+                    }
+                    .Peer { id } => {
+                        for j in 0u64..LOOPBACK_MAX_PEERS {
+                            if net.peers[j].active && net.peers[j].in_room && net.peers[j].peer_id == id {
+                                net.enqueue_packet(slot, j.to_u32(), channel, tmp, n)
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            .CopyToClipboard { text } => {
+                net.clipboard = text
+            }
+            .RequestClipboard => {
+                net.peers[idx].inbox.push_event(.ClipboardText { text: net.clipboard })
+            }
+            .None => {}
+        }
+    }
+    net.peers[idx].outbox.clear()
+}
+
+pub fn LoopbackNet.step(mut net: LoopbackNet, dt_ms: u32) {
+    net.now_ms += dt_ms.to_u64()
+    for i in 0u64..LOOPBACK_MAX_PEERS {
+        if net.peers[i].active {
+            net.peers[i].inbox.clear_frame()
+        }
+    }
+    for i in 0u64..LOOPBACK_MAX_PEERS {
+        if net.peers[i].active {
+            net.handle_peer_outbox(i.to_u32())
+        }
+    }
+    let delivering = true
+    while delivering {
+        let best_idx: i32 = -1
+        let best_time: u64 = 0xffff_ffff_ffff_ffffu64
+        let best_order: u64 = 0xffff_ffff_ffff_ffffu64
+        for q in 0u64..LOOPBACK_QUEUE_CAP {
+            if !net.queue[q].active { continue }
+            if net.queue[q].deliver_at_ms > net.now_ms { continue }
+            if net.queue[q].deliver_at_ms < best_time
+                || (net.queue[q].deliver_at_ms == best_time && net.queue[q].seq_order < best_order)
+            {
+                best_idx = q.to_i32()
+                best_time = net.queue[q].deliver_at_ms
+                best_order = net.queue[q].seq_order
+            }
+        }
+        if best_idx < 0 {
+            delivering = false
+            break
+        }
+        let qi = best_idx.to_u64()
+        let dst = net.queue[qi].to_slot.to_u64()
+        if dst < LOOPBACK_MAX_PEERS && net.peers[dst].active && net.peers[dst].in_room {
+            net.peers[dst].inbox.push_packet(
+                net.queue[qi].from_peer,
+                Channel.from_u8(net.queue[qi].channel_raw),
+                net.queue[qi].payload,
+                net.queue[qi].payload_len.to_u64(),
+            )
+            net.delivered_packets += 1u32
+        }
+        net.queue[qi].active = false
+    }
+}

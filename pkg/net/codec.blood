@@ -1,0 +1,596 @@
+namespace gota.net
+
+priv const INV_SQRT2: f32 = 0.7071067811865475
+
+@repr(C)
+@derive(Copy)
+pub struct ByteWriter {
+    pub pos: u64
+    pub overflowed: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ByteReader {
+    pub pos: u64
+    pub len: u64
+    pub overflowed: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BitWriter {
+    pub bit_pos: u64
+    pub overflowed: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct BitReader {
+    pub bit_pos: u64
+    pub total_bits: u64
+    pub overflowed: bool
+}
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct QuantVec3 {
+    pub x: u16
+    pub y: u16
+    pub z: u16
+}
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct QuantAim {
+    pub yaw: u16
+    pub pitch: i16
+}
+
+pub fn ByteWriter.new() -> ByteWriter {
+    ByteWriter { pos: 0, overflowed: false }
+}
+
+pub fn ByteWriter.remaining(w: ByteWriter, cap: u64) -> u64 {
+    if w.pos >= cap { 0 } else { cap - w.pos }
+}
+
+pub fn ByteWriter.write_u8(mut w: ByteWriter, mut buf: [u8], v: u8) {
+    if w.overflowed || w.pos + 1 > buf.len {
+        w.overflowed = true
+        return
+    }
+    buf[w.pos] = v
+    w.pos += 1
+}
+
+pub fn ByteWriter.write_bool(mut w: ByteWriter, mut buf: [u8], v: bool) {
+    w.write_u8(mut buf, if v { 1u8 } else { 0u8 })
+}
+
+pub fn ByteWriter.write_u16(mut w: ByteWriter, mut buf: [u8], v: u16) {
+    if w.overflowed || w.pos + 2 > buf.len {
+        w.overflowed = true
+        return
+    }
+    buf[w.pos] = (v & 0xffu16).to_u8()
+    buf[w.pos + 1] = ((v >> 8) & 0xffu16).to_u8()
+    w.pos += 2
+}
+
+pub fn ByteWriter.write_i16(mut w: ByteWriter, mut buf: [u8], v: i16) {
+    w.write_u16(mut buf, v.to_u16())
+}
+
+pub fn ByteWriter.write_u32(mut w: ByteWriter, mut buf: [u8], v: u32) {
+    if w.overflowed || w.pos + 4 > buf.len {
+        w.overflowed = true
+        return
+    }
+    buf[w.pos] = (v & 0xffu32).to_u8()
+    buf[w.pos + 1] = ((v >> 8) & 0xffu32).to_u8()
+    buf[w.pos + 2] = ((v >> 16) & 0xffu32).to_u8()
+    buf[w.pos + 3] = ((v >> 24) & 0xffu32).to_u8()
+    w.pos += 4
+}
+
+pub fn ByteWriter.write_i32(mut w: ByteWriter, mut buf: [u8], v: i32) {
+    w.write_u32(mut buf, v.to_u32())
+}
+
+pub fn ByteWriter.write_u64(mut w: ByteWriter, mut buf: [u8], v: u64) {
+    if w.overflowed || w.pos + 8 > buf.len {
+        w.overflowed = true
+        return
+    }
+    for i in 0u64..8u64 {
+        buf[w.pos + i] = ((v >> (i * 8u64)) & 0xffu64).to_u8()
+    }
+    w.pos += 8
+}
+
+pub fn ByteWriter.write_f32(mut w: ByteWriter, mut buf: [u8], v: f32) {
+    w.write_u32(mut buf, std.f32.to_bits(v))
+}
+
+pub fn ByteWriter.write_bytes(mut w: ByteWriter, mut buf: [u8], src: [u8], count: u64) {
+    let n = if count < src.len { count } else { src.len }
+    if w.overflowed || w.pos + n > buf.len {
+        w.overflowed = true
+        return
+    }
+    for i in 0u64..n {
+        buf[w.pos + i] = src[i]
+    }
+    w.pos += n
+}
+
+pub fn ByteWriter.write_len_bytes(mut w: ByteWriter, mut buf: [u8], src: [u8], count: u64) {
+    let n = if count < src.len { count } else { src.len }
+    if n > 65535u64 {
+        w.overflowed = true
+        return
+    }
+    w.write_u16(mut buf, n.to_u16())
+    w.write_bytes(mut buf, src, n)
+}
+
+pub fn ByteWriter.write_str_u8(mut w: ByteWriter, mut buf: [u8], s: str) {
+    let n = s.len()
+    if n > 255u64 || w.overflowed || w.pos + 1u64 + n > buf.len {
+        w.overflowed = true
+        return
+    }
+    w.write_u8(mut buf, n.to_u8())
+    for i in 0u64..n {
+        buf[w.pos + i] = s.byte(i)
+    }
+    w.pos += n
+}
+
+pub fn ByteWriter.write_str(mut w: ByteWriter, mut buf: [u8], s: str) {
+    let n = s.len()
+    if n > 65535u64 || w.overflowed || w.pos + 2u64 + n > buf.len {
+        w.overflowed = true
+        return
+    }
+    w.write_u16(mut buf, n.to_u16())
+    for i in 0u64..n {
+        buf[w.pos + i] = s.byte(i)
+    }
+    w.pos += n
+}
+
+pub fn ByteWriter.write_vec3_quant(
+    mut w: ByteWriter,
+    mut buf: [u8],
+    v: gota.math.Vec3,
+    min_b: gota.math.Vec3,
+    max_b: gota.math.Vec3,
+) {
+    let q = pack_vec3_quant(v, min_b, max_b)
+    w.write_u16(mut buf, q.x)
+    w.write_u16(mut buf, q.y)
+    w.write_u16(mut buf, q.z)
+}
+
+pub fn ByteWriter.write_quat_smallest3(mut w: ByteWriter, mut buf: [u8], q: gota.math.Quat) {
+    w.write_u32(mut buf, pack_quat_smallest3(q))
+}
+
+pub fn ByteWriter.write_yaw_pitch(mut w: ByteWriter, mut buf: [u8], yaw: f32, pitch: f32) {
+    let a = pack_yaw_pitch(yaw, pitch)
+    w.write_u16(mut buf, a.yaw)
+    w.write_i16(mut buf, a.pitch)
+}
+
+pub fn ByteReader.new(len: u64) -> ByteReader {
+    ByteReader { pos: 0, len, overflowed: false }
+}
+
+pub fn ByteReader.remaining(r: ByteReader) -> u64 {
+    if r.pos >= r.len { 0 } else { r.len - r.pos }
+}
+
+pub fn ByteReader.read_u8(mut r: ByteReader, buf: [u8]) -> u8 {
+    let limit = if r.len < buf.len { r.len } else { buf.len }
+    if r.overflowed || r.pos + 1 > limit {
+        r.overflowed = true
+        return 0u8
+    }
+    let v = buf[r.pos]
+    r.pos += 1
+    v
+}
+
+pub fn ByteReader.read_bool(mut r: ByteReader, buf: [u8]) -> bool {
+    r.read_u8(buf) != 0u8
+}
+
+pub fn ByteReader.read_u16(mut r: ByteReader, buf: [u8]) -> u16 {
+    let limit = if r.len < buf.len { r.len } else { buf.len }
+    if r.overflowed || r.pos + 2 > limit {
+        r.overflowed = true
+        return 0u16
+    }
+    let lo = buf[r.pos].to_u16()
+    let hi = buf[r.pos + 1].to_u16()
+    r.pos += 2
+    lo | (hi << 8)
+}
+
+pub fn ByteReader.read_i16(mut r: ByteReader, buf: [u8]) -> i16 {
+    r.read_u16(buf).to_i16()
+}
+
+pub fn ByteReader.read_u32(mut r: ByteReader, buf: [u8]) -> u32 {
+    let limit = if r.len < buf.len { r.len } else { buf.len }
+    if r.overflowed || r.pos + 4 > limit {
+        r.overflowed = true
+        return 0u32
+    }
+    let b0 = buf[r.pos].to_u32()
+    let b1 = buf[r.pos + 1].to_u32()
+    let b2 = buf[r.pos + 2].to_u32()
+    let b3 = buf[r.pos + 3].to_u32()
+    r.pos += 4
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn ByteReader.read_i32(mut r: ByteReader, buf: [u8]) -> i32 {
+    r.read_u32(buf).to_i32()
+}
+
+pub fn ByteReader.read_u64(mut r: ByteReader, buf: [u8]) -> u64 {
+    let limit = if r.len < buf.len { r.len } else { buf.len }
+    if r.overflowed || r.pos + 8 > limit {
+        r.overflowed = true
+        return 0u64
+    }
+    let acc: u64 = 0u64
+    for i in 0u64..8u64 {
+        acc = acc | (buf[r.pos + i].to_u64() << (i * 8u64))
+    }
+    r.pos += 8
+    acc
+}
+
+pub fn ByteReader.read_f32(mut r: ByteReader, buf: [u8]) -> f32 {
+    std.f32.from_bits(r.read_u32(buf))
+}
+
+pub fn ByteReader.read_bytes(mut r: ByteReader, buf: [u8], mut dst: [u8], count: u64) -> u64 {
+    let limit = if r.len < buf.len { r.len } else { buf.len }
+    if r.overflowed || r.pos + count > limit || count > dst.len {
+        r.overflowed = true
+        return 0u64
+    }
+    for i in 0u64..count {
+        dst[i] = buf[r.pos + i]
+    }
+    r.pos += count
+    count
+}
+
+pub fn ByteReader.read_len_bytes(mut r: ByteReader, buf: [u8], mut dst: [u8]) -> u64 {
+    let n = r.read_u16(buf).to_u64()
+    if r.overflowed { return 0u64 }
+    r.read_bytes(buf, mut dst, n)
+}
+
+pub fn ByteReader.read_u8_bytes(mut r: ByteReader, buf: [u8], mut dst: [u8]) -> u64 {
+    let n = r.read_u8(buf).to_u64()
+    if r.overflowed { return 0u64 }
+    r.read_bytes(buf, mut dst, n)
+}
+
+pub fn ByteReader.read_vec3_quant(
+    mut r: ByteReader,
+    buf: [u8],
+    min_b: gota.math.Vec3,
+    max_b: gota.math.Vec3,
+) -> gota.math.Vec3 {
+    let qx = r.read_u16(buf)
+    let qy = r.read_u16(buf)
+    let qz = r.read_u16(buf)
+    unpack_vec3_quant(QuantVec3 { x: qx, y: qy, z: qz }, min_b, max_b)
+}
+
+pub fn ByteReader.read_quat_smallest3(mut r: ByteReader, buf: [u8]) -> gota.math.Quat {
+    unpack_quat_smallest3(r.read_u32(buf))
+}
+
+pub fn ByteReader.read_yaw_pitch(mut r: ByteReader, buf: [u8]) -> (f32, f32) {
+    let yaw = r.read_u16(buf)
+    let pitch = r.read_i16(buf)
+    unpack_yaw_pitch(QuantAim { yaw, pitch })
+}
+
+pub fn BitWriter.new() -> BitWriter {
+    BitWriter { bit_pos: 0, overflowed: false }
+}
+
+pub fn BitWriter.byte_len(w: BitWriter) -> u64 {
+    (w.bit_pos + 7u64) >> 3
+}
+
+pub fn BitWriter.write_bits(mut w: BitWriter, mut buf: [u8], value: u32, bits: u8) {
+    if bits == 0u8 || bits > 32u8 {
+        w.overflowed = true
+        return
+    }
+    let b = bits.to_u64()
+    let total_cap = buf.len * 8u64
+    if w.overflowed || w.bit_pos + b > total_cap {
+        w.overflowed = true
+        return
+    }
+    for i in 0u64..b {
+        let byte_idx = w.bit_pos >> 3
+        let bit_idx = (w.bit_pos & 7u64).to_u8()
+        if bit_idx == 0u8 {
+            buf[byte_idx] = 0u8
+        }
+        let bit = ((value >> i.to_u32()) & 1u32).to_u8()
+        if bit != 0u8 {
+            buf[byte_idx] = buf[byte_idx] | (1u8 << bit_idx)
+        }
+        w.bit_pos += 1u64
+    }
+}
+
+pub fn BitWriter.write_bool(mut w: BitWriter, mut buf: [u8], v: bool) {
+    w.write_bits(mut buf, if v { 1u32 } else { 0u32 }, 1u8)
+}
+
+pub fn BitWriter.write_signed(mut w: BitWriter, mut buf: [u8], value: i32, bits: u8) {
+    if bits < 2u8 || bits > 32u8 {
+        w.overflowed = true
+        return
+    }
+    let raw = value.to_u32()
+    let masked = if bits == 32u8 {
+        raw
+    } else {
+        raw & ((1u32 << bits.to_u32()) - 1u32)
+    }
+    w.write_bits(mut buf, masked, bits)
+}
+
+pub fn BitWriter.align_byte(mut w: BitWriter, mut buf: [u8]) {
+    let rem = w.bit_pos & 7u64
+    if rem != 0u64 {
+        w.write_bits(mut buf, 0u32, (8u64 - rem).to_u8())
+    }
+}
+
+pub fn BitReader.new(byte_len: u64) -> BitReader {
+    BitReader { bit_pos: 0, total_bits: byte_len * 8u64, overflowed: false }
+}
+
+pub fn BitReader.remaining_bits(r: BitReader) -> u64 {
+    if r.bit_pos >= r.total_bits { 0u64 } else { r.total_bits - r.bit_pos }
+}
+
+pub fn BitReader.read_bits(mut r: BitReader, buf: [u8], bits: u8) -> u32 {
+    if bits == 0u8 || bits > 32u8 {
+        r.overflowed = true
+        return 0u32
+    }
+    let b = bits.to_u64()
+    let cap_bits = buf.len * 8u64
+    let limit = if r.total_bits < cap_bits { r.total_bits } else { cap_bits }
+    if r.overflowed || r.bit_pos + b > limit {
+        r.overflowed = true
+        return 0u32
+    }
+    let out: u32 = 0u32
+    for i in 0u64..b {
+        let byte_idx = r.bit_pos >> 3
+        let bit_idx = (r.bit_pos & 7u64).to_u8()
+        let bit = ((buf[byte_idx] >> bit_idx) & 1u8).to_u32()
+        out = out | (bit << i.to_u32())
+        r.bit_pos += 1u64
+    }
+    out
+}
+
+pub fn BitReader.read_bool(mut r: BitReader, buf: [u8]) -> bool {
+    r.read_bits(buf, 1u8) != 0u32
+}
+
+pub fn BitReader.read_signed(mut r: BitReader, buf: [u8], bits: u8) -> i32 {
+    if bits < 2u8 || bits > 32u8 {
+        r.overflowed = true
+        return 0i32
+    }
+    let raw = r.read_bits(buf, bits)
+    if bits == 32u8 {
+        return raw.to_i32()
+    }
+    let sign_bit = 1u32 << (bits - 1u8).to_u32()
+    if (raw & sign_bit) != 0u32 {
+        let mask = ((1u32 << bits.to_u32()) - 1u32) ^ 0xffff_ffffu32
+        (raw | mask).to_i32()
+    } else {
+        raw.to_i32()
+    }
+}
+
+pub fn BitReader.align_byte(mut r: BitReader) {
+    let rem = r.bit_pos & 7u64
+    if rem != 0u64 {
+        let skip = 8u64 - rem
+        if r.bit_pos + skip > r.total_bits {
+            r.overflowed = true
+        } else {
+            r.bit_pos += skip
+        }
+    }
+}
+
+priv fn quantize_u16(val: f32, lo: f32, hi: f32) -> u16 {
+    let span = hi - lo
+    if !(span > 1.0e-7) { return 0u16 }
+    let t = gota.math.clampf((val - lo) / span, 0.0, 1.0)
+    let scaled = std.f32.round(t * 65535.0)
+    gota.math.clampf(scaled, 0.0, 65535.0).to_u16()
+}
+
+priv fn dequantize_u16(q: u16, lo: f32, hi: f32) -> f32 {
+    let span = hi - lo
+    if !(span > 1.0e-7) { return lo }
+    lo + (q.to_f32() / 65535.0) * span
+}
+
+pub fn pack_vec3_quant(v: gota.math.Vec3, min_b: gota.math.Vec3, max_b: gota.math.Vec3) -> QuantVec3 {
+    QuantVec3 {
+        x: quantize_u16(v.x, min_b.x, max_b.x)
+        y: quantize_u16(v.y, min_b.y, max_b.y)
+        z: quantize_u16(v.z, min_b.z, max_b.z)
+    }
+}
+
+pub fn unpack_vec3_quant(q: QuantVec3, min_b: gota.math.Vec3, max_b: gota.math.Vec3) -> gota.math.Vec3 {
+    gota.math.vec3(
+        dequantize_u16(q.x, min_b.x, max_b.x),
+        dequantize_u16(q.y, min_b.y, max_b.y),
+        dequantize_u16(q.z, min_b.z, max_b.z),
+    )
+}
+
+priv fn normalize_quat(q: gota.math.Quat) -> gota.math.Quat {
+    let len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if !(len_sq > 1.0e-12) {
+        return gota.math.NO_TURN
+    }
+    let inv = 1.0 / gota.math.sqrtf(len_sq)
+    gota.math.Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+}
+
+priv fn quant_comp_10(v: f32) -> u32 {
+    let t = gota.math.clampf((v + INV_SQRT2) / (2.0 * INV_SQRT2), 0.0, 1.0)
+    gota.math.clampf(std.f32.round(t * 1023.0), 0.0, 1023.0).to_u32()
+}
+
+priv fn dequant_comp_10(u: u32) -> f32 {
+    ((u & 1023u32).to_f32() / 1023.0) * (2.0 * INV_SQRT2) - INV_SQRT2
+}
+
+priv fn quant_comp_15(v: f32) -> u32 {
+    let t = gota.math.clampf((v + INV_SQRT2) / (2.0 * INV_SQRT2), 0.0, 1.0)
+    gota.math.clampf(std.f32.round(t * 32767.0), 0.0, 32767.0).to_u32()
+}
+
+priv fn dequant_comp_15(u: u32) -> f32 {
+    ((u & 32767u32).to_f32() / 32767.0) * (2.0 * INV_SQRT2) - INV_SQRT2
+}
+
+priv fn quat_largest_idx(q: gota.math.Quat) -> (u32, f32, f32, f32) {
+    let ax = gota.math.absf(q.x)
+    let ay = gota.math.absf(q.y)
+    let az = gota.math.absf(q.z)
+    let aw = gota.math.absf(q.w)
+    let idx: u32 = 0u32
+    let best = ax
+    if ay > best { best = ay; idx = 1u32 }
+    if az > best { best = az; idx = 2u32 }
+    if aw > best { idx = 3u32 }
+
+    let sign: f32 = if idx == 0u32 {
+        if q.x < 0.0 { -1.0 } else { 1.0 }
+    } else if idx == 1u32 {
+        if q.y < 0.0 { -1.0 } else { 1.0 }
+    } else if idx == 2u32 {
+        if q.z < 0.0 { -1.0 } else { 1.0 }
+    } else {
+        if q.w < 0.0 { -1.0 } else { 1.0 }
+    }
+
+    let x = q.x * sign
+    let y = q.y * sign
+    let z = q.z * sign
+    let w = q.w * sign
+
+    if idx == 0u32 { (0u32, y, z, w) }
+    else if idx == 1u32 { (1u32, x, z, w) }
+    else if idx == 2u32 { (2u32, x, y, w) }
+    else { (3u32, x, y, z) }
+}
+
+priv fn reconstruct_quat(idx: u32, a: f32, b: f32, c: f32) -> gota.math.Quat {
+    let rem = gota.math.maxf(0.0, 1.0 - (a * a + b * b + c * c))
+    let d = gota.math.sqrtf(rem)
+    if idx == 0u32 { gota.math.Quat { x: d, y: a, z: b, w: c } }
+    else if idx == 1u32 { gota.math.Quat { x: a, y: d, z: b, w: c } }
+    else if idx == 2u32 { gota.math.Quat { x: a, y: b, z: d, w: c } }
+    else { gota.math.Quat { x: a, y: b, z: c, w: d } }
+}
+
+pub fn pack_quat_smallest3(q: gota.math.Quat) -> u32 {
+    let n = normalize_quat(q)
+    let (idx, a, b, c) = quat_largest_idx(n)
+    let qa = quant_comp_10(a)
+    let qb = quant_comp_10(b)
+    let qc = quant_comp_10(c)
+    (idx << 30) | (qa << 20) | (qb << 10) | qc
+}
+
+pub fn unpack_quat_smallest3(packed: u32) -> gota.math.Quat {
+    let idx = (packed >> 30) & 3u32
+    let a = dequant_comp_10((packed >> 20) & 1023u32)
+    let b = dequant_comp_10((packed >> 10) & 1023u32)
+    let c = dequant_comp_10(packed & 1023u32)
+    reconstruct_quat(idx, a, b, c)
+}
+
+pub fn pack_quat_smallest3_hi(q: gota.math.Quat) -> [u8; 6] {
+    let n = normalize_quat(q)
+    let (idx, a, b, c) = quat_largest_idx(n)
+    let qa = quant_comp_15(a).to_u64()
+    let qb = quant_comp_15(b).to_u64()
+    let qc = quant_comp_15(c).to_u64()
+    let bits = (idx.to_u64() << 45) | (qa << 30) | (qb << 15) | qc
+    [
+        (bits & 0xffu64).to_u8(),
+        ((bits >> 8) & 0xffu64).to_u8(),
+        ((bits >> 16) & 0xffu64).to_u8(),
+        ((bits >> 24) & 0xffu64).to_u8(),
+        ((bits >> 32) & 0xffu64).to_u8(),
+        ((bits >> 40) & 0xffu64).to_u8(),
+    ]
+}
+
+pub fn unpack_quat_smallest3_hi(bytes: [u8; 6]) -> gota.math.Quat {
+    let bits = bytes[0].to_u64()
+        | (bytes[1].to_u64() << 8)
+        | (bytes[2].to_u64() << 16)
+        | (bytes[3].to_u64() << 24)
+        | (bytes[4].to_u64() << 32)
+        | (bytes[5].to_u64() << 40)
+    let idx = ((bits >> 45) & 3u64).to_u32()
+    let a = dequant_comp_15(((bits >> 30) & 32767u64).to_u32())
+    let b = dequant_comp_15(((bits >> 15) & 32767u64).to_u32())
+    let c = dequant_comp_15((bits & 32767u64).to_u32())
+    reconstruct_quat(idx, a, b, c)
+}
+
+pub fn pack_yaw_pitch(yaw: f32, pitch: f32) -> QuantAim {
+    let tau = gota.math.TAU
+    let wrapped = std.f32.rem_euclid(yaw, tau)
+    let y_norm = gota.math.clampf(wrapped / tau, 0.0, 1.0)
+    let yq = gota.math.clampf(std.f32.round(y_norm * 65535.0), 0.0, 65535.0).to_u16()
+
+    let half_pi = gota.math.PI * 0.5
+    let p_clamped = gota.math.clampf(pitch, -half_pi, half_pi)
+    let p_scaled = std.f32.round((p_clamped / half_pi) * 32767.0)
+    let pq = gota.math.clampf(p_scaled, -32767.0, 32767.0).to_i16()
+
+    QuantAim { yaw: yq, pitch: pq }
+}
+
+pub fn unpack_yaw_pitch(aim: QuantAim) -> (f32, f32) {
+    let yaw = (aim.yaw.to_f32() / 65535.0) * gota.math.TAU
+    let pitch = (aim.pitch.to_f32() / 32767.0) * (gota.math.PI * 0.5)
+    (yaw, pitch)
+}

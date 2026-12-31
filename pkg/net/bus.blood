@@ -1,0 +1,1427 @@
+namespace gota.net
+
+pub const NET_WIRE_VERSION: u8 = 1
+pub const MAX_PEERS: u64 = 8
+pub const MAX_NAME_LEN: u64 = 32
+pub const MAX_CODE_LEN: u64 = 64
+pub const MAX_META_LEN: u64 = 128
+pub const MAX_URL_LEN: u64 = 192
+pub const MAX_CLIPBOARD_LEN: u64 = 192
+pub const MAX_EVENTS: u64 = 32
+pub const MAX_PACKETS_IN: u64 = 64
+pub const MAX_COMMANDS_OUT: u64 = 64
+pub const PACKET_BUF_CAP: u64 = 16384
+pub const NET_WIRE_IN_CAP: u32 = 24576
+pub const NET_WIRE_OUT_CAP: u32 = 24576
+
+pub const EV_TAG_PEER_JOINED: u8 = 1
+pub const EV_TAG_PEER_LEFT: u8 = 2
+pub const EV_TAG_HOST_DISCONNECTED: u8 = 3
+pub const EV_TAG_LOBBY_META_UPDATED: u8 = 4
+pub const EV_TAG_CLIPBOARD_TEXT: u8 = 5
+pub const EV_TAG_ERROR_RAISED: u8 = 6
+
+pub const CMD_TAG_HOST_LOBBY: u8 = 1
+pub const CMD_TAG_JOIN_LOBBY: u8 = 2
+pub const CMD_TAG_LEAVE_LOBBY: u8 = 3
+pub const CMD_TAG_SET_LOBBY_META: u8 = 4
+pub const CMD_TAG_OPEN_INVITE_OVERLAY: u8 = 5
+pub const CMD_TAG_SEND_PACKET: u8 = 6
+pub const CMD_TAG_COPY_TO_CLIPBOARD: u8 = 7
+pub const CMD_TAG_REQUEST_CLIPBOARD: u8 = 8
+
+@derive(Copy, Eq, Show)
+pub enum LobbyState {
+    Idle
+    Creating
+    Hosting
+    Joining
+    Connected
+    Error
+}
+
+@derive(Copy, Eq, Show)
+pub enum Channel {
+    Reliable
+    Unreliable
+}
+
+@derive(Copy, Eq, Show)
+pub enum LeaveReason {
+    Left
+    TimedOut
+    Kicked
+    HostClosed
+    TransportError
+}
+
+@derive(Copy, Eq, Show)
+pub enum PeerTarget {
+    Peer { id: u32 }
+    Broadcast
+    Host
+}
+
+pub fn LobbyState.to_u8(s: LobbyState) -> u8 {
+    match s {
+        .Idle => 0u8
+        .Creating => 1u8
+        .Hosting => 2u8
+        .Joining => 3u8
+        .Connected => 4u8
+        .Error => 5u8
+    }
+}
+
+pub fn LobbyState.from_u8(v: u8) -> LobbyState {
+    if v == 1u8 { .Creating }
+    else if v == 2u8 { .Hosting }
+    else if v == 3u8 { .Joining }
+    else if v == 4u8 { .Connected }
+    else if v == 5u8 { .Error }
+    else { .Idle }
+}
+
+pub fn Channel.to_u8(c: Channel) -> u8 {
+    match c {
+        .Reliable => 0u8
+        .Unreliable => 1u8
+    }
+}
+
+pub fn Channel.from_u8(v: u8) -> Channel {
+    if v == 1u8 { .Unreliable } else { .Reliable }
+}
+
+pub fn LeaveReason.to_u8(r: LeaveReason) -> u8 {
+    match r {
+        .Left => 0u8
+        .TimedOut => 1u8
+        .Kicked => 2u8
+        .HostClosed => 3u8
+        .TransportError => 4u8
+    }
+}
+
+pub fn LeaveReason.from_u8(v: u8) -> LeaveReason {
+    if v == 1u8 { .TimedOut }
+    else if v == 2u8 { .Kicked }
+    else if v == 3u8 { .HostClosed }
+    else if v == 4u8 { .TransportError }
+    else { .Left }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FixedBytes32 {
+    pub data: [u8; 32]
+    pub len: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FixedBytes64 {
+    pub data: [u8; 64]
+    pub len: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FixedBytes128 {
+    pub data: [u8; 128]
+    pub len: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FixedBytes192 {
+    pub data: [u8; 192]
+    pub len: u32
+}
+
+pub const EMPTY_BYTES32: FixedBytes32 = FixedBytes32 { data: [0u8; 32], len: 0 }
+pub const EMPTY_BYTES64: FixedBytes64 = FixedBytes64 { data: [0u8; 64], len: 0 }
+pub const EMPTY_BYTES128: FixedBytes128 = FixedBytes128 { data: [0u8; 128], len: 0 }
+pub const EMPTY_BYTES192: FixedBytes192 = FixedBytes192 { data: [0u8; 192], len: 0 }
+
+pub fn FixedBytes32.from_str(s: str) -> FixedBytes32 {
+    let out = EMPTY_BYTES32
+    let n = if s.len() < 32u64 { s.len() } else { 32u64 }
+    for i in 0u64..n {
+        out.data[i] = s.byte(i)
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes32.from_bytes(bs: [u8], count: u64) -> FixedBytes32 {
+    let out = EMPTY_BYTES32
+    let c = if count < bs.len { count } else { bs.len }
+    let n = if c < 32u64 { c } else { 32u64 }
+    for i in 0u64..n {
+        out.data[i] = bs[i]
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes32.is_empty(b: FixedBytes32) -> bool {
+    b.len == 0u32
+}
+
+pub fn FixedBytes32.eq_str(b: FixedBytes32, s: str) -> bool {
+    if b.len.to_u64() != s.len() { return false }
+    for i in 0u64..s.len() {
+        if b.data[i] != s.byte(i) { return false }
+    }
+    true
+}
+
+pub fn FixedBytes32.equals(a: FixedBytes32, b: FixedBytes32) -> bool {
+    if a.len != b.len { return false }
+    let n = a.len.to_u64()
+    for i in 0u64..n {
+        if a.data[i] != b.data[i] { return false }
+    }
+    true
+}
+
+pub fn FixedBytes32.copy_to(b: FixedBytes32, mut dst: [u8]) -> u32 {
+    let n = if b.len.to_u64() < dst.len { b.len.to_u64() } else { dst.len }
+    for i in 0u64..n {
+        dst[i] = b.data[i]
+    }
+    n.to_u32()
+}
+
+pub fn FixedBytes64.from_str(s: str) -> FixedBytes64 {
+    let out = EMPTY_BYTES64
+    let n = if s.len() < 64u64 { s.len() } else { 64u64 }
+    for i in 0u64..n {
+        out.data[i] = s.byte(i)
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes64.from_bytes(bs: [u8], count: u64) -> FixedBytes64 {
+    let out = EMPTY_BYTES64
+    let c = if count < bs.len { count } else { bs.len }
+    let n = if c < 64u64 { c } else { 64u64 }
+    for i in 0u64..n {
+        out.data[i] = bs[i]
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes64.is_empty(b: FixedBytes64) -> bool {
+    b.len == 0u32
+}
+
+pub fn FixedBytes64.eq_str(b: FixedBytes64, s: str) -> bool {
+    if b.len.to_u64() != s.len() { return false }
+    for i in 0u64..s.len() {
+        if b.data[i] != s.byte(i) { return false }
+    }
+    true
+}
+
+pub fn FixedBytes64.equals(a: FixedBytes64, b: FixedBytes64) -> bool {
+    if a.len != b.len { return false }
+    let n = a.len.to_u64()
+    for i in 0u64..n {
+        if a.data[i] != b.data[i] { return false }
+    }
+    true
+}
+
+pub fn FixedBytes64.copy_to(b: FixedBytes64, mut dst: [u8]) -> u32 {
+    let n = if b.len.to_u64() < dst.len { b.len.to_u64() } else { dst.len }
+    for i in 0u64..n {
+        dst[i] = b.data[i]
+    }
+    n.to_u32()
+}
+
+pub fn FixedBytes128.from_str(s: str) -> FixedBytes128 {
+    let out = EMPTY_BYTES128
+    let n = if s.len() < 128u64 { s.len() } else { 128u64 }
+    for i in 0u64..n {
+        out.data[i] = s.byte(i)
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes128.from_bytes(bs: [u8], count: u64) -> FixedBytes128 {
+    let out = EMPTY_BYTES128
+    let c = if count < bs.len { count } else { bs.len }
+    let n = if c < 128u64 { c } else { 128u64 }
+    for i in 0u64..n {
+        out.data[i] = bs[i]
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes128.is_empty(b: FixedBytes128) -> bool {
+    b.len == 0u32
+}
+
+pub fn FixedBytes128.equals(a: FixedBytes128, b: FixedBytes128) -> bool {
+    if a.len != b.len { return false }
+    let n = a.len.to_u64()
+    for i in 0u64..n {
+        if a.data[i] != b.data[i] { return false }
+    }
+    true
+}
+
+pub fn FixedBytes128.copy_to(b: FixedBytes128, mut dst: [u8]) -> u32 {
+    let n = if b.len.to_u64() < dst.len { b.len.to_u64() } else { dst.len }
+    for i in 0u64..n {
+        dst[i] = b.data[i]
+    }
+    n.to_u32()
+}
+
+pub fn FixedBytes192.from_str(s: str) -> FixedBytes192 {
+    let out = EMPTY_BYTES192
+    let n = if s.len() < 192u64 { s.len() } else { 192u64 }
+    for i in 0u64..n {
+        out.data[i] = s.byte(i)
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes192.from_bytes(bs: [u8], count: u64) -> FixedBytes192 {
+    let out = EMPTY_BYTES192
+    let c = if count < bs.len { count } else { bs.len }
+    let n = if c < 192u64 { c } else { 192u64 }
+    for i in 0u64..n {
+        out.data[i] = bs[i]
+    }
+    out.len = n.to_u32()
+    out
+}
+
+pub fn FixedBytes192.is_empty(b: FixedBytes192) -> bool {
+    b.len == 0u32
+}
+
+pub fn FixedBytes192.eq_str(b: FixedBytes192, s: str) -> bool {
+    if b.len.to_u64() != s.len() { return false }
+    for i in 0u64..s.len() {
+        if b.data[i] != s.byte(i) { return false }
+    }
+    true
+}
+
+pub fn FixedBytes192.equals(a: FixedBytes192, b: FixedBytes192) -> bool {
+    if a.len != b.len { return false }
+    let n = a.len.to_u64()
+    for i in 0u64..n {
+        if a.data[i] != b.data[i] { return false }
+    }
+    true
+}
+
+pub fn FixedBytes192.copy_to(b: FixedBytes192, mut dst: [u8]) -> u32 {
+    let n = if b.len.to_u64() < dst.len { b.len.to_u64() } else { dst.len }
+    for i in 0u64..n {
+        dst[i] = b.data[i]
+    }
+    n.to_u32()
+}
+
+@derive(Copy)
+pub enum NetEvent {
+    None
+    PeerJoined { peer_id: u32, is_host: bool, display_name: FixedBytes32 }
+    PeerLeft { peer_id: u32, reason: LeaveReason }
+    HostDisconnected
+    LobbyMetaUpdated { state: LobbyState, open: bool, player_count: u8, max_players: u8, meta: FixedBytes128 }
+    ClipboardText { text: FixedBytes192 }
+    ErrorRaised { code: u16, detail: FixedBytes64 }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct NetEventSlot {
+    pub tag: u8
+    pub flag0: bool
+    pub byte0: u8
+    pub byte1: u8
+    pub byte2: u8
+    pub pad0: u8
+    pub u16_0: u16
+    pub u32_0: u32
+    pub bytes: FixedBytes192
+}
+
+pub const EMPTY_EVENT_SLOT: NetEventSlot = NetEventSlot {
+    tag: 0
+    flag0: false
+    byte0: 0
+    byte1: 0
+    byte2: 0
+    pad0: 0
+    u16_0: 0
+    u32_0: 0
+    bytes: EMPTY_BYTES192
+}
+
+priv fn pack_event_slot(ev: NetEvent) -> NetEventSlot {
+    let s = EMPTY_EVENT_SLOT
+    match ev {
+        .None => s
+        .PeerJoined { peer_id, is_host, display_name } => {
+            s.tag = EV_TAG_PEER_JOINED
+            s.u32_0 = peer_id
+            s.flag0 = is_host
+            s.bytes = FixedBytes192.from_bytes(display_name.data, display_name.len.to_u64())
+            s
+        }
+        .PeerLeft { peer_id, reason } => {
+            s.tag = EV_TAG_PEER_LEFT
+            s.u32_0 = peer_id
+            s.byte0 = reason.to_u8()
+            s
+        }
+        .HostDisconnected => {
+            s.tag = EV_TAG_HOST_DISCONNECTED
+            s
+        }
+        .LobbyMetaUpdated { state, open, player_count, max_players, meta } => {
+            s.tag = EV_TAG_LOBBY_META_UPDATED
+            s.flag0 = open
+            s.byte0 = state.to_u8()
+            s.byte1 = player_count
+            s.byte2 = max_players
+            s.bytes = FixedBytes192.from_bytes(meta.data, meta.len.to_u64())
+            s
+        }
+        .ClipboardText { text } => {
+            s.tag = EV_TAG_CLIPBOARD_TEXT
+            s.bytes = text
+            s
+        }
+        .ErrorRaised { code, detail } => {
+            s.tag = EV_TAG_ERROR_RAISED
+            s.u16_0 = code
+            s.bytes = FixedBytes192.from_bytes(detail.data, detail.len.to_u64())
+            s
+        }
+    }
+}
+
+priv fn unpack_event_slot(s: NetEventSlot) -> NetEvent {
+    if s.tag == EV_TAG_PEER_JOINED {
+        .PeerJoined {
+            peer_id: s.u32_0
+            is_host: s.flag0
+            display_name: FixedBytes32.from_bytes(s.bytes.data, s.bytes.len.to_u64())
+        }
+    } else if s.tag == EV_TAG_PEER_LEFT {
+        .PeerLeft {
+            peer_id: s.u32_0
+            reason: LeaveReason.from_u8(s.byte0)
+        }
+    } else if s.tag == EV_TAG_HOST_DISCONNECTED {
+        .HostDisconnected
+    } else if s.tag == EV_TAG_LOBBY_META_UPDATED {
+        .LobbyMetaUpdated {
+            state: LobbyState.from_u8(s.byte0)
+            open: s.flag0
+            player_count: s.byte1
+            max_players: s.byte2
+            meta: FixedBytes128.from_bytes(s.bytes.data, s.bytes.len.to_u64())
+        }
+    } else if s.tag == EV_TAG_CLIPBOARD_TEXT {
+        .ClipboardText { text: s.bytes }
+    } else if s.tag == EV_TAG_ERROR_RAISED {
+        .ErrorRaised {
+            code: s.u16_0
+            detail: FixedBytes64.from_bytes(s.bytes.data, s.bytes.len.to_u64())
+        }
+    } else {
+        .None
+    }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PacketIn {
+    pub from_peer: u32
+    pub channel_raw: u8
+    pub pad0: u8
+    pub pad1: u16
+    pub payload_offset: u32
+    pub payload_len: u32
+}
+
+pub const EMPTY_PACKET_IN: PacketIn = PacketIn {
+    from_peer: 0
+    channel_raw: 0
+    pad0: 0
+    pad1: 0
+    payload_offset: 0
+    payload_len: 0
+}
+
+pub fn PacketIn.channel(p: PacketIn) -> Channel {
+    Channel.from_u8(p.channel_raw)
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PeerStats {
+    pub peer_id: u32
+    pub connected: bool
+    pub is_host: bool
+    pub rtt_ms: u16
+    pub loss_pct_x10: u16
+}
+
+pub const EMPTY_PEER_STATS: PeerStats = PeerStats {
+    peer_id: 0
+    connected: false
+    is_host: false
+    rtt_ms: 0
+    loss_pct_x10: 0
+}
+
+@derive(Copy)
+pub enum NetCmd {
+    None
+    HostLobby { max_players: u8, display_name: FixedBytes32, meta: FixedBytes128 }
+    JoinLobby { code_or_url: FixedBytes192, display_name: FixedBytes32 }
+    LeaveLobby
+    SetLobbyMeta { open: bool, player_count: u8, meta: FixedBytes128 }
+    OpenInviteOverlay
+    SendPacket { target: PeerTarget, channel: Channel, payload_offset: u32, payload_len: u32 }
+    CopyToClipboard { text: FixedBytes192 }
+    RequestClipboard
+}
+
+@repr(C)
+@derive(Copy)
+pub struct NetCmdSlot {
+    pub tag: u8
+    pub flag0: bool
+    pub byte0: u8
+    pub byte1: u8
+    pub u32_0: u32
+    pub u32_1: u32
+    pub u32_2: u32
+    pub name: FixedBytes32
+    pub text: FixedBytes192
+}
+
+pub const EMPTY_CMD_SLOT: NetCmdSlot = NetCmdSlot {
+    tag: 0
+    flag0: false
+    byte0: 0
+    byte1: 0
+    u32_0: 0
+    u32_1: 0
+    u32_2: 0
+    name: EMPTY_BYTES32
+    text: EMPTY_BYTES192
+}
+
+priv fn pack_cmd_slot(cmd: NetCmd) -> NetCmdSlot {
+    let s = EMPTY_CMD_SLOT
+    match cmd {
+        .None => s
+        .HostLobby { max_players, display_name, meta } => {
+            s.tag = CMD_TAG_HOST_LOBBY
+            s.byte0 = max_players
+            s.name = display_name
+            s.text = FixedBytes192.from_bytes(meta.data, meta.len.to_u64())
+            s
+        }
+        .JoinLobby { code_or_url, display_name } => {
+            s.tag = CMD_TAG_JOIN_LOBBY
+            s.name = display_name
+            s.text = code_or_url
+            s
+        }
+        .LeaveLobby => {
+            s.tag = CMD_TAG_LEAVE_LOBBY
+            s
+        }
+        .SetLobbyMeta { open, player_count, meta } => {
+            s.tag = CMD_TAG_SET_LOBBY_META
+            s.flag0 = open
+            s.byte0 = player_count
+            s.text = FixedBytes192.from_bytes(meta.data, meta.len.to_u64())
+            s
+        }
+        .OpenInviteOverlay => {
+            s.tag = CMD_TAG_OPEN_INVITE_OVERLAY
+            s
+        }
+        .SendPacket { target, channel, payload_offset, payload_len } => {
+            s.tag = CMD_TAG_SEND_PACKET
+            s.byte1 = channel.to_u8()
+            s.u32_1 = payload_offset
+            s.u32_2 = payload_len
+            match target {
+                .Peer { id } => {
+                    s.byte0 = 0u8
+                    s.u32_0 = id
+                }
+                .Broadcast => {
+                    s.byte0 = 1u8
+                    s.u32_0 = 0u32
+                }
+                .Host => {
+                    s.byte0 = 2u8
+                    s.u32_0 = 0u32
+                }
+            }
+            s
+        }
+        .CopyToClipboard { text } => {
+            s.tag = CMD_TAG_COPY_TO_CLIPBOARD
+            s.text = text
+            s
+        }
+        .RequestClipboard => {
+            s.tag = CMD_TAG_REQUEST_CLIPBOARD
+            s
+        }
+    }
+}
+
+priv fn unpack_cmd_slot(s: NetCmdSlot) -> NetCmd {
+    if s.tag == CMD_TAG_HOST_LOBBY {
+        .HostLobby {
+            max_players: s.byte0
+            display_name: s.name
+            meta: FixedBytes128.from_bytes(s.text.data, s.text.len.to_u64())
+        }
+    } else if s.tag == CMD_TAG_JOIN_LOBBY {
+        .JoinLobby { code_or_url: s.text, display_name: s.name }
+    } else if s.tag == CMD_TAG_LEAVE_LOBBY {
+        .LeaveLobby
+    } else if s.tag == CMD_TAG_SET_LOBBY_META {
+        .SetLobbyMeta {
+            open: s.flag0
+            player_count: s.byte0
+            meta: FixedBytes128.from_bytes(s.text.data, s.text.len.to_u64())
+        }
+    } else if s.tag == CMD_TAG_OPEN_INVITE_OVERLAY {
+        .OpenInviteOverlay
+    } else if s.tag == CMD_TAG_SEND_PACKET {
+        let target = if s.byte0 == 0u8 {
+            PeerTarget.Peer { id: s.u32_0 }
+        } else if s.byte0 == 1u8 {
+            PeerTarget.Broadcast
+        } else {
+            PeerTarget.Host
+        }
+        .SendPacket {
+            target
+            channel: Channel.from_u8(s.byte1)
+            payload_offset: s.u32_1
+            payload_len: s.u32_2
+        }
+    } else if s.tag == CMD_TAG_COPY_TO_CLIPBOARD {
+        .CopyToClipboard { text: s.text }
+    } else if s.tag == CMD_TAG_REQUEST_CLIPBOARD {
+        .RequestClipboard
+    } else {
+        .None
+    }
+}
+
+@repr(C)
+pub struct NetInbox {
+    pub state_raw: u8
+    pub is_host: bool
+    pub lobby_open: bool
+    pub player_count: u8
+    pub max_players: u8
+    pub pad0: u8
+    pub pad1: u16
+    pub local_peer_id: u32
+    pub host_peer_id: u32
+    pub room_code: FixedBytes64
+    pub invite_url: FixedBytes192
+    pub startup_invite: FixedBytes192
+    pub lobby_meta: FixedBytes128
+    pub events: [NetEventSlot; 32]
+    pub event_count: u32
+    pub packets: [PacketIn; 64]
+    pub packet_count: u32
+    pub packet_data: [u8; 16384]
+    pub packet_data_len: u32
+    pub peer_stats: [PeerStats; 8]
+    pub peer_stat_count: u32
+    pub overflowed: bool
+}
+
+@repr(C)
+pub struct NetOutbox {
+    pub cmds: [NetCmdSlot; 64]
+    pub cmd_count: u32
+    pub packet_data: [u8; 16384]
+    pub packet_data_len: u32
+    pub overflowed: bool
+}
+
+pub fn NetInbox.new() -> NetInbox {
+    NetInbox {
+        state_raw: 0u8
+        is_host: false
+        lobby_open: false
+        player_count: 0
+        max_players: 0
+        pad0: 0
+        pad1: 0
+        local_peer_id: 0
+        host_peer_id: 0
+        room_code: EMPTY_BYTES64
+        invite_url: EMPTY_BYTES192
+        startup_invite: EMPTY_BYTES192
+        lobby_meta: EMPTY_BYTES128
+        events: [EMPTY_EVENT_SLOT; 32]
+        event_count: 0
+        packets: [EMPTY_PACKET_IN; 64]
+        packet_count: 0
+        packet_data: [0u8; 16384]
+        packet_data_len: 0
+        peer_stats: [EMPTY_PEER_STATS; 8]
+        peer_stat_count: 0
+        overflowed: false
+    }
+}
+
+pub fn NetInbox.state(inbox: NetInbox) -> LobbyState {
+    LobbyState.from_u8(inbox.state_raw)
+}
+
+pub fn NetInbox.set_state(mut inbox: NetInbox, st: LobbyState) {
+    inbox.state_raw = st.to_u8()
+}
+
+pub fn NetInbox.event(inbox: NetInbox, idx: u64) -> NetEvent {
+    if idx >= inbox.event_count.to_u64() || idx >= MAX_EVENTS {
+        return .None
+    }
+    unpack_event_slot(inbox.events[idx])
+}
+
+pub fn NetInbox.clear_frame(mut inbox: NetInbox) {
+    inbox.event_count = 0
+    inbox.packet_count = 0
+    inbox.packet_data_len = 0
+    inbox.overflowed = false
+}
+
+pub fn NetInbox.reset(mut inbox: NetInbox) {
+    inbox.state_raw = 0u8
+    inbox.local_peer_id = 0
+    inbox.host_peer_id = 0
+    inbox.is_host = false
+    inbox.lobby_open = false
+    inbox.player_count = 0
+    inbox.max_players = 0
+    inbox.room_code = EMPTY_BYTES64
+    inbox.invite_url = EMPTY_BYTES192
+    inbox.startup_invite = EMPTY_BYTES192
+    inbox.lobby_meta = EMPTY_BYTES128
+    inbox.event_count = 0
+    inbox.packet_count = 0
+    inbox.packet_data_len = 0
+    inbox.peer_stat_count = 0
+    inbox.overflowed = false
+}
+
+pub fn NetInbox.consume_startup_invite(mut inbox: NetInbox) -> FixedBytes192 {
+    let invite = inbox.startup_invite
+    inbox.startup_invite = EMPTY_BYTES192
+    invite
+}
+
+pub fn NetInbox.push_event(mut inbox: NetInbox, ev: NetEvent) {
+    let idx = inbox.event_count.to_u64()
+    if idx >= MAX_EVENTS {
+        inbox.overflowed = true
+        return
+    }
+    inbox.events[idx] = pack_event_slot(ev)
+    inbox.event_count += 1
+}
+
+pub fn NetInbox.push_packet(mut inbox: NetInbox, from_peer: u32, channel: Channel, payload: [u8], payload_len: u64) {
+    let n = if payload_len < payload.len { payload_len } else { payload.len }
+    let pidx = inbox.packet_count.to_u64()
+    let off = inbox.packet_data_len.to_u64()
+    if pidx >= MAX_PACKETS_IN || off + n > PACKET_BUF_CAP {
+        inbox.overflowed = true
+        return
+    }
+    for i in 0u64..n {
+        inbox.packet_data[off + i] = payload[i]
+    }
+    inbox.packets[pidx] = PacketIn {
+        from_peer
+        channel_raw: channel.to_u8()
+        pad0: 0
+        pad1: 0
+        payload_offset: off.to_u32()
+        payload_len: n.to_u32()
+    }
+    inbox.packet_count += 1
+    inbox.packet_data_len = (off + n).to_u32()
+}
+
+pub fn NetInbox.read_packet(inbox: NetInbox, pkt: PacketIn, mut dst: [u8]) -> u32 {
+    let off = pkt.payload_offset.to_u64()
+    let n = pkt.payload_len.to_u64()
+    if off + n > PACKET_BUF_CAP || n > dst.len {
+        return 0u32
+    }
+    for i in 0u64..n {
+        dst[i] = inbox.packet_data[off + i]
+    }
+    n.to_u32()
+}
+
+pub fn NetInbox.upsert_peer_stats(mut inbox: NetInbox, stats: PeerStats) {
+    let count = inbox.peer_stat_count.to_u64()
+    for i in 0u64..count {
+        if inbox.peer_stats[i].peer_id == stats.peer_id {
+            inbox.peer_stats[i] = stats
+            return
+        }
+    }
+    if count >= MAX_PEERS {
+        inbox.overflowed = true
+        return
+    }
+    inbox.peer_stats[count] = stats
+    inbox.peer_stat_count += 1
+}
+
+pub fn NetInbox.clear_peer_stats(mut inbox: NetInbox) {
+    inbox.peer_stat_count = 0
+}
+
+pub fn NetInbox.peer_rtt_ms(inbox: NetInbox, peer_id: u32) -> u16 {
+    let count = inbox.peer_stat_count.to_u64()
+    for i in 0u64..count {
+        if inbox.peer_stats[i].peer_id == peer_id {
+            return inbox.peer_stats[i].rtt_ms
+        }
+    }
+    0u16
+}
+
+pub fn NetInbox.find_peer_stats(inbox: NetInbox, peer_id: u32) -> Option<PeerStats> {
+    let count = inbox.peer_stat_count.to_u64()
+    for i in 0u64..count {
+        if inbox.peer_stats[i].peer_id == peer_id {
+            return .Some(inbox.peer_stats[i])
+        }
+    }
+    .None
+}
+
+pub fn NetInbox.copy_into(src: NetInbox, mut dst: NetInbox) {
+    dst.state_raw = src.state_raw
+    dst.is_host = src.is_host
+    dst.lobby_open = src.lobby_open
+    dst.player_count = src.player_count
+    dst.max_players = src.max_players
+    dst.local_peer_id = src.local_peer_id
+    dst.host_peer_id = src.host_peer_id
+    dst.room_code = src.room_code
+    dst.invite_url = src.invite_url
+    dst.startup_invite = src.startup_invite
+    dst.lobby_meta = src.lobby_meta
+    dst.event_count = src.event_count
+    for i in 0u64..src.event_count.to_u64() {
+        dst.events[i] = src.events[i]
+    }
+    dst.packet_count = src.packet_count
+    for i in 0u64..src.packet_count.to_u64() {
+        dst.packets[i] = src.packets[i]
+    }
+    dst.packet_data_len = src.packet_data_len
+    for i in 0u64..src.packet_data_len.to_u64() {
+        dst.packet_data[i] = src.packet_data[i]
+    }
+    dst.peer_stat_count = src.peer_stat_count
+    for i in 0u64..src.peer_stat_count.to_u64() {
+        dst.peer_stats[i] = src.peer_stats[i]
+    }
+    dst.overflowed = src.overflowed
+}
+
+pub fn NetOutbox.new() -> NetOutbox {
+    NetOutbox {
+        cmds: [EMPTY_CMD_SLOT; 64]
+        cmd_count: 0
+        packet_data: [0u8; 16384]
+        packet_data_len: 0
+        overflowed: false
+    }
+}
+
+pub fn NetOutbox.cmd(outbox: NetOutbox, idx: u64) -> NetCmd {
+    if idx >= outbox.cmd_count.to_u64() || idx >= MAX_COMMANDS_OUT {
+        return .None
+    }
+    unpack_cmd_slot(outbox.cmds[idx])
+}
+
+pub fn NetOutbox.clear(mut outbox: NetOutbox) {
+    outbox.cmd_count = 0
+    outbox.packet_data_len = 0
+    outbox.overflowed = false
+}
+
+pub fn NetOutbox.drain_into(mut src: NetOutbox, mut dst: NetOutbox) {
+    dst.cmd_count = src.cmd_count
+    for i in 0u64..src.cmd_count.to_u64() {
+        dst.cmds[i] = src.cmds[i]
+    }
+    dst.packet_data_len = src.packet_data_len
+    for i in 0u64..src.packet_data_len.to_u64() {
+        dst.packet_data[i] = src.packet_data[i]
+    }
+    dst.overflowed = src.overflowed
+    src.clear()
+}
+
+priv fn NetOutbox.push_cmd(mut outbox: NetOutbox, cmd: NetCmd) {
+    let idx = outbox.cmd_count.to_u64()
+    if idx >= MAX_COMMANDS_OUT {
+        outbox.overflowed = true
+        return
+    }
+    outbox.cmds[idx] = pack_cmd_slot(cmd)
+    outbox.cmd_count += 1
+}
+
+pub fn NetOutbox.host_lobby(mut outbox: NetOutbox, max_players: u8, display_name: FixedBytes32, meta: FixedBytes128) {
+    let clamped = if max_players < 2u8 { 2u8 } else if max_players > 8u8 { 8u8 } else { max_players }
+    outbox.push_cmd(.HostLobby { max_players: clamped, display_name, meta })
+}
+
+pub fn NetOutbox.join_lobby(mut outbox: NetOutbox, code_or_url: FixedBytes192, display_name: FixedBytes32) {
+    outbox.push_cmd(.JoinLobby { code_or_url, display_name })
+}
+
+pub fn NetOutbox.leave_lobby(mut outbox: NetOutbox) {
+    outbox.push_cmd(.LeaveLobby)
+}
+
+pub fn NetOutbox.set_lobby_meta(mut outbox: NetOutbox, open: bool, player_count: u8, meta: FixedBytes128) {
+    outbox.push_cmd(.SetLobbyMeta { open, player_count, meta })
+}
+
+pub fn NetOutbox.open_invite_overlay(mut outbox: NetOutbox) {
+    outbox.push_cmd(.OpenInviteOverlay)
+}
+
+pub fn NetOutbox.send_packet(
+    mut outbox: NetOutbox,
+    target: PeerTarget,
+    channel: Channel,
+    payload: [u8],
+    payload_len: u64,
+) {
+    let n = if payload_len < payload.len { payload_len } else { payload.len }
+    let idx = outbox.cmd_count.to_u64()
+    let off = outbox.packet_data_len.to_u64()
+    if idx >= MAX_COMMANDS_OUT || off + n > PACKET_BUF_CAP {
+        outbox.overflowed = true
+        return
+    }
+    for i in 0u64..n {
+        outbox.packet_data[off + i] = payload[i]
+    }
+    outbox.cmds[idx] = pack_cmd_slot(.SendPacket {
+        target
+        channel
+        payload_offset: off.to_u32()
+        payload_len: n.to_u32()
+    })
+    outbox.cmd_count += 1
+    outbox.packet_data_len = (off + n).to_u32()
+}
+
+pub fn NetOutbox.copy_to_clipboard(mut outbox: NetOutbox, text: FixedBytes192) {
+    outbox.push_cmd(.CopyToClipboard { text })
+}
+
+pub fn NetOutbox.request_clipboard(mut outbox: NetOutbox) {
+    outbox.push_cmd(.RequestClipboard)
+}
+
+pub fn NetOutbox.read_payload(outbox: NetOutbox, offset: u32, length: u32, mut dst: [u8]) -> u32 {
+    let off = offset.to_u64()
+    let n = length.to_u64()
+    if off + n > PACKET_BUF_CAP || n > dst.len {
+        return 0u32
+    }
+    for i in 0u64..n {
+        dst[i] = outbox.packet_data[off + i]
+    }
+    n.to_u32()
+}
+
+priv fn write_fixed32(mut w: ByteWriter, mut buf: [u8], fb: FixedBytes32) {
+    let n = if fb.len > 32u32 { 32u32 } else { fb.len }
+    w.write_u8(mut buf, n.to_u8())
+    w.write_bytes(mut buf, fb.data, n.to_u64())
+}
+
+priv fn write_fixed64(mut w: ByteWriter, mut buf: [u8], fb: FixedBytes64) {
+    let n = if fb.len > 64u32 { 64u32 } else { fb.len }
+    w.write_u8(mut buf, n.to_u8())
+    w.write_bytes(mut buf, fb.data, n.to_u64())
+}
+
+priv fn write_fixed128(mut w: ByteWriter, mut buf: [u8], fb: FixedBytes128) {
+    let n = if fb.len > 128u32 { 128u32 } else { fb.len }
+    w.write_u8(mut buf, n.to_u8())
+    w.write_bytes(mut buf, fb.data, n.to_u64())
+}
+
+priv fn write_fixed192(mut w: ByteWriter, mut buf: [u8], fb: FixedBytes192) {
+    let n = if fb.len > 192u32 { 192u32 } else { fb.len }
+    w.write_u8(mut buf, n.to_u8())
+    w.write_bytes(mut buf, fb.data, n.to_u64())
+}
+
+priv fn read_fixed32(mut r: ByteReader, buf: [u8]) -> FixedBytes32 {
+    let out = EMPTY_BYTES32
+    let n = r.read_u8(buf).to_u64()
+    if r.overflowed || n > 32u64 {
+        r.overflowed = true
+        return out
+    }
+    let got = r.read_bytes(buf, mut out.data, n)
+    out.len = got.to_u32()
+    out
+}
+
+priv fn read_fixed64(mut r: ByteReader, buf: [u8]) -> FixedBytes64 {
+    let out = EMPTY_BYTES64
+    let n = r.read_u8(buf).to_u64()
+    if r.overflowed || n > 64u64 {
+        r.overflowed = true
+        return out
+    }
+    let got = r.read_bytes(buf, mut out.data, n)
+    out.len = got.to_u32()
+    out
+}
+
+priv fn read_fixed128(mut r: ByteReader, buf: [u8]) -> FixedBytes128 {
+    let out = EMPTY_BYTES128
+    let n = r.read_u8(buf).to_u64()
+    if r.overflowed || n > 128u64 {
+        r.overflowed = true
+        return out
+    }
+    let got = r.read_bytes(buf, mut out.data, n)
+    out.len = got.to_u32()
+    out
+}
+
+priv fn read_fixed192(mut r: ByteReader, buf: [u8]) -> FixedBytes192 {
+    let out = EMPTY_BYTES192
+    let n = r.read_u8(buf).to_u64()
+    if r.overflowed || n > 192u64 {
+        r.overflowed = true
+        return out
+    }
+    let got = r.read_bytes(buf, mut out.data, n)
+    out.len = got.to_u32()
+    out
+}
+
+pub fn NetInbox.encode_wire(inbox: NetInbox, mut out: [u8]) -> (u32, bool) {
+    let w = ByteWriter.new()
+    w.write_u8(mut out, NET_WIRE_VERSION)
+    w.write_u8(mut out, inbox.state_raw)
+    let flags: u8 = (if inbox.is_host { 1u8 } else { 0u8 }) | (if inbox.lobby_open { 2u8 } else { 0u8 })
+    w.write_u8(mut out, flags)
+    w.write_u8(mut out, inbox.player_count)
+    w.write_u8(mut out, inbox.max_players)
+    w.write_u32(mut out, inbox.local_peer_id)
+    w.write_u32(mut out, inbox.host_peer_id)
+    write_fixed64(mut w, mut out, inbox.room_code)
+    write_fixed192(mut w, mut out, inbox.invite_url)
+    write_fixed192(mut w, mut out, inbox.startup_invite)
+    write_fixed128(mut w, mut out, inbox.lobby_meta)
+
+    let sc = if inbox.peer_stat_count.to_u64() > MAX_PEERS { MAX_PEERS } else { inbox.peer_stat_count.to_u64() }
+    w.write_u8(mut out, sc.to_u8())
+    for i in 0u64..sc {
+        let ps = inbox.peer_stats[i]
+        let pflags: u8 = (if ps.connected { 1u8 } else { 0u8 }) | (if ps.is_host { 2u8 } else { 0u8 })
+        w.write_u32(mut out, ps.peer_id)
+        w.write_u8(mut out, pflags)
+        w.write_u16(mut out, ps.rtt_ms)
+        w.write_u16(mut out, ps.loss_pct_x10)
+    }
+
+    let ec = if inbox.event_count.to_u64() > MAX_EVENTS { MAX_EVENTS } else { inbox.event_count.to_u64() }
+    w.write_u16(mut out, ec.to_u16())
+    for i in 0u64..ec {
+        match inbox.event(i) {
+            .PeerJoined { peer_id, is_host, display_name } => {
+                w.write_u8(mut out, EV_TAG_PEER_JOINED)
+                w.write_u32(mut out, peer_id)
+                w.write_bool(mut out, is_host)
+                write_fixed32(mut w, mut out, display_name)
+            }
+            .PeerLeft { peer_id, reason } => {
+                w.write_u8(mut out, EV_TAG_PEER_LEFT)
+                w.write_u32(mut out, peer_id)
+                w.write_u8(mut out, reason.to_u8())
+            }
+            .HostDisconnected => {
+                w.write_u8(mut out, EV_TAG_HOST_DISCONNECTED)
+            }
+            .LobbyMetaUpdated { state, open, player_count, max_players, meta } => {
+                w.write_u8(mut out, EV_TAG_LOBBY_META_UPDATED)
+                w.write_u8(mut out, state.to_u8())
+                w.write_bool(mut out, open)
+                w.write_u8(mut out, player_count)
+                w.write_u8(mut out, max_players)
+                write_fixed128(mut w, mut out, meta)
+            }
+            .ClipboardText { text } => {
+                w.write_u8(mut out, EV_TAG_CLIPBOARD_TEXT)
+                write_fixed192(mut w, mut out, text)
+            }
+            .ErrorRaised { code, detail } => {
+                w.write_u8(mut out, EV_TAG_ERROR_RAISED)
+                w.write_u16(mut out, code)
+                write_fixed64(mut w, mut out, detail)
+            }
+            .None => {
+                w.write_u8(mut out, 0u8)
+            }
+        }
+    }
+
+    let pc = if inbox.packet_count.to_u64() > MAX_PACKETS_IN { MAX_PACKETS_IN } else { inbox.packet_count.to_u64() }
+    w.write_u16(mut out, pc.to_u16())
+    for i in 0u64..pc {
+        let pkt = inbox.packets[i]
+        w.write_u32(mut out, pkt.from_peer)
+        w.write_u8(mut out, pkt.channel_raw)
+        w.write_u16(mut out, pkt.payload_len.to_u16())
+        let off = pkt.payload_offset.to_u64()
+        let n = pkt.payload_len.to_u64()
+        if off + n > PACKET_BUF_CAP || w.pos + n > out.len {
+            w.overflowed = true
+            break
+        }
+        for j in 0u64..n {
+            out[w.pos + j] = inbox.packet_data[off + j]
+        }
+        w.pos += n
+    }
+
+    (w.pos.to_u32(), w.overflowed)
+}
+
+pub fn NetInbox.decode_wire(mut inbox: NetInbox, src: [u8], src_len: u64) -> bool {
+    inbox.clear_frame()
+    let n = if src_len < src.len { src_len } else { src.len }
+    if n == 0u64 { return true }
+    let r = ByteReader.new(n)
+    let ver = r.read_u8(src)
+    if r.overflowed || ver != NET_WIRE_VERSION {
+        inbox.overflowed = true
+        return false
+    }
+    inbox.state_raw = r.read_u8(src)
+    let flags = r.read_u8(src)
+    inbox.is_host = (flags & 1u8) != 0u8
+    inbox.lobby_open = (flags & 2u8) != 0u8
+    inbox.player_count = r.read_u8(src)
+    inbox.max_players = r.read_u8(src)
+    inbox.local_peer_id = r.read_u32(src)
+    inbox.host_peer_id = r.read_u32(src)
+    inbox.room_code = read_fixed64(mut r, src)
+    inbox.invite_url = read_fixed192(mut r, src)
+    let incoming_startup = read_fixed192(mut r, src)
+    if !incoming_startup.is_empty() {
+        inbox.startup_invite = incoming_startup
+    }
+    inbox.lobby_meta = read_fixed128(mut r, src)
+
+    inbox.peer_stat_count = 0
+    let sc = r.read_u8(src).to_u64()
+    for _ in 0u64..sc {
+        let pid = r.read_u32(src)
+        let pf = r.read_u8(src)
+        let rtt = r.read_u16(src)
+        let loss = r.read_u16(src)
+        if r.overflowed { break }
+        inbox.upsert_peer_stats(PeerStats {
+            peer_id: pid
+            connected: (pf & 1u8) != 0u8
+            is_host: (pf & 2u8) != 0u8
+            rtt_ms: rtt
+            loss_pct_x10: loss
+        })
+    }
+
+    let ec = r.read_u16(src).to_u64()
+    for _ in 0u64..ec {
+        let tag = r.read_u8(src)
+        if r.overflowed { break }
+        if tag == EV_TAG_PEER_JOINED {
+            let pid = r.read_u32(src)
+            let is_h = r.read_bool(src)
+            let dn = read_fixed32(mut r, src)
+            if !r.overflowed {
+                inbox.push_event(.PeerJoined { peer_id: pid, is_host: is_h, display_name: dn })
+            }
+        } else if tag == EV_TAG_PEER_LEFT {
+            let pid = r.read_u32(src)
+            let reason = LeaveReason.from_u8(r.read_u8(src))
+            if !r.overflowed {
+                inbox.push_event(.PeerLeft { peer_id: pid, reason })
+            }
+        } else if tag == EV_TAG_HOST_DISCONNECTED {
+            inbox.push_event(.HostDisconnected)
+        } else if tag == EV_TAG_LOBBY_META_UPDATED {
+            let st = LobbyState.from_u8(r.read_u8(src))
+            let op = r.read_bool(src)
+            let pc = r.read_u8(src)
+            let mp = r.read_u8(src)
+            let mt = read_fixed128(mut r, src)
+            if !r.overflowed {
+                inbox.push_event(.LobbyMetaUpdated { state: st, open: op, player_count: pc, max_players: mp, meta: mt })
+            }
+        } else if tag == EV_TAG_CLIPBOARD_TEXT {
+            let txt = read_fixed192(mut r, src)
+            if !r.overflowed {
+                inbox.push_event(.ClipboardText { text: txt })
+            }
+        } else if tag == EV_TAG_ERROR_RAISED {
+            let code = r.read_u16(src)
+            let detail = read_fixed64(mut r, src)
+            if !r.overflowed {
+                inbox.push_event(.ErrorRaised { code, detail })
+            }
+        }
+    }
+
+    let pc = r.read_u16(src).to_u64()
+    for _ in 0u64..pc {
+        let from_p = r.read_u32(src)
+        let ch = Channel.from_u8(r.read_u8(src))
+        let plen = r.read_u16(src).to_u64()
+        if r.overflowed || r.pos + plen > n {
+            r.overflowed = true
+            break
+        }
+        let pidx = inbox.packet_count.to_u64()
+        let off = inbox.packet_data_len.to_u64()
+        if pidx >= MAX_PACKETS_IN || off + plen > PACKET_BUF_CAP {
+            inbox.overflowed = true
+            r.pos += plen
+            continue
+        }
+        for j in 0u64..plen {
+            inbox.packet_data[off + j] = src[r.pos + j]
+        }
+        r.pos += plen
+        inbox.packets[pidx] = PacketIn {
+            from_peer: from_p
+            channel_raw: ch.to_u8()
+            pad0: 0
+            pad1: 0
+            payload_offset: off.to_u32()
+            payload_len: plen.to_u32()
+        }
+        inbox.packet_count += 1
+        inbox.packet_data_len = (off + plen).to_u32()
+    }
+
+    if r.overflowed {
+        inbox.overflowed = true
+        return false
+    }
+    !inbox.overflowed
+}
+
+pub fn NetOutbox.encode_wire(outbox: NetOutbox, mut out: [u8]) -> (u32, bool) {
+    let w = ByteWriter.new()
+    w.write_u8(mut out, NET_WIRE_VERSION)
+    let cc = if outbox.cmd_count.to_u64() > MAX_COMMANDS_OUT { MAX_COMMANDS_OUT } else { outbox.cmd_count.to_u64() }
+    w.write_u16(mut out, cc.to_u16())
+    for i in 0u64..cc {
+        match outbox.cmd(i) {
+            .HostLobby { max_players, display_name, meta } => {
+                w.write_u8(mut out, CMD_TAG_HOST_LOBBY)
+                w.write_u8(mut out, max_players)
+                write_fixed32(mut w, mut out, display_name)
+                write_fixed128(mut w, mut out, meta)
+            }
+            .JoinLobby { code_or_url, display_name } => {
+                w.write_u8(mut out, CMD_TAG_JOIN_LOBBY)
+                write_fixed192(mut w, mut out, code_or_url)
+                write_fixed32(mut w, mut out, display_name)
+            }
+            .LeaveLobby => {
+                w.write_u8(mut out, CMD_TAG_LEAVE_LOBBY)
+            }
+            .SetLobbyMeta { open, player_count, meta } => {
+                w.write_u8(mut out, CMD_TAG_SET_LOBBY_META)
+                w.write_bool(mut out, open)
+                w.write_u8(mut out, player_count)
+                write_fixed128(mut w, mut out, meta)
+            }
+            .OpenInviteOverlay => {
+                w.write_u8(mut out, CMD_TAG_OPEN_INVITE_OVERLAY)
+            }
+            .SendPacket { target, channel, payload_offset, payload_len } => {
+                w.write_u8(mut out, CMD_TAG_SEND_PACKET)
+                match target {
+                    .Peer { id } => {
+                        w.write_u8(mut out, 0u8)
+                        w.write_u32(mut out, id)
+                    }
+                    .Broadcast => {
+                        w.write_u8(mut out, 1u8)
+                        w.write_u32(mut out, 0u32)
+                    }
+                    .Host => {
+                        w.write_u8(mut out, 2u8)
+                        w.write_u32(mut out, 0u32)
+                    }
+                }
+                w.write_u8(mut out, channel.to_u8())
+                w.write_u16(mut out, payload_len.to_u16())
+                let off = payload_offset.to_u64()
+                let n = payload_len.to_u64()
+                if off + n > PACKET_BUF_CAP || w.pos + n > out.len {
+                    w.overflowed = true
+                    break
+                }
+                for j in 0u64..n {
+                    out[w.pos + j] = outbox.packet_data[off + j]
+                }
+                w.pos += n
+            }
+            .CopyToClipboard { text } => {
+                w.write_u8(mut out, CMD_TAG_COPY_TO_CLIPBOARD)
+                write_fixed192(mut w, mut out, text)
+            }
+            .RequestClipboard => {
+                w.write_u8(mut out, CMD_TAG_REQUEST_CLIPBOARD)
+            }
+            .None => {
+                w.write_u8(mut out, 0u8)
+            }
+        }
+    }
+    (w.pos.to_u32(), w.overflowed)
+}
+
+pub fn NetOutbox.decode_wire(mut outbox: NetOutbox, src: [u8], src_len: u64) -> bool {
+    outbox.clear()
+    let n = if src_len < src.len { src_len } else { src.len }
+    if n == 0u64 { return true }
+    let r = ByteReader.new(n)
+    let ver = r.read_u8(src)
+    if r.overflowed || ver != NET_WIRE_VERSION {
+        outbox.overflowed = true
+        return false
+    }
+    let cc = r.read_u16(src).to_u64()
+    for _ in 0u64..cc {
+        let tag = r.read_u8(src)
+        if r.overflowed { break }
+        if tag == CMD_TAG_HOST_LOBBY {
+            let mp = r.read_u8(src)
+            let dn = read_fixed32(mut r, src)
+            let mt = read_fixed128(mut r, src)
+            if !r.overflowed {
+                outbox.host_lobby(mp, dn, mt)
+            }
+        } else if tag == CMD_TAG_JOIN_LOBBY {
+            let cu = read_fixed192(mut r, src)
+            let dn = read_fixed32(mut r, src)
+            if !r.overflowed {
+                outbox.join_lobby(cu, dn)
+            }
+        } else if tag == CMD_TAG_LEAVE_LOBBY {
+            outbox.leave_lobby()
+        } else if tag == CMD_TAG_SET_LOBBY_META {
+            let op = r.read_bool(src)
+            let pc = r.read_u8(src)
+            let mt = read_fixed128(mut r, src)
+            if !r.overflowed {
+                outbox.set_lobby_meta(op, pc, mt)
+            }
+        } else if tag == CMD_TAG_OPEN_INVITE_OVERLAY {
+            outbox.open_invite_overlay()
+        } else if tag == CMD_TAG_SEND_PACKET {
+            let tk = r.read_u8(src)
+            let tp = r.read_u32(src)
+            let ch = Channel.from_u8(r.read_u8(src))
+            let plen = r.read_u16(src).to_u64()
+            if r.overflowed || r.pos + plen > n {
+                r.overflowed = true
+                break
+            }
+            let target = if tk == 0u8 {
+                PeerTarget.Peer { id: tp }
+            } else if tk == 1u8 {
+                PeerTarget.Broadcast
+            } else {
+                PeerTarget.Host
+            }
+            let idx = outbox.cmd_count.to_u64()
+            let off = outbox.packet_data_len.to_u64()
+            if idx >= MAX_COMMANDS_OUT || off + plen > PACKET_BUF_CAP {
+                outbox.overflowed = true
+                r.pos += plen
+                continue
+            }
+            for j in 0u64..plen {
+                outbox.packet_data[off + j] = src[r.pos + j]
+            }
+            r.pos += plen
+            outbox.cmds[idx] = pack_cmd_slot(.SendPacket {
+                target
+                channel: ch
+                payload_offset: off.to_u32()
+                payload_len: plen.to_u32()
+            })
+            outbox.cmd_count += 1
+            outbox.packet_data_len = (off + plen).to_u32()
+        } else if tag == CMD_TAG_COPY_TO_CLIPBOARD {
+            let txt = read_fixed192(mut r, src)
+            if !r.overflowed {
+                outbox.copy_to_clipboard(txt)
+            }
+        } else if tag == CMD_TAG_REQUEST_CLIPBOARD {
+            outbox.request_clipboard()
+        }
+    }
+    if r.overflowed {
+        outbox.overflowed = true
+        return false
+    }
+    !outbox.overflowed
+}

@@ -1,0 +1,364 @@
+namespace gota.net
+
+test "net byte writer reader and overflow" {
+    let buf = [0u8; 64]
+    let w = ByteWriter.new()
+    w.write_u8(mut buf, 0xABu8)
+    w.write_u16(mut buf, 0x1234u16)
+    w.write_i16(mut buf, -1234i16)
+    w.write_u32(mut buf, 0xDEADBEEFu32)
+    w.write_i32(mut buf, -987654i32)
+    w.write_u64(mut buf, 0x0102_0304_0506_0708u64)
+    w.write_f32(mut buf, 3.25f32)
+    w.write_bool(mut buf, true)
+    w.write_str_u8(mut buf, "deadband")
+    assert(!w.overflowed)
+
+    let r = ByteReader.new(w.pos)
+    assert(r.read_u8(buf) == 0xABu8)
+    assert(r.read_u16(buf) == 0x1234u16)
+    assert(r.read_i16(buf) == -1234i16)
+    assert(r.read_u32(buf) == 0xDEADBEEFu32)
+    assert(r.read_i32(buf) == -987654i32)
+    assert(r.read_u64(buf) == 0x0102_0304_0506_0708u64)
+    assert(gota.math.absf(r.read_f32(buf) - 3.25f32) < 1.0e-6)
+    assert(r.read_bool(buf))
+    let name_buf = [0u8; 16]
+    let name_len = r.read_u8_bytes(buf, mut name_buf)
+    assert(!r.overflowed)
+    assert(name_len == 8u64)
+    assert(FixedBytes32.from_bytes(name_buf, name_len).eq_str("deadband"))
+    assert(r.remaining() == 0u64)
+
+    let _ = r.read_u8(buf)
+    assert(r.overflowed)
+
+    let tiny = [0u8; 3]
+    let wt = ByteWriter.new()
+    wt.write_u32(mut tiny, 42u32)
+    assert(wt.overflowed)
+    assert(wt.pos == 0u64)
+}
+
+test "net bit writer reader and overflow" {
+    let buf = [0u8; 16]
+    let w = BitWriter.new()
+    w.write_bool(mut buf, true)
+    w.write_bits(mut buf, 5u32, 3u8)
+    w.write_signed(mut buf, -13i32, 6u8)
+    w.write_bits(mut buf, 0xCAFEu32, 16u8)
+    w.write_signed(mut buf, 123456i32, 20u8)
+    w.write_bool(mut buf, false)
+    w.align_byte(mut buf)
+    assert(!w.overflowed)
+    assert(w.byte_len() == 6u64)
+
+    let r = BitReader.new(w.byte_len())
+    assert(r.read_bool(buf))
+    assert(r.read_bits(buf, 3u8) == 5u32)
+    assert(r.read_signed(buf, 6u8) == -13i32)
+    assert(r.read_bits(buf, 16u8) == 0xCAFEu32)
+    assert(r.read_signed(buf, 20u8) == 123456i32)
+    assert(!r.read_bool(buf))
+    r.align_byte()
+    assert(!r.overflowed)
+    assert(r.remaining_bits() == 0u64)
+
+    let small = [0u8; 1]
+    let ws = BitWriter.new()
+    ws.write_bits(mut small, 0xffu32, 8u8)
+    assert(!ws.overflowed)
+    ws.write_bool(mut small, true)
+    assert(ws.overflowed)
+}
+
+test "net quantized transforms" {
+    let min_b = gota.math.vec3(-64.0, -8.0, -64.0)
+    let max_b = gota.math.vec3(64.0, 32.0, 64.0)
+    let pos = gota.math.vec3(17.345, 4.12, -29.875)
+    let qv = pack_vec3_quant(pos, min_b, max_b)
+    let up = unpack_vec3_quant(qv, min_b, max_b)
+    assert(gota.math.absf(up.x - pos.x) < 0.003)
+    assert(gota.math.absf(up.y - pos.y) < 0.002)
+    assert(gota.math.absf(up.z - pos.z) < 0.003)
+
+    let axis = gota.math.vec3(0.3, 0.8, -0.5).normalize()
+    let half = 0.65f32
+    let s = gota.math.sinf(half)
+    let q = gota.math.Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: gota.math.cosf(half) }
+
+    let p4 = pack_quat_smallest3(q)
+    let u4 = unpack_quat_smallest3(p4)
+    let dot4 = gota.math.absf(q.x * u4.x + q.y * u4.y + q.z * u4.z + q.w * u4.w)
+    assert(dot4 > 0.9995)
+
+    let p6 = pack_quat_smallest3_hi(q)
+    let u6 = unpack_quat_smallest3_hi(p6)
+    let dot6 = gota.math.absf(q.x * u6.x + q.y * u6.y + q.z * u6.z + q.w * u6.w)
+    assert(dot6 > 0.99999)
+
+    let aim = pack_yaw_pitch(-0.75f32, 0.42f32)
+    let (uyaw, upitch) = unpack_yaw_pitch(aim)
+    let expected_yaw = std.f32.rem_euclid(-0.75f32, gota.math.TAU)
+    assert(gota.math.absf(uyaw - expected_yaw) < 0.001)
+    assert(gota.math.absf(upitch - 0.42f32) < 0.001)
+}
+
+test "net snapshot delta resync and ack ring" {
+    let ack = AckTracker.new()
+    assert(ack.observe(10u16))
+    assert(ack.observe(12u16))
+    assert(ack.observe(11u16))
+    assert(!ack.observe(11u16))
+    assert(ack.remote_seq == 12u16)
+    assert(AckTracker.is_acked(ack.remote_seq, ack.ack_bits, 12u16))
+    assert(AckTracker.is_acked(ack.remote_seq, ack.ack_bits, 11u16))
+    assert(AckTracker.is_acked(ack.remote_seq, ack.ack_bits, 10u16))
+    assert(!AckTracker.is_acked(ack.remote_seq, ack.ack_bits, 9u16))
+
+    let stride: u64 = 8
+    let base_state = [0u8; 32]
+    let cur_state = [0u8; 32]
+    for i in 0u64..32u64 {
+        base_state[i] = (i + 1u64).to_u8()
+        cur_state[i] = (i + 1u64).to_u8()
+    }
+    cur_state[8] = 99u8
+    cur_state[24] = 200u8
+
+    let delta_buf = [0u8; 256]
+    let hdr = SnapshotHeader {
+        tick: 120u32
+        seq: 12u16
+        ack: ack.remote_seq
+        ack_bits: ack.ack_bits
+        baseline_tick: 119u32
+        flags: 0u8
+        entity_count: 4u16
+    }
+    let (dlen, dover) = encode_delta_snapshot(hdr, cur_state, base_state, stride, mut delta_buf)
+    assert(!dover)
+    assert(dlen.to_u64() == SNAP_HEADER_BYTES + 2u64 + 8u64 + 16u64)
+
+    let client_state = [0u8; 32]
+    for i in 0u64..32u64 {
+        client_state[i] = base_state[i]
+    }
+    let (got_hdr, got_mask, ok) = apply_delta_snapshot(delta_buf, dlen.to_u64(), mut client_state)
+    assert(ok)
+    assert(got_hdr.tick == 120u32)
+    assert(got_mask.count() == 2u32)
+    assert(got_mask.is_set(1u32))
+    assert(got_mask.is_set(3u32))
+    assert(client_state[8] == 99u8)
+    assert(client_state[24] == 200u8)
+
+    let ring = SnapshotRing.new()
+    assert(ring.push(120u32, 12u16, cur_state, 32u64))
+    match ring.find_tick(120u32) {
+        .Some(slot_idx) => {
+            let fetched = [0u8; 32]
+            let n = ring.read_slot(slot_idx, mut fetched)
+            assert(n == 32u32)
+            assert(fetched[8] == 99u8)
+        }
+        .None => assert(false)
+    }
+
+    let resync_buf = [0u8; 256]
+    let (rlen, rover) = encode_resync_snapshot(120u32, 13u16, 0u16, 0u32, 4u16, cur_state, stride, mut resync_buf)
+    assert(!rover)
+    let late_joiner = [0u8; 32]
+    let (rh, rm, rok) = apply_delta_snapshot(resync_buf, rlen.to_u64(), mut late_joiner)
+    assert(rok)
+    assert(rh.is_full())
+    assert(rh.is_resync())
+    assert(rm.count() == 4u32)
+    for i in 0u64..32u64 {
+        assert(late_joiner[i] == cur_state[i])
+    }
+}
+
+test "net inbox outbox wire roundtrip and overflow" {
+    let inbox = NetInbox.new()
+    inbox.set_state(.Hosting)
+    inbox.local_peer_id = 1u32
+    inbox.host_peer_id = 1u32
+    inbox.is_host = true
+    inbox.lobby_open = true
+    inbox.player_count = 2u8
+    inbox.max_players = 4u8
+    inbox.room_code = FixedBytes64.from_str("GOTA-1000")
+    inbox.invite_url = FixedBytes192.from_str("https://gota.local/?join=GOTA-1000")
+    inbox.startup_invite = FixedBytes192.from_str("GOTA-1000")
+    inbox.lobby_meta = FixedBytes128.from_str("hub:1")
+    inbox.upsert_peer_stats(PeerStats { peer_id: 2u32, connected: true, is_host: false, rtt_ms: 28u16, loss_pct_x10: 5u16 })
+    inbox.push_event(.PeerJoined { peer_id: 2u32, is_host: false, display_name: FixedBytes32.from_str("Maya") })
+    inbox.push_event(.ClipboardText { text: FixedBytes192.from_str("GOTA-1000") })
+    let pkt_bytes = [11u8, 22u8, 33u8, 44u8]
+    inbox.push_packet(2u32, .Reliable, pkt_bytes, 4u64)
+
+    let wire = [0u8; 4096]
+    let (wlen, wover) = inbox.encode_wire(mut wire)
+    assert(!wover)
+
+    let decoded = NetInbox.new()
+    assert(decoded.decode_wire(wire, wlen.to_u64()))
+    assert(decoded.state() is .Hosting)
+    assert(decoded.is_host)
+    assert(decoded.room_code.eq_str("GOTA-1000"))
+    assert(decoded.startup_invite.eq_str("GOTA-1000"))
+    assert(decoded.peer_rtt_ms(2u32) == 28u16)
+    assert(decoded.event_count == 2u32)
+    assert(decoded.packet_count == 1u32)
+    let out_pkt = [0u8; 8]
+    assert(decoded.read_packet(decoded.packets[0], mut out_pkt) == 4u32)
+    assert(out_pkt[0] == 11u8 && out_pkt[3] == 44u8)
+
+    let outbox = NetOutbox.new()
+    outbox.host_lobby(4u8, FixedBytes32.from_str("Host"), FixedBytes128.from_str("hub"))
+    outbox.send_packet(.Broadcast, .Unreliable, pkt_bytes, 4u64)
+    outbox.copy_to_clipboard(FixedBytes192.from_str("GOTA-1000"))
+    let (olen, oover) = outbox.encode_wire(mut wire)
+    assert(!oover)
+
+    let dec_out = NetOutbox.new()
+    assert(dec_out.decode_wire(wire, olen.to_u64()))
+    assert(dec_out.cmd_count == 3u32)
+
+    let tiny = [0u8; 4]
+    let (_, small_over) = outbox.encode_wire(mut tiny)
+    assert(small_over)
+}
+
+test "net loopback four player coop lifecycle" {
+    let cfg = LoopbackConfig {
+        latency_ms: 20u32
+        jitter_ms: 10u32
+        drop_pct_x10: 100u16
+        reorder_pct_x10: 150u16
+        seed: 1337u64
+    }
+    let sim = LoopbackNet.new(cfg)
+    let h_slot = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+    let c1_slot = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+    let c2_slot = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+    let c3_slot = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+
+    sim.peers[h_slot.to_u64()].outbox.host_lobby(
+        4u8,
+        FixedBytes32.from_str("Alpha"),
+        FixedBytes128.from_str("mode=hub"),
+    )
+    sim.step(16u32)
+
+    assert(sim.peers[h_slot.to_u64()].inbox.state() is .Hosting)
+    assert(sim.peers[h_slot.to_u64()].inbox.is_host)
+    let room_code = sim.peers[h_slot.to_u64()].inbox.room_code
+    let invite_url = sim.peers[h_slot.to_u64()].inbox.invite_url
+    assert(room_code.eq_str("GOTA-1000"))
+
+    sim.peers[h_slot.to_u64()].outbox.copy_to_clipboard(invite_url)
+    sim.peers[c1_slot.to_u64()].outbox.request_clipboard()
+    sim.step(16u32)
+
+    let got_clip = false
+    for i in 0u64..sim.peers[c1_slot.to_u64()].inbox.event_count.to_u64() {
+        match sim.peers[c1_slot.to_u64()].inbox.event(i) {
+            .ClipboardText { text } => {
+                if text.equals(invite_url) { got_clip = true }
+            }
+            _ => {}
+        }
+    }
+    assert(got_clip)
+
+    sim.peers[c1_slot.to_u64()].outbox.join_lobby(invite_url, FixedBytes32.from_str("Bravo"))
+    sim.peers[c2_slot.to_u64()].outbox.join_lobby(
+        FixedBytes192.from_bytes(room_code.data, room_code.len.to_u64()),
+        FixedBytes32.from_str("Charlie"),
+    )
+    sim.step(16u32)
+
+    assert(sim.peers[c1_slot.to_u64()].inbox.state() is .Connected)
+    assert(sim.peers[c2_slot.to_u64()].inbox.state() is .Connected)
+    assert(sim.peers[h_slot.to_u64()].inbox.player_count == 3u8)
+    assert(sim.peers[c1_slot.to_u64()].inbox.peer_rtt_ms(sim.peers[h_slot.to_u64()].peer_id) == 40u16)
+
+    let cosmetic = [1u8, 3u8, 7u8, 2u8]
+    sim.peers[c1_slot.to_u64()].outbox.send_packet(.Broadcast, .Reliable, cosmetic, 4u64)
+
+    for tick in 0u32..40u32 {
+        let mov = [2u8, tick.to_u8(), 0x42u8, 0x11u8]
+        sim.peers[h_slot.to_u64()].outbox.send_packet(.Broadcast, .Unreliable, mov, 4u64)
+        sim.step(16u32)
+    }
+
+    assert(sim.dropped_packets > 0u32)
+    assert(sim.delivered_packets > 40u32)
+
+    let c1_sent_ok = false
+    sim.peers[c1_slot.to_u64()].outbox.send_packet(.Host, .Reliable, cosmetic, 4u64)
+    for _ in 0u32..6u32 {
+        sim.step(16u32)
+        for p in 0u64..sim.peers[h_slot.to_u64()].inbox.packet_count.to_u64() {
+            let pkt = sim.peers[h_slot.to_u64()].inbox.packets[p]
+            if pkt.channel() is .Reliable && pkt.from_peer == sim.peers[c1_slot.to_u64()].peer_id {
+                let b = [0u8; 8]
+                let n = sim.peers[h_slot.to_u64()].inbox.read_packet(pkt, mut b)
+                if n == 4u32 && b[0] == 1u8 && b[1] == 3u8 && b[2] == 7u8 {
+                    c1_sent_ok = true
+                }
+            }
+        }
+    }
+    assert(c1_sent_ok)
+
+    sim.set_startup_invite(c3_slot, "https://gota.local/?join=GOTA-1000")
+    let deep = sim.peers[c3_slot.to_u64()].inbox.consume_startup_invite()
+    sim.peers[c3_slot.to_u64()].outbox.join_lobby(deep, FixedBytes32.from_str("Delta"))
+    sim.step(16u32)
+    assert(sim.peers[c3_slot.to_u64()].inbox.state() is .Connected)
+    assert(sim.peers[h_slot.to_u64()].inbox.player_count == 4u8)
+
+    let world = [0u8; 32]
+    for i in 0u64..32u64 { world[i] = (i + 10u64).to_u8() }
+    let resync_pkt = [0u8; 128]
+    let (rlen, rover) = encode_resync_snapshot(500u32, 99u16, 0u16, 0u32, 4u16, world, 8u64, mut resync_pkt)
+    assert(!rover)
+    sim.peers[h_slot.to_u64()].outbox.send_packet(
+        .Peer { id: sim.peers[c3_slot.to_u64()].peer_id },
+        .Reliable,
+        resync_pkt,
+        rlen.to_u64(),
+    )
+
+    let c3_world = [0u8; 32]
+    let resynced = false
+    for _ in 0u32..8u32 {
+        sim.step(16u32)
+        for p in 0u64..sim.peers[c3_slot.to_u64()].inbox.packet_count.to_u64() {
+            let pkt = sim.peers[c3_slot.to_u64()].inbox.packets[p]
+            if pkt.channel() is .Reliable {
+                let tmp = [0u8; 128]
+                let n = sim.peers[c3_slot.to_u64()].inbox.read_packet(pkt, mut tmp)
+                let (h, m, ok) = apply_delta_snapshot(tmp, n.to_u64(), mut c3_world)
+                if ok && h.is_resync() && m.count() == 4u32 && c3_world[0] == 10u8 && c3_world[31] == 41u8 {
+                    resynced = true
+                }
+            }
+        }
+    }
+    assert(resynced)
+
+    sim.peers[h_slot.to_u64()].outbox.leave_lobby()
+    sim.step(16u32)
+    let c3_saw_host_drop = false
+    for i in 0u64..sim.peers[c3_slot.to_u64()].inbox.event_count.to_u64() {
+        if sim.peers[c3_slot.to_u64()].inbox.event(i) is .HostDisconnected {
+            c3_saw_host_drop = true
+        }
+    }
+    assert(c3_saw_host_drop)
+    assert(sim.peers[c3_slot.to_u64()].inbox.state() is .Idle)
+}

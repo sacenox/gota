@@ -1,0 +1,8 @@
+Package {
+    name: "gota.net"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+    ]
+}
