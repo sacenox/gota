@@ -2,6 +2,20 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **`web/shell.js` & `web/gpu.js`:** Added multi-texture registry (`bootGame({ textures })` accepting array or `id -> url | config` map for `texId = 1..31`, reserving `texId = 0` for solid/SDF font), parallel boot/context-restore loading, configurable `filter` (`linear` mipmapped / `nearest`), `wrap` (`clamp` / `repeat`), and `srgb` (`false` default `RGBA8` straight alpha or `true` `SRGB8_ALPHA8`).
+- **`gota.render` & `web/gpu.js`:** Added `CMD_UI_SPRITES` (`16`), `UI_SPRITE_STRIDE` (`16`), `UI_FLAG_NONE` / `UI_FLAG_MULTIPLY`, `CmdWriter.push_ui_sprite`, `push_ui_sprite_rot`, `push_ui_quad_rot`, `push_ui_nine_slice`, and `emit_ui_sprites` for rotated/textured/9-slice 2D UI quads and straight-alpha multiply blending interleaved with `CMD_UI_QUADS` in command-stream order.
+- **`gota.font`:** Added `emit_text_rot` and `emit_text_bytes_rot` for centered rotated SDF text with optional drop shadows.
+- **`gota.render` & `web/gpu.js`:** Added `CMD_WORLD_BIND_TEX` (`17`), `VERT_UV_STRIDE` (`12`), `CmdWriter.emit_world_bind_tex`, and `MeshBuilder.vert_uv` / `quad_uv` / `finish_uv` (6-arg `CMD_UPLOAD_MESH`) so `world3d` samples `uWorldTex` at `vUv` with `alpha < 0.01` discard while keeping 10-float `CMD_UPLOAD_MESH` and untextured `CMD_DRAW_MESH` callers unchanged.
+- **`gota.vfx`:** Added atlas UV support (`DecalPool.spawn_uv`, `ParticlePool.spawn_uv`, `ParticlePool.spawn_burst_uv`), per-point surface `normal` on `RibbonPoint` (`RibbonTrail.push_point_normal`), and surface-hugging `RibbonTrail.emit_surface_mesh` with arc-length tiled UVs.
+- **`gota.physics`:** Added `Bvh.counts`, `BvhExportResult`, and `Bvh.export_into_checked` to detect flat-array export overflow cleanly without altering `Bvh.export_into`.
+
+### Fixed
+- **`gota.math`, `gota.physics`, `gota.vfx`, `gota.input`:** Guarded `clampf`, `FixedClock.advance`, `DecalPool.step`, `ParticlePool.step`, `RibbonTrail.step`, `apply_deadzone`, `InputState.on_look`, `InputState.step_timers`, and `InputState.move_axes` against `NaN` and non-finite inputs.
+- **`gota.vfx`:** Added per-segment `CmdWriter` buffer-capacity checks in `RibbonTrail.emit_mesh` and `RibbonTrail.emit_surface_mesh` (plus per-quad checks in `DecalPool.emit_mesh` and `ParticlePool.emit_mesh`) so buffer exhaustion never emits triangles referencing vertex `0`.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added

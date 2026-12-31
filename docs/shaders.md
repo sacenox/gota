@@ -133,11 +133,39 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 
 ### Varyings
 
-- Shared: `vWorldPos`, `vLocalPos`, `vNormal`, `vColor`, `vEmissive`, `vMat`, `vShadowPos`.
-- GLB-Only: `vUv`, `vIsSkinned`.
+- Shared: `vWorldPos`, `vLocalPos`, `vNormal`, `vUv`, `vColor`, `vEmissive`, `vMat`, `vShadowPos`.
+- GLB-Only: `vIsSkinned`.
+
+### World3D Texture Uniforms (`v0.4.0`)
+
+- `uniform sampler2D uWorldTex` — bound on texture unit `0` when `CMD_WORLD_BIND_TEX` selects a loaded user texture (`texId = 1..31`).
+- `uniform float uHasWorldTex` — `1.0` when `uWorldTex` binds a user texture, `0.0` for untextured draws.
 
 ## Vertex-Alpha VFX & Atmospheric Skybox (`v0.3.0`)
 
 - `world3d` supports per-vertex alpha via `gota.render.FLAG_VERTEX_ALPHA` (`16`). When active, `WORLD3D_VS` reads alpha from the 10th vertex float (`aMat`) multiplied by `uTint.a` while sourcing `vMat` from `uEmissiveMat.w` (defaulting to `SHADING_UNLIT`).
 - `gota.render.FLAG_NO_DEPTH_WRITE` (`32`) disables depth writes independently of blending.
 - `CmdWriter.emit_skybox(...)` (`CMD_SKYBOX`) renders a fullscreen atmospheric sky gradient, sunlit horizon mist, and sun disc glow at `z = 1.0` with `LEQUAL` depth testing and `depthMask(false)`. Games that omit `CMD_SKYBOX` preserve their `CMD_CLEAR` color.
+
+## Multi-Texture Registry, Textured 2D Sprites & Textured 3D VFX (`v0.4.0`)
+
+### Texture Registry (`bootGame({ textures })`)
+
+- `texId = 0` stays reserved for untextured solid quads and the dedicated R8 SDF font atlas (`fontUrl`).
+- User textures occupy `texId = 1..31` (`MAX_TEXTURES = 32`) via `textures`: either an array of `{ id, url, filter?, wrap?, srgb? }` or an object map `{ [id]: url | { url, filter?, wrap?, srgb? } }`.
+- `web/shell.js` fetches and decodes `fontUrl`, `textures`, and `manifestUrl` assets in parallel during boot and on `webglcontextrestored`, using straight alpha (`premultiplyAlpha: 'none'`, `UNPACK_PREMULTIPLY_ALPHA_WEBGL = false`).
+- **Color space & sampling defaults:**
+  - `srgb: false` (default) uploads as linear `gl.RGBA8` so 2D UI sprites and 3D VFX decals match authored straight-alpha pixels without unexpected sRGB gamma shifts. Set `srgb: true` to upload as `gl.SRGB8_ALPHA8` when hardware sRGB-to-linear decoding fits linear HDR world shading.
+  - `filter: "linear"` (default) generates full WebGL2 mipmaps (`LINEAR_MIPMAP_LINEAR` / `LINEAR`); `filter: "nearest"` disables mipmaps (`NEAREST` / `NEAREST`).
+  - `wrap: "clamp"` (default) sets `CLAMP_TO_EDGE`; `wrap: "repeat"` sets `REPEAT` for tileable brush strokes and paper grain.
+
+### 2D UI Sprites, Rotation, 9-Slice & Multiply Blend (`CMD_UI_SPRITES`)
+
+- `CMD_UI_SPRITES` (`16`) executes inline with `CMD_UI_QUADS` (`8`) in exact command-stream order. Each sprite instance occupies 16 floats (`UI_SPRITE_STRIDE`): `(cx, cy, w, h, u0, v0, u1, v1, r, g, b, a, angle_rad, 0, 0, 0)`.
+- `u0 < 0.0` draws rotated solid quads (`push_ui_quad_rot`); `texId = 0` draws rotated SDF font glyphs (`gota.font.emit_text_rot` / `emit_text_bytes_rot`); `texId = 1..31` draws textured RGBA sprites (`push_ui_sprite`, `push_ui_sprite_rot`, `push_ui_nine_slice`).
+- `UI_FLAG_MULTIPLY` (`1`) enables straight-alpha multiply blending (`DST_COLOR, ZERO` with `mix(vec3(1.0), rgb, a)`) for ink-on-paper overlays with fringe-free transparent edges.
+
+### Textured 3D World Meshes (`CMD_UPLOAD_MESH` stride 12 & `CMD_WORLD_BIND_TEX`)
+
+- `MeshBuilder.vert_uv` / `quad_uv` / `finish_uv` upload 12-float vertices (`VERT_UV_STRIDE = 12`: `pos3, normal3, color3, mat1, uv2`) through a 6-arg `CMD_UPLOAD_MESH`. Legacy 5-arg 10-float uploads keep `aUv = (0, 0)`.
+- `CmdWriter.emit_world_bind_tex(mut cmd, tex_id)` (`CMD_WORLD_BIND_TEX = 17`) binds a user texture (`1..31`) or unbinds (`0`) for subsequent `CMD_DRAW_MESH` commands. When `uHasWorldTex > 0.5`, `world3d` multiplies `albedo *= tex.rgb; alpha *= tex.a;` and discards pixels with `alpha < 0.01`, honoring `FLAG_ALPHA_BLEND`, `FLAG_VERTEX_ALPHA`, and `FLAG_NO_DEPTH_WRITE`.
