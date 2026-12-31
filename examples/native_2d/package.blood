@@ -2,14 +2,14 @@ Package {
     name: "gota_native_2d"
     src: "."
     entry: "gota_native_2d.main"
-    caps: [.Env, .Fs, .Stdio, .Scheduler]
-    test_caps: [.Env, .Fs, .Stdio, .Scheduler]
+    caps: [.Env, .Fs, .Net, .Stdio, .Scheduler]
+    test_caps: [.Env, .Fs, .Net, .Stdio, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
-        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Net, .Scheduler], allow_ffi: true }
         Dep { name: "gota.math", caps: [] }
         Dep { name: "gota.render", caps: [] }
         Dep { name: "gota.sprite", caps: [] }

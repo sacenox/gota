@@ -1,8 +1,8 @@
 Package {
     name: "gota.native_host"
     src: "."
-    caps: [.Env, .Fs, .Scheduler]
-    test_caps: [.Env, .Fs, .Scheduler]
+    caps: [.Env, .Fs, .Net, .Scheduler]
+    test_caps: [.Env, .Fs, .Net, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
@@ -13,5 +13,6 @@ Package {
         Dep { name: "gota.math", caps: [] }
         Dep { name: "gota.input", caps: [] }
         Dep { name: "gota.ui", caps: [] }
+        Dep { name: "gota.net", caps: [] }
     ]
 }

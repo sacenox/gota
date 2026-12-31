@@ -120,8 +120,8 @@ if [ "$PURE_DEPS_SRC" = "git_tag" ]; then
 Package {
     name: "gota.native_host"
     src: "."
-    caps: [.Env, .Fs, .Scheduler]
-    test_caps: [.Env, .Fs, .Scheduler]
+    caps: [.Env, .Fs, .Net, .Scheduler]
+    test_caps: [.Env, .Fs, .Net, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
@@ -132,6 +132,7 @@ Package {
         Dep { name: "gota.math", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/math" }, caps: [] }
         Dep { name: "gota.input", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/input" }, caps: [] }
         Dep { name: "gota.ui", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/ui" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "$TAG", path: "pkg/net" }, caps: [] }
     ]
 }
 EOF
@@ -140,8 +141,8 @@ else
 Package {
     name: "gota.native_host"
     src: "."
-    caps: [.Env, .Fs, .Scheduler]
-    test_caps: [.Env, .Fs, .Scheduler]
+    caps: [.Env, .Fs, .Net, .Scheduler]
+    test_caps: [.Env, .Fs, .Net, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
@@ -152,6 +153,7 @@ Package {
         Dep { name: "gota.math", source: .Path { path: "$SRC_PKG_DIR/math" }, caps: [] }
         Dep { name: "gota.input", source: .Path { path: "$SRC_PKG_DIR/input" }, caps: [] }
         Dep { name: "gota.ui", source: .Path { path: "$SRC_PKG_DIR/ui" }, caps: [] }
+        Dep { name: "gota.net", source: .Path { path: "$SRC_PKG_DIR/net" }, caps: [] }
     ]
 }
 EOF
