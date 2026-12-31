@@ -54,6 +54,8 @@ pub struct Spring {
 pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
 pub const ONE: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }
 pub const NO_TURN: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+pub const ZERO_SPRING: Spring = Spring { value: 0.0, target: 0.0, vel: 0.0 }
+pub const ONE_SPRING: Spring = Spring { value: 1.0, target: 1.0, vel: 0.0 }
 
 pub const IDENTITY_AFFINE: Affine = Affine {
     x: Vec3 { x: 1.0, y: 0.0, z: 0.0 }
@@ -514,6 +516,17 @@ pub fn ray_hit_plane_z(ray: Ray3, plane_z: f32) -> Option<Vec3> {
     let t = (plane_z - ray.origin.z) / ray.dir.z
     if t <= 0.0 { return .None }
     .Some(ray.origin.add(ray.dir.scale(t)))
+}
+
+pub fn ray_hit_local_plane_z(ray: Ray3, model: Mat4, max_t: f32) -> Option<Vec3> {
+    let .Some(inv) = mat4_invert(model) else { return .None }
+    let lp0 = mat4_transform_point(inv, ray.origin)
+    let lp1 = mat4_transform_point(inv, ray.origin.add(ray.dir.scale(max_t)))
+    let local_dir = lp1.sub(lp0)
+    if absf(local_dir.z) < 1.0e-7 { return .None }
+    let frac = -lp0.z / local_dir.z
+    if frac <= 0.0 || frac > 1.0 { return .None }
+    .Some(lp0.add(local_dir.scale(frac)))
 }
 
 pub fn ray_hit_aabb(ray: Ray3, lo: Vec3, hi: Vec3, max_t: f32) -> Option<f32> {

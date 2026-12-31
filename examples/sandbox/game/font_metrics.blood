@@ -1,15 +1,14 @@
 namespace gota_sandbox
 
-pub fn sandbox_font_atlas() -> gota.font.FontAtlas {
-    gota.font.FontAtlas {
-        atlas_w: 512.0000
-        atlas_h: 192.0000
-        cell_px: 32.0000
-        cols: 16
-        em_px: 20.0000
-        baseline_y: 22.9238
-        ascent_px: 13.3664
-        advances: [
+pub const FONT_ATLAS: gota.font.FontAtlas = gota.font.FontAtlas {
+    atlas_w: 512.0000
+    atlas_h: 192.0000
+    cell_px: 32.0000
+    cols: 16
+    em_px: 20.0000
+    baseline_y: 22.9238
+    ascent_px: 13.3664
+    advances: [
             0.3481, 0.4561, 0.5210, 0.8379, 0.6958, 1.0020, 0.8721, 0.3062, 
             0.4570, 0.4570, 0.5229, 0.8379, 0.3799, 0.4150, 0.3799, 0.3652, 
             0.6958, 0.6958, 0.6958, 0.6958, 0.6958, 0.6958, 0.6958, 0.6958, 
@@ -37,5 +36,4 @@ pub fn sandbox_font_atlas() -> gota.font.FontAtlas {
             -0.4226, -0.4616, -0.5129, -0.5002, -0.5659, -0.4470, -0.4738, -0.3378, 
             -0.4775, -0.4770, -0.5104, -0.4440, -0.6176, -0.4440, -0.3811, 
         ]
-    }
 }

@@ -1,6 +1,6 @@
 namespace gota.audio
 
-test "sound queue enforces cooldowns, jitter, stereo pan, mute, and cmd drain" {
+test "sound queue enforces cooldowns, jitter, stereo pan, mute, and flat write_out" {
     let q = SoundQueue.new()
     q.configure(1, 0.08, 0.06, 0.10)
 
@@ -15,20 +15,48 @@ test "sound queue enforces cooldowns, jitter, stereo pan, mute, and cmd drain" {
     assert q.events[1].pan >= 0.84
     assert q.events[0].pitch != q.events[1].pitch
 
-    let cmd = [0u32; 32]
-    let data = [0.0f32; 64]
-    let w = gota.render.CmdWriter.new()
-    let drained = q.drain_into(mut w, mut cmd, mut data)
-    assert drained == 2
+    assert std.f32.abs(world_x_to_pan(10.0, 5.0, 0.6) - 0.6) < 0.0005
+    assert std.f32.abs(world_x_to_pan(-10.0, 5.0, 0.4) + 0.4) < 0.0005
+
+    let out = [0.0f32; 16]
+    let written = q.write_out(mut out)
+    assert written == 2
     assert q.count == 0
-    assert cmd[0] == gota.render.CMD_AUDIO_EVENTS
-    assert cmd[2] == 2
-    assert data[0] == 1.0
-    assert data[4] == 1.0
+    assert out[0] == 1.0
+    assert out[4] == 1.0
 
     assert q.toggle_mute()
     q.advance(1.0)
     assert !q.push(1, 0.8, 1.0, 0.0)
     assert !q.toggle_mute()
     assert q.push(1, 0.8, 1.0, 0.0)
+}
+
+test "empty sound queue const, copy derive, and merge_into respect dst cooldowns and mute" {
+    let src = EMPTY_SOUND_QUEUE
+    let copy_src = src
+    assert copy_src.count == 0
+    assert copy_src.clock == 10.0
+
+    src.configure(2, 0.0, 0.0, 0.0)
+    assert src.push(2, 0.9, 1.0, -0.2)
+    assert src.push(2, 0.7, 1.1, 0.2)
+    assert src.push(3, 0.6, 1.0, 0.0)
+
+    let dst = EMPTY_SOUND_QUEUE
+    dst.configure(2, 0.1, 0.0, 0.0)
+    let merged = src.merge_into(mut dst)
+    assert src.count == 0
+    assert merged == 2
+    assert dst.count == 2
+    assert dst.events[0].cue_id == 2
+    assert dst.events[1].cue_id == 3
+
+    dst.set_muted(true)
+    src.advance(0.1)
+    assert src.push(3, 0.5, 1.0, 0.0)
+    let muted_merged = src.merge_into(mut dst)
+    assert src.count == 0
+    assert muted_merged == 0
+    assert dst.count == 0
 }

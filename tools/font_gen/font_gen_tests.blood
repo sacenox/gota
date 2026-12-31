@@ -19,3 +19,12 @@ test "sdf geometry helpers and grayscale png encoder produce valid outputs" {
     assert fmt_f32(-0.5) == "-0.5000"
     assert fmt_f32(12.25) == "12.2500"
 }
+
+test "format_atlas_blood emits pub const FontAtlas with baseline" {
+    let adv = [0.5f64; 95]
+    let offs = [-0.25f64; 95]
+    let src = format_atlas_blood("demo", "FONT_ATLAS", 512, 192, 32, 16, 20.0, 24.5, 13.0, adv, offs)
+    assert src.contains("namespace demo")
+    assert src.contains("pub const FONT_ATLAS: gota.font.FontAtlas = gota.font.FontAtlas {")
+    assert src.contains("baseline_y: 24.5000")
+}

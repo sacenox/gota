@@ -55,3 +55,21 @@ test "cmd writer handles skinned assets and buffer overflow safely" {
     assert !w2.push_light(mut tiny_data, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     assert w2.data_len == 0
 }
+
+test "cmd writer emits sound queue into audio event command" {
+    let q = gota.audio.EMPTY_SOUND_QUEUE
+    q.configure(1, 0.0, 0.0, 0.0)
+    assert q.push(1, 0.75, 1.05, -0.3)
+    assert q.push(2, 0.5, 0.95, 0.4)
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 32]
+    let w = CmdWriter.new()
+    let emitted = w.emit_sound_queue(mut cmd, mut data, mut q)
+    assert emitted == 2
+    assert q.count == 0
+    assert cmd[0] == CMD_AUDIO_EVENTS
+    assert cmd[2] == 2
+    assert data[0] == 1.0
+    assert data[4] == 2.0
+}

@@ -3,6 +3,7 @@ namespace gota.audio
 pub const MAX_SOUND_EVENTS: u64 = 32
 pub const MAX_SOUND_CUES: u64 = 64
 pub const AUDIO_EVENT_FLOATS: u64 = 4
+pub const DEFAULT_MAX_PAN: f32 = 0.85
 
 @repr(C)
 @derive(Copy)
@@ -35,6 +36,7 @@ pub const NO_SOUND_EVENT: SoundEvent = SoundEvent {
 }
 
 @repr(C)
+@derive(Copy)
 pub struct SoundQueue {
     pub events: [SoundEvent; 32]
     pub count: u32
@@ -45,16 +47,18 @@ pub struct SoundQueue {
     pub muted: bool
 }
 
+pub const EMPTY_SOUND_QUEUE: SoundQueue = SoundQueue {
+    events: [NO_SOUND_EVENT; 32]
+    count: 0
+    clock: 10.0
+    last_played: [0.0f32; 64]
+    configs: [DEFAULT_CUE_CONFIG; 64]
+    rng: 0x4D59_5DF4u32
+    muted: false
+}
+
 pub fn SoundQueue.new() -> SoundQueue {
-    SoundQueue {
-        events: [NO_SOUND_EVENT; 32]
-        count: 0
-        clock: 10.0
-        last_played: [0.0f32; 64]
-        configs: [DEFAULT_CUE_CONFIG; 64]
-        rng: 0x4D59_5DF4u32
-        muted: false
-    }
+    EMPTY_SOUND_QUEUE
 }
 
 pub fn SoundQueue.configure(mut q: SoundQueue, cue_id: u32, min_interval: f32, pitch_jitter: f32, gain_jitter: f32) {
@@ -91,9 +95,10 @@ priv fn SoundQueue.next_unit(mut q: SoundQueue) -> f32 {
     ((x & 0xFFFFu32).to_f32() / 32767.5) - 1.0
 }
 
-pub fn world_x_to_pan(world_x: f32, half_span: f32) -> f32 {
+pub fn world_x_to_pan(world_x: f32, half_span: f32, max_pan: f32) -> f32 {
     let span = if half_span > 1.0e-4 { half_span } else { 1.0 }
-    std.f32.clamp(world_x / span, -0.85, 0.85)
+    let lim = std.f32.clamp(max_pan, 0.0, 1.0)
+    std.f32.clamp(world_x / span, -lim, lim)
 }
 
 pub fn SoundQueue.push(mut q: SoundQueue, cue_id: u32, vol: f32, pitch: f32, pan: f32) -> bool {
@@ -125,26 +130,24 @@ pub fn SoundQueue.push(mut q: SoundQueue, cue_id: u32, vol: f32, pitch: f32, pan
 }
 
 pub fn SoundQueue.push_world(mut q: SoundQueue, cue_id: u32, world_x: f32, half_span: f32, vol: f32, pitch: f32) -> bool {
-    q.push(cue_id, vol, pitch, world_x_to_pan(world_x, half_span))
+    q.push(cue_id, vol, pitch, world_x_to_pan(world_x, half_span, DEFAULT_MAX_PAN))
 }
 
-pub fn SoundQueue.drain_into(mut q: SoundQueue, mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32]) -> u32 {
-    if q.muted || q.count == 0 {
-        q.count = 0
+pub fn SoundQueue.merge_into(mut src: SoundQueue, mut dst: SoundQueue) -> u32 {
+    if src.muted || src.count == 0 {
+        src.count = 0
         return 0
     }
-    let off = w.data_len.to_u32()
-    let written: u32 = 0
-    let n = std.num.min(q.count.to_u64(), MAX_SOUND_EVENTS)
+    let merged: u32 = 0
+    let n = std.num.min(src.count.to_u64(), MAX_SOUND_EVENTS)
     for i in 0u64..n {
-        let e = q.events[i]
-        if w.push_audio_event(mut data, e.cue_id.to_f32(), e.vol, e.pitch, e.pan) {
-            written += 1
+        let e = src.events[i]
+        if dst.push(e.cue_id, e.vol, e.pitch, e.pan) {
+            merged += 1
         }
     }
-    w.emit_audio_events(mut cmd, written, off)
-    q.count = 0
-    written
+    src.count = 0
+    merged
 }
 
 pub fn SoundQueue.write_out(mut q: SoundQueue, mut out: [f32]) -> u32 {

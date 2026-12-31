@@ -431,6 +431,30 @@ pub fn CmdWriter.emit_audio_events(mut w: CmdWriter, mut cmd: [u32], event_count
     w.push_cmd2(mut cmd, CMD_AUDIO_EVENTS, event_count, data_off)
 }
 
+pub fn CmdWriter.emit_sound_queue(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut q: gota.audio.SoundQueue,
+) -> u32 {
+    if q.muted || q.count == 0 {
+        q.count = 0
+        return 0
+    }
+    let off = w.data_len.to_u32()
+    let written: u32 = 0
+    let n = std.num.min(q.count.to_u64(), gota.audio.MAX_SOUND_EVENTS)
+    for i in 0u64..n {
+        let e = q.events[i]
+        if w.push_audio_event(mut data, e.cue_id.to_f32(), e.vol, e.pitch, e.pan) {
+            written += 1
+        }
+    }
+    w.emit_audio_events(mut cmd, written, off)
+    q.count = 0
+    written
+}
+
 pub fn MeshBuilder.begin(w: CmdWriter) -> MeshBuilder {
     MeshBuilder {
         base_data: w.data_len

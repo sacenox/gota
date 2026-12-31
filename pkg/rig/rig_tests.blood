@@ -114,3 +114,21 @@ test "invalid glb header fails with RigError" {
     }
     assert !ok
 }
+
+test "read_clip_from reuses parsed glb cursor and eval_pose_into writes caller slices" {
+    let glb_bytes = make_test_glb()
+    let skel = Skeleton.read_glb(glb_bytes, 0)?
+    let glb = Glb.open(glb_bytes)?
+    let doc = std.json.Cursor.new(glb_bytes[glb.json_start..glb.json_end])
+
+    let clip_a = skel.read_clip_from(glb, doc, glb_bytes, "rise", 5, 1.0, "Body", 1)?
+    let clip_b = skel.read_clip_from(glb, doc, glb_bytes, "rise", 5, 1.0, "Body", 1)?
+    assert clip_a.key_count == clip_b.key_count
+
+    let joints = [gota.math.IDENTITY_AFFINE; 2]
+    let morphs = [0.0f32; 1]
+    skel.eval_pose_into(clip_a, 0.5, gota.math.vec3(3.0, 0.0, 0.0), 1.0, mut joints, mut morphs)
+    assert gota.math.absf(joints[0].origin.x - 4.0) < 0.001
+    assert gota.math.absf(joints[1].origin.y - 0.25) < 0.001
+    assert gota.math.absf(morphs[0] - 0.4) < 0.001
+}

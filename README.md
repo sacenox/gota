@@ -24,18 +24,18 @@ Gota splits every game along a clean declarative boundary:
 
 | Package | Namespace | Purpose |
 | :--- | :--- | :--- |
-| `pkg/math` | `gota.math` | `@repr(C)` `Vec3`, `Quat`, `Affine`, `Mat4`, `Ray3`, AABB/plane intersections, screen projection, easing, analytical critically damped `Spring` |
-| `pkg/render` | `gota.render` | Zero-GC linear-memory `CmdWriter`, procedural `MeshBuilder`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
+| `pkg/math` | `gota.math` | `@repr(C)` `Vec3`, `Quat`, `Affine`, `Mat4`, `Ray3`, AABB/plane/local-plane intersections, screen projection, easing, analytical critically damped `Spring` (`ZERO_SPRING`, `ONE_SPRING`) |
+| `pkg/render` | `gota.render` | Zero-GC linear-memory `CmdWriter` (including `emit_sound_queue`), procedural `MeshBuilder`, generic `SHADING_PBR` / `SHADING_UNLIT` / `SHADING_CUSTOM_0..N` command ABI |
 | `pkg/font` | `gota.font` | Data-driven `FontAtlas`, optional `TextStyle` drop shadow, SDF text measurement and quad emission |
-| `pkg/rig` | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, parameterized TRS + morph-target clip sampler and cross-clip blender |
-| `pkg/camera` | `gota.camera` | `CameraPose`, `CameraOutput`, spring-damped pan/orbit/zoom controller, cursor-anchored wheel zoom, smooth crane-arc transitions, texel-snapped `make_shadow_view` |
-| `pkg/audio` | `gota.audio` | Deterministic `SoundQueue` ring buffer, per-cue cooldowns, xorshift32 pitch/gain jitter, world-position stereo pan, mute toggle, `CmdWriter` drain |
+| `pkg/rig` | `gota.rig` | `JointPose` + `eval_rig_fk`, zero-alloc GLB accessor reader, glTF skin/inverse-bind loader, single-parse `read_clip_from`, zero-copy `eval_pose_into`, TRS + morph-target clip sampler and cross-clip blender |
+| `pkg/camera` | `gota.camera` | `CameraPose`, `CameraOutput`, const-constructible `OrbitCamera` (asymmetric & zoom-coupled pan bounds, configurable drag/wheel sensitivity), `IsoFollowCamera`, crane-arc transitions, texel-snapped `make_shadow_view` |
+| `pkg/audio` | `gota.audio` | Zero-dependency `@derive(Copy)` `SoundQueue` (`EMPTY_SOUND_QUEUE`), `merge_into`, per-cue cooldowns, xorshift32 pitch/gain jitter, parameterized stereo pan, mute toggle, flat `[cue_id, vol, pitch, pan]` `write_out` |
 
 ### Native CLI Tools (`tools/*`)
 
 | Package | Namespace | Purpose |
 | :--- | :--- | :--- |
-| `tools/font_gen` | `gota.font_gen` | Pure-Blood TTF parser & SDF atlas PNG + `gota.font.FontAtlas` Blood code generator (`--ttf`, `--out-png`, `--out-blood`, `--namespace`, `--cell`, `--em`, `--spread`) |
+| `tools/font_gen` | `gota.font_gen` | Pure-Blood TTF parser & SDF atlas PNG + `pub const FONT_ATLAS: gota.font.FontAtlas` Blood code generator (`--ttf`, `--out-png`, `--out-blood`, `--namespace`, `--const`, `--cell`, `--em`, `--spread`, `--baseline`) |
 | `tools/glb_tools` | `gota.glb_tools` | GLB binary R/W, Z-up→Y-up `pivots`, `pivots-pack` bufferView deduplication, configurable `optimize-textures`, declarative `gen-manifest` (`assets.json` → `manifest.json` + Blood `ASSET_*`/rig codegen) |
 | `tools/sfx_qa` | `gota.sfx_qa` | Parameterized PCM-16 WAV encoder/decoder, `finalize_oneshot` mastering (DC removal, cosine fade, soft-clip, peak normalize), automated clip/NaN/click QA checker, and test click synthesis |
 
@@ -43,14 +43,15 @@ Gota splits every game along a clean declarative boundary:
 
 | Path | Role |
 | :--- | :--- |
-| `web/shell.js` | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, audioCues, shaders, onFrame, persistence, debugHooks })` |
-| `web/gpu.js` | WebGL2 command executor with GGX PBR, 2048px PCF shadow map, 16-bone skinning, instancing, half-res bloom, ACES + FXAA, optional custom shader hooks |
-| `web/glb.js` | Standalone glTF 2.0 / GLB loader with manifest-driven `doubleSided`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
-| `web/audio.js` | Config-driven `createAudioShell(cueFiles)` with gesture unlock, `DynamicsCompressorNode`, smooth mute, stereo pan, failed-cue tracking |
+| `web/shell.js` | Configurable `bootGame({ wasmUrl, ffiPrefix, manifestUrl, fontUrl, audioCues, audioOptions, shaders, onInit, assetOptions, onFrame, persistence, debugHooks })` |
+| `web/gpu.js` | WebGL2 command executor with GGX PBR, 2048px PCF shadow map, 16-bone skinning, instancing, half-res bloom, ACES + FXAA, and custom shader hooks ([docs/shaders.md](docs/shaders.md)) |
+| `web/glb.js` | Standalone glTF 2.0 / GLB loader preserving rest TRS, local bounds, optional `TANGENT`, `doubleSided: "gltf" \| true \| false`, sRGB/linear mipmaps, `KHR_materials_transmission`, `KHR_materials_emissive_strength` |
+| `web/audio.js` | Config-driven `createAudioShell(cueFiles, { masterGain, debounceMs, autoPreload })` with upfront `OfflineAudioContext` decoding, gesture unlock, `DynamicsCompressorNode`, `playEvents` batch playback, smooth mute, stereo pan |
 | `scripts/test-all.sh` | Runs `blood test` across all `pkg/*`, `tools/*`, and `examples/sandbox/game` |
 | `scripts/baku.sh` | Baku (`ba`) + Blood toolchain wrapper |
 | `scripts/shots.sh` | Readiness-polled headless Chromium WebGL2 screenshot harness |
 | `scripts/bench.sh` | Portable WebGL2 GPU/CPU pass-timing profiler for Chromium and Firefox (`--help` for options) |
+| `scripts/sync-web.sh` | Copies `web/{audio,glb,gpu,shell}.js` into a consuming game's web directory with a `gota-web.json` commit stamp |
 
 ## Quickstart
 

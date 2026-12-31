@@ -31,3 +31,43 @@ test "make_shadow_view snaps sub-texel target jitter to identical matrices" {
         assert gota.math.absf(a.m[i] - b.m[i]) < 0.002
     }
 }
+
+test "const orbit camera supports asymmetric and zoom-coupled pan bounds" {
+    let cam = EMPTY_ORBIT_CAMERA
+    cam.config.pan_min_x = -1.0
+    cam.config.pan_max_x = 3.0
+    cam.config.pan_zoom_couple = 1.0
+    cam.zoom.target = cam.config.max_zoom
+    cam.pan_x.target = 2.0
+    cam.clamp_targets()
+    assert gota.math.absf(cam.pan_x.target) < 0.0005
+
+    cam.zoom.target = cam.config.min_zoom
+    cam.pan_x.target = 5.0
+    cam.clamp_targets()
+    assert gota.math.absf(cam.pan_x.target - 3.0) < 0.0005
+
+    cam.pan_x.target = -5.0
+    cam.clamp_targets()
+    assert gota.math.absf(cam.pan_x.target + 1.0) < 0.0005
+}
+
+test "iso follow camera springs toward target, curves zoom, and picks ground plane" {
+    let cam = EMPTY_ISO_FOLLOW_CAMERA
+    cam.snap_target(4.0, -2.0)
+    assert gota.math.absf(cam.target_x.value - 4.0) < 0.0001
+    assert gota.math.absf(cam.target_z.value + 2.0) < 0.0001
+
+    cam.set_target(10.0, 6.0)
+    assert cam.wheel_zoom(200.0)
+    for _ in 0u32..180u32 {
+        let _ = cam.step(1.0 / 60.0)
+    }
+    assert gota.math.absf(cam.target_x.value - 10.0) < 0.005
+    assert gota.math.absf(cam.target_z.value - 6.0) < 0.005
+    assert cam.distance() > cam.config.min_dist && cam.distance() <= cam.config.max_dist
+
+    let .Some(hit) = cam.ray_hit_plane_y(640.0, 360.0, 1280.0, 720.0, 0.0) else { assert false; return }
+    assert gota.math.absf(hit.x - 10.0) < 0.05
+    assert gota.math.absf(hit.z - 6.0) < 0.05
+}

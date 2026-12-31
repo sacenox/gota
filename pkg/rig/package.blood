@@ -3,6 +3,6 @@ Package {
     src: "."
     caps: []
     deps: [
-        Dep { name: "gota.math", source: .Path { path: "../math" }, caps: [] }
+        Dep { name: "gota.math", caps: [] }
     ]
 }

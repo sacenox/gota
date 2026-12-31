@@ -40,6 +40,15 @@ pub struct OrbitConfig {
     pub yaw_limit: f32
     pub pan_limit_x: f32
     pub pan_limit_y: f32
+    pub pan_min_x: f32
+    pub pan_max_x: f32
+    pub pan_min_y: f32
+    pub pan_max_y: f32
+    pub pan_zoom_couple: f32
+    pub drag_yaw_speed: f32
+    pub drag_pitch_speed: f32
+    pub drag_pan_speed: f32
+    pub wheel_zoom_speed: f32
     pub pan_speed: f32
     pub zoom_key_speed: f32
     pub pan_omega: f32
@@ -58,42 +67,65 @@ pub struct OrbitCamera {
     pub pitch: gota.math.Spring
 }
 
+pub const DEFAULT_ORBIT_CONFIG: OrbitConfig = OrbitConfig {
+    pivot: gota.math.ZERO
+    base_dist: 6.0
+    base_elev: 0.38
+    base_yaw: 0.0
+    focal: 50.0
+    sensor: 36.0
+    hero_aspect: 16.0 / 9.0
+    near: 0.1
+    far: 200.0
+    shift_ratio: 0.0
+    shift_angle_max: 0.0
+    min_zoom: 0.35
+    max_zoom: 2.2
+    min_elev: 0.08
+    max_elev: 1.32
+    yaw_limit: 0.0
+    pan_limit_x: 6.0
+    pan_limit_y: 4.0
+    pan_min_x: 0.0
+    pan_max_x: 0.0
+    pan_min_y: 0.0
+    pan_max_y: 0.0
+    pan_zoom_couple: 0.0
+    drag_yaw_speed: 0.0052
+    drag_pitch_speed: 0.0046
+    drag_pan_speed: 0.002
+    wheel_zoom_speed: 0.00125
+    pan_speed: 6.0
+    zoom_key_speed: 1.15
+    pan_omega: 15.0
+    zoom_omega: 12.0
+    orbit_omega: 14.0
+}
+
+pub const EMPTY_ORBIT_CAMERA: OrbitCamera = OrbitCamera {
+    config: DEFAULT_ORBIT_CONFIG
+    pan_x: gota.math.ZERO_SPRING
+    pan_y: gota.math.ZERO_SPRING
+    zoom: gota.math.ONE_SPRING
+    yaw: gota.math.ZERO_SPRING
+    pitch: gota.math.ZERO_SPRING
+}
+
 pub fn default_orbit_config(pivot: gota.math.Vec3, base_dist: f32) -> OrbitConfig {
-    OrbitConfig {
-        pivot
-        base_dist
-        base_elev: 0.38
-        base_yaw: 0.0
-        focal: 50.0
-        sensor: 36.0
-        hero_aspect: 16.0 / 9.0
-        near: 0.1
-        far: 200.0
-        shift_ratio: 0.0
-        shift_angle_max: 0.0
-        min_zoom: 0.35
-        max_zoom: 2.2
-        min_elev: 0.08
-        max_elev: 1.32
-        yaw_limit: 0.0
-        pan_limit_x: 6.0
-        pan_limit_y: 4.0
-        pan_speed: 6.0
-        zoom_key_speed: 1.15
-        pan_omega: 15.0
-        zoom_omega: 12.0
-        orbit_omega: 14.0
-    }
+    let cfg = DEFAULT_ORBIT_CONFIG
+    cfg.pivot = pivot
+    cfg.base_dist = base_dist
+    cfg
 }
 
 pub fn OrbitCamera.new(config: OrbitConfig) -> OrbitCamera {
     OrbitCamera {
         config
-        pan_x: gota.math.spring_settled(0.0)
-        pan_y: gota.math.spring_settled(0.0)
-        zoom: gota.math.spring_settled(1.0)
+        pan_x: gota.math.ZERO_SPRING
+        pan_y: gota.math.ZERO_SPRING
+        zoom: gota.math.ONE_SPRING
         yaw: gota.math.spring_settled(config.base_yaw)
-        pitch: gota.math.spring_settled(0.0)
+        pitch: gota.math.ZERO_SPRING
     }
 }
 
@@ -118,16 +150,27 @@ pub fn OrbitCamera.clamp_targets(mut cam: OrbitCamera) {
             cfg.base_yaw + cfg.yaw_limit,
         )
     }
-    cam.pan_x.target = gota.math.clampf(cam.pan_x.target, -cfg.pan_limit_x, cfg.pan_limit_x)
-    cam.pan_y.target = gota.math.clampf(cam.pan_y.target, -cfg.pan_limit_y, cfg.pan_limit_y)
+    let pan_scale = if cfg.pan_zoom_couple > 0.0 {
+        let span = gota.math.maxf(cfg.max_zoom - cfg.min_zoom, 0.001)
+        let zoom_in_t = gota.math.clampf((cfg.max_zoom - cam.zoom.target) / span, 0.0, 1.0)
+        gota.math.lerpf(1.0 - gota.math.clampf(cfg.pan_zoom_couple, 0.0, 1.0), 1.0, zoom_in_t)
+    } else {
+        1.0
+    }
+    let lo_x = if cfg.pan_min_x < cfg.pan_max_x { cfg.pan_min_x } else { -cfg.pan_limit_x }
+    let hi_x = if cfg.pan_min_x < cfg.pan_max_x { cfg.pan_max_x } else { cfg.pan_limit_x }
+    let lo_y = if cfg.pan_min_y < cfg.pan_max_y { cfg.pan_min_y } else { -cfg.pan_limit_y }
+    let hi_y = if cfg.pan_min_y < cfg.pan_max_y { cfg.pan_max_y } else { cfg.pan_limit_y }
+    cam.pan_x.target = gota.math.clampf(cam.pan_x.target, lo_x * pan_scale, hi_x * pan_scale)
+    cam.pan_y.target = gota.math.clampf(cam.pan_y.target, lo_y * pan_scale, hi_y * pan_scale)
 }
 
 pub fn OrbitCamera.drag(mut cam: OrbitCamera, dx: f32, dy: f32, orbit: bool) {
     if orbit {
-        cam.yaw.target -= dx * 0.0052
-        cam.pitch.target += dy * 0.0046
+        cam.yaw.target -= dx * cam.config.drag_yaw_speed
+        cam.pitch.target += dy * cam.config.drag_pitch_speed
     } else {
-        let scale = 0.008 * cam.config.base_dist * cam.zoom.target * 0.25
+        let scale = cam.config.drag_pan_speed * cam.config.base_dist * cam.zoom.target
         cam.pan_x.target -= dx * scale
         cam.pan_y.target += dy * scale
     }
@@ -200,7 +243,7 @@ pub fn OrbitCamera.pointer_ray(cam: OrbitCamera, nx: f32, ny: f32, aspect: f32) 
 pub fn OrbitCamera.wheel_zoom(mut cam: OrbitCamera, delta_y: f32, nx: f32, ny: f32, aspect: f32, anchor_plane_z: f32) -> bool {
     let cfg = cam.config
     let clamped = gota.math.clampf(delta_y, -240.0, 240.0)
-    let factor = gota.math.expf(clamped * 0.00125)
+    let factor = gota.math.expf(clamped * cfg.wheel_zoom_speed)
     let prev = cam.zoom.target
     let next = gota.math.clampf(prev * factor, cfg.min_zoom, cfg.max_zoom)
     if next == prev { return false }
@@ -231,6 +274,7 @@ pub fn OrbitCamera.step(mut cam: OrbitCamera, dt: f32, pan_x_dir: f32, pan_y_dir
             cfg.min_zoom,
             cfg.max_zoom,
         )
+        cam.clamp_targets()
     }
     if pan_x_dir != 0.0 || pan_y_dir != 0.0 {
         let speed = cfg.pan_speed * gota.math.maxf(0.35, cam.zoom.target) * dt
@@ -245,6 +289,144 @@ pub fn OrbitCamera.step(mut cam: OrbitCamera, dt: f32, pan_x_dir: f32, pan_y_dir
     if cam.yaw.step(cfg.orbit_omega, dt) { moved = true }
     if cam.pitch.step(cfg.orbit_omega, dt) { moved = true }
     moved
+}
+
+@repr(C)
+@derive(Copy)
+pub struct IsoFollowConfig {
+    pub yaw: f32
+    pub elev: f32
+    pub fov_rad: f32
+    pub near: f32
+    pub far: f32
+    pub min_dist: f32
+    pub max_dist: f32
+    pub default_zoom: f32
+    pub zoom_curve: f32
+    pub follow_omega: f32
+    pub zoom_omega: f32
+    pub wheel_zoom_speed: f32
+    pub target_y: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct IsoFollowCamera {
+    pub config: IsoFollowConfig
+    pub target_x: gota.math.Spring
+    pub target_z: gota.math.Spring
+    pub zoom: gota.math.Spring
+}
+
+pub const DEFAULT_ISO_FOLLOW_CONFIG: IsoFollowConfig = IsoFollowConfig {
+    yaw: 0.7853982
+    elev: 0.85
+    fov_rad: 0.6981317
+    near: 0.2
+    far: 160.0
+    min_dist: 8.0
+    max_dist: 24.0
+    default_zoom: 0.5
+    zoom_curve: 1.4
+    follow_omega: 10.0
+    zoom_omega: 12.0
+    wheel_zoom_speed: 0.001
+    target_y: 0.0
+}
+
+pub const EMPTY_ISO_FOLLOW_CAMERA: IsoFollowCamera = IsoFollowCamera {
+    config: DEFAULT_ISO_FOLLOW_CONFIG
+    target_x: gota.math.ZERO_SPRING
+    target_z: gota.math.ZERO_SPRING
+    zoom: gota.math.Spring { value: 0.5, target: 0.5, vel: 0.0 }
+}
+
+pub fn IsoFollowCamera.new(config: IsoFollowConfig, x: f32, z: f32) -> IsoFollowCamera {
+    let z0 = gota.math.clampf(config.default_zoom, 0.0, 1.0)
+    IsoFollowCamera {
+        config
+        target_x: gota.math.spring_settled(x)
+        target_z: gota.math.spring_settled(z)
+        zoom: gota.math.spring_settled(z0)
+    }
+}
+
+pub fn IsoFollowCamera.set_target(mut cam: IsoFollowCamera, x: f32, z: f32) {
+    cam.target_x.target = x
+    cam.target_z.target = z
+}
+
+pub fn IsoFollowCamera.snap_target(mut cam: IsoFollowCamera, x: f32, z: f32) {
+    cam.target_x = gota.math.spring_settled(x)
+    cam.target_z = gota.math.spring_settled(z)
+}
+
+pub fn IsoFollowCamera.wheel_zoom(mut cam: IsoFollowCamera, delta_y: f32) -> bool {
+    let clamped = gota.math.clampf(delta_y, -240.0, 240.0)
+    let prev = cam.zoom.target
+    let next = gota.math.clampf(prev + clamped * cam.config.wheel_zoom_speed, 0.0, 1.0)
+    if next == prev { return false }
+    cam.zoom.target = next
+    true
+}
+
+pub fn IsoFollowCamera.step(mut cam: IsoFollowCamera, dt: f32) -> bool {
+    let moved = false
+    if cam.target_x.step(cam.config.follow_omega, dt) { moved = true }
+    if cam.target_z.step(cam.config.follow_omega, dt) { moved = true }
+    if cam.zoom.step(cam.config.zoom_omega, dt) { moved = true }
+    moved
+}
+
+pub fn IsoFollowCamera.distance(cam: IsoFollowCamera) -> f32 {
+    let z = gota.math.clampf(cam.zoom.value, 0.0, 1.0)
+    let curved = if z <= 0.0 {
+        0.0
+    } else if cam.config.zoom_curve > 0.0 && cam.config.zoom_curve != 1.0 {
+        std.f32.pow(z, cam.config.zoom_curve)
+    } else {
+        z
+    }
+    gota.math.lerpf(cam.config.min_dist, cam.config.max_dist, curved)
+}
+
+pub fn IsoFollowCamera.compute(cam: IsoFollowCamera, aspect: f32) -> CameraOutput {
+    let cfg = cam.config
+    let target = gota.math.vec3(cam.target_x.value, cfg.target_y, cam.target_z.value)
+    let dist = cam.distance()
+    let ce = gota.math.cosf(cfg.elev)
+    let se = gota.math.sinf(cfg.elev)
+    let sy = gota.math.sinf(cfg.yaw)
+    let cy = gota.math.cosf(cfg.yaw)
+    let eye = gota.math.vec3(
+        target.x + dist * ce * sy,
+        target.y + dist * se,
+        target.z + dist * ce * cy,
+    )
+    let proj = gota.math.mat4_perspective(cfg.fov_rad, aspect, cfg.near, cfg.far)
+    let view = gota.math.mat4_look_at(eye, target, gota.math.vec3(0.0, 1.0, 0.0))
+    CameraOutput {
+        view_proj: gota.math.mat4_mul(proj, view)
+        view
+        proj
+        position: eye
+        forward: target.sub(eye).normalize()
+    }
+}
+
+pub fn IsoFollowCamera.ray_hit_plane_y(
+    cam: IsoFollowCamera,
+    px: f32,
+    py: f32,
+    width: f32,
+    height: f32,
+    plane_y: f32,
+) -> Option<gota.math.Vec3> {
+    let aspect = width / gota.math.maxf(height, 1.0)
+    let out = cam.compute(aspect)
+    let .Some(inv) = gota.math.mat4_invert(out.view_proj) else { return .None }
+    let ray = gota.math.screen_ray(inv, px, py, width, height)
+    gota.math.ray_hit_plane_y(ray, plane_y)
 }
 
 pub fn lerp_camera_pose(a: CameraPose, b: CameraPose, t: f32, crane_arc_y: f32) -> CameraPose {

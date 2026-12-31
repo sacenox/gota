@@ -227,8 +227,10 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
     Skeleton { joints, joint_count: jcount, node_to_joint }
 }
 
-pub fn Skeleton.read_clip(
+pub fn Skeleton.read_clip_from(
     skel: Skeleton,
+    glb: Glb,
+    doc: std.json.Cursor,
     bytes: [u8],
     clip_name: str,
     key_count: u64,
@@ -240,8 +242,6 @@ pub fn Skeleton.read_clip(
         fail RigError { message: "Clip sample count must equal at least 2." }
     }
     let mcount = if morph_count > MAX_MORPH_TARGETS { MAX_MORPH_TARGETS } else { morph_count }
-    let glb = Glb.open(bytes)?
-    let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
     let morph_node = find_node_index(doc, morph_node_name)?
     let keys = Vec.filled<TrsKey>(key_count * skel.joint_count, STILL_KEY)
     let morphs = Vec.filled<f32>(key_count * mcount, 0.0)
@@ -296,6 +296,20 @@ pub fn Skeleton.read_clip(
     }
 }
 
+pub fn Skeleton.read_clip(
+    skel: Skeleton,
+    bytes: [u8],
+    clip_name: str,
+    key_count: u64,
+    duration: f32,
+    morph_node_name: str,
+    morph_count: u64,
+) -> AnimClip fails { RigError, std.json.Bad } {
+    let glb = Glb.open(bytes)?
+    let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
+    skel.read_clip_from(glb, doc, bytes, clip_name, key_count, duration, morph_node_name, morph_count)?
+}
+
 priv fn sample_clip_key(clip: AnimClip, before: u64, blend: f32, j: u64) -> TrsKey {
     let a = clip.keys[before * clip.joint_count + j]
     let b = clip.keys[(before + 1) * clip.joint_count + j]
@@ -306,14 +320,21 @@ priv fn sample_clip_key(clip: AnimClip, before: u64, blend: f32, j: u64) -> TrsK
     }
 }
 
-pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
+pub fn Skeleton.eval_pose_into(
+    skel: Skeleton,
+    clip: AnimClip,
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
     let p = gota.math.clampf(phase, 0.0, 1.0)
     let at = p * (clip.key_count - 1).to_f32()
     let before = std.num.min(gota.math.floorf(at).to_u64(), clip.key_count - 2)
     let blend = at - before.to_f32()
-    let world = [gota.math.IDENTITY_AFFINE; 16]
-    let skin = [gota.math.IDENTITY_AFFINE; 16]
-    for j in 0u64..skel.joint_count {
+    let jcount = std.num.min(skel.joint_count, out_joints.len)
+    for j in 0u64..jcount {
         let k = sample_clip_key(clip, before, blend, j)
         let placed = gota.math.Affine.placed(k.turn, k.offset)
         let own = gota.math.Affine {
@@ -323,7 +344,7 @@ pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: got
             origin: placed.origin
         }
         let parent = skel.joints[j].parent
-        world[j] = if parent == NO_PARENT {
+        out_joints[j] = if parent == NO_PARENT || parent >= jcount {
             gota.math.Affine {
                 x: own.x.scale(scale)
                 y: own.y.scale(scale)
@@ -331,16 +352,24 @@ pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: got
                 origin: own.origin.scale(scale).add(place)
             }
         } else {
-            world[parent].after(own)
+            out_joints[parent].after(own)
         }
-        skin[j] = world[j].after(skel.joints[j].unbind)
     }
-    let out_morphs = [0.0f32; 4]
-    for mi in 0u64..clip.morph_count {
+    for j in 0u64..jcount {
+        out_joints[j] = out_joints[j].after(skel.joints[j].unbind)
+    }
+    let mcount = std.num.min(clip.morph_count, out_morphs.len)
+    for mi in 0u64..mcount {
         let a = clip.morphs[before * clip.morph_count + mi]
         let b = clip.morphs[(before + 1) * clip.morph_count + mi]
         out_morphs[mi] = a + (b - a) * blend
     }
+}
+
+pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
+    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let out_morphs = [0.0f32; 4]
+    skel.eval_pose_into(clip, phase, place, scale, mut skin, mut out_morphs)
     RigPose {
         joints: skin
         joint_count: skel.joint_count
