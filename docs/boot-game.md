@@ -32,6 +32,7 @@ const api = await bootGame({
   mode2d: false,
   pointerLock: false,
   wantsPointerLock: null,
+  net: null,
   assetOptions: null,
   onInit: null,
   onFrame: null,
@@ -58,6 +59,7 @@ const api = await bootGame({
 | `mode2d` | `false` | Skips 3D shadow texture binding on `CMD_CLEAR` and selects 2D post-processing when no 3D commands run |
 | `pointerLock` | `false` | Requests Pointer Lock on canvas click; queries `${ffiPrefix}_wants_pointer_lock(statePtr)` or `gota_wants_pointer_lock(statePtr)` when exported and releases Pointer Lock after `step` when it returns `0` |
 | `wantsPointerLock` | `null` | Optional `(blood, statePtr) => boolean` override taking priority over `pointerLock` |
+| `net` | `null` | Optional `web/net.js` config (`{ mode: 'broadcast' \| 'webrtc' \| 'ws', signalingUrl?, relayUrl?, iceServers?, onInviteOverlay? }`) bridging `NetInbox`/`NetOutbox` when net exports exist; pass `false` to disable. See [docs/api-net.md](api-net.md) |
 | `assetOptions` | `null` | Optional `(manifestEntry) => { doubleSided: 'gltf' \| true \| false }` passed to `loadGlb` |
 | `onInit` | `null` | Callback `({ blood, statePtr, canvas })` invoked immediately after `${ffiPrefix}_init` and `persistence.load` |
 | `onFrame` | `null` | Callback `({ dt, blood, statePtr, gpu, audio, canvas })` invoked after each GPU frame execution |
@@ -85,6 +87,7 @@ const api = await bootGame({
 - `${ffiPrefix}_input_pointer_lock(state_ptr, locked)` — `1` locked, `0` unlocked.
 - `${ffiPrefix}_input_gamepad(state_ptr, lx, ly, rx, ry, lt, rt, buttons, connected)` — polled each frame from `navigator.getGamepads()`.
 - `${ffiPrefix}_wants_pointer_lock(state_ptr) -> u32` (or `gota_wants_pointer_lock`) — controls dynamic Pointer Lock acquisition and automatic `document.exitPointerLock()` release.
+- `${ffiPrefix}_net_in_capacity() -> u32`, `${ffiPrefix}_net_out_capacity() -> u32`, `${ffiPrefix}_net_apply(state_ptr, in_ptr, in_len)`, `${ffiPrefix}_net_drain(state_ptr, out_ptr, out_cap) -> u32`: optional multiplayer binary bus bridged to `web/net.js` (`?join=CODE` startup invite, clipboard, WebRTC DataChannels, WebSocket relay, and `BroadcastChannel` local tabs). See [docs/api-net.md](api-net.md).
 
 ## Dual-Target `State.new()` and `State.init()` Convention
 

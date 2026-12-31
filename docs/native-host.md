@@ -6,16 +6,16 @@
 
 Blood `0.0.29` restricts `std.Unsafe` in `.Git` dependencies, so native launchers vendor `pkg/{window,gl,audio_out,native_host}` under `native/vendor/gota/` while the game simulation package keeps `caps: []` and imports pure runtime packages from git tags.
 
-Sync the four native packages into `native/vendor/gota/`, rewrite `native_host/package.blood`'s five pure `caps: []` dependencies to match `--tag` (or local paths when omitted), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
+Sync the four native packages into `native/vendor/gota/`, rewrite `native_host/package.blood`'s six pure `caps: []` dependencies to match `--tag` (or local paths when omitted), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.8.4
+./scripts/sync-native.sh /path/to/my_game --tag v0.9.0
 ```
 
-Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `shell.js`) with `0644` permissions:
+Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `net.js`, `shell.js`) with `0644` permissions:
 
 ```bash
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.8.4
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.9.0
 ```
 
 Configure the game root `workspace.blood` to cover the pure simulation package, the vendored native host packages, and the native desktop binary:
@@ -33,22 +33,23 @@ Workspace {
 }
 ```
 
-In `native/package.blood`, declare `ffi: Ffi {}`, capabilities `[.Env, .Fs, .Stdio, .Scheduler]`, and `allow_ffi: true` on `gota.window`, `gota.gl`, `gota.audio_out`, and `gota.native_host`:
+In `native/package.blood`, declare `ffi: Ffi {}`, capabilities `[.Env, .Fs, .Net, .Stdio, .Scheduler]`, and `allow_ffi: true` on `gota.window`, `gota.gl`, `gota.audio_out`, and `gota.native_host`:
 
 ```blood
 Package {
     name: "my_game_native"
     src: "."
     entry: "my_game_native.main"
-    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    caps: [.Env, .Fs, .Net, .Stdio, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.8.4", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.0", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.0", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
-        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Net, .Scheduler], allow_ffi: true }
     ]
 }
 ```
@@ -149,8 +150,14 @@ Run `gota.audio_out.run_audio_worker(cfg, rx)` on a background `std.tasks` task 
 
 `pkg/native_host/host_util.blood` removes repeated native runner boilerplate:
 
-- `HostCli.parse(args)` parses `--display`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`, `--no-vsync`, and `--help`, automatically disabling vsync when `--frames` runs without an explicit vsync flag.
+- `HostCli.parse(args)` parses `--display`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join <CODE>`, `+connect_lobby <CODE>`, `--port <N>`, `--name <NAME>`, and `--help`, automatically disabling vsync when `--frames` runs without an explicit vsync flag.
 - `resolve_asset_dir(marker_rel, candidates)` returns the first candidate directory containing `marker_rel`, falling back to `GOTA_ASSET_DIR`.
 - `load_wav_cues(base_dir, rel_paths, tx)` loads 1-indexed audio cue paths via `load_audio_file` (skipping empty strings) and posts `AudioCmd.LoadClip` to `tx`.
 - `dump_framebuffer_png(gl, fbo, width, height, out_path)` reads RGBA pixels, flips rows top-down, creates parent directories, and writes a `0644` PNG.
 - `xdg_state_path(app_name, file_name)` resolves `$XDG_STATE_HOME/<app_name>/<file_name>` (or `$HOME/.local/state/<app_name>/<file_name>`) and creates the directory.
+
+## Native Networking (`NetTransport`) and Clipboard
+
+- `NetTransport.new_lan(LanConfig)` implements `gota.net`'s `NetInbox`/`NetOutbox` contract over non-blocking Blood `std.sys.Net` TCP (reliable) and UDP (unreliable) sockets with compact `GOTA-XXXXXXXXXX` room codes, `HOST:PORT` parsing, heartbeat RTT measurement, and clean host-disconnect detection.
+- `transport.flush_with_window(outbox, mut win)` routes `CopyToClipboard` and `RequestClipboard` through `Window.set_clipboard` / `Window.get_clipboard` (X11 `CLIPBOARD` selection via `libX11.so.6` or in-memory buffer on Headless/Wayland).
+- See [docs/api-net.md](api-net.md) for the complete multiplayer bus, wire codecs, loopback harness, and Steam Lobbies / Steam Networking Sockets integration seam.

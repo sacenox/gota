@@ -2,6 +2,17 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.9.0] - 2026-12-31
+
+### Added
+- `pkg/net` (`gota.net`, `caps: []`, #12): added the 13th pure runtime package providing a transport-agnostic `@repr(C)` `NetInbox`/`NetOutbox` multiplayer binary bus with overflow guards, versioned wire framing (`encode_wire`/`decode_wire`), `ByteWriter`/`ByteReader`, `BitWriter`/`BitReader`, quantized transform codecs (`pack_vec3_quant`, 4-byte `pack_quat_smallest3`, 6-byte `pack_quat_smallest3_hi`, `pack_yaw_pitch`), `SnapshotHeader`/`DeltaMask`/`AckTracker`/`SnapshotRing` delta and join-in-progress resync framing, and deterministic in-memory `LoopbackNet` simulator with configurable latency, jitter, packet drop, and unreliable reordering.
+- `pkg/ui` (`gota.ui`, `caps: []`, #12): added zero-heap `TextInputState` (`@repr(C)` fixed `[u8; 64]`, cursor movement, ASCII char input, backspace, paste, focus toggle, submit) and `render_text_input` room-code widget.
+- `pkg/window` (`gota.window`, #12): added `Window.get_clipboard` and `Window.set_clipboard` supporting native X11 `CLIPBOARD` selection via runtime-loaded `libX11.so.6` and deterministic in-memory buffers on Headless and Wayland with zero new link-time `.so` dependencies.
+- `web/net.js`, `web/shell.js`, and `scripts/sync-web.sh` (#12): added zero-dependency browser networking (`bootGame({ net })`) supporting WebRTC DataChannels (ordered reliable + unordered `maxRetransmits: 0` unreliable via WebSocket signaling), direct WebSocket room-relay fallback, same-browser `BroadcastChannel` local multi-tab testing, `?join=CODE` startup invite injection, and `navigator.clipboard` handoff; updated `scripts/sync-web.sh` to copy `net.js`.
+- `pkg/native_host` (`net_transport.blood`, `host_util.blood`, `scripts/sync-native.sh`, #12): added pure-Blood `NetTransport` (`LanConfig`, `encode_lan_code`/`decode_lan_code`, non-blocking TCP reliable + UDP unreliable transport, heartbeat RTT measurement, host-disconnect detection, clipboard integration, and Steam Lobbies / Steam Networking Sockets drop-in seam), wired `--host`, `--join <CODE>`, `+connect_lobby <CODE>`, `--port <N>`, and `--name <NAME>` into `HostCli`, and updated `scripts/sync-native.sh` with `.Net` and `gota.net`.
+- `examples/coop_lobby/` (#12): added a runnable dual WebAssembly + native Linux 2 to 4 player co-op Hub starter with a 4-player `LoopbackNet` unit test covering hosting, room-code/URL joins, reliable cosmetic sync, unreliable quantized movement with 10% drop, join-in-progress full resync, and host disconnect.
+- `docs/api-net.md` (#12): added multiplayer reference covering `gota.net`, `web/net.js`, `NetTransport`, and the Steamworks integration seam; updated `README.md`, `ROADMAP.md`, `docs/boot-game.md`, and `docs/native-host.md`.
+
 ## [0.8.4] - 2026-12-31
 
 ### Changed
