@@ -1,22 +1,24 @@
 # `gota.native_host`
 
-Native Linux 2D, UI, post-process, and audio `CmdWriter` executor for `gota` games.
+Native Linux 2D, 3D PBR, UI, post-process, and audio `CmdWriter` executor for `gota` games.
 
 ## Architecture
 
-`gota.native_host` executes the exact binary command stream (`cmd_buf`, `data_buf`) produced by pure `caps: []` `gota` packages (`gota.render`, `gota.sprite`, `gota.camera`, `gota.font`, `gota.ui`, `gota.audio`) on top of `gota.window`, `gota.gl`, and `gota.audio_out`.
+`gota.native_host` executes the exact binary command stream (`cmd_buf`, `data_buf`, `idx_buf`) emitted by pure `caps: []` `gota` packages (`gota.render`, `gota.sprite`, `gota.camera`, `gota.font`, `gota.ui`, `gota.audio`) on top of `gota.window`, `gota.gl`, `gota.gltf`, and `gota.audio_out`.
 
 ## Supported Opcodes
 
-- `CMD_CLEAR`, `CMD_CAMERA_2D`, `CMD_LIGHT2D_AMBIENT`, `CMD_POINT_LIGHTS_2D`
-- `CMD_SPRITE_BATCH` (premultiplied color, straight-alpha normal maps, `FLIP_H`/`FLIP_V`/`TRANSPOSE` normal flipping, ground shadow pre-pass, emissive/additive blending, pixel snap)
-- `CMD_POST_PROCESS` (half-resolution bloom extract + blur + composite), `CMD_POST_GRADE`, and `POST_2D` vignette/grain/chromatic split
-- `CMD_UI_QUADS`, `CMD_UI_SPRITES` (SDF fonts, textured RGBA, 9-slice, `UI_FLAG_MULTIPLY`)
-- `CMD_AUDIO_EVENTS`, `CMD_AUDIO_LOOPS`, `CMD_AUDIO_MUTE` routed to `gota.audio_out`
+- 2D: `CMD_CLEAR`, `CMD_CAMERA_2D`, `CMD_LIGHT2D_AMBIENT`, `CMD_POINT_LIGHTS_2D`, `CMD_SPRITE_BATCH` (premultiplied color, straight-alpha normal maps, `FLIP_H`/`FLIP_V`/`TRANSPOSE` normal flipping, ground shadows, emissive/additive blending, pixel snap)
+- 3D: `CMD_SHADOW_PASS` (2048px shadow map + `MASK` cutout shadows), `CMD_CLEAR_DEPTH`, `CMD_CAMERA` (exponential fog + combined exposure), `CMD_SKYBOX`, `CMD_ENVIRONMENT`, `CMD_LIGHTS`, `CMD_POINT_LIGHTS`, `CMD_OUTLINE_CONFIG`, `CMD_UPLOAD_MESH`, `CMD_WORLD_BIND_TEX`, `CMD_DRAW_MESH`, `CMD_DRAW_ASSET` (static, skinned, `OPAQUE`, `MASK`, `BLEND`, `KHR_materials_transmission`), `CMD_DRAW_ASSET_INSTANCED`
+- Post & UI: `CMD_POST_PROCESS` (half-resolution bloom + ACES composite + Sobel outlines), `CMD_POST_GRADE`, `CMD_UI_QUADS`, `CMD_UI_SPRITES` (SDF fonts, textured RGBA, 9-slice, `UI_FLAG_MULTIPLY`)
+- Audio: `CMD_AUDIO_EVENTS`, `CMD_AUDIO_LOOPS`, `CMD_AUDIO_MUTE` routed to `gota.audio_out`
 
 ## Modules
 
 - `png.blood`: pure-Blood PNG decoder (`std.compress.deflate.inflate_zlib`), RGBA PNG encoder, CPU premultiplied alpha, and row flip helpers
-- `shaders.blood`: verbatim `#version 300 es` shaders matching `web/gpu.js`
+- `shaders.blood`: verbatim `#version 300 es` 2D, bloom, and UI shaders matching `web/gpu.js`
+- `shaders_3d.blood`: verbatim `#version 300 es` 3D PBR, shadow, cutout shadow, skybox, and composite shaders matching `web/gpu.js`
+- `assets.blood`: GLB 2.0 GPU uploader (`gota.gltf` -> GLES 3.0 VAOs/textures) and `manifest.json` loader
 - `executor.blood`: `Renderer2D` FBO/bloom/sprite/UI pipeline and audio command dispatcher
+- `renderer_3d.blood`: `Renderer3D` 3D shadow/PBR/skybox/post/UI pipeline
 - `input_bridge.blood`: `InputBridge` mapping `gota.window.Event` into `gota.input.InputState` and `gota.ui.UiPointer`
