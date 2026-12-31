@@ -555,3 +555,275 @@ pub fn draw_banner_toast(
 
     w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
 }
+
+pub const TEXT_INPUT_CAP: u64 = 64
+
+@repr(C)
+@derive(Copy)
+pub struct TextInputState {
+    pub buf: [u8; 64]
+    pub len: u32
+    pub cursor: u32
+    pub focused: bool
+    pub submitted: bool
+    pub changed: bool
+    pub uppercase: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TextInputResult {
+    pub hovered: bool
+    pub focused: bool
+    pub changed: bool
+    pub submitted: bool
+}
+
+pub const EMPTY_TEXT_INPUT: TextInputState = TextInputState {
+    buf: [0u8; 64]
+    len: 0
+    cursor: 0
+    focused: false
+    submitted: false
+    changed: false
+    uppercase: false
+}
+
+pub fn TextInputState.new() -> TextInputState {
+    EMPTY_TEXT_INPUT
+}
+
+pub fn TextInputState.for_room_code() -> TextInputState {
+    let s = EMPTY_TEXT_INPUT
+    s.uppercase = true
+    s
+}
+
+pub fn TextInputState.clear(mut s: TextInputState) {
+    s.len = 0
+    s.cursor = 0
+    s.changed = true
+    s.submitted = false
+}
+
+pub fn TextInputState.set_focused(mut s: TextInputState, focused: bool) {
+    s.focused = focused
+    if focused {
+        s.cursor = s.len
+    }
+}
+
+pub fn TextInputState.toggle_focus(mut s: TextInputState) {
+    s.set_focused(!s.focused)
+}
+
+pub fn TextInputState.take_submitted(mut s: TextInputState) -> bool {
+    let was = s.submitted
+    s.submitted = false
+    was
+}
+
+priv fn normalize_input_char(ch: u8, uppercase: bool) -> u8 {
+    if uppercase && ch >= 97u8 && ch <= 122u8 {
+        ch - 32u8
+    } else {
+        ch
+    }
+}
+
+pub fn TextInputState.append_char(mut s: TextInputState, ch: u8) -> bool {
+    if ch < 32u8 || ch > 126u8 {
+        return false
+    }
+    let len = s.len.to_u64()
+    if len >= TEXT_INPUT_CAP {
+        return false
+    }
+    let cur = if s.cursor > s.len { s.len.to_u64() } else { s.cursor.to_u64() }
+    let i = len
+    while i > cur {
+        s.buf[i] = s.buf[i - 1u64]
+        i -= 1u64
+    }
+    s.buf[cur] = normalize_input_char(ch, s.uppercase)
+    s.len = (len + 1u64).to_u32()
+    s.cursor = (cur + 1u64).to_u32()
+    s.changed = true
+    true
+}
+
+pub fn TextInputState.backspace(mut s: TextInputState) -> bool {
+    if s.len == 0u32 || s.cursor == 0u32 {
+        return false
+    }
+    let len = s.len.to_u64()
+    let cur = if s.cursor > s.len { len } else { s.cursor.to_u64() }
+    let del = cur - 1u64
+    for i in del..(len - 1u64) {
+        s.buf[i] = s.buf[i + 1u64]
+    }
+    s.buf[len - 1u64] = 0u8
+    s.len = (len - 1u64).to_u32()
+    s.cursor = del.to_u32()
+    s.changed = true
+    true
+}
+
+pub fn TextInputState.move_left(mut s: TextInputState) {
+    if s.cursor > 0u32 {
+        s.cursor -= 1u32
+    }
+}
+
+pub fn TextInputState.move_right(mut s: TextInputState) {
+    if s.cursor < s.len {
+        s.cursor += 1u32
+    }
+}
+
+pub fn TextInputState.paste_str(mut s: TextInputState, text: str) -> u32 {
+    let added: u32 = 0u32
+    for i in 0u64..text.len() {
+        let ch = text.byte(i)
+        if ch < 32u8 || ch > 126u8 {
+            continue
+        }
+        if !s.append_char(ch) {
+            break
+        }
+        added += 1u32
+    }
+    added
+}
+
+pub fn TextInputState.paste_bytes(mut s: TextInputState, bytes: [u8], count: u64) -> u32 {
+    let limit = if count < bytes.len { count } else { bytes.len }
+    let added: u32 = 0u32
+    for i in 0u64..limit {
+        let ch = bytes[i]
+        if ch == 0u8 { break }
+        if ch < 32u8 || ch > 126u8 {
+            continue
+        }
+        if !s.append_char(ch) {
+            break
+        }
+        added += 1u32
+    }
+    added
+}
+
+pub fn TextInputState.set_str(mut s: TextInputState, text: str) {
+    s.clear()
+    let _ = s.paste_str(text)
+}
+
+pub fn TextInputState.handle_key(mut s: TextInputState, key_code: u32, _mods: u32, down: bool) -> bool {
+    if !down || !s.focused {
+        return false
+    }
+    if key_code == 260u32 || key_code == 0xff0du32 || key_code == 13u32 {
+        s.submitted = true
+        return true
+    }
+    if key_code == 261u32 || key_code == 0xff1bu32 || key_code == 27u32 {
+        s.focused = false
+        return true
+    }
+    if key_code == 263u32 || key_code == 0xff08u32 || key_code == 8u32 {
+        return s.backspace()
+    }
+    if key_code == 258u32 || key_code == 0xff51u32 {
+        s.move_left()
+        return true
+    }
+    if key_code == 259u32 || key_code == 0xff53u32 {
+        s.move_right()
+        return true
+    }
+    if key_code >= 32u32 && key_code <= 126u32 {
+        return s.append_char(key_code.to_u8())
+    }
+    false
+}
+
+pub fn TextInputState.eq_str(s: TextInputState, other: str) -> bool {
+    if s.len.to_u64() != other.len() { return false }
+    for i in 0u64..other.len() {
+        if s.buf[i] != other.byte(i) { return false }
+    }
+    true
+}
+
+pub fn TextInputState.copy_to(s: TextInputState, mut dst: [u8]) -> u32 {
+    let n = if s.len.to_u64() < dst.len { s.len.to_u64() } else { dst.len }
+    for i in 0u64..n {
+        dst[i] = s.buf[i]
+    }
+    n.to_u32()
+}
+
+pub fn render_text_input(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    mut state: TextInputState,
+    placeholder: str,
+    font_size: f32,
+    ptr: UiPointer,
+    blink_time: f32,
+    theme: UiTheme,
+) -> TextInputResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    if ptr.pressed {
+        if hovered {
+            state.set_focused(true)
+        } else if state.focused {
+            state.focused = false
+        }
+    }
+
+    let bg = if state.focused {
+        theme.button_hover
+    } else if hovered {
+        theme.button_idle
+    } else {
+        theme.track_bg
+    }
+    let bcol = if state.focused || hovered { theme.accent } else { theme.border }
+
+    let off = w.data_len.to_u32()
+    let q = push_bordered_box(mut w, mut data, r, bg, bcol, theme.border_px)
+    let pad_x = gota.math.maxf(8.0, theme.border_px + 6.0)
+    let tx = r.x + pad_x
+    let ty = atlas.text_y_centered(r.y, r.h, font_size)
+
+    if state.len > 0u32 {
+        let style = gota.font.TextStyle.plain(font_size, theme.text.r, theme.text.g, theme.text.b, theme.text.a)
+        q += gota.font.emit_text_bytes(atlas, mut w, mut data, state.buf, state.len.to_u64(), tx, ty, style)
+    } else if placeholder.len() > 0u64 {
+        let pstyle = gota.font.TextStyle.plain(font_size, theme.text_muted.r, theme.text_muted.g, theme.text_muted.b, theme.text_muted.a)
+        q += gota.font.emit_text(atlas, mut w, mut data, placeholder, tx, ty, pstyle)
+    }
+
+    if state.focused {
+        let blink_on = std.f32.fract(blink_time * 1.1) < 0.55
+        if blink_on {
+            let cur_len = if state.cursor > state.len { state.len.to_u64() } else { state.cursor.to_u64() }
+            let caret_x = tx + gota.font.text_width_bytes(atlas, state.buf, cur_len, font_size)
+            let caret_h = gota.math.clampf(font_size * 1.05, 8.0, gota.math.maxf(r.h - 8.0, 8.0))
+            let caret_y = r.y + (r.h - caret_h) * 0.5
+            let max_x = r.x + r.w - pad_x
+            let cx = gota.math.minf(caret_x, max_x)
+            q += w.push_solid_quad(mut data, cx, caret_y, 2.0, caret_h, theme.accent.r, theme.accent.g, theme.accent.b, theme.accent.a)
+        }
+    }
+
+    w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
+    let changed = state.changed
+    let submitted = state.take_submitted()
+    state.changed = false
+    TextInputResult { hovered, focused: state.focused, changed, submitted }
+}

@@ -219,3 +219,48 @@ test "ui drag state captures slider outside rect and theme toggle_off_text stays
     assert !tr.value && !tr.changed
     assert w.data_len > data_before
 }
+
+test "ui text input handles typing, cursor, backspace, paste, focus, and render" {
+    let atlas = test_atlas()
+    let ti = TextInputState.for_room_code()
+    assert !ti.focused
+    ti.toggle_focus()
+    assert ti.focused
+
+    assert ti.handle_key(103u32, 0u32, true)
+    assert ti.handle_key(111u32, 0u32, true)
+    assert ti.handle_key(116u32, 0u32, true)
+    assert ti.handle_key(97u32, 0u32, true)
+    assert ti.eq_str("GOTA")
+
+    assert ti.handle_key(263u32, 0u32, true)
+    assert ti.eq_str("GOT")
+
+    let added = ti.paste_str("a-4821\n")
+    assert added == 6u32
+    assert ti.eq_str("GOTA-4821")
+
+    ti.move_left()
+    assert ti.backspace()
+    assert ti.append_char(57u8)
+    assert ti.eq_str("GOTA-4891")
+
+    assert ti.handle_key(260u32, 0u32, true)
+    let w = gota.render.CmdWriter.new()
+    let cmd = [0u32; 256]
+    let data = [0.0f32; 4096]
+    let res = render_text_input(
+        mut w, mut cmd, mut data, atlas,
+        rect(20.0, 20.0, 240.0, 40.0),
+        mut ti,
+        "ROOM CODE",
+        18.0,
+        EMPTY_UI_POINTER,
+        0.1,
+        DEFAULT_UI_THEME,
+    )
+    assert res.focused
+    assert res.submitted
+    assert !ti.submitted
+    assert w.cmd_len > 0
+}

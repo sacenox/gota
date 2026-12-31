@@ -3,7 +3,7 @@ set -eu
 
 usage() {
   printf 'Usage: scripts/sync-web.sh <dest-web-dir> [--tag vX.Y.Z]\n' >&2
-  printf 'Copies web/{audio,glb,gpu,shell}.js into <dest-web-dir> and writes gota-web.json.\n' >&2
+  printf 'Copies web/{audio,glb,gpu,net,shell}.js into <dest-web-dir> and writes gota-web.json.\n' >&2
 }
 
 DEST=""
@@ -67,7 +67,7 @@ if [ -n "$TAG" ]; then
   TMP_DIR="$(mktemp -d)"
   if [ -n "$REPO_ROOT" ] && git -C "$REPO_ROOT" rev-parse --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1; then
     COMMIT="$(git -C "$REPO_ROOT" rev-parse "refs/tags/$TAG^{commit}")"
-    git -C "$REPO_ROOT" archive "$TAG" web/audio.js web/glb.js web/gpu.js web/shell.js | tar -x -C "$TMP_DIR"
+    git -C "$REPO_ROOT" archive "$TAG" web/audio.js web/glb.js web/gpu.js web/net.js web/shell.js | tar -x -C "$TMP_DIR"
     SRC_WEB_DIR="$TMP_DIR/web"
   else
     TARBALL_URL="https://github.com/sacenox/gota/archive/refs/tags/${TAG}.tar.gz"
@@ -91,7 +91,7 @@ else
 fi
 
 mkdir -p "$DEST"
-for file in audio.js glb.js gpu.js shell.js; do
+for file in audio.js glb.js gpu.js net.js shell.js; do
   cp "$SRC_WEB_DIR/$file" "$DEST/$file"
   chmod 0644 "$DEST/$file"
 done
@@ -104,10 +104,11 @@ cat <<EOF > "$DEST/gota-web.json"
     "audio.js",
     "glb.js",
     "gpu.js",
+    "net.js",
     "shell.js"
   ]
 }
 EOF
 chmod 0644 "$DEST/gota-web.json"
 
-printf 'Synced web/{audio,glb,gpu,shell}.js (%s, %s) -> %s\n' "$VERSION_STAMP" "$COMMIT" "$DEST"
+printf 'Synced web/{audio,glb,gpu,net,shell}.js (%s, %s) -> %s\n' "$VERSION_STAMP" "$COMMIT" "$DEST"
