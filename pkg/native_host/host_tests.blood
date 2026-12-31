@@ -789,3 +789,48 @@ test "native_host lan transport exchanges reliable, unreliable, rtt, and clean d
         NetTransport.close(move client)
     }
 }
+
+test "HostCli parses display mode flags and resolve_state_base_dir handles Windows LOCALAPPDATA and Linux XDG" {
+    let cli_fs = HostCli.parse(["--fullscreen"])?
+    assert cli_fs.display_mode == .Fullscreen
+    let cli_bl = HostCli.parse(["--borderless"])?
+    assert cli_bl.display_mode == .Borderless
+    let cli_win = HostCli.parse(["--windowed"])?
+    assert cli_win.display_mode == .Windowed
+    let cli_mode = HostCli.parse(["--mode", "borderless", "--display", "win32", "--audio", "wasapi"])?
+    assert cli_mode.display_mode == .Borderless
+    assert cli_mode.display == .Win32
+    assert cli_mode.audio == .Wasapi
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("LOCALAPPDATA", "C:/Users/Test/AppData/Local")
+        assert resolve_state_base_dir(true) == "C:/Users/Test/AppData/Local"
+        std.sys.Env.Test.set("XDG_STATE_HOME", "/tmp/state_home")
+        assert resolve_state_base_dir(false) == "/tmp/state_home"
+    }
+}
+
+test "translate_glsl_es300_to_330_core converts real gota 2D and 3D shaders cleanly" {
+    let shaders: [str; 12] = [
+        FULLSCREEN_VS,
+        BLOOM_EXTRACT_FS,
+        BLOOM_BLUR_FS,
+        UI2D_VS,
+        UI2D_FS,
+        SPRITE2D_VS,
+        SPRITE2D_FS_HEAD,
+        POST_2D_FS,
+        SHADOW_STATIC_VS,
+        SKYBOX_FS,
+        WORLD3D_FS_HEAD,
+        GLB3D_FS_HEAD,
+    ]
+    for i in 0u64..shaders.len {
+        let src = shaders[i]
+        let dst = gota.gl.translate_glsl_es300_to_330_core(src)
+        assert dst.starts_with("#version 330 core\n")
+        assert !dst.contains("#version 300 es")
+        assert !dst.contains("precision highp float;")
+        assert dst.split("\n").len() == src.split("\n").len()
+    }
+}

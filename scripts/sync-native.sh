@@ -100,6 +100,7 @@ for pkg in window gl audio_out native_host; do
   fi
   rm -rf "$VENDOR_DIR/$pkg"
   cp -R "$SRC_PKG_DIR/$pkg" "$VENDOR_DIR/$pkg"
+  find "$VENDOR_DIR/$pkg" -type f \( -name '*_tests.blood' -o -name '*_spec.blood' -o -name 'tests.blood' \) -delete
 done
 
 find "$VENDOR_DIR" -type d -exec chmod 0755 {} +
