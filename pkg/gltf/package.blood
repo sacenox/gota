@@ -1,0 +1,6 @@
+Package {
+    name: "gota.gltf"
+    src: "."
+    caps: []
+    test_caps: [.Fs]
+}

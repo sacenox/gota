@@ -1,0 +1,62 @@
+namespace gota.gltf
+
+priv fn read_asset(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p1 = "examples/fps_starter/web/assets/$name"
+    if std.sys.Fs.exists(p1)? {
+        return std.sys.Fs.read(p1)?
+    }
+    std.sys.Fs.read("../../examples/fps_starter/web/assets/$name")?
+}
+
+test "parse_glb rejects invalid headers cleanly" {
+    let short_res = match (try parse_glb([1u8, 2u8, 3u8])) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert short_res
+
+    let bad_magic: [u8; 16] = [0u8; 16]
+    let magic_res = match (try parse_glb(bad_magic)) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert magic_res
+}
+
+test "parse_glb decodes fps_starter grate, decal_card, chrome_pillar, and viewmodel GLBs" {
+    provide { std.sys.Host } {
+        let grate_bytes = read_asset("grate.glb")?
+        let grate = parse_glb(grate_bytes.view_of())?
+        assert grate.meshes.len() >= 1u64
+        assert grate.meshes[0u64].primitives.len() >= 1u64
+        assert grate.meshes[0u64].primitives[0u64].vertex_count > 0u32
+        assert grate.meshes[0u64].primitives[0u64].indices.len() > 0u64
+        assert grate.materials.len() >= 1u64
+        assert grate.materials[0u64].alpha_mode == .Mask
+        assert grate.images.len() >= 1u64
+        assert grate.images[0u64].bytes.len() > 16u64
+        assert grate.images[0u64].bytes[0u64] == 137u8 && grate.images[0u64].bytes[1u64] == 80u8
+
+        let decal_bytes = read_asset("decal_card.glb")?
+        let decal = parse_glb(decal_bytes.view_of())?
+        assert decal.materials.len() >= 1u64
+        assert decal.materials[0u64].alpha_mode == .Blend
+        assert decal.materials[0u64].double_sided
+        assert decal.materials[0u64].roughness_factor >= 0.95f32
+        assert decal.materials[0u64].base_color_factor[3u64] < 0.7f32
+        assert decal.materials[0u64].transmission_factor <= 0.001f32
+
+        let chrome_bytes = read_asset("chrome_pillar.glb")?
+        let chrome = parse_glb(chrome_bytes.view_of())?
+        assert chrome.materials.len() >= 1u64
+        assert chrome.materials[0u64].alpha_mode == .Opaque
+        assert chrome.materials[0u64].metallic_factor >= 0.8f32
+        assert chrome.meshes[0u64].primitives[0u64].vertex_count > 0u32
+
+        let vm_bytes = read_asset("viewmodel.glb")?
+        let vm = parse_glb(vm_bytes.view_of())?
+        assert vm.meshes.len() >= 1u64
+        assert vm.meshes[0u64].primitives[0u64].vertex_count > 0u32
+        assert vm.meshes[0u64].primitives[0u64].indices.len() > 0u64
+    }
+}

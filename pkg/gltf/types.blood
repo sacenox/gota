@@ -1,0 +1,173 @@
+namespace gota.gltf
+
+pub const GLB_MAGIC: u32 = 0x46546C67
+pub const CHUNK_JSON: u32 = 0x4E4F534A
+pub const CHUNK_BIN: u32 = 0x004E4942
+
+pub const COMP_I8: u32 = 5120
+pub const COMP_U8: u32 = 5121
+pub const COMP_I16: u32 = 5122
+pub const COMP_U16: u32 = 5123
+pub const COMP_U32: u32 = 5125
+pub const COMP_F32: u32 = 5126
+
+pub const MODE_TRIANGLES: u32 = 4
+
+@derive(Show)
+pub enum GltfError {
+    MalformedGlb { detail: str }
+    MalformedJson { detail: str }
+    UnsupportedFeature { detail: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AlphaMode {
+    Opaque
+    Mask
+    Blend
+}
+
+pub struct ImageData {
+    pub mime_type: str
+    pub bytes: Vec<u8>
+}
+
+pub struct Material {
+    pub name: str
+    pub base_color_factor: [f32; 4]
+    pub metallic_factor: f32
+    pub roughness_factor: f32
+    pub emissive_factor: [f32; 3]
+    pub emissive_strength: f32
+    pub alpha_mode: AlphaMode
+    pub alpha_cutoff: f32
+    pub double_sided: bool
+    pub transmission_factor: f32
+    pub normal_scale: f32
+    pub base_color_image: i32
+    pub metallic_roughness_image: i32
+    pub normal_image: i32
+    pub emissive_image: i32
+}
+
+pub fn default_material() -> Material {
+    Material {
+        name: "default"
+        base_color_factor: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 1.0f32
+        roughness_factor: 1.0f32
+        emissive_factor: [0.0f32, 0.0f32, 0.0f32]
+        emissive_strength: 1.0f32
+        alpha_mode: .Opaque
+        alpha_cutoff: 0.5f32
+        double_sided: false
+        transmission_factor: 0.0f32
+        normal_scale: 1.0f32
+        base_color_image: -1
+        metallic_roughness_image: -1
+        normal_image: -1
+        emissive_image: -1
+    }
+}
+
+pub struct Primitive {
+    pub positions: Vec<f32>
+    pub normals: Vec<f32>
+    pub uvs: Vec<f32>
+    pub colors: Vec<f32>
+    pub joints: Vec<f32>
+    pub weights: Vec<f32>
+    pub indices: Vec<u32>
+    pub vertex_count: u32
+    pub mode: u32
+    pub material_index: i32
+    pub has_normals: bool
+    pub has_uvs: bool
+    pub has_colors: bool
+    pub has_skin: bool
+}
+
+pub struct Mesh {
+    pub name: str
+    pub primitives: Vec<Primitive>
+}
+
+pub struct Node {
+    pub name: str
+    pub mesh: i32
+    pub skin: i32
+    pub children: Vec<u32>
+    pub translation: [f32; 3]
+    pub rotation: [f32; 4]
+    pub scale: [f32; 3]
+    pub local_matrix: [f32; 16]
+    pub world_matrix: [f32; 16]
+}
+
+pub struct Skin {
+    pub name: str
+    pub joints: Vec<u32>
+    pub inverse_bind_matrices: Vec<f32>
+}
+
+pub struct GlbDocument {
+    pub meshes: Vec<Mesh>
+    pub materials: Vec<Material>
+    pub images: Vec<ImageData>
+    pub nodes: Vec<Node>
+    pub scene_roots: Vec<u32>
+    pub skins: Vec<Skin>
+}
+
+pub fn identity_mat4() -> [f32; 16] {
+    [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+}
+
+pub fn mul_mat4(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out: [f32; 16] = [0.0f32; 16]
+    for c in 0u64..4u64 {
+        let c4 = c * 4u64
+        let b0 = b[c4]
+        let b1 = b[c4 + 1u64]
+        let b2 = b[c4 + 2u64]
+        let b3 = b[c4 + 3u64]
+        out[c4] = a[0u64] * b0 + a[4u64] * b1 + a[8u64] * b2 + a[12u64] * b3
+        out[c4 + 1u64] = a[1u64] * b0 + a[5u64] * b1 + a[9u64] * b2 + a[13u64] * b3
+        out[c4 + 2u64] = a[2u64] * b0 + a[6u64] * b1 + a[10u64] * b2 + a[14u64] * b3
+        out[c4 + 3u64] = a[3u64] * b0 + a[7u64] * b1 + a[11u64] * b2 + a[15u64] * b3
+    }
+    out
+}
+
+pub fn compose_trs(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> [f32; 16] {
+    let x = q[0u64]
+    let y = q[1u64]
+    let z = q[2u64]
+    let w = q[3u64]
+    let x2 = x + x
+    let y2 = y + y
+    let z2 = z + z
+    let xx = x * x2
+    let xy = x * y2
+    let xz = x * z2
+    let yy = y * y2
+    let yz = y * z2
+    let zz = z * z2
+    let wx = w * x2
+    let wy = w * y2
+    let wz = w * z2
+    let sx = s[0u64]
+    let sy = s[1u64]
+    let sz = s[2u64]
+    [
+        (1.0f32 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0.0f32,
+        (xy - wz) * sy, (1.0f32 - (xx + zz)) * sy, (yz + wx) * sy, 0.0f32,
+        (xz + wy) * sz, (yz - wx) * sz, (1.0f32 - (xx + yy)) * sz, 0.0f32,
+        t[0u64], t[1u64], t[2u64], 1.0f32,
+    ]
+}
