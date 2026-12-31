@@ -2,6 +2,16 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.8.0] - 2026-12-31
+
+### Added
+- `pkg/window` (`gota.window`): standalone Linux windowing package loading `libwayland-client.so.0`, `libwayland-egl.so.1`, `libxkbcommon.so.0`, `libX11.so.6`, and `libXi.so.6` strictly at runtime via `dlopen`/`dlsym` and `@indirect fn`. Supports Wayland (`xdg-shell`, relative pointer, pointer constraints), X11 (`XInput2` raw motion pointer capture), and Headless backends with `BLOOD_DISPLAY` selection and zero link-time OS `.so` dependencies.
+- `pkg/gl` (`gota.gl`): standalone EGL 1.5 context manager (`libEGL.so.1`) and dynamic GLES 3.0 proc loader (`eglGetProcAddress` with `libGLESv2.so.2` fallback) supporting Wayland, X11, and surfaceless/headless rendering, verbatim `#version 300 es` shaders, FBOs, and `glReadPixels`.
+- `pkg/audio_out` (`gota.audio_out`): standalone runtime-loaded Linux audio driver supporting PipeWire/PulseAudio (`libpulse-simple.so.0`), ALSA (`libasound.so.2`), and Null output, paired with a pure-Blood WAV decoder (PCM16 and IEEE float32) and a background `std.tasks.PoolTasks` software mixer (polyphonic one-shots, looping tracks, stereo pan, click-free mute ramp, soft clipping).
+- `pkg/gltf` (`gota.gltf`, `caps: []`): standalone pure-Blood binary glTF 2.0 (`.glb`) parser extracting meshes, primitives, accessors, node transforms, skins, PBR materials (`OPAQUE`, `MASK`, `BLEND`, `KHR_materials_transmission`, `KHR_materials_emissive_strength`), and embedded PNG/JPEG bytes.
+- `pkg/native_host` (`gota.native_host`): native Linux `CmdWriter` executor (`Renderer2D`, `Renderer3D`, `InputBridge`, pure-Blood PNG codec, GLB/manifest GPU uploader) running the exact 2D, 3D PBR, 2048px shadow map (`MASK` cutout shadows), skybox, environment, fog, post-process, SDF/9-slice UI, and audio command stream emitted by pure `caps: []` `gota` games using verbatim `#version 300 es` shaders matching `web/gpu.js`.
+- `examples/native_triangle/`, `examples/native_2d/`, and `examples/native_3d/`: native Linux binaries exercising EGL/GLES 3.0, 2D normal-mapped lighting with live PipeWire audio, and `examples/fps_starter`'s exact pure `caps: []` `gota_fps_starter` 3D FPS scene across Wayland, X11, and Headless at 1080p.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

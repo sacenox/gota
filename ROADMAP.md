@@ -2,23 +2,22 @@
 
 Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` and native). Runtime packages under `pkg/*` declare `caps: []` with zero frame-loop heap allocation, while `web/*.js` stays a thin zero-dependency WebGL2 and Web Audio shell.
 
-## Shipped (`v0.1.0` through `v0.7.0`)
+## Shipped (`v0.1.0` through `v0.8.0`)
 
-`v0.7.0` ships 11 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`), three native CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), a 2D and 3D WebGL2 + Web Audio browser shell, API reference docs (`docs/`), and runnable examples (`examples/sandbox/`, `examples/fps_starter/`). Five live WebGL2 games run on `v0.7.0`: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
+`v0.8.0` ships 12 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`), 4 native Linux platform and host packages (`window`, `gl`, `audio_out`, `native_host`) with runtime `dlopen` loading and zero link-time OS `.so` dependencies, three native CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), a 2D and 3D WebGL2 + Web Audio browser shell, API reference docs (`docs/`), and runnable browser and native examples (`examples/sandbox/`, `examples/fps_starter/`, `examples/native_triangle/`, `examples/native_2d/`, `examples/native_3d/`). Five live WebGL2 games run on `v0.7.0`: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
 
-See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.7.0`.
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.8.0`.
 
-## v0.8 — Native Runtime & Renderer Scaling
+## v0.9 - Renderer Scaling
 
-Native Linux Phase 1 (`pkg/window` for Wayland/X11/Headless and `pkg/gl` for EGL 1.5 + GLES 3.0) currently runs on a separate feature branch; upcoming `v0.8` work integrates native host execution alongside 2D/3D renderer scaling:
+Upcoming `v0.9` work targets 2D and 3D renderer throughput and draw-call scaling across both `web/gpu.js` and `pkg/native_host`:
 
 | Initiative | Scope | Target Outcome |
 | :--- | :--- | :--- |
-| Native Linux host & audio | `pkg/window`, `pkg/gl`, `pkg/audio_out`, `pkg/native_host` | Run existing `caps: []` 2D and 3D games natively on Wayland/X11 without a browser shell. |
-| RGBA32F instanced skinning | `pkg/render`, `pkg/rig`, `web/gpu.js` | Pack animated skeletons into an `RGBA32F` texture to draw 100+ skinned characters in one instanced call per mesh. |
-| Split static/dynamic shadows | `pkg/camera`, `pkg/render`, `web/gpu.js` | Cache static environment depth separately from a tight moving-actor shadow frustum to cut per-frame shadow cost. |
+| RGBA32F instanced skinning | `pkg/render`, `pkg/rig`, `web/gpu.js`, `pkg/native_host` | Pack animated skeletons into an `RGBA32F` texture to draw 100+ skinned characters in one instanced call per mesh. |
+| Split static/dynamic shadows | `pkg/camera`, `pkg/render`, `web/gpu.js`, `pkg/native_host` | Cache static environment depth separately from a tight moving-actor shadow frustum to cut per-frame shadow cost. |
 | CPU frustum & AABB culling | `pkg/math`, `pkg/render` | Extract six frustum planes from `CameraOutput`, cull GLB local bounds before encoding draw commands, and expose counters. |
-| Tiled/clustered light lists | `pkg/render`, `web/gpu.js` | Lift the current 16-point-light 3D uniform ceiling for torch-lit dungeons and multi-light scenes. |
+| Tiled/clustered light lists | `pkg/render`, `web/gpu.js`, `pkg/native_host` | Lift the current 16-point-light 3D uniform ceiling for torch-lit dungeons and multi-light scenes. |
 
 ## Planned `caps: []` Packages & Extensions
 
