@@ -1,29 +1,33 @@
 # Gota Agent Guide
 
-Gota provides a code-first, agent-native 3D game engine framework written in Blood (`0.0.29`) for WebAssembly (`wasm32-unknown-unknown`) and native targets, paired with a zero-dependency WebGL2 + Web Audio browser shell.
+Gota provides a code-first, agent-native 2D and 3D game engine framework written in Blood (`0.0.29`) for WebAssembly (`wasm32-unknown-unknown`) and native Linux and Windows 11 desktop targets, paired with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell.
 
 ## Layout
 
-- `workspace.blood` — workspace root covering `pkg/*`, `tools/*`, and `examples/sandbox/game`.
-- `pkg/` — nine pure Blood runtime packages (`caps: []`, WASM32 + native): `gota.math`, `gota.render`, `gota.font`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`.
-- `tools/` — three native Blood CLI tools (`caps: [.Fs, .Env, .Process, .Stdio]`): `gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`.
-- `web/` — thin, zero-dependency WebGL2 + Web Audio shell (`shell.js`, `gpu.js`, `glb.js`, `audio.js`).
-- `scripts/` — reusable test (`test-all.sh`), Baku (`baku.sh`), benchmark (`bench.sh`), and screenshot (`shots.sh`) scripts.
-- `examples/sandbox/` — runnable end-to-end WASM32 + WebGL2 + SDF + audio verification app exercising every package and tool.
+- `workspace.blood`: workspace root covering `pkg/*`, `tools/*`, and `examples/*`.
+- `pkg/`: 13 pure Blood runtime packages (`caps: []`, WASM32 + native): `gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`, `gota.gltf`, `gota.net`, plus 4 runtime-loaded native desktop host packages: `gota.window`, `gota.gl`, `gota.audio_out`, `gota.native_host`.
+- `tools/`: three native Blood CLI tools (`caps: [.Fs, .Env, .Process, .Stdio]`): `gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`.
+- `web/`: thin, zero-dependency WebGL2 + Web Audio + networking shell (`shell.js`, `gpu.js`, `glb.js`, `audio.js`, `net.js`).
+- `scripts/`: workspace tests (`test-all.sh`), WASM builds (`build.sh`), Windows native build (`build-windows.ps1`), web and native vendor sync (`sync-web.sh`, `sync-native.sh`), Baku wrapper (`baku.sh`), benchmark (`bench.sh`), and screenshot (`shots.sh`) scripts.
+- `examples/`: runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `native_triangle`, `native_2d`, `native_3d`).
+- `.agents/skills/gota/`: built-in Agent Skill (`SKILL.md` + five self-contained cookbooks under `references/`).
 
 ## Commands
 
-- `./scripts/test-all.sh` — run `blood test` across all packages, tools, and `examples/sandbox/game`.
-- `blood build gota_sandbox --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o examples/sandbox/web/sandbox.wasm` — build sandbox release WASM.
-- `./scripts/shots.sh` — serve and capture headless Chromium WebGL2 screenshots into `build/`.
-- `./scripts/bench.sh` — profile WebGL2 GPU/CPU pass timings in Chromium and Firefox (`--help` for options).
+- `./scripts/test-all.sh`: run `blood test` across all packages, tools, and examples.
+- `./scripts/build.sh`: build all release WebAssembly examples (`sandbox`, `fps_starter`, `coop_lobby`).
+- `./scripts/sync-web.sh <dest> [--tag vX.Y.Z]`: copy `web/{audio,glb,gpu,net,shell}.js` with `gota-web.json`.
+- `./scripts/sync-native.sh <dest> [--tag vX.Y.Z]`: vendor `pkg/{window,gl,audio_out,native_host}` into `<dest>/native/vendor/gota/` without repo test files.
+- `pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build`: build all five native Windows `.exe` examples.
+- `./scripts/shots.sh`: serve and capture headless Chromium WebGL2 screenshots into `build/`.
+- `./scripts/bench.sh`: profile WebGL2 GPU/CPU pass timings in Chromium and Firefox (`--help` for options).
 
 ## Engine Guardrails
 
-- **Blood for everything:** Implement simulation, math, camera, rigs, render command encoding, font layout, audio scheduling, 3D modeling/rigging/baking (via Baku), font generation, GLB processing, and audio QA in Blood (`.blood`). Never introduce Python or direct Blender scripts for 3D art or asset pipelines.
-- **Pure runtime packages:** Every package under `pkg/*` declares `caps: []` and compiles cleanly to both native and `wasm32-unknown-unknown` with zero heap-churn in frame loops.
-- **Thin zero-dependency browser shell:** `web/*.js` handles only WebGL2 command execution, glTF/GLB buffer upload, WASM linear-memory FFI bridging, raw DOM input forwarding, context-loss recovery, and Web Audio playback. Never put game rules, camera math, picking, animation, or UI layout in JS, and never bake game-specific material hacks into `web/gpu.js` (inject game shaders through `bootGame({ shaders })`).
-- **Visual and hardware verification:** Visually inspect live Chromium WebGL2 screenshots from `scripts/shots.sh` via `read_file`, verify zero console/WebGL errors, and profile 60 FPS at 1080p with `scripts/bench.sh`.
+- Blood for everything: implement simulation, math, camera, rigs, render command encoding, font layout, audio scheduling, 3D modeling/rigging/baking (via Baku), font generation, GLB processing, and audio QA in Blood (`.blood`). Never introduce Python or direct Blender scripts for 3D art or asset pipelines.
+- Pure runtime packages: keep all 13 core runtime packages under `pkg/*` at `caps: []` compiling cleanly to native and `wasm32-unknown-unknown` with zero heap churn in frame loops; isolate runtime-loaded OS FFI inside `pkg/{window,gl,audio_out,native_host}`.
+- Thin zero-dependency browser shell: keep `web/*.js` limited to WebGL2 command execution, glTF/GLB buffer upload, WASM linear-memory FFI bridging, raw DOM input forwarding, context-loss recovery, Web Audio playback, and WebRTC/WebSocket/BroadcastChannel bridging. Never put game rules, camera math, picking, animation, or UI layout in JS, and never bake game-specific material hacks into `web/gpu.js` (inject game shaders through shared `shaders/*.glsl` via `bootGame({ shadersDir })`).
+- Visual and hardware verification: visually inspect live Chromium WebGL2 screenshots from `scripts/shots.sh` (or native `--display headless --dump-png`) via `read_file`, verify zero console/WebGL errors, and profile 60 FPS at 1080p with `scripts/bench.sh`.
 
 ## Source of truth
 

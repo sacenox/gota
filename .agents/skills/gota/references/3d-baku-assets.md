@@ -1,0 +1,125 @@
+# 3D Assets, Baku (`ba`), and `gota.glb_tools`
+
+Author all 3D models, UVs, rigs, material bakes, and GLB processing in Blood through Baku (`ba`) and `gota.glb_tools`. Never write Python `bpy` or standalone Blender scripts.
+
+## Warm-Session Baku Workflow
+
+Keep one Baku session warm across edits so the scene and Cycles worker stay loaded between runs. Use `scripts/baku.sh` inside the `gota` repo or invoke `ba` directly with `BLOOD` pointed at Blood `0.0.29` (or Baku's default Blood binary):
+
+```bash
+ba run asset.blood --session s01 --preset workbench --views four_angles --rulers --render build/blockout.png
+ba run asset.blood --session s01 --views four_angles --rulers --render build/lookdev.png --spp 16 --device GPU --out web/assets/asset.glb
+ba --session s01 session.save --path build/asset.blend
+ba --session s01 session.shutdown
+```
+
+For fast in-place tweaks without rewriting the whole script, pipe a Blood snippet into the warm session via stdin (`-`):
+
+```bash
+ba run - --session s01 --preset workbench --render build/tweak.png <<'EOF'
+use baku;
+pub fn run(s: baku.Scene) needs { baku.Baku } fails { baku.BaError } {
+    let crate_obj = s.object("Crate")?
+    let _ = crate_obj.at(0.0, 0.0, 0.5)?
+    s.lint()?
+}
+EOF
+```
+
+### Inline Geometry, Framing, and Contact Checks
+
+Validate geometry and scale inside `pub fn run(s: baku.Scene)` before exporting `.glb`:
+
+- Call `s.lint()?` at the end of `run` to validate mesh topology, transforms, and export hygiene.
+- Check interpenetration and ground contact with `s.clearance(a, b)`, `baku.clearance_exact(a, b)?`, and `s.overlaps([a, b])?`.
+- Render orthographic ruler contact sheets directly from Blood with `s.views("four_angles", film, "scale.png", baku.Views { rulers: true, targets: [hero] })?` or via CLI `--views four_angles --rulers`.
+- Inspect every rendered PNG at high resolution before moving to engine integration.
+
+### Baking Textures and Lightmaps
+
+Run `ba guide bake` for full enum options. Standard Cycles bake flow inside Blood:
+
+```blood
+let target = s.object("PropLow")?
+let high = s.object("PropHigh")?
+let opts = baku.BakeOptions {
+    kind: .Normal,
+    pass_filter: [.Direct, .Indirect],
+    uv_layer: "UVMap",
+    width: 1024,
+    height: 1024,
+    samples: 64,
+    device: "GPU",
+    margin: 6,
+    margin_type: .AdjacentFaces,
+    normal_space: .Tangent,
+    format: .Auto,
+    image_name: "PropNormal",
+    material_slots: [0],
+}
+s.bake_selected_to_active(target, [high], opts)?
+```
+
+Use `s.bake_object(target, opts)?` for single-mesh `.Ao`, `.Diffuse`, `.Roughness`, or `.Combined` bakes.
+
+### Multi-Target glTF Morph Rigs (`sacenox/baku`)
+
+When exporting multi-target glTF morph-target rigs (`MAX_MORPH_TARGETS = 4` in `gota.rig`), build against the `sacenox/baku` fork until upstream Baku merges issues `#712`, `#713`, and `#714`. Verify exported morph targets with `gota.gltf.parse_glb` (`Primitive.morph_targets`).
+
+## `gota.glb_tools` CLI Recipes
+
+Every `gota.glb_tools` output writes atomically with `0644` permissions so static web servers serve generated assets without manual `chmod`.
+
+### 1. Collision Extraction (`collision` + `.gcol`)
+
+Extract world-space triangles from a single `.glb` or a JSON scene instance list (`[{"path": "prop.glb", "position": [x,y,z], "yaw": rad, "scale": [sx,sy,sz], "surface_id": 0}]`):
+
+```bash
+blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
+```
+
+The generated `.blood` file contains zero comments (`caps: []`) and exports `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)` (compile directly into both WASM and native `game/`). For runtime binary loading, read `.gcol` (`GCOL_MAGIC`, 16-byte header + 40 bytes/triangle) via `std.sys.Fs.read` on native (or fetch inside `bootGame({ onInit })` into a WASM export on web), decode with `gota.physics.load_collision_bin(bytes, mut tris)`, and build a flat BVH with `Bvh.build` + `Bvh.export_into_checked`.
+
+### 2. Asset Manifest & Blood Bindings (`gen-manifest`)
+
+Generate 0-indexed `manifest.json` and typed Blood asset/rig ID constants from declarative `assets.json` (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "assets/hero.glb"}]}`):
+
+```bash
+blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
+```
+
+### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
+
+Re-center mesh pivots from inspect JSON files; prefer `pivots-pack` to also deduplicate buffer views:
+
+```bash
+blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
+```
+
+### 4. Texture Resizing & Compression (`optimize-textures`)
+
+Clamp embedded GLB base/normal and metallic-roughness textures to power-of-two bounds to reduce download size and VRAM:
+
+```bash
+blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
+```
+
+## glTF 2.0 Material & Rendering Rules
+
+Both `web/gpu.js` and `pkg/native_host` (`Renderer3D`) enforce identical glTF 2.0 material semantics:
+
+| glTF Material Mode / Ext | Engine Behavior |
+| :--- | :--- |
+| `alphaMode: "OPAQUE"` | Standard Cook-Torrance GGX PBR, depth writes enabled, fast unmasked 2048px directional shadow pass |
+| `alphaMode: "MASK"` | Discards fragments where `texAlpha * baseAlpha < alphaCutoff` in both PBR and shadow cutout passes (`shadowMask*`) |
+| `alphaMode: "BLEND"` | Alpha-blended (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, `depthMask(false)`) full Cook-Torrance GGX PBR with zero forced glass rim |
+| `KHR_materials_transmission` | `transmissionFactor > 0.0` activates transmissive Fresnel glass highlights scaled by `transmissionFactor` |
+| `KHR_materials_emissive_strength` | Multiplies linear `emissiveFactor` for HDR bloom pickup |
+| `doubleSided` | Controlled per asset in `manifest.json` or overridden via `bootGame({ assetOptions })` and `Renderer3D.load_manifest_dir_with(..., default_ds)` (`.Off`, `.Gltf`, `.Always`) |
+
+## Skeletal Rigging Ceilings (`gota.rig`)
+
+- Hard GPU skinning limit: `MAX_SKIN_JOINTS = 16` (`MAX_FK_JOINTS = 16`) bones per skinned draw (`emit_draw_skinned_asset`). Split larger characters or collapse non-deforming helper bones in Baku before export.
+- Morph limit: `MAX_MORPH_TARGETS = 4` per primitive.
+- Zero-alloc runtime evaluation: store fixed `[Mat4; 16]` bone palettes in `@repr(C)` `State` and call `Skeleton.eval_pose_slices` and `Skeleton.blend_pose_slices` in `step`.
+- Pure parser: `gota.gltf.parse_glb(bytes)` runs in `caps: []` code and exposes `GlbDocument`, `Primitive.tangents`, `Primitive.min`/`max`, `Primitive.morph_targets`, and `extract_world_triangles(doc, root_xform)`.

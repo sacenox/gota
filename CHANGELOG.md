@@ -2,6 +2,15 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.9.3] - 2026-12-31
+
+### Added
+- `.agents/skills/gota/SKILL.md` and five self-contained cookbooks under `.agents/skills/gota/references/` (`3d-baku-assets.md`, `2d-sprites-ui.md`, `native-desktop.md`, `multiplayer-net.md`, `audio-and-qa.md`): added the built-in Gota Agent Skill covering Blood `0.0.29` dual-target project structure, anti-default-prior rules, verified package/tool ceilings, Baku (`ba`) 3D workflows, white-background smooth-AA 2D sprites and `gota.ui`, native Linux and Windows 11 builds, `gota.net` co-op networking, audio synthesis/QA, and pre-push visual verification.
+- `README.md`: added the `## Agent Skill` section with `npx skills add sacenox/gota --skill gota` and companion pointers to the Blood and Baku skills, and updated inline tag examples to `v0.9.3`.
+
+### Changed
+- `AGENTS.md`: updated package counts to reflect all 13 pure `caps: []` runtime packages and 4 runtime-loaded native host packages, added `sync-web.sh`, `sync-native.sh`, `build-windows.ps1`, and `.agents/skills/gota/` references, and refreshed engine guardrails.
+
 ## [0.9.2] - 2026-12-31
 
 ### Added

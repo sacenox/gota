@@ -1,0 +1,102 @@
+# Audio Synthesis, `gota.sfx_qa`, Visual QA, and Anti-Slop Release Gate
+
+Keep audio scheduling in pure `caps: []` Blood (`gota.audio`), synthesize and compress WAVs in Blood (`gota.sfx_qa`, `gota.audio_out`), and verify every build with live visual and frame-time measurements.
+
+## Runtime Audio (`gota.audio` + `web/audio.js` + `gota.audio_out`)
+
+Cue IDs start at 1 (`0` means silence). Embed `@repr(C)` `SoundQueue` and `LoopBank` directly in `State`:
+
+- `SoundQueue` (`MAX_SOUND_EVENTS = 32`, `MAX_SOUND_CUES = 64`): configure per-cue cooldown and jitter with `configure(cue_id, min_interval, pitch_jitter, gain_jitter)`, advance timers with `advance(dt)`, queue cues via `push`, `push_world`, or `push_3d(cue_id, source_pos, listener_pos, listener_right, listener_fwd, ref_dist, max_dist, vol_scale, pitch_scale)` (backed by `NaN`-safe `spatialize_3d`), combine queues via `merge_into`, and mute via `toggle_mute` / `set_muted`.
+- `LoopBank` (`MAX_LOOP_VOICES = 8`): drive continuous engine hums, wind, or music beds via `set_slot`, `set_cue`, `stop_cue`, and `set_muted`.
+- Command emission: emit `w.emit_audio_mute(mut cmd, muted)`, `w.emit_sound_queue(mut cmd, mut data, mut q)`, and `w.emit_loop_bank(mut cmd, mut data, bank)`. `[M]` mute works immediately across both browser Web Audio and native backends with zero JS glue.
+- Browser loading: pass 1-indexed `audioCues: [null, 'audio/click.wav', ...]` to `bootGame`. `web/audio.js` pre-decodes all cues upfront via `OfflineAudioContext` and unlocks `AudioContext` on the first keydown or pointerdown.
+- Native loading: run `gota.audio_out.run_audio_worker(cfg, rx)` on `std.tasks.PoolTasks` and load cues via `gota.native_host.load_wav_cues(base_dir, rel_paths, tx)`. `.Auto` picks PipeWire/PulseAudio then ALSA on Linux, WASAPI on Windows, and `.Null` headless.
+
+```blood
+s.sfx.advance(dt)
+if fired {
+    s.sfx.push_3d(1u32, muzzle_pos, cam.position, cam_right, cam.forward, 2.0, 40.0, 0.9, 1.0)
+}
+s.loops.set_slot(0u64, 2u32, engine_gain, engine_pitch, 0.0)
+w.emit_audio_mute(mut cmd, s.muted)
+let _ = w.emit_sound_queue(mut cmd, mut data, mut s.sfx)
+let _ = w.emit_loop_bank(mut cmd, mut data, s.loops)
+```
+
+## Pure-Blood WAV Synthesis, IMA-ADPCM, and `gota.sfx_qa`
+
+Never rely on Python `scipy`/`numpy` scripts to build or check SFX. Write deterministic Blood generators using `AudioBuf`, `finalize_oneshot(mut buf, target_peak_db)` (DC removal, cosine fade-in/out, tanh soft-limiter, peak normalization), and `encode_wav_i16`.
+
+### ~4:1 IMA-ADPCM Compression
+
+For larger SFX banks or looping beds, encode mono or stereo WAVs with `gota.audio_out.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)`:
+
+```blood
+let wav_bytes = gota.audio_out.encode_wav_ima_adpcm(48000u32, interleaved_stereo.view_of(), true)
+std.sys.Fs.write("web/audio/ambience.wav", wav_bytes)?
+```
+
+IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16 and decodes natively in both browser Web Audio and `gota.audio_out.decode_wav`. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
+
+### Mandatory `gota.sfx_qa` Check
+
+Run `gota.sfx_qa` against every PCM16 WAV before shipping:
+
+```bash
+blood run gota.sfx_qa.main -- synth-click web/audio/click.wav --rate 44100
+blood run gota.sfx_qa.main -- check web/audio/*.wav
+```
+
+`check` enforces strict pass criteria per file:
+
+- `0` non-finite samples (`NaN` / `Inf`)
+- `0` clipped samples (`|s| >= 0.995`)
+- `0` boundary or step clicks (`|first| > 0.05`, `|last| > 0.05`, or `|cur - prev| > 0.92`)
+- DC offset `< 0.02` and peak `<= -0.2 dBFS`
+
+## Live Visual Verification & Profiling
+
+Never declare a rendering or gameplay task done without inspecting real rendered frames and measuring live frame times.
+
+### Browser Screenshots (`scripts/shots.sh`)
+
+```bash
+./scripts/shots.sh examples/sandbox/web/ build/shot.png
+WIDTH=1920 HEIGHT=1080 ./scripts/shots.sh web/ build/shot-1080p.png
+```
+
+`shots.sh` serves the workspace, waits for `window.__gota.ready`, saves a PNG, and prints `problem`, `webgl_error`, console errors, and `live_fps`. Open every output PNG directly at high resolution and inspect it for:
+
+- Zero WebGL errors (`webgl_error: 0`) and zero console errors.
+- Clean alpha cutouts (no dark/green halos around sprites, foliage, or UI).
+- Optically centered SDF text with crisp strokes (no hairline drop-outs).
+- Proper lighting, exposure, fog, shadows, and camera framing.
+
+### Native Headless Screenshots
+
+Verify native Linux and Windows renderers identically without a desktop display:
+
+```bash
+./build/my_game_native --display headless --audio null --width 1280 --height 720 --frames 10 --dump-png build/native-shot.png
+```
+
+Open `build/native-shot.png` at high resolution and compare against the browser capture for visual parity.
+
+### GPU/CPU Profiling (`scripts/bench.sh`)
+
+```bash
+./scripts/bench.sh --dir ./web --res 1920x1080,1280x720 --browser chromium --frames 30 --out build/bench.json
+./scripts/bench.sh --url http://127.0.0.1:4190/examples/sandbox/web/ --shots build/bench-shots --gpu swiftshader
+```
+
+Verify sustained `>= 60 FPS` at `1920x1080` on real GPU hardware (use `--gpu swiftshader` only to smoke-test headless environments without a hardware GPU).
+
+## Pre-Push Anti-Slop Visual, README, and SEO Checklist
+
+Run this checklist before pushing or cutting a release:
+
+1. Build & tests pass: `blood check`, `blood lint`, `blood test`, `node --check web/*.js`, `bash -n scripts/*.sh`.
+2. Live visual sign-off: browser and native PNGs inspected at high resolution with zero console/WebGL errors, zero alpha halos, and 60 FPS at 1080p.
+3. Authentic README media: embed only real in-engine gameplay captures (`assets/showcase-*.png`); never present concept art or offline renders as live screenshots.
+4. Web SEO & metadata: verify `web/index.html` sets `<title>`, `<meta name="description">`, `og:title`, `og:description`, `og:image`, and `<link rel="icon">`.
+5. File hygiene: verify `0644` permissions on web/asset/doc files, zero comments in `.blood`/`.js`/`.sh`, and factual human engineering prose free of hype buzzwords.
