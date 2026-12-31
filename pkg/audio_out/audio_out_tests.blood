@@ -137,3 +137,13 @@ test "null audio driver and PoolTasks audio worker run and shut down cleanly" {
         assert report_frames > 0u64
     }
 }
+
+test "audio backend parser recognizes wasapi and windows aliases" {
+    assert AudioBackend.parse("wasapi")? == .Wasapi
+    assert AudioBackend.parse("WINDOWS")? == .Wasapi
+    assert AudioBackend.Wasapi.name() == "wasapi"
+    assert AudioBackend.parse("auto")? == .Auto
+    assert AudioBackend.parse("pulse")? == .Pulse
+    assert AudioBackend.parse("alsa")? == .Alsa
+    assert AudioBackend.parse("null")? == .Null
+}
