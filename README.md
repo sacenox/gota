@@ -53,6 +53,13 @@ Gota splits every game along a clean declarative boundary:
 | `scripts/bench.sh` | Portable WebGL2 GPU/CPU pass-timing profiler for Chromium and Firefox (`--help` for options) |
 | `scripts/sync-web.sh` | Copies `web/{audio,glb,gpu,shell}.js` into a consuming game's web directory with a `gota-web.json` commit stamp |
 
+## Games Built with Gota
+
+Reference implementations built on Gota:
+
+- **[Yendor](https://github.com/sacenox/yendor)** — *Blood-Moon Monolith*: a 3D Mignola-chiaroscuro Unix Rogue v5.4.4 port using all 6 `gota.{math,render,font,rig,camera,audio}` packages and the generic `gota/web` WebGL2/WebAudio shell.
+- **[Droplets](https://github.com/sacenox/droplets)** ([play live](https://droplets.xonecas.io)) — a 3D tabletop miniature Lemmings-inspired puzzle game using `gota.{math,camera,audio,rig,glb_tools}`.
+
 ## Quickstart
 
 Run the full test suite across all runtime packages, tools, and sandbox:
