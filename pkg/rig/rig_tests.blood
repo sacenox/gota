@@ -132,3 +132,37 @@ test "read_clip_from reuses parsed glb cursor and eval_pose_into writes caller s
     assert gota.math.absf(joints[1].origin.y - 0.25) < 0.001
     assert gota.math.absf(morphs[0] - 0.4) < 0.001
 }
+
+test "eval_pose_slices and blend_pose_slices evaluate static key arrays with zero allocation" {
+    let glb_bytes = make_test_glb()
+    let skel = Skeleton.read_glb(glb_bytes, 0)?
+    let keys_a = [
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(0.0, 0.0, 0.0), scale: gota.math.ONE },
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(0.0, 1.0, 0.0), scale: gota.math.ONE },
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(2.0, 0.0, 0.0), scale: gota.math.ONE },
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(0.0, 2.0, 0.0), scale: gota.math.ONE },
+    ]
+    let keys_b = [
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(4.0, 0.0, 0.0), scale: gota.math.ONE },
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(0.0, 1.0, 0.0), scale: gota.math.ONE },
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(4.0, 0.0, 0.0), scale: gota.math.ONE },
+        TrsKey { turn: gota.math.NO_TURN, offset: gota.math.vec3(0.0, 1.0, 0.0), scale: gota.math.ONE },
+    ]
+    let morphs_a = [0.0f32, 1.0]
+    let morphs_b = [0.5f32, 0.5]
+    let out_j = [gota.math.IDENTITY_AFFINE; 2]
+    let out_m = [0.0f32; 1]
+
+    skel.eval_pose_slices(keys_a, 2, morphs_a, 1, 0.5, gota.math.ZERO, 1.0, mut out_j, mut out_m)
+    assert gota.math.absf(out_j[0].origin.x - 1.0) < 0.001
+    assert gota.math.absf(out_j[1].origin.y - 0.5) < 0.001
+    assert gota.math.absf(out_m[0] - 0.5) < 0.001
+
+    skel.blend_pose_slices(
+        keys_a, 2, morphs_a, 1, 0.0, gota.math.ZERO,
+        keys_b, 2, morphs_b, 1, 0.0, gota.math.ZERO,
+        0.5, 1.0, mut out_j, mut out_m,
+    )
+    assert gota.math.absf(out_j[0].origin.x - 2.0) < 0.001
+    assert gota.math.absf(out_m[0] - 0.25) < 0.001
+}

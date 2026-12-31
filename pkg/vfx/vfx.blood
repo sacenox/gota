@@ -1,0 +1,32 @@
+namespace gota.vfx
+
+@repr(C)
+@derive(Copy)
+pub struct VfxEmitStats {
+    pub particles: u32
+    pub ribbon_segments: u32
+    pub decals: u32
+}
+
+pub fn emit_to_render(
+    particles: ParticlePool,
+    ribbon: RibbonTrail,
+    decals: DecalPool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id_particles: u32,
+    mesh_id_ribbon: u32,
+    mesh_id_decals: u32,
+) -> VfxEmitStats {
+    let d_count = decals.emit_mesh(mut w, mut cmd, mut data, mut idx, mesh_id_decals)
+    let r_count = ribbon.emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id_ribbon)
+    let p_count = particles.emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id_particles)
+    VfxEmitStats {
+        particles: p_count
+        ribbon_segments: r_count
+        decals: d_count
+    }
+}

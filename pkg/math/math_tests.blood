@@ -104,3 +104,23 @@ test "const springs and ray_hit_local_plane_z resolve transformed plane hits" {
     let parallel = Ray3 { origin: vec3(6.0, 3.0, -5.0), dir: vec3(0.0, 1.0, 0.0) }
     assert ray_hit_local_plane_z(parallel, model, 10.0) is .None
 }
+
+test "quat_rotate, quat_slerp, and quat_from_to handle 90 and 180 degree arcs" {
+    let q90 = quat_from_to(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0))
+    let r90 = quat_rotate(q90, vec3(0.0, 1.0, 0.0))
+    assert near(r90.x, 1.0)
+    assert near(r90.y, 0.0)
+    assert near(r90.z, 0.0)
+
+    let q180 = quat_from_to_with_fallback(vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0))
+    let r180 = quat_rotate(q180, vec3(0.0, 1.0, 0.0))
+    assert near(r180.x, 0.0)
+    assert near(r180.y, -1.0)
+    assert near(r180.z, 0.0)
+
+    let mid = quat_slerp(NO_TURN, q90, 0.5)
+    let rmid = quat_rotate(mid, vec3(0.0, 1.0, 0.0))
+    assert near(rmid.x, 0.7071)
+    assert near(rmid.y, 0.7071)
+    assert near(powf(0.02, 0.5), sqrtf(0.02))
+}

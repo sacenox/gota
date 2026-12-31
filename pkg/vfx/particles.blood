@@ -1,0 +1,239 @@
+namespace gota.vfx
+
+pub const MAX_PARTICLES: u64 = 256
+
+@repr(C)
+@derive(Copy)
+pub struct Particle {
+    pub pos: gota.math.Vec3
+    pub vel: gota.math.Vec3
+    pub gravity: gota.math.Vec3
+    pub tumble_axis: gota.math.Vec3
+    pub drag: f32
+    pub spin: f32
+    pub angle: f32
+    pub start_size: f32
+    pub end_size: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+    pub age: f32
+    pub lifetime: f32
+    pub billboard: bool
+    pub alive: bool
+}
+
+pub const DEAD_PARTICLE: Particle = Particle {
+    pos: gota.math.ZERO
+    vel: gota.math.ZERO
+    gravity: gota.math.Vec3 { x: 0.0, y: -12.0, z: 0.0 }
+    tumble_axis: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    drag: 0.0
+    spin: 0.0
+    angle: 0.0
+    start_size: 0.1
+    end_size: 0.0
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    a: 1.0
+    age: 0.0
+    lifetime: 0.0
+    billboard: true
+    alive: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ParticlePool {
+    pub items: [Particle; 256]
+    pub cursor: u32
+    pub alive_count: u32
+    pub rng: u32
+}
+
+pub const EMPTY_PARTICLE_POOL: ParticlePool = ParticlePool {
+    items: [DEAD_PARTICLE; 256]
+    cursor: 0
+    alive_count: 0
+    rng: 0x243F_6A88u32
+}
+
+pub fn ParticlePool.new() -> ParticlePool {
+    EMPTY_PARTICLE_POOL
+}
+
+pub fn ParticlePool.clear(mut pool: ParticlePool) {
+    for i in 0u64..MAX_PARTICLES {
+        pool.items[i].alive = false
+    }
+    pool.cursor = 0
+    pool.alive_count = 0
+}
+
+priv fn ParticlePool.next_unit(mut pool: ParticlePool) -> f32 {
+    let x = pool.rng
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    if x == 0u32 { x = 0x9E37_79B9u32 }
+    pool.rng = x
+    ((x & 0xFFFFu32).to_f32() / 32767.5) - 1.0
+}
+
+pub fn ParticlePool.spawn(mut pool: ParticlePool, p: Particle) {
+    let slot = pool.cursor.to_u64() % MAX_PARTICLES
+    for step in 0u64..MAX_PARTICLES {
+        let idx = (slot + step) % MAX_PARTICLES
+        if !pool.items[idx].alive {
+            pool.items[idx] = p
+            pool.items[idx].alive = true
+            pool.cursor = ((idx + 1) % MAX_PARTICLES).to_u32()
+            pool.alive_count += 1
+            return
+        }
+    }
+    pool.items[slot] = p
+    pool.items[slot].alive = true
+    pool.cursor = ((slot + 1) % MAX_PARTICLES).to_u32()
+}
+
+pub fn ParticlePool.spawn_burst(
+    mut pool: ParticlePool,
+    origin: gota.math.Vec3,
+    up: gota.math.Vec3,
+    count: u32,
+    speed_min: f32,
+    speed_max: f32,
+    start_size: f32,
+    end_size: f32,
+    lifetime: f32,
+    gravity_mag: f32,
+    drag: f32,
+    r: f32, g: f32, b: f32, a: f32,
+    billboard: bool,
+) {
+    let u = up.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let grav = u.scale(-gravity_mag)
+    for _ in 0u32..count {
+        let dx = pool.next_unit()
+        let dy = pool.next_unit() * 0.5 + 0.5
+        let dz = pool.next_unit()
+        let dir = gota.math.vec3(dx, dy, dz).normalize_or(u)
+        let t = pool.next_unit() * 0.5 + 0.5
+        let spd = gota.math.lerpf(speed_min, speed_max, t)
+        let spin = pool.next_unit() * 9.0
+        let angle = pool.next_unit() * gota.math.PI
+        let axis = gota.math.vec3(pool.next_unit(), pool.next_unit(), pool.next_unit()).normalize_or(u)
+        let life = lifetime * gota.math.lerpf(0.75, 1.25, pool.next_unit() * 0.5 + 0.5)
+        pool.spawn(Particle {
+            pos: origin
+            vel: dir.scale(spd)
+            gravity: grav
+            tumble_axis: axis
+            drag
+            spin
+            angle
+            start_size
+            end_size
+            r
+            g
+            b
+            a
+            age: 0.0
+            lifetime: gota.math.maxf(life, 0.02)
+            billboard
+            alive: true
+        })
+    }
+}
+
+pub fn ParticlePool.step(mut pool: ParticlePool, dt: f32) -> u32 {
+    if dt <= 0.0 { return pool.alive_count }
+    let alive: u32 = 0
+    for i in 0u64..MAX_PARTICLES {
+        if !pool.items[i].alive { continue }
+        let p = pool.items[i]
+        p.age += dt
+        if p.age >= p.lifetime {
+            pool.items[i].alive = false
+            continue
+        }
+        p.vel = p.vel.add(p.gravity.scale(dt))
+        if p.drag > 0.0 {
+            let damp = gota.math.expf(-p.drag * dt)
+            p.vel = p.vel.scale(damp)
+        }
+        p.pos = p.pos.add(p.vel.scale(dt))
+        p.angle += p.spin * dt
+        pool.items[i] = p
+        alive += 1
+    }
+    pool.alive_count = alive
+    alive
+}
+
+pub fn ParticlePool.emit_mesh(
+    pool: ParticlePool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+) -> u32 {
+    if pool.alive_count == 0 { return 0 }
+    let mb = gota.render.MeshBuilder.begin(w)
+    let emitted: u32 = 0
+    let world_up = gota.math.vec3(0.0, 1.0, 0.0)
+    for i in 0u64..MAX_PARTICLES {
+        let p = pool.items[i]
+        if !p.alive { continue }
+        let t = gota.math.clampf(p.age / gota.math.maxf(p.lifetime, 1.0e-5), 0.0, 1.0)
+        let size = gota.math.lerpf(p.start_size, p.end_size, t)
+        if size <= 1.0e-4 { continue }
+        let alpha = p.a * (1.0 - t * t)
+        if alpha <= 0.002 { continue }
+
+        let to_cam = cam_pos.sub(p.pos).normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+        let ref_u = if gota.math.absf(to_cam.dot(world_up)) > 0.96 {
+            gota.math.vec3(1.0, 0.0, 0.0)
+        } else {
+            world_up
+        }
+        let right0 = ref_u.cross(to_cam).normalize()
+        let up0 = to_cam.cross(right0).normalize()
+        let ca = gota.math.cosf(p.angle)
+        let sa = gota.math.sinf(p.angle)
+        let rx = if p.billboard {
+            right0.scale(ca).add(up0.scale(sa))
+        } else {
+            let q = gota.math.quat_axis_angle(p.tumble_axis.x, p.tumble_axis.y, p.tumble_axis.z, p.angle)
+            gota.math.quat_rotate(q, right0)
+        }
+        let ry = if p.billboard {
+            up0.scale(ca).sub(right0.scale(sa))
+        } else {
+            let q = gota.math.quat_axis_angle(p.tumble_axis.x, p.tumble_axis.y, p.tumble_axis.z, p.angle)
+            gota.math.quat_rotate(q, up0)
+        }
+        let n = rx.cross(ry).normalize_or(to_cam)
+        let hx = rx.scale(size * 0.5)
+        let hy = ry.scale(size * 0.5)
+        let p0 = p.pos.sub(hx).sub(hy)
+        let p1 = p.pos.add(hx).sub(hy)
+        let p2 = p.pos.add(hx).add(hy)
+        let p3 = p.pos.sub(hx).add(hy)
+        mb.quad(mut w, mut data, mut idx, p0, p1, p2, p3, n, p.r, p.g, p.b, alpha)
+        emitted += 1
+    }
+    if emitted == 0 { return 0 }
+    mb.finish(mut w, mut cmd, mesh_id)
+    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA
+    w.emit_draw_mesh(
+        mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_UNLIT,
+    )
+    emitted
+}

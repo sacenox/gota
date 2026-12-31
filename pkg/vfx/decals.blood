@@ -1,0 +1,158 @@
+namespace gota.vfx
+
+pub const MAX_DECALS: u64 = 64
+pub const DEFAULT_DECAL_OFFSET: f32 = 0.005
+
+@repr(C)
+@derive(Copy)
+pub struct Decal {
+    pub pos: gota.math.Vec3
+    pub normal: gota.math.Vec3
+    pub tangent: gota.math.Vec3
+    pub half_w: f32
+    pub half_l: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+    pub age: f32
+    pub lifetime: f32
+    pub alive: bool
+}
+
+pub const DEAD_DECAL: Decal = Decal {
+    pos: gota.math.ZERO
+    normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    tangent: gota.math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    half_w: 0.12
+    half_l: 0.25
+    r: 0.07
+    g: 0.07
+    b: 0.08
+    a: 0.75
+    age: 0.0
+    lifetime: 0.0
+    alive: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DecalPool {
+    pub items: [Decal; 64]
+    pub cursor: u32
+    pub alive_count: u32
+    pub surface_offset: f32
+}
+
+pub const EMPTY_DECAL_POOL: DecalPool = DecalPool {
+    items: [DEAD_DECAL; 64]
+    cursor: 0
+    alive_count: 0
+    surface_offset: DEFAULT_DECAL_OFFSET
+}
+
+pub fn DecalPool.new() -> DecalPool {
+    EMPTY_DECAL_POOL
+}
+
+pub fn DecalPool.clear(mut pool: DecalPool) {
+    for i in 0u64..MAX_DECALS {
+        pool.items[i].alive = false
+    }
+    pool.cursor = 0
+    pool.alive_count = 0
+}
+
+pub fn DecalPool.spawn(
+    mut pool: DecalPool,
+    pos: gota.math.Vec3,
+    normal: gota.math.Vec3,
+    dir: gota.math.Vec3,
+    half_w: f32,
+    half_l: f32,
+    lifetime: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) {
+    let n = normal.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let proj = dir.sub(n.scale(dir.dot(n)))
+    let fallback = if gota.math.absf(n.x) < 0.9 { gota.math.vec3(1.0, 0.0, 0.0) } else { gota.math.vec3(0.0, 0.0, 1.0) }
+    let tangent = if proj.len_sq() > 1.0e-5 {
+        proj.normalize()
+    } else {
+        n.cross(fallback).normalize()
+    }
+    let idx = pool.cursor.to_u64() % MAX_DECALS
+    let was_alive = pool.items[idx].alive
+    pool.items[idx] = Decal {
+        pos: pos.add(n.scale(pool.surface_offset))
+        normal: n
+        tangent
+        half_w: gota.math.maxf(half_w, 0.005)
+        half_l: gota.math.maxf(half_l, 0.005)
+        r
+        g
+        b
+        a
+        age: 0.0
+        lifetime: gota.math.maxf(lifetime, 0.05)
+        alive: true
+    }
+    pool.cursor = ((idx + 1) % MAX_DECALS).to_u32()
+    if !was_alive {
+        pool.alive_count += 1
+    }
+}
+
+pub fn DecalPool.step(mut pool: DecalPool, dt: f32) -> u32 {
+    if dt <= 0.0 { return pool.alive_count }
+    let alive: u32 = 0
+    for i in 0u64..MAX_DECALS {
+        if !pool.items[i].alive { continue }
+        pool.items[i].age += dt
+        if pool.items[i].age >= pool.items[i].lifetime {
+            pool.items[i].alive = false
+            continue
+        }
+        alive += 1
+    }
+    pool.alive_count = alive
+    alive
+}
+
+pub fn DecalPool.emit_mesh(
+    pool: DecalPool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    mesh_id: u32,
+) -> u32 {
+    if pool.alive_count == 0 { return 0 }
+    let mb = gota.render.MeshBuilder.begin(w)
+    let emitted: u32 = 0
+    for i in 0u64..MAX_DECALS {
+        let d = pool.items[i]
+        if !d.alive { continue }
+        let t = gota.math.clampf(d.age / gota.math.maxf(d.lifetime, 1.0e-5), 0.0, 1.0)
+        let fade = 1.0 - gota.math.smoothstepf(t)
+        let alpha = d.a * fade
+        if alpha <= 0.002 { continue }
+        let bitangent = d.normal.cross(d.tangent).normalize()
+        let hl = d.tangent.scale(d.half_l)
+        let hw = bitangent.scale(d.half_w)
+        let p0 = d.pos.sub(hl).sub(hw)
+        let p1 = d.pos.add(hl).sub(hw)
+        let p2 = d.pos.add(hl).add(hw)
+        let p3 = d.pos.sub(hl).add(hw)
+        mb.quad(mut w, mut data, mut idx, p0, p1, p2, p3, d.normal, d.r, d.g, d.b, alpha)
+        emitted += 1
+    }
+    if emitted == 0 { return 0 }
+    mb.finish(mut w, mut cmd, mesh_id)
+    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA
+    w.emit_draw_mesh(
+        mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_UNLIT,
+    )
+    emitted
+}

@@ -1,0 +1,295 @@
+namespace gota.input
+
+pub const KEY_W: u32 = 1 << 0
+pub const KEY_A: u32 = 1 << 1
+pub const KEY_S: u32 = 1 << 2
+pub const KEY_D: u32 = 1 << 3
+pub const KEY_UP: u32 = 1 << 4
+pub const KEY_DOWN: u32 = 1 << 5
+pub const KEY_LEFT: u32 = 1 << 6
+pub const KEY_RIGHT: u32 = 1 << 7
+pub const KEY_SPACE: u32 = 1 << 8
+pub const KEY_SHIFT: u32 = 1 << 9
+pub const KEY_E: u32 = 1 << 10
+pub const KEY_R: u32 = 1 << 11
+pub const KEY_Q: u32 = 1 << 12
+pub const KEY_TAB: u32 = 1 << 13
+pub const KEY_ESC: u32 = 1 << 14
+pub const KEY_ENTER: u32 = 1 << 15
+pub const KEY_M: u32 = 1 << 16
+
+pub const PAD_JUMP: u32 = 1 << 0
+pub const PAD_USE: u32 = 1 << 1
+pub const PAD_RESTART: u32 = 1 << 2
+pub const PAD_PAUSE: u32 = 1 << 3
+
+pub const DEFAULT_DEADZONE: f32 = 0.1
+pub const DEFAULT_SPIKE_LIMIT: f32 = 220.0
+pub const DEFAULT_COYOTE_SEC: f32 = 0.10
+pub const DEFAULT_JUMP_BUFFER_SEC: f32 = 0.12
+
+@repr(C)
+@derive(Copy)
+pub struct GamepadState {
+    pub lx: f32
+    pub ly: f32
+    pub rx: f32
+    pub ry: f32
+    pub lt: f32
+    pub rt: f32
+    pub buttons: u32
+    pub prev_buttons: u32
+    pub deadzone: f32
+    pub connected: bool
+}
+
+pub const EMPTY_GAMEPAD: GamepadState = GamepadState {
+    lx: 0.0
+    ly: 0.0
+    rx: 0.0
+    ry: 0.0
+    lt: 0.0
+    rt: 0.0
+    buttons: 0
+    prev_buttons: 0
+    deadzone: DEFAULT_DEADZONE
+    connected: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct InputState {
+    pub keys: u32
+    pub pad: GamepadState
+    pub look_dx: f32
+    pub look_dy: f32
+    pub last_look_dx: f32
+    pub last_look_dy: f32
+    pub spike_limit: f32
+    pub pointer_locked: bool
+    pub jump_queued: bool
+    pub use_queued: bool
+    pub restart_queued: bool
+    pub pause_queued: bool
+    pub mute_queued: bool
+    pub coyote_timer: f32
+    pub coyote_duration: f32
+    pub jump_buffer_timer: f32
+    pub jump_buffer_duration: f32
+}
+
+pub const EMPTY_INPUT_STATE: InputState = InputState {
+    keys: 0
+    pad: EMPTY_GAMEPAD
+    look_dx: 0.0
+    look_dy: 0.0
+    last_look_dx: 0.0
+    last_look_dy: 0.0
+    spike_limit: DEFAULT_SPIKE_LIMIT
+    pointer_locked: false
+    jump_queued: false
+    use_queued: false
+    restart_queued: false
+    pause_queued: false
+    mute_queued: false
+    coyote_timer: 0.0
+    coyote_duration: DEFAULT_COYOTE_SEC
+    jump_buffer_timer: 0.0
+    jump_buffer_duration: DEFAULT_JUMP_BUFFER_SEC
+}
+
+pub fn InputState.new() -> InputState {
+    EMPTY_INPUT_STATE
+}
+
+pub fn apply_deadzone(v: f32, deadzone: f32) -> f32 {
+    let dz = std.f32.clamp(deadzone, 0.0, 0.95)
+    let av = std.f32.abs(v)
+    if av <= dz { return 0.0 }
+    let scaled = std.f32.clamp((av - dz) / (1.0 - dz), 0.0, 1.0)
+    if v < 0.0 { -scaled } else { scaled }
+}
+
+pub fn InputState.clear_all(mut s: InputState) {
+    s.keys = 0
+    s.look_dx = 0.0
+    s.look_dy = 0.0
+    s.jump_queued = false
+    s.use_queued = false
+    s.restart_queued = false
+    s.pause_queued = false
+    s.mute_queued = false
+    s.coyote_timer = 0.0
+    s.jump_buffer_timer = 0.0
+}
+
+pub fn InputState.is_key_down(s: InputState, mask: u32) -> bool {
+    (s.keys & mask) != 0
+}
+
+pub fn InputState.on_scancode(mut s: InputState, mask: u32, down: bool) {
+    let was_down = (s.keys & mask) != 0
+    if down {
+        s.keys = s.keys | mask
+        if !was_down {
+            if (mask & KEY_SPACE) != 0 {
+                s.jump_queued = true
+                s.jump_buffer_timer = s.jump_buffer_duration
+            }
+            if (mask & (KEY_E | KEY_SHIFT)) != 0 {
+                s.use_queued = true
+            }
+            if (mask & KEY_R) != 0 {
+                s.restart_queued = true
+            }
+            if (mask & KEY_ESC) != 0 {
+                s.pause_queued = true
+            }
+            if (mask & KEY_M) != 0 {
+                s.mute_queued = true
+            }
+        }
+    } else {
+        s.keys = s.keys & ~mask
+    }
+}
+
+pub fn InputState.on_look(mut s: InputState, dx: f32, dy: f32) {
+    let adx = std.f32.abs(dx)
+    let ady = std.f32.abs(dy)
+    if adx > s.spike_limit || ady > s.spike_limit {
+        return
+    }
+    let ref_x = std.f32.max(std.f32.abs(s.last_look_dx), 18.0)
+    let ref_y = std.f32.max(std.f32.abs(s.last_look_dy), 18.0)
+    if (adx > 110.0 && adx > ref_x * 6.0) || (ady > 110.0 && ady > ref_y * 6.0) {
+        return
+    }
+    s.look_dx += dx
+    s.look_dy += dy
+    s.last_look_dx = dx
+    s.last_look_dy = dy
+}
+
+pub fn InputState.consume_look(mut s: InputState) -> (f32, f32) {
+    let out = (s.look_dx, s.look_dy)
+    s.look_dx = 0.0
+    s.look_dy = 0.0
+    out
+}
+
+pub fn InputState.on_gamepad(
+    mut s: InputState,
+    lx: f32, ly: f32,
+    rx: f32, ry: f32,
+    lt: f32, rt: f32,
+    buttons: u32,
+    connected: bool,
+) {
+    let prev = s.pad.buttons
+    s.pad.prev_buttons = prev
+    s.pad.connected = connected
+    if !connected {
+        s.pad.lx = 0.0
+        s.pad.ly = 0.0
+        s.pad.rx = 0.0
+        s.pad.ry = 0.0
+        s.pad.lt = 0.0
+        s.pad.rt = 0.0
+        s.pad.buttons = 0
+        return
+    }
+    let dz = s.pad.deadzone
+    s.pad.lx = apply_deadzone(lx, dz)
+    s.pad.ly = apply_deadzone(ly, dz)
+    s.pad.rx = apply_deadzone(rx, dz)
+    s.pad.ry = apply_deadzone(ry, dz)
+    s.pad.lt = apply_deadzone(lt, dz)
+    s.pad.rt = apply_deadzone(rt, dz)
+    s.pad.buttons = buttons
+    let rising = buttons & ~prev
+    if (rising & PAD_JUMP) != 0 {
+        s.jump_queued = true
+        s.jump_buffer_timer = s.jump_buffer_duration
+    }
+    if (rising & PAD_USE) != 0 {
+        s.use_queued = true
+    }
+    if (rising & PAD_RESTART) != 0 {
+        s.restart_queued = true
+    }
+    if (rising & PAD_PAUSE) != 0 {
+        s.pause_queued = true
+    }
+}
+
+pub fn InputState.step_timers(mut s: InputState, dt: f32, grounded: bool) {
+    let d = std.f32.max(dt, 0.0)
+    if grounded {
+        s.coyote_timer = s.coyote_duration
+    } else {
+        s.coyote_timer = std.f32.max(0.0, s.coyote_timer - d)
+    }
+    s.jump_buffer_timer = std.f32.max(0.0, s.jump_buffer_timer - d)
+}
+
+pub fn InputState.jump_held(s: InputState) -> bool {
+    (s.keys & KEY_SPACE) != 0 || (s.pad.buttons & PAD_JUMP) != 0
+}
+
+pub fn InputState.consume_jump(mut s: InputState) -> bool {
+    let wants = s.jump_queued || s.jump_buffer_timer > 0.0
+    if wants && s.coyote_timer > 0.0 {
+        s.jump_queued = false
+        s.jump_buffer_timer = 0.0
+        s.coyote_timer = 0.0
+        return true
+    }
+    false
+}
+
+pub fn InputState.consume_use(mut s: InputState) -> bool {
+    let v = s.use_queued
+    s.use_queued = false
+    v
+}
+
+pub fn InputState.consume_restart(mut s: InputState) -> bool {
+    let v = s.restart_queued
+    s.restart_queued = false
+    v
+}
+
+pub fn InputState.consume_pause(mut s: InputState) -> bool {
+    let v = s.pause_queued
+    s.pause_queued = false
+    v
+}
+
+pub fn InputState.consume_mute(mut s: InputState) -> bool {
+    let v = s.mute_queued
+    s.mute_queued = false
+    v
+}
+
+pub fn InputState.move_axes(s: InputState) -> (f32, f32) {
+    let kx: f32 = 0.0
+    let ky: f32 = 0.0
+    if (s.keys & (KEY_D | KEY_RIGHT)) != 0 { kx += 1.0 }
+    if (s.keys & (KEY_A | KEY_LEFT)) != 0 { kx -= 1.0 }
+    if (s.keys & (KEY_W | KEY_UP)) != 0 { ky += 1.0 }
+    if (s.keys & (KEY_S | KEY_DOWN)) != 0 { ky -= 1.0 }
+    let x = std.f32.clamp(kx + s.pad.lx, -1.0, 1.0)
+    let y = std.f32.clamp(ky - s.pad.ly, -1.0, 1.0)
+    let len_sq = x * x + y * y
+    if len_sq > 1.0 {
+        let inv = 1.0 / std.f32.sqrt(len_sq)
+        (x * inv, y * inv)
+    } else {
+        (x, y)
+    }
+}
+
+pub fn InputState.look_axes(s: InputState) -> (f32, f32) {
+    (s.pad.rx, s.pad.ry)
+}

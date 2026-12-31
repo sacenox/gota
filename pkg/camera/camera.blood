@@ -49,6 +49,8 @@ pub struct OrbitConfig {
     pub drag_pitch_speed: f32
     pub drag_pan_speed: f32
     pub wheel_zoom_speed: f32
+    pub wheel_pull: f32
+    pub wheel_recenter: f32
     pub pan_speed: f32
     pub zoom_key_speed: f32
     pub pan_omega: f32
@@ -95,6 +97,8 @@ pub const DEFAULT_ORBIT_CONFIG: OrbitConfig = OrbitConfig {
     drag_pitch_speed: 0.0046
     drag_pan_speed: 0.002
     wheel_zoom_speed: 0.00125
+    wheel_pull: 0.75
+    wheel_recenter: 0.45
     pan_speed: 6.0
     zoom_key_speed: 1.15
     pan_omega: 15.0
@@ -248,16 +252,18 @@ pub fn OrbitCamera.wheel_zoom(mut cam: OrbitCamera, delta_y: f32, nx: f32, ny: f
     let next = gota.math.clampf(prev * factor, cfg.min_zoom, cfg.max_zoom)
     if next == prev { return false }
     if next < prev {
-        if cam.pointer_ray(nx, ny, aspect) is .Some(ray) {
-            if gota.math.ray_hit_plane_z(ray, anchor_plane_z) is .Some(hit) {
-                let pull = 1.0 - next / prev
-                cam.pan_x.target = gota.math.lerpf(cam.pan_x.target, hit.x - cfg.pivot.x, pull * 0.75)
-                cam.pan_y.target = gota.math.lerpf(cam.pan_y.target, hit.y - cfg.pivot.y, pull * 0.75)
+        if cfg.wheel_pull > 0.0 {
+            if cam.pointer_ray(nx, ny, aspect) is .Some(ray) {
+                if gota.math.ray_hit_plane_z(ray, anchor_plane_z) is .Some(hit) {
+                    let pull = (1.0 - next / prev) * cfg.wheel_pull
+                    cam.pan_x.target = gota.math.lerpf(cam.pan_x.target, hit.x - cfg.pivot.x, pull)
+                    cam.pan_y.target = gota.math.lerpf(cam.pan_y.target, hit.y - cfg.pivot.y, pull)
+                }
             }
         }
-    } else {
+    } else if cfg.wheel_recenter > 0.0 {
         let t = (next - prev) / gota.math.maxf(0.05, cfg.max_zoom - prev)
-        let recenter = gota.math.clampf(t * 0.45, 0.0, 0.45)
+        let recenter = gota.math.clampf(t * cfg.wheel_recenter, 0.0, cfg.wheel_recenter)
         cam.pan_x.target = gota.math.lerpf(cam.pan_x.target, 0.0, recenter)
         cam.pan_y.target = gota.math.lerpf(cam.pan_y.target, 0.0, recenter)
     }
@@ -472,4 +478,259 @@ pub fn make_shadow_view(
     let view = gota.math.mat4_look_at(eye, snapped_target, up_ref)
     let proj = gota.math.mat4_ortho(-half_w, half_w, -half_h, half_h, near, far)
     gota.math.mat4_mul(proj, view)
+}
+
+@derive(Copy)
+pub enum ChaseMode {
+    Follow
+    FinishOrbit
+    Frozen
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ChaseOrbitConfig {
+    pub dist: f32
+    pub default_pitch: f32
+    pub min_pitch: f32
+    pub max_pitch: f32
+    pub look_over_up: f32
+    pub wall_closeness: f32
+    pub min_wall_dist: f32
+    pub fov_rad: f32
+    pub max_fov_warp: f32
+    pub fov_warp_start_speed: f32
+    pub fov_warp_end_speed: f32
+    pub fov_omega: f32
+    pub near: f32
+    pub far: f32
+    pub gravity_slerp_sec: f32
+    pub finish_orbit_speed: f32
+    pub look_yaw_sens: f32
+    pub look_pitch_sens: f32
+}
+
+pub const DEFAULT_CHASE_ORBIT_CONFIG: ChaseOrbitConfig = ChaseOrbitConfig {
+    dist: 2.5
+    default_pitch: 0.45
+    min_pitch: -0.7853982
+    max_pitch: 1.5706963
+    look_over_up: 0.3
+    wall_closeness: 0.1
+    min_wall_dist: 0.25
+    fov_rad: 1.0471976
+    max_fov_warp: 0.2094395
+    fov_warp_start_speed: 8.0
+    fov_warp_end_speed: 28.0
+    fov_omega: 8.0
+    near: 0.05
+    far: 400.0
+    gravity_slerp_sec: 0.3
+    finish_orbit_speed: 0.85
+    look_yaw_sens: 0.004
+    look_pitch_sens: 0.004
+}
+
+@derive(Copy)
+pub struct ChaseOrbitCamera {
+    pub config: ChaseOrbitConfig
+    pub mode: ChaseMode
+    pub yaw: f32
+    pub pitch: f32
+    pub fov_rad: f32
+    pub grav_from: gota.math.Quat
+    pub grav_to: gota.math.Quat
+    pub grav_rot: gota.math.Quat
+    pub grav_t: f32
+    pub frozen_eye: gota.math.Vec3
+    pub last_eye: gota.math.Vec3
+}
+
+pub const EMPTY_CHASE_ORBIT_CAMERA: ChaseOrbitCamera = ChaseOrbitCamera {
+    config: DEFAULT_CHASE_ORBIT_CONFIG
+    mode: .Follow
+    yaw: 0.0
+    pitch: 0.45
+    fov_rad: 1.0471976
+    grav_from: gota.math.NO_TURN
+    grav_to: gota.math.NO_TURN
+    grav_rot: gota.math.NO_TURN
+    grav_t: 1.0
+    frozen_eye: gota.math.ZERO
+    last_eye: gota.math.ZERO
+}
+
+pub fn ChaseOrbitCamera.new(config: ChaseOrbitConfig, yaw: f32) -> ChaseOrbitCamera {
+    ChaseOrbitCamera {
+        config
+        mode: .Follow
+        yaw
+        pitch: gota.math.clampf(config.default_pitch, config.min_pitch, config.max_pitch)
+        fov_rad: config.fov_rad
+        grav_from: gota.math.NO_TURN
+        grav_to: gota.math.NO_TURN
+        grav_rot: gota.math.NO_TURN
+        grav_t: 1.0
+        frozen_eye: gota.math.ZERO
+        last_eye: gota.math.ZERO
+    }
+}
+
+pub fn ChaseOrbitCamera.reset(mut cam: ChaseOrbitCamera, yaw: f32) {
+    cam.mode = .Follow
+    cam.yaw = yaw
+    cam.pitch = gota.math.clampf(cam.config.default_pitch, cam.config.min_pitch, cam.config.max_pitch)
+    cam.fov_rad = cam.config.fov_rad
+    cam.grav_from = gota.math.NO_TURN
+    cam.grav_to = gota.math.NO_TURN
+    cam.grav_rot = gota.math.NO_TURN
+    cam.grav_t = 1.0
+}
+
+pub fn ChaseOrbitCamera.look(mut cam: ChaseOrbitCamera, dx: f32, dy: f32) {
+    if cam.mode is .Follow {
+        cam.yaw += dx * cam.config.look_yaw_sens
+        cam.pitch = gota.math.clampf(
+            cam.pitch + dy * cam.config.look_pitch_sens,
+            cam.config.min_pitch,
+            cam.config.max_pitch,
+        )
+    }
+}
+
+pub fn ChaseOrbitCamera.set_gravity_rot(mut cam: ChaseOrbitCamera, target_rot: gota.math.Quat, instant: bool) {
+    let q = gota.math.quat_normalize(target_rot)
+    if instant || cam.config.gravity_slerp_sec <= 1.0e-5 {
+        cam.grav_from = q
+        cam.grav_to = q
+        cam.grav_rot = q
+        cam.grav_t = 1.0
+    } else {
+        cam.grav_from = cam.grav_rot
+        cam.grav_to = q
+        cam.grav_t = 0.0
+    }
+}
+
+pub fn ChaseOrbitCamera.set_gravity_up(mut cam: ChaseOrbitCamera, new_up: gota.math.Vec3, instant: bool) {
+    let cur_up = gota.math.quat_rotate(cam.grav_to, gota.math.vec3(0.0, 1.0, 0.0))
+    let fallback = cam.horizontal_right()
+    let delta = gota.math.quat_from_to_with_fallback(cur_up, new_up.normalize(), fallback)
+    let target_rot = gota.math.quat_normalize(gota.math.quat_mul(delta, cam.grav_to))
+    cam.set_gravity_rot(target_rot, instant)
+}
+
+pub fn ChaseOrbitCamera.freeze_oob(mut cam: ChaseOrbitCamera, focus: gota.math.Vec3) {
+    if !(cam.mode is .Frozen) {
+        cam.frozen_eye = if cam.last_eye.dist_sq(focus) > 1.0e-4 {
+            cam.last_eye
+        } else {
+            cam.ideal_eye(focus)
+        }
+        cam.mode = .Frozen
+    }
+}
+
+pub fn ChaseOrbitCamera.start_finish_orbit(mut cam: ChaseOrbitCamera) {
+    cam.mode = .FinishOrbit
+}
+
+pub fn ChaseOrbitCamera.resume_follow(mut cam: ChaseOrbitCamera) {
+    cam.mode = .Follow
+}
+
+pub fn ChaseOrbitCamera.up(cam: ChaseOrbitCamera) -> gota.math.Vec3 {
+    gota.math.quat_rotate(cam.grav_rot, gota.math.vec3(0.0, 1.0, 0.0))
+}
+
+pub fn ChaseOrbitCamera.horizontal_forward(cam: ChaseOrbitCamera) -> gota.math.Vec3 {
+    let local_fwd = gota.math.vec3(gota.math.sinf(cam.yaw), 0.0, -gota.math.cosf(cam.yaw))
+    gota.math.quat_rotate(cam.grav_rot, local_fwd)
+}
+
+pub fn ChaseOrbitCamera.horizontal_right(cam: ChaseOrbitCamera) -> gota.math.Vec3 {
+    let local_right = gota.math.vec3(gota.math.cosf(cam.yaw), 0.0, gota.math.sinf(cam.yaw))
+    gota.math.quat_rotate(cam.grav_rot, local_right)
+}
+
+pub fn ChaseOrbitCamera.step(mut cam: ChaseOrbitCamera, dt: f32, speed: f32) {
+    if cam.grav_t < 1.0 {
+        let dur = gota.math.maxf(cam.config.gravity_slerp_sec, 1.0e-5)
+        cam.grav_t = gota.math.minf(1.0, cam.grav_t + dt / dur)
+        cam.grav_rot = gota.math.quat_slerp(cam.grav_from, cam.grav_to, cam.grav_t)
+    }
+    if cam.mode is .FinishOrbit {
+        cam.yaw += cam.config.finish_orbit_speed * dt
+    }
+    let span = gota.math.maxf(cam.config.fov_warp_end_speed - cam.config.fov_warp_start_speed, 0.001)
+    let warp_t = gota.math.clampf((speed - cam.config.fov_warp_start_speed) / span, 0.0, 1.0)
+    let target_fov = cam.config.fov_rad + cam.config.max_fov_warp * warp_t
+    let alpha = 1.0 - gota.math.expf(-cam.config.fov_omega * dt)
+    cam.fov_rad = gota.math.lerpf(cam.fov_rad, target_fov, alpha)
+}
+
+pub fn ChaseOrbitCamera.ideal_eye(cam: ChaseOrbitCamera, focus: gota.math.Vec3) -> gota.math.Vec3 {
+    if cam.mode is .Frozen {
+        return cam.frozen_eye
+    }
+    let cp = gota.math.cosf(cam.pitch)
+    let sp = gota.math.sinf(cam.pitch)
+    let sy = gota.math.sinf(cam.yaw)
+    let cy = gota.math.cosf(cam.yaw)
+    let back_local = gota.math.vec3(-sy * cp, sp, cy * cp)
+    let back_world = gota.math.quat_rotate(cam.grav_rot, back_local)
+    focus.add(back_world.scale(cam.config.dist))
+}
+
+pub fn ChaseOrbitCamera.pull_in_hit(
+    cam: ChaseOrbitCamera,
+    focus: gota.math.Vec3,
+    candidate_eye: gota.math.Vec3,
+    hit_pos: gota.math.Vec3,
+    hit_normal: gota.math.Vec3,
+) -> gota.math.Vec3 {
+    let pulled = hit_pos.add(hit_normal.normalize().scale(cam.config.wall_closeness))
+    let from_focus = pulled.sub(focus)
+    let dist = from_focus.len()
+    let max_d = candidate_eye.sub(focus).len()
+    if dist < cam.config.min_wall_dist {
+        let dir = candidate_eye.sub(focus).normalize_or(cam.up())
+        return focus.add(dir.scale(cam.config.min_wall_dist))
+    }
+    if dist > max_d {
+        return candidate_eye
+    }
+    pulled
+}
+
+pub fn ChaseOrbitCamera.compute_with_eye(
+    mut cam: ChaseOrbitCamera,
+    focus: gota.math.Vec3,
+    eye: gota.math.Vec3,
+    aspect: f32,
+) -> CameraOutput {
+    cam.last_eye = eye
+    let up = cam.up()
+    let dist = eye.sub(focus).len()
+    let base_dist = gota.math.maxf(cam.config.dist, 0.001)
+    let up_offset = if cam.mode is .Frozen {
+        0.0
+    } else {
+        cam.config.look_over_up * (dist / base_dist)
+    }
+    let target = focus.add(up.scale(up_offset))
+    let view = gota.math.mat4_look_at(eye, target, up)
+    let proj = gota.math.mat4_perspective(cam.fov_rad, aspect, cam.config.near, cam.config.far)
+    CameraOutput {
+        view_proj: gota.math.mat4_mul(proj, view)
+        view
+        proj
+        position: eye
+        forward: target.sub(eye).normalize()
+    }
+}
+
+pub fn ChaseOrbitCamera.compute(mut cam: ChaseOrbitCamera, focus: gota.math.Vec3, aspect: f32) -> CameraOutput {
+    let eye = cam.ideal_eye(focus)
+    cam.compute_with_eye(focus, eye, aspect)
 }

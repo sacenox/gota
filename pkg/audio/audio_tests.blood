@@ -60,3 +60,38 @@ test "empty sound queue const, copy derive, and merge_into respect dst cooldowns
     assert muted_merged == 0
     assert dst.count == 0
 }
+
+test "merge_into copies events without double-jittering and loop bank manages voices" {
+    let src = EMPTY_SOUND_QUEUE
+    src.configure(4, 0.0, 0.08, 0.12)
+    assert src.push(4, 0.85, 1.0, -0.3)
+    let orig_vol = src.events[0].vol
+    let orig_pitch = src.events[0].pitch
+
+    let dst = EMPTY_SOUND_QUEUE
+    dst.configure(4, 0.0, 0.25, 0.25)
+    let rng_before = dst.rng
+    assert src.merge_into(mut dst) == 1
+    assert dst.rng == rng_before
+    assert dst.events[0].vol == orig_vol
+    assert dst.events[0].pitch == orig_pitch
+
+    let bank = EMPTY_LOOP_BANK
+    assert bank.set_cue(10, 0.6, 1.2, -0.25)
+    assert bank.set_cue(11, 0.4, 0.9, 0.25)
+    assert bank.set_cue(10, 0.8, 1.5, 0.0)
+    assert bank.count == 2
+
+    let out = [0.0f32; 16]
+    assert bank.write_out(mut out) == 2
+    assert out[0] == 10.0
+    assert std.f32.abs(out[1] - 0.8) < 0.0005
+    assert std.f32.abs(out[2] - 1.5) < 0.0005
+
+    bank.stop_cue(10)
+    assert bank.write_out(mut out) == 1
+    assert out[0] == 11.0
+
+    bank.set_muted(true)
+    assert bank.write_out(mut out) == 0
+}

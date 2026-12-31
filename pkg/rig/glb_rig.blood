@@ -310,9 +310,9 @@ pub fn Skeleton.read_clip(
     skel.read_clip_from(glb, doc, bytes, clip_name, key_count, duration, morph_node_name, morph_count)?
 }
 
-priv fn sample_clip_key(clip: AnimClip, before: u64, blend: f32, j: u64) -> TrsKey {
-    let a = clip.keys[before * clip.joint_count + j]
-    let b = clip.keys[(before + 1) * clip.joint_count + j]
+priv fn sample_key_slice(keys: [TrsKey], joint_count: u64, before: u64, blend: f32, j: u64) -> TrsKey {
+    let a = keys[before * joint_count + j]
+    let b = keys[(before + 1) * joint_count + j]
     TrsKey {
         turn: a.turn.mix(b.turn, blend)
         offset: a.offset.lerp(b.offset, blend)
@@ -320,22 +320,27 @@ priv fn sample_clip_key(clip: AnimClip, before: u64, blend: f32, j: u64) -> TrsK
     }
 }
 
-pub fn Skeleton.eval_pose_into(
+pub fn Skeleton.eval_pose_slices(
     skel: Skeleton,
-    clip: AnimClip,
+    keys: [TrsKey],
+    key_count: u64,
+    morphs: [f32],
+    morph_count: u64,
     phase: f32,
     place: gota.math.Vec3,
     scale: f32,
     mut out_joints: [gota.math.Affine],
     mut out_morphs: [f32],
 ) {
+    if key_count < 2 || skel.joint_count == 0 { return }
+    if keys.len < key_count * skel.joint_count { return }
     let p = gota.math.clampf(phase, 0.0, 1.0)
-    let at = p * (clip.key_count - 1).to_f32()
-    let before = std.num.min(gota.math.floorf(at).to_u64(), clip.key_count - 2)
+    let at = p * (key_count - 1).to_f32()
+    let before = std.num.min(gota.math.floorf(at).to_u64(), key_count - 2)
     let blend = at - before.to_f32()
     let jcount = std.num.min(skel.joint_count, out_joints.len)
     for j in 0u64..jcount {
-        let k = sample_clip_key(clip, before, blend, j)
+        let k = sample_key_slice(keys, skel.joint_count, before, blend, j)
         let placed = gota.math.Affine.placed(k.turn, k.offset)
         let own = gota.math.Affine {
             x: placed.x.scale(k.scale.x)
@@ -358,12 +363,36 @@ pub fn Skeleton.eval_pose_into(
     for j in 0u64..jcount {
         out_joints[j] = out_joints[j].after(skel.joints[j].unbind)
     }
-    let mcount = std.num.min(clip.morph_count, out_morphs.len)
-    for mi in 0u64..mcount {
-        let a = clip.morphs[before * clip.morph_count + mi]
-        let b = clip.morphs[(before + 1) * clip.morph_count + mi]
-        out_morphs[mi] = a + (b - a) * blend
+    let mcount = std.num.min(morph_count, out_morphs.len)
+    if mcount > 0 && morphs.len >= key_count * morph_count {
+        for mi in 0u64..mcount {
+            let a = morphs[before * morph_count + mi]
+            let b = morphs[(before + 1) * morph_count + mi]
+            out_morphs[mi] = a + (b - a) * blend
+        }
     }
+}
+
+pub fn Skeleton.eval_pose_into(
+    skel: Skeleton,
+    clip: AnimClip,
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    skel.eval_pose_slices(
+        clip.keys,
+        clip.key_count,
+        clip.morphs,
+        clip.morph_count,
+        phase,
+        place,
+        scale,
+        mut out_joints,
+        mut out_morphs,
+    )
 }
 
 pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
@@ -378,42 +407,58 @@ pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: got
     }
 }
 
-pub fn Skeleton.blend_pose(
+pub fn Skeleton.blend_pose_slices(
     skel: Skeleton,
-    from: AnimClip,
+    from_keys: [TrsKey],
+    from_key_count: u64,
+    from_morphs: [f32],
+    from_morph_count: u64,
     from_phase: f32,
     from_place: gota.math.Vec3,
-    to: AnimClip,
+    to_keys: [TrsKey],
+    to_key_count: u64,
+    to_morphs: [f32],
+    to_morph_count: u64,
     to_phase: f32,
     to_place: gota.math.Vec3,
     weight: f32,
     scale: f32,
-) -> RigPose {
-    if weight <= 0.0 { return skel.eval_pose(from, from_phase, from_place, scale) }
-    if weight >= 1.0 { return skel.eval_pose(to, to_phase, to_place, scale) }
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    if weight <= 0.0 {
+        skel.eval_pose_slices(from_keys, from_key_count, from_morphs, from_morph_count, from_phase, from_place, scale, mut out_joints, mut out_morphs)
+        return
+    }
+    if weight >= 1.0 {
+        skel.eval_pose_slices(to_keys, to_key_count, to_morphs, to_morph_count, to_phase, to_place, scale, mut out_joints, mut out_morphs)
+        return
+    }
+    if from_key_count < 2 || to_key_count < 2 || skel.joint_count == 0 { return }
+    if from_keys.len < from_key_count * skel.joint_count || to_keys.len < to_key_count * skel.joint_count { return }
     let pa = gota.math.clampf(from_phase, 0.0, 1.0)
-    let at_a = pa * (from.key_count - 1).to_f32()
-    let before_a = std.num.min(gota.math.floorf(at_a).to_u64(), from.key_count - 2)
+    let at_a = pa * (from_key_count - 1).to_f32()
+    let before_a = std.num.min(gota.math.floorf(at_a).to_u64(), from_key_count - 2)
     let blend_a = at_a - before_a.to_f32()
 
     let pb = gota.math.clampf(to_phase, 0.0, 1.0)
-    let at_b = pb * (to.key_count - 1).to_f32()
-    let before_b = std.num.min(gota.math.floorf(at_b).to_u64(), to.key_count - 2)
+    let at_b = pb * (to_key_count - 1).to_f32()
+    let before_b = std.num.min(gota.math.floorf(at_b).to_u64(), to_key_count - 2)
     let blend_b = at_b - before_b.to_f32()
 
     let world = [gota.math.IDENTITY_AFFINE; 16]
-    let skin = [gota.math.IDENTITY_AFFINE; 16]
-    for j in 0u64..skel.joint_count {
-        let ka = sample_clip_key(from, before_a, blend_a, j)
-        let kb = sample_clip_key(to, before_b, blend_b, j)
+    let jcount = std.num.min(skel.joint_count, out_joints.len)
+    for j in 0u64..jcount {
+        let ka = sample_key_slice(from_keys, skel.joint_count, before_a, blend_a, j)
+        let kb = sample_key_slice(to_keys, skel.joint_count, before_b, blend_b, j)
         let parent = skel.joints[j].parent
-        let off_a = if parent == NO_PARENT { ka.offset.scale(scale).add(from_place) } else { ka.offset }
-        let off_b = if parent == NO_PARENT { kb.offset.scale(scale).add(to_place) } else { kb.offset }
+        let off_a = if parent == NO_PARENT || parent >= jcount { ka.offset.scale(scale).add(from_place) } else { ka.offset }
+        let off_b = if parent == NO_PARENT || parent >= jcount { kb.offset.scale(scale).add(to_place) } else { kb.offset }
         let turn = ka.turn.mix(kb.turn, weight)
         let offset = off_a.lerp(off_b, weight)
         let s = ka.scale.lerp(kb.scale, weight)
         let placed = gota.math.Affine.placed(turn, offset)
-        let own = if parent == NO_PARENT {
+        let own = if parent == NO_PARENT || parent >= jcount {
             gota.math.Affine {
                 x: placed.x.scale(s.x * scale)
                 y: placed.y.scale(s.y * scale)
@@ -428,20 +473,42 @@ pub fn Skeleton.blend_pose(
                 origin: placed.origin
             }
         }
-        world[j] = if parent == NO_PARENT { own } else { world[parent].after(own) }
-        skin[j] = world[j].after(skel.joints[j].unbind)
+        world[j] = if parent == NO_PARENT || parent >= jcount { own } else { world[parent].after(own) }
+        out_joints[j] = world[j].after(skel.joints[j].unbind)
     }
-    let mcount = std.num.min(from.morph_count, to.morph_count)
+    let mcount = std.num.min(std.num.min(from_morph_count, to_morph_count), out_morphs.len)
+    if mcount > 0 && from_morphs.len >= from_key_count * from_morph_count && to_morphs.len >= to_key_count * to_morph_count {
+        for mi in 0u64..mcount {
+            let ma = from_morphs[before_a * from_morph_count + mi]
+            let ma2 = from_morphs[(before_a + 1) * from_morph_count + mi]
+            let va = ma + (ma2 - ma) * blend_a
+            let mb = to_morphs[before_b * to_morph_count + mi]
+            let mb2 = to_morphs[(before_b + 1) * to_morph_count + mi]
+            let vb = mb + (mb2 - mb) * blend_b
+            out_morphs[mi] = va + (vb - va) * weight
+        }
+    }
+}
+
+pub fn Skeleton.blend_pose(
+    skel: Skeleton,
+    from: AnimClip,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to: AnimClip,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+) -> RigPose {
+    let skin = [gota.math.IDENTITY_AFFINE; 16]
     let out_morphs = [0.0f32; 4]
-    for mi in 0u64..mcount {
-        let ma = from.morphs[before_a * from.morph_count + mi]
-        let ma2 = from.morphs[(before_a + 1) * from.morph_count + mi]
-        let va = ma + (ma2 - ma) * blend_a
-        let mb = to.morphs[before_b * to.morph_count + mi]
-        let mb2 = to.morphs[(before_b + 1) * to.morph_count + mi]
-        let vb = mb + (mb2 - mb) * blend_b
-        out_morphs[mi] = va + (vb - va) * weight
-    }
+    let mcount = std.num.min(from.morph_count, to.morph_count)
+    skel.blend_pose_slices(
+        from.keys, from.key_count, from.morphs, from.morph_count, from_phase, from_place,
+        to.keys, to.key_count, to.morphs, to.morph_count, to_phase, to_place,
+        weight, scale, mut skin, mut out_morphs,
+    )
     RigPose {
         joints: skin
         joint_count: skel.joint_count

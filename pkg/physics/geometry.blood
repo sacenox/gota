@@ -1,0 +1,674 @@
+namespace gota.physics
+
+pub const SURFACE_FLAG_NONE: u32 = 0
+pub const SURFACE_FLAG_BOOST: u32 = 1
+pub const SURFACE_FLAG_BUMPER: u32 = 2
+pub const SURFACE_FLAG_ICE: u32 = 4
+
+pub const SURFACE_PAPER: u32 = 0
+pub const SURFACE_HIGH_GRIP: u32 = 1
+pub const SURFACE_INK_SLICK: u32 = 2
+pub const SURFACE_BOUNCE: u32 = 3
+pub const SURFACE_BOOST: u32 = 4
+pub const SURFACE_BUMPER: u32 = 5
+
+pub const MAX_SURFACE_MATS: u64 = 16
+
+@repr(C)
+@derive(Copy)
+pub struct SurfaceMat {
+    pub friction: f32
+    pub restitution: f32
+    pub flags: u32
+    pub boost_speed: f32
+}
+
+pub const MAT_PAPER: SurfaceMat = SurfaceMat {
+    friction: 1.0
+    restitution: 1.0
+    flags: SURFACE_FLAG_NONE
+    boost_speed: 0.0
+}
+
+pub const MAT_HIGH_GRIP: SurfaceMat = SurfaceMat {
+    friction: 1.5
+    restitution: 0.5
+    flags: SURFACE_FLAG_NONE
+    boost_speed: 0.0
+}
+
+pub const MAT_INK_SLICK: SurfaceMat = SurfaceMat {
+    friction: 0.02
+    restitution: 0.95
+    flags: SURFACE_FLAG_ICE
+    boost_speed: 0.0
+}
+
+pub const MAT_BOUNCE: SurfaceMat = SurfaceMat {
+    friction: 0.2
+    restitution: 1.0
+    flags: SURFACE_FLAG_NONE
+    boost_speed: 0.0
+}
+
+pub const MAT_BOOST: SurfaceMat = SurfaceMat {
+    friction: 1.0
+    restitution: 0.5
+    flags: SURFACE_FLAG_BOOST
+    boost_speed: 25.0
+}
+
+pub const MAT_BUMPER: SurfaceMat = SurfaceMat {
+    friction: 0.2
+    restitution: 1.0
+    flags: SURFACE_FLAG_BUMPER
+    boost_speed: 15.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SurfaceTable {
+    pub mats: [SurfaceMat; 16]
+}
+
+pub fn SurfaceTable.default() -> SurfaceTable {
+    let mats = [MAT_PAPER; 16]
+    mats[SURFACE_PAPER.to_u64()] = MAT_PAPER
+    mats[SURFACE_HIGH_GRIP.to_u64()] = MAT_HIGH_GRIP
+    mats[SURFACE_INK_SLICK.to_u64()] = MAT_INK_SLICK
+    mats[SURFACE_BOUNCE.to_u64()] = MAT_BOUNCE
+    mats[SURFACE_BOOST.to_u64()] = MAT_BOOST
+    mats[SURFACE_BUMPER.to_u64()] = MAT_BUMPER
+    SurfaceTable { mats }
+}
+
+pub fn SurfaceTable.get(t: SurfaceTable, surface_id: u32) -> SurfaceMat {
+    let idx = surface_id.to_u64()
+    if idx < MAX_SURFACE_MATS { t.mats[idx] } else { MAT_PAPER }
+}
+
+pub fn SurfaceTable.set(mut t: SurfaceTable, surface_id: u32, mat: SurfaceMat) {
+    let idx = surface_id.to_u64()
+    if idx < MAX_SURFACE_MATS {
+        t.mats[idx] = mat
+    }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Aabb {
+    pub min: gota.math.Vec3
+    pub max: gota.math.Vec3
+}
+
+pub const EMPTY_AABB: Aabb = Aabb {
+    min: gota.math.Vec3 { x: 1.0e30, y: 1.0e30, z: 1.0e30 }
+    max: gota.math.Vec3 { x: -1.0e30, y: -1.0e30, z: -1.0e30 }
+}
+
+pub fn Aabb.empty() -> Aabb {
+    EMPTY_AABB
+}
+
+pub fn Aabb.from_point(p: gota.math.Vec3) -> Aabb {
+    Aabb { min: p, max: p }
+}
+
+pub fn Aabb.from_min_max(lo: gota.math.Vec3, hi: gota.math.Vec3) -> Aabb {
+    Aabb {
+        min: gota.math.vec3(gota.math.minf(lo.x, hi.x), gota.math.minf(lo.y, hi.y), gota.math.minf(lo.z, hi.z))
+        max: gota.math.vec3(gota.math.maxf(lo.x, hi.x), gota.math.maxf(lo.y, hi.y), gota.math.maxf(lo.z, hi.z))
+    }
+}
+
+pub fn Aabb.from_sphere(center: gota.math.Vec3, radius: f32) -> Aabb {
+    let r = gota.math.maxf(radius, 0.0)
+    Aabb {
+        min: gota.math.vec3(center.x - r, center.y - r, center.z - r)
+        max: gota.math.vec3(center.x + r, center.y + r, center.z + r)
+    }
+}
+
+pub fn Aabb.expand_point(a: Aabb, p: gota.math.Vec3) -> Aabb {
+    Aabb {
+        min: gota.math.vec3(gota.math.minf(a.min.x, p.x), gota.math.minf(a.min.y, p.y), gota.math.minf(a.min.z, p.z))
+        max: gota.math.vec3(gota.math.maxf(a.max.x, p.x), gota.math.maxf(a.max.y, p.y), gota.math.maxf(a.max.z, p.z))
+    }
+}
+
+pub fn Aabb.expand_margin(a: Aabb, margin: f32) -> Aabb {
+    Aabb {
+        min: gota.math.vec3(a.min.x - margin, a.min.y - margin, a.min.z - margin)
+        max: gota.math.vec3(a.max.x + margin, a.max.y + margin, a.max.z + margin)
+    }
+}
+
+pub fn Aabb.union(a: Aabb, b: Aabb) -> Aabb {
+    Aabb {
+        min: gota.math.vec3(
+            gota.math.minf(a.min.x, b.min.x),
+            gota.math.minf(a.min.y, b.min.y),
+            gota.math.minf(a.min.z, b.min.z),
+        )
+        max: gota.math.vec3(
+            gota.math.maxf(a.max.x, b.max.x),
+            gota.math.maxf(a.max.y, b.max.y),
+            gota.math.maxf(a.max.z, b.max.z),
+        )
+    }
+}
+
+pub fn Aabb.overlaps(a: Aabb, b: Aabb) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x
+        && a.min.y <= b.max.y && a.max.y >= b.min.y
+        && a.min.z <= b.max.z && a.max.z >= b.min.z
+}
+
+pub fn Aabb.contains(a: Aabb, p: gota.math.Vec3) -> bool {
+    p.x >= a.min.x && p.x <= a.max.x
+        && p.y >= a.min.y && p.y <= a.max.y
+        && p.z >= a.min.z && p.z <= a.max.z
+}
+
+pub fn Aabb.center(a: Aabb) -> gota.math.Vec3 {
+    a.min.add(a.max).scale(0.5)
+}
+
+pub fn Aabb.extents(a: Aabb) -> gota.math.Vec3 {
+    a.max.sub(a.min)
+}
+
+pub fn Aabb.ray_hit(a: Aabb, origin: gota.math.Vec3, dir: gota.math.Vec3, max_t: f32) -> Option<f32> {
+    let ray = gota.math.Ray3 { origin, dir }
+    gota.math.ray_hit_aabb(ray, a.min, a.max, max_t)
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Tri {
+    pub v0: gota.math.Vec3
+    pub v1: gota.math.Vec3
+    pub v2: gota.math.Vec3
+    pub normal: gota.math.Vec3
+    pub surface_id: u32
+    pub body_id: i32
+}
+
+pub fn Tri.new(
+    v0: gota.math.Vec3,
+    v1: gota.math.Vec3,
+    v2: gota.math.Vec3,
+    surface_id: u32,
+    body_id: i32,
+) -> Tri {
+    let e1 = v1.sub(v0)
+    let e2 = v2.sub(v0)
+    let normal = e1.cross(e2).normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    Tri { v0, v1, v2, normal, surface_id, body_id }
+}
+
+pub fn Tri.aabb(t: Tri) -> Aabb {
+    Aabb.from_point(t.v0).expand_point(t.v1).expand_point(t.v2)
+}
+
+pub fn Tri.centroid(t: Tri) -> gota.math.Vec3 {
+    t.v0.add(t.v1).add(t.v2).scale(1.0 / 3.0)
+}
+
+pub fn closest_point_on_tri(
+    p: gota.math.Vec3,
+    a: gota.math.Vec3,
+    b: gota.math.Vec3,
+    c: gota.math.Vec3,
+) -> (gota.math.Vec3, bool) {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return (a, true) }
+
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return (b, true) }
+
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / gota.math.maxf(d1 - d3, 1.0e-12)
+        return (a.add(ab.scale(v)), true)
+    }
+
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return (c, true) }
+
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / gota.math.maxf(d2 - d6, 1.0e-12)
+        return (a.add(ac.scale(w)), true)
+    }
+
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / gota.math.maxf((d4 - d3) + (d5 - d6), 1.0e-12)
+        return (b.add(c.sub(b).scale(w)), true)
+    }
+
+    let denom = 1.0 / gota.math.maxf(va + vb + vc, 1.0e-12)
+    let v = vb * denom
+    let w = vc * denom
+    (a.add(ab.scale(v)).add(ac.scale(w)), false)
+}
+
+pub fn point_in_tri(p: gota.math.Vec3, tri: Tri) -> bool {
+    let v0 = tri.v2.sub(tri.v0)
+    let v1 = tri.v1.sub(tri.v0)
+    let v2 = p.sub(tri.v0)
+    let d00 = v0.dot(v0)
+    let d01 = v0.dot(v1)
+    let d02 = v0.dot(v2)
+    let d11 = v1.dot(v1)
+    let d12 = v1.dot(v2)
+    let denom = d00 * d11 - d01 * d01
+    if gota.math.absf(denom) < 1.0e-12 { return false }
+    let inv = 1.0 / denom
+    let u = (d11 * d02 - d01 * d12) * inv
+    let v = (d00 * d12 - d01 * d02) * inv
+    u >= -1.0e-5 && v >= -1.0e-5 && (u + v) <= 1.0 + 1.0e-5
+}
+
+pub fn ray_hit_tri(origin: gota.math.Vec3, dir: gota.math.Vec3, max_t: f32, tri: Tri) -> Option<f32> {
+    let e1 = tri.v1.sub(tri.v0)
+    let e2 = tri.v2.sub(tri.v0)
+    let h = dir.cross(e2)
+    let a = e1.dot(h)
+    if gota.math.absf(a) < 1.0e-8 { return .None }
+    let f = 1.0 / a
+    let s = origin.sub(tri.v0)
+    let u = f * s.dot(h)
+    if u < -1.0e-6 || u > 1.0 + 1.0e-6 { return .None }
+    let q = s.cross(e1)
+    let v = f * dir.dot(q)
+    if v < -1.0e-6 || u + v > 1.0 + 1.0e-6 { return .None }
+    let t = f * e2.dot(q)
+    if t < 0.0 || t > max_t { return .None }
+    .Some(t)
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SphereHit {
+    pub t: f32
+    pub point: gota.math.Vec3
+    pub normal: gota.math.Vec3
+    pub face_normal: gota.math.Vec3
+    pub depth: f32
+    pub surface_id: u32
+    pub body_id: i32
+    pub tri_index: u32
+    pub on_edge: bool
+}
+
+priv fn solve_lowest_root(a: f32, b: f32, c: f32, max_t: f32) -> Option<f32> {
+    if gota.math.absf(a) < 1.0e-10 { return .None }
+    let disc = b * b - 4.0 * a * c
+    if disc < 0.0 { return .None }
+    let sq = gota.math.sqrtf(disc)
+    let inv = 0.5 / a
+    let r1 = (-b - sq) * inv
+    let r2 = (-b + sq) * inv
+    let lo = gota.math.minf(r1, r2)
+    let hi = gota.math.maxf(r1, r2)
+    if lo >= 0.0 && lo <= max_t { return .Some(lo) }
+    if hi >= 0.0 && hi <= max_t { return .Some(hi) }
+    .None
+}
+
+priv fn sweep_sphere_point(
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+    pt: gota.math.Vec3,
+    max_t: f32,
+) -> Option<f32> {
+    let m = start.sub(pt)
+    let a = delta.len_sq()
+    let b = 2.0 * delta.dot(m)
+    let c = m.len_sq() - radius * radius
+    solve_lowest_root(a, b, c, max_t)
+}
+
+priv fn sweep_sphere_edge(
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+    p0: gota.math.Vec3,
+    p1: gota.math.Vec3,
+    max_t: f32,
+) -> Option<(f32, gota.math.Vec3)> {
+    let edge = p1.sub(p0)
+    let base_to_v = p0.sub(start)
+    let edge_sq = edge.len_sq()
+    if edge_sq < 1.0e-10 { return .None }
+    let e_dot_v = edge.dot(delta)
+    let e_dot_b = edge.dot(base_to_v)
+    let v_sq = delta.len_sq()
+    let a = edge_sq * (-v_sq) + e_dot_v * e_dot_v
+    let b = edge_sq * (2.0 * delta.dot(base_to_v)) - 2.0 * e_dot_v * e_dot_b
+    let c = edge_sq * (radius * radius - base_to_v.len_sq()) + e_dot_b * e_dot_b
+    let .Some(t) = solve_lowest_root(a, b, c, max_t) else { return .None }
+    let f = (e_dot_v * t - e_dot_b) / edge_sq
+    if f < 0.0 || f > 1.0 { return .None }
+    .Some((t, p0.add(edge.scale(f))))
+}
+
+pub fn sweep_sphere_tri(
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+    tri: Tri,
+    tri_index: u32,
+    max_t: f32,
+) -> Option<SphereHit> {
+    let n = tri.normal
+    let (cp, on_edge) = closest_point_on_tri(start, tri.v0, tri.v1, tri.v2)
+    let diff = start.sub(cp)
+    let dist_sq = diff.len_sq()
+    let r_sq = radius * radius
+    if dist_sq < r_sq - 1.0e-6 {
+        let dist = gota.math.sqrtf(dist_sq)
+        let depth = radius - dist
+        let hit_n = if dist > 1.0e-6 { diff.scale(1.0 / dist) } else { n }
+        let use_n = if hit_n.dot(n) < 0.0 { n } else { hit_n }
+        if delta.dot(use_n) < -1.0e-6 || depth > 0.0012 {
+            return .Some(SphereHit {
+                t: 0.0
+                point: cp
+                normal: use_n
+                face_normal: n
+                depth
+                surface_id: tri.surface_id
+                body_id: tri.body_id
+                tri_index
+                on_edge
+            })
+        }
+    }
+
+    let signed_dist = start.sub(tri.v0).dot(n)
+    let n_dot_v = delta.dot(n)
+    if n_dot_v >= -1.0e-7 {
+        if signed_dist > radius + 1.0e-4 || signed_dist < -radius - 1.0e-4 {
+            return .None
+        }
+    } else if signed_dist >= radius - 1.0e-4 {
+        let t_plane = (radius - signed_dist) / n_dot_v
+        if t_plane >= 0.0 && t_plane <= max_t {
+            let plane_pt = start.add(delta.scale(t_plane)).sub(n.scale(radius))
+            if point_in_tri(plane_pt, tri) {
+                return .Some(SphereHit {
+                    t: t_plane
+                    point: plane_pt
+                    normal: n
+                    face_normal: n
+                    depth: 0.0
+                    surface_id: tri.surface_id
+                    body_id: tri.body_id
+                    tri_index
+                    on_edge: false
+                })
+            }
+        }
+    }
+
+    let best_t = max_t + 1.0
+    let best_pt = tri.v0
+    let found = false
+
+    let verts = [tri.v0, tri.v1, tri.v2]
+    for k in 0u64..3u64 {
+        let lim = if found { best_t } else { max_t }
+        if sweep_sphere_point(start, delta, radius, verts[k], lim) is .Some(tv) {
+            let c_at = start.add(delta.scale(tv))
+            let hit_n = c_at.sub(verts[k]).normalize_or(n)
+            if delta.dot(hit_n) < -1.0e-6 {
+                best_t = tv
+                best_pt = verts[k]
+                found = true
+            }
+        }
+    }
+
+    let e_pairs = [(tri.v0, tri.v1), (tri.v1, tri.v2), (tri.v2, tri.v0)]
+    for k in 0u64..3u64 {
+        let lim = if found { best_t } else { max_t }
+        let (ep0, ep1) = e_pairs[k]
+        if sweep_sphere_edge(start, delta, radius, ep0, ep1, lim) is .Some((te, ept)) {
+            let c_at = start.add(delta.scale(te))
+            let hit_n = c_at.sub(ept).normalize_or(n)
+            if delta.dot(hit_n) < -1.0e-6 {
+                best_t = te
+                best_pt = ept
+                found = true
+            }
+        }
+    }
+
+    if !found { return .None }
+    let c_at = start.add(delta.scale(best_t))
+    let raw_n = c_at.sub(best_pt).normalize_or(n)
+    .Some(SphereHit {
+        t: best_t
+        point: best_pt
+        normal: raw_n
+        face_normal: n
+        depth: 0.0
+        surface_id: tri.surface_id
+        body_id: tri.body_id
+        tri_index
+        on_edge: true
+    })
+}
+
+@repr(C)
+@derive(Copy)
+pub struct KinematicBox {
+    pub prev_pos: gota.math.Vec3
+    pub pos: gota.math.Vec3
+    pub half_extents: gota.math.Vec3
+    pub vel: gota.math.Vec3
+    pub surface_id: u32
+    pub body_id: i32
+    pub active: bool
+}
+
+pub fn KinematicBox.new(
+    pos: gota.math.Vec3,
+    half_extents: gota.math.Vec3,
+    surface_id: u32,
+    body_id: i32,
+) -> KinematicBox {
+    KinematicBox {
+        prev_pos: pos
+        pos
+        half_extents
+        vel: gota.math.ZERO
+        surface_id
+        body_id
+        active: true
+    }
+}
+
+pub fn KinematicBox.move_to(mut kb: KinematicBox, next_pos: gota.math.Vec3, dt: f32) {
+    kb.prev_pos = kb.pos
+    kb.pos = next_pos
+    let inv = if dt > 1.0e-6 { 1.0 / dt } else { 0.0 }
+    kb.vel = next_pos.sub(kb.prev_pos).scale(inv)
+}
+
+pub fn KinematicBox.aabb(kb: KinematicBox) -> Aabb {
+    Aabb {
+        min: kb.pos.sub(kb.half_extents)
+        max: kb.pos.add(kb.half_extents)
+    }
+}
+
+pub fn KinematicBox.sweep_sphere(
+    kb: KinematicBox,
+    start: gota.math.Vec3,
+    body_delta: gota.math.Vec3,
+    dt: f32,
+    radius: f32,
+    max_t: f32,
+) -> Option<SphereHit> {
+    if !kb.active { return .None }
+    let rel_delta = body_delta.sub(kb.vel.scale(dt))
+    let lo = kb.pos.sub(kb.half_extents)
+    let hi = kb.pos.add(kb.half_extents)
+
+    let cx = gota.math.clampf(start.x, lo.x, hi.x)
+    let cy = gota.math.clampf(start.y, lo.y, hi.y)
+    let cz = gota.math.clampf(start.z, lo.z, hi.z)
+    let cp = gota.math.vec3(cx, cy, cz)
+    let diff = start.sub(cp)
+    let dist_sq = diff.len_sq()
+    if dist_sq < radius * radius - 1.0e-6 {
+        let dist = gota.math.sqrtf(dist_sq)
+        let n = if dist > 1.0e-6 {
+            diff.scale(1.0 / dist)
+        } else {
+            let dx = kb.half_extents.x - gota.math.absf(start.x - kb.pos.x)
+            let dy = kb.half_extents.y - gota.math.absf(start.y - kb.pos.y)
+            let dz = kb.half_extents.z - gota.math.absf(start.z - kb.pos.z)
+            if dy <= dx && dy <= dz {
+                if start.y >= kb.pos.y { gota.math.vec3(0.0, 1.0, 0.0) } else { gota.math.vec3(0.0, -1.0, 0.0) }
+            } else if dx <= dz {
+                if start.x >= kb.pos.x { gota.math.vec3(1.0, 0.0, 0.0) } else { gota.math.vec3(-1.0, 0.0, 0.0) }
+            } else {
+                if start.z >= kb.pos.z { gota.math.vec3(0.0, 0.0, 1.0) } else { gota.math.vec3(0.0, 0.0, -1.0) }
+            }
+        }
+        let depth = radius - dist
+        if rel_delta.dot(n) < -1.0e-6 || depth > 0.0012 {
+            return .Some(SphereHit {
+                t: 0.0
+                point: cp
+                normal: n
+                face_normal: n
+                depth
+                surface_id: kb.surface_id
+                body_id: kb.body_id
+                tri_index: 0
+                on_edge: false
+            })
+        }
+    }
+
+    let exp_lo = gota.math.vec3(lo.x - radius, lo.y - radius, lo.z - radius)
+    let exp_hi = gota.math.vec3(hi.x + radius, hi.y + radius, hi.z + radius)
+    let p0 = [start.x, start.y, start.z]
+    let d = [rel_delta.x, rel_delta.y, rel_delta.z]
+    let blo = [exp_lo.x, exp_lo.y, exp_lo.z]
+    let bhi = [exp_hi.x, exp_hi.y, exp_hi.z]
+    let t_min: f32 = 0.0
+    let t_max: f32 = max_t
+    let hit_axis: i32 = -1
+    let hit_sign: f32 = 1.0
+    for i in 0u64..3u64 {
+        if gota.math.absf(d[i]) < 1.0e-8 {
+            if p0[i] < blo[i] || p0[i] > bhi[i] { return .None }
+        } else {
+            let inv = 1.0 / d[i]
+            let t0 = (blo[i] - p0[i]) * inv
+            let t1 = (bhi[i] - p0[i]) * inv
+            let enter = gota.math.minf(t0, t1)
+            let exit = gota.math.maxf(t0, t1)
+            let sgn: f32 = if t0 < t1 { -1.0 } else { 1.0 }
+            if enter > t_min {
+                t_min = enter
+                hit_axis = i.to_i32()
+                hit_sign = sgn
+            }
+            t_max = gota.math.minf(t_max, exit)
+            if t_min > t_max { return .None }
+        }
+    }
+    if hit_axis < 0 || t_min < 0.0 || t_min > max_t { return .None }
+    let c_at = start.add(rel_delta.scale(t_min))
+    let qx = gota.math.clampf(c_at.x, lo.x, hi.x)
+    let qy = gota.math.clampf(c_at.y, lo.y, hi.y)
+    let qz = gota.math.clampf(c_at.z, lo.z, hi.z)
+    let q = gota.math.vec3(qx, qy, qz)
+    let axis_n = if hit_axis == 0 {
+        gota.math.vec3(hit_sign, 0.0, 0.0)
+    } else if hit_axis == 1 {
+        gota.math.vec3(0.0, hit_sign, 0.0)
+    } else {
+        gota.math.vec3(0.0, 0.0, hit_sign)
+    }
+    let n = c_at.sub(q).normalize_or(axis_n)
+    if rel_delta.dot(n) >= -1.0e-6 { return .None }
+    .Some(SphereHit {
+        t: t_min
+        point: q.add(kb.vel.scale(dt * t_min))
+        normal: n
+        face_normal: axis_n
+        depth: 0.0
+        surface_id: kb.surface_id
+        body_id: kb.body_id
+        tri_index: 0
+        on_edge: false
+    })
+}
+
+@derive(Copy)
+pub enum TriggerVolume {
+    Sphere { center: gota.math.Vec3, radius: f32 }
+    Box { bounds: Aabb }
+    Cylinder { base: gota.math.Vec3, up: gota.math.Vec3, radius: f32, height: f32 }
+}
+
+pub fn TriggerVolume.contains_point(trig: TriggerVolume, p: gota.math.Vec3) -> bool {
+    match trig {
+        .Sphere { center, radius } => p.dist_sq(center) <= radius * radius
+        .Box { bounds } => bounds.contains(p)
+        .Cylinder { base, up, radius, height } => {
+            let u = up.normalize()
+            let rel = p.sub(base)
+            let h = rel.dot(u)
+            if h < 0.0 || h > height { return false }
+            let radial = rel.sub(u.scale(h))
+            radial.len_sq() <= radius * radius
+        }
+    }
+}
+
+pub fn TriggerVolume.overlaps_sphere(trig: TriggerVolume, center: gota.math.Vec3, r: f32) -> bool {
+    match trig {
+        .Sphere { center: tc, radius } => {
+            let sum = radius + r
+            center.dist_sq(tc) <= sum * sum
+        }
+        .Box { bounds } => {
+            let q = gota.math.vec3(
+                gota.math.clampf(center.x, bounds.min.x, bounds.max.x),
+                gota.math.clampf(center.y, bounds.min.y, bounds.max.y),
+                gota.math.clampf(center.z, bounds.min.z, bounds.max.z),
+            )
+            center.dist_sq(q) <= r * r
+        }
+        .Cylinder { base, up, radius, height } => {
+            let u = up.normalize()
+            let rel = center.sub(base)
+            let h = rel.dot(u)
+            let clamped_h = gota.math.clampf(h, 0.0, height)
+            let radial = rel.sub(u.scale(h))
+            let rad_len = radial.len()
+            let clamped_rad = if rad_len > radius { radial.scale(radius / rad_len) } else { radial }
+            let closest = base.add(u.scale(clamped_h)).add(clamped_rad)
+            center.dist_sq(closest) <= r * r
+        }
+    }
+}

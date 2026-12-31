@@ -1,0 +1,55 @@
+namespace gota.physics
+
+pub const FIXED_HZ: f32 = 120.0
+pub const FIXED_DT: f32 = 1.0 / 120.0
+pub const MAX_ACCUM_SEC: f32 = 1.0
+
+@repr(C)
+@derive(Copy)
+pub struct FixedClock {
+    pub accum: f32
+    pub dt: f32
+    pub max_accum: f32
+    pub alpha: f32
+    pub tick: u64
+}
+
+pub const DEFAULT_FIXED_CLOCK: FixedClock = FixedClock {
+    accum: 0.0
+    dt: FIXED_DT
+    max_accum: MAX_ACCUM_SEC
+    alpha: 0.0
+    tick: 0
+}
+
+pub fn FixedClock.new() -> FixedClock {
+    DEFAULT_FIXED_CLOCK
+}
+
+pub fn FixedClock.with_hz(hz: f32) -> FixedClock {
+    let safe_hz = gota.math.maxf(hz, 1.0)
+    FixedClock {
+        accum: 0.0
+        dt: 1.0 / safe_hz
+        max_accum: MAX_ACCUM_SEC
+        alpha: 0.0
+        tick: 0
+    }
+}
+
+pub fn FixedClock.reset(mut c: FixedClock) {
+    c.accum = 0.0
+    c.alpha = 0.0
+    c.tick = 0
+}
+
+pub fn FixedClock.advance(mut c: FixedClock, frame_dt: f32) -> u32 {
+    let dt = gota.math.maxf(c.dt, 1.0e-5)
+    let add = gota.math.maxf(frame_dt, 0.0)
+    c.accum = gota.math.minf(c.accum + add, c.max_accum)
+    let steps = gota.math.floorf((c.accum + 1.0e-5) / dt).to_u32()
+    c.accum = gota.math.maxf(0.0, c.accum - steps.to_f32() * dt)
+    c.tick += steps.to_u64()
+    c.alpha = gota.math.clampf(c.accum / dt, 0.0, 1.0)
+    steps
+}

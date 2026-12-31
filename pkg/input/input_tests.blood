@@ -1,0 +1,67 @@
+namespace gota.input
+
+test "scancode bitmask tracks held keys, normalizes diagonals, and queues edges" {
+    let s = InputState.new()
+    s.on_scancode(KEY_W, true)
+    s.on_scancode(KEY_D, true)
+    assert s.is_key_down(KEY_W)
+    assert s.is_key_down(KEY_D)
+    let (mx, my) = s.move_axes()
+    assert std.f32.abs(mx - 0.7071) < 0.002
+    assert std.f32.abs(my - 0.7071) < 0.002
+
+    s.on_scancode(KEY_E, true)
+    s.on_scancode(KEY_E, true)
+    assert s.consume_use()
+    assert !s.consume_use()
+
+    s.on_scancode(KEY_R, true)
+    assert s.consume_restart()
+    assert !s.consume_restart()
+
+    s.on_scancode(KEY_W, false)
+    assert !s.is_key_down(KEY_W)
+}
+
+test "pointer lock look deltas reject single-event spikes and accumulate normal motion" {
+    let s = InputState.new()
+    s.on_look(6.0, -4.0)
+    s.on_look(450.0, 0.0)
+    s.on_look(150.0, 0.0)
+    s.on_look(4.0, 2.0)
+    let (dx, dy) = s.consume_look()
+    assert std.f32.abs(dx - 10.0) < 0.001
+    assert std.f32.abs(dy + 2.0) < 0.001
+    let (dx2, dy2) = s.consume_look()
+    assert dx2 == 0.0 && dy2 == 0.0
+}
+
+test "gamepad applies deadzone and triggers rising-edge actions" {
+    let s = InputState.new()
+    s.on_gamepad(0.05, -0.08, 0.55, 0.0, 0.0, 0.9, PAD_JUMP | PAD_USE, true)
+    assert s.pad.lx == 0.0
+    assert s.pad.ly == 0.0
+    assert s.pad.rx > 0.45 && s.pad.rx < 0.55
+    assert s.pad.rt > 0.85
+    assert s.consume_use()
+
+    s.on_gamepad(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, PAD_USE, true)
+    assert !s.consume_use()
+}
+
+test "coyote time and jump buffer fire jump across ledge and pre-landing windows" {
+    let s = InputState.new()
+    s.step_timers(0.016, true)
+    s.step_timers(0.05, false)
+    s.on_scancode(KEY_SPACE, true)
+    assert s.consume_jump()
+    assert !s.consume_jump()
+
+    s.on_scancode(KEY_SPACE, false)
+    s.step_timers(0.2, false)
+    s.on_scancode(KEY_SPACE, true)
+    assert !s.consume_jump()
+    s.step_timers(0.06, false)
+    s.step_timers(0.01, true)
+    assert s.consume_jump()
+}

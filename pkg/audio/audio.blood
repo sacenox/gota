@@ -2,7 +2,9 @@ namespace gota.audio
 
 pub const MAX_SOUND_EVENTS: u64 = 32
 pub const MAX_SOUND_CUES: u64 = 64
+pub const MAX_LOOP_VOICES: u64 = 8
 pub const AUDIO_EVENT_FLOATS: u64 = 4
+pub const AUDIO_LOOP_FLOATS: u64 = 4
 pub const DEFAULT_MAX_PAN: f32 = 0.85
 
 @repr(C)
@@ -138,13 +140,23 @@ pub fn SoundQueue.merge_into(mut src: SoundQueue, mut dst: SoundQueue) -> u32 {
         src.count = 0
         return 0
     }
+    if dst.muted {
+        src.count = 0
+        return 0
+    }
     let merged: u32 = 0
     let n = std.num.min(src.count.to_u64(), MAX_SOUND_EVENTS)
     for i in 0u64..n {
         let e = src.events[i]
-        if dst.push(e.cue_id, e.vol, e.pitch, e.pan) {
-            merged += 1
-        }
+        let idx = e.cue_id.to_u64()
+        if idx == 0 || idx >= MAX_SOUND_CUES || e.vol <= 0.001 { continue }
+        let cfg = dst.configs[idx]
+        if dst.clock - dst.last_played[idx] < cfg.min_interval { continue }
+        if dst.count.to_u64() >= MAX_SOUND_EVENTS { break }
+        dst.last_played[idx] = dst.clock
+        dst.events[dst.count.to_u64()] = e
+        dst.count += 1
+        merged += 1
     }
     src.count = 0
     merged
@@ -167,4 +179,118 @@ pub fn SoundQueue.write_out(mut q: SoundQueue, mut out: [f32]) -> u32 {
     }
     q.count = 0
     n.to_u32()
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LoopVoice {
+    pub cue_id: u32
+    pub gain: f32
+    pub pitch: f32
+    pub pan: f32
+}
+
+pub const SILENT_LOOP_VOICE: LoopVoice = LoopVoice {
+    cue_id: 0
+    gain: 0.0
+    pitch: 1.0
+    pan: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LoopBank {
+    pub voices: [LoopVoice; 8]
+    pub count: u32
+    pub muted: bool
+}
+
+pub const EMPTY_LOOP_BANK: LoopBank = LoopBank {
+    voices: [SILENT_LOOP_VOICE; 8]
+    count: 0
+    muted: false
+}
+
+pub fn LoopBank.new() -> LoopBank {
+    EMPTY_LOOP_BANK
+}
+
+pub fn LoopBank.set_muted(mut bank: LoopBank, muted: bool) {
+    bank.muted = muted
+}
+
+pub fn LoopBank.clear(mut bank: LoopBank) {
+    bank.count = 0
+    for i in 0u64..MAX_LOOP_VOICES {
+        bank.voices[i] = SILENT_LOOP_VOICE
+    }
+}
+
+pub fn LoopBank.set_slot(mut bank: LoopBank, slot: u32, cue_id: u32, gain: f32, pitch: f32, pan: f32) -> bool {
+    let idx = slot.to_u64()
+    if idx >= MAX_LOOP_VOICES { return false }
+    bank.voices[idx] = LoopVoice {
+        cue_id
+        gain: std.f32.clamp(gain, 0.0, 1.5)
+        pitch: std.f32.clamp(pitch, 0.25, 4.0)
+        pan: std.f32.clamp(pan, -1.0, 1.0)
+    }
+    if slot + 1 > bank.count {
+        bank.count = slot + 1
+    }
+    true
+}
+
+pub fn LoopBank.set_cue(mut bank: LoopBank, cue_id: u32, gain: f32, pitch: f32, pan: f32) -> bool {
+    if cue_id == 0 { return false }
+    let g = std.f32.clamp(gain, 0.0, 1.5)
+    let p = std.f32.clamp(pitch, 0.25, 4.0)
+    let pn = std.f32.clamp(pan, -1.0, 1.0)
+    let n = std.num.min(bank.count.to_u64(), MAX_LOOP_VOICES)
+    for i in 0u64..n {
+        if bank.voices[i].cue_id == cue_id {
+            bank.voices[i].gain = g
+            bank.voices[i].pitch = p
+            bank.voices[i].pan = pn
+            return true
+        }
+    }
+    for i in 0u64..n {
+        if bank.voices[i].cue_id == 0 || bank.voices[i].gain <= 0.001 {
+            bank.voices[i] = LoopVoice { cue_id, gain: g, pitch: p, pan: pn }
+            return true
+        }
+    }
+    if n >= MAX_LOOP_VOICES { return false }
+    bank.voices[n] = LoopVoice { cue_id, gain: g, pitch: p, pan: pn }
+    bank.count = (n + 1).to_u32()
+    true
+}
+
+pub fn LoopBank.stop_cue(mut bank: LoopBank, cue_id: u32) {
+    let n = std.num.min(bank.count.to_u64(), MAX_LOOP_VOICES)
+    for i in 0u64..n {
+        if bank.voices[i].cue_id == cue_id {
+            bank.voices[i].gain = 0.0
+        }
+    }
+}
+
+pub fn LoopBank.write_out(bank: LoopBank, mut out: [f32]) -> u32 {
+    if bank.muted || bank.count == 0 { return 0 }
+    let cap = out.len / AUDIO_LOOP_FLOATS
+    let n = std.num.min(bank.count.to_u64(), MAX_LOOP_VOICES)
+    let written: u64 = 0
+    for i in 0u64..n {
+        if written >= cap { break }
+        let v = bank.voices[i]
+        if v.cue_id == 0 || v.gain <= 0.001 { continue }
+        let off = written * AUDIO_LOOP_FLOATS
+        out[off] = v.cue_id.to_f32()
+        out[off + 1] = v.gain
+        out[off + 2] = v.pitch
+        out[off + 3] = v.pan
+        written += 1
+    }
+    written.to_u32()
 }

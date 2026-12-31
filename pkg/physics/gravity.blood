@@ -1,0 +1,69 @@
+namespace gota.physics
+
+pub const DEFAULT_GRAVITY_MAG: f32 = 20.0
+pub const DEFAULT_GRAVITY_SLERP_MS: f32 = 300.0
+
+@repr(C)
+@derive(Copy)
+pub struct GravityFrame {
+    pub up: gota.math.Vec3
+    pub mag: f32
+    pub rot: gota.math.Quat
+    pub cam_from: gota.math.Quat
+    pub cam_to: gota.math.Quat
+    pub flip_start_ms: f32
+    pub flip_duration_ms: f32
+}
+
+pub const DEFAULT_GRAVITY_FRAME: GravityFrame = GravityFrame {
+    up: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    mag: DEFAULT_GRAVITY_MAG
+    rot: gota.math.NO_TURN
+    cam_from: gota.math.NO_TURN
+    cam_to: gota.math.NO_TURN
+    flip_start_ms: -1000.0
+    flip_duration_ms: DEFAULT_GRAVITY_SLERP_MS
+}
+
+pub fn GravityFrame.new(mag: f32) -> GravityFrame {
+    let g = DEFAULT_GRAVITY_FRAME
+    g.mag = mag
+    g
+}
+
+pub fn GravityFrame.accel(g: GravityFrame) -> gota.math.Vec3 {
+    g.up.scale(-g.mag)
+}
+
+pub fn GravityFrame.cam_rot(g: GravityFrame, now_ms: f32) -> gota.math.Quat {
+    let dur = gota.math.maxf(g.flip_duration_ms, 1.0e-4)
+    let t = gota.math.clampf((now_ms - g.flip_start_ms) / dur, 0.0, 1.0)
+    if t >= 1.0 { return g.cam_to }
+    gota.math.quat_slerp(g.cam_from, g.cam_to, t)
+}
+
+pub fn GravityFrame.cam_up(g: GravityFrame, now_ms: f32) -> gota.math.Vec3 {
+    gota.math.quat_rotate(g.cam_rot(now_ms), gota.math.vec3(0.0, 1.0, 0.0))
+}
+
+pub fn GravityFrame.set_up(mut g: GravityFrame, new_up: gota.math.Vec3, now_ms: f32, instant: bool) {
+    let target_up = new_up.normalize_or(g.up)
+    if target_up.dot(g.up) > 0.99999 {
+        return
+    }
+    let fallback = gota.math.quat_rotate(g.rot, gota.math.vec3(1.0, 0.0, 0.0))
+    let delta = gota.math.quat_from_to_with_fallback(g.up, target_up, fallback)
+    let next_rot = gota.math.quat_normalize(gota.math.quat_mul(delta, g.rot))
+    let current_cam = g.cam_rot(now_ms)
+    g.up = target_up
+    g.rot = next_rot
+    if instant {
+        g.cam_from = next_rot
+        g.cam_to = next_rot
+        g.flip_start_ms = now_ms - g.flip_duration_ms
+    } else {
+        g.cam_from = current_cam
+        g.cam_to = next_rot
+        g.flip_start_ms = now_ms
+    }
+}

@@ -15,6 +15,8 @@ pub const CMD_DRAW_ASSET: u32 = 10
 pub const CMD_DRAW_ASSET_INSTANCED: u32 = 11
 pub const CMD_SHADOW_PASS: u32 = 12
 pub const CMD_POST_PROCESS: u32 = 13
+pub const CMD_SKYBOX: u32 = 14
+pub const CMD_AUDIO_LOOPS: u32 = 15
 
 pub const CLEAR_COLOR: u32 = 1
 pub const CLEAR_DEPTH: u32 = 2
@@ -24,6 +26,8 @@ pub const FLAG_NO_DEPTH: u32 = 1
 pub const FLAG_ALPHA_BLEND: u32 = 2
 pub const FLAG_DOUBLE_SIDED: u32 = 4
 pub const FLAG_ADDITIVE: u32 = 8
+pub const FLAG_VERTEX_ALPHA: u32 = 16
+pub const FLAG_NO_DEPTH_WRITE: u32 = 32
 
 pub const VERT_STRIDE: u64 = 10
 
@@ -177,6 +181,39 @@ pub fn CmdWriter.emit_post_process(
     data[w.data_len + 3] = exposure
     w.data_len += 4
     w.push_cmd1(mut cmd, CMD_POST_PROCESS, off)
+}
+
+pub fn CmdWriter.emit_skybox(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    zenith_rgb: gota.math.Vec3,
+    horizon_rgb: gota.math.Vec3,
+    nadir_rgb: gota.math.Vec3,
+    sun_dir: gota.math.Vec3,
+    sun_rgb: gota.math.Vec3,
+    mist_strength: f32,
+) {
+    if w.data_len + 16 > data.len { return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = zenith_rgb.x
+    data[w.data_len + 1] = zenith_rgb.y
+    data[w.data_len + 2] = zenith_rgb.z
+    data[w.data_len + 3] = horizon_rgb.x
+    data[w.data_len + 4] = horizon_rgb.y
+    data[w.data_len + 5] = horizon_rgb.z
+    data[w.data_len + 6] = nadir_rgb.x
+    data[w.data_len + 7] = nadir_rgb.y
+    data[w.data_len + 8] = nadir_rgb.z
+    data[w.data_len + 9] = sun_dir.x
+    data[w.data_len + 10] = sun_dir.y
+    data[w.data_len + 11] = sun_dir.z
+    data[w.data_len + 12] = sun_rgb.x
+    data[w.data_len + 13] = sun_rgb.y
+    data[w.data_len + 14] = sun_rgb.z
+    data[w.data_len + 15] = mist_strength
+    w.data_len += 16
+    w.push_cmd1(mut cmd, CMD_SKYBOX, off)
 }
 
 pub fn CmdWriter.emit_camera(
@@ -452,6 +489,34 @@ pub fn CmdWriter.emit_sound_queue(
     }
     w.emit_audio_events(mut cmd, written, off)
     q.count = 0
+    written
+}
+
+pub fn CmdWriter.emit_audio_loops(mut w: CmdWriter, mut cmd: [u32], loop_count: u32, data_off: u32) {
+    w.push_cmd2(mut cmd, CMD_AUDIO_LOOPS, loop_count, data_off)
+}
+
+pub fn CmdWriter.emit_loop_bank(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    bank: gota.audio.LoopBank,
+) -> u32 {
+    let off = w.data_len.to_u32()
+    if bank.muted || bank.count == 0 {
+        w.emit_audio_loops(mut cmd, 0, off)
+        return 0
+    }
+    let written: u32 = 0
+    let n = std.num.min(bank.count.to_u64(), gota.audio.MAX_LOOP_VOICES)
+    for i in 0u64..n {
+        let v = bank.voices[i]
+        if v.cue_id == 0 || v.gain <= 0.001 { continue }
+        if w.push_audio_event(mut data, v.cue_id.to_f32(), v.gain, v.pitch, v.pan) {
+            written += 1
+        }
+    }
+    w.emit_audio_loops(mut cmd, written, off)
     written
 }
 

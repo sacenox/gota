@@ -71,3 +71,51 @@ test "iso follow camera springs toward target, curves zoom, and picks ground pla
     assert gota.math.absf(hit.x - 10.0) < 0.05
     assert gota.math.absf(hit.z - 6.0) < 0.05
 }
+
+test "orbit wheel_pull and wheel_recenter control cursor pull behavior" {
+    let cam = EMPTY_ORBIT_CAMERA
+    cam.config.wheel_pull = 0.0
+    cam.config.wheel_recenter = 0.0
+    cam.pan_x.target = 1.5
+    assert cam.wheel_zoom(-120.0, 0.5, 0.5, 16.0 / 9.0, 0.0)
+    assert gota.math.absf(cam.pan_x.target - 1.5) < 0.0005
+    assert cam.wheel_zoom(120.0, 0.5, 0.5, 16.0 / 9.0, 0.0)
+    assert gota.math.absf(cam.pan_x.target - 1.5) < 0.0005
+}
+
+test "chase orbit camera slerps gravity flips, pulls in on wall hits, warps fov, and freezes oob" {
+    let cam = ChaseOrbitCamera.new(DEFAULT_CHASE_ORBIT_CONFIG, 0.0)
+    assert gota.math.absf(cam.pitch - 0.45) < 0.0005
+
+    cam.look(0.0, 10000.0)
+    assert cam.pitch <= cam.config.max_pitch + 0.0001
+    cam.look(0.0, -20000.0)
+    assert cam.pitch >= cam.config.min_pitch - 0.0001
+
+    cam.set_gravity_up(gota.math.vec3(1.0, 0.0, 0.0), false)
+    cam.step(0.15, 20.0)
+    assert cam.grav_t > 0.45 && cam.grav_t < 0.55
+    assert cam.fov_rad > cam.config.fov_rad
+    cam.step(0.20, 20.0)
+    let up = cam.up()
+    assert gota.math.absf(up.x - 1.0) < 0.001
+    assert gota.math.absf(up.y) < 0.001
+
+    let focus = gota.math.vec3(0.0, 1.0, 0.0)
+    let ideal = cam.ideal_eye(focus)
+    let mid = focus.lerp(ideal, 0.5)
+    let normal = focus.sub(ideal).normalize()
+    let pulled = cam.pull_in_hit(focus, ideal, mid, normal)
+    assert pulled.dist(focus) < ideal.dist(focus)
+    let out = cam.compute_with_eye(focus, pulled, 16.0 / 9.0)
+    assert gota.math.absf(out.position.dist(pulled)) < 0.0005
+
+    cam.freeze_oob(focus)
+    let frozen_pos = cam.ideal_eye(gota.math.vec3(0.0, -10.0, 0.0))
+    assert gota.math.absf(frozen_pos.dist(pulled)) < 0.0005
+
+    cam.start_finish_orbit()
+    let y0 = cam.yaw
+    cam.step(0.5, 0.0)
+    assert cam.yaw > y0 + 0.3
+}

@@ -85,6 +85,9 @@ pub fn maxf(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
 pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.f32.clamp(x, lo, hi) }
 pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 pub fn expf(x: f32) -> f32 { std.f32.exp(x) }
+pub fn powf(base: f32, exp: f32) -> f32 { std.f32.pow(base, exp) }
+pub fn acosf(x: f32) -> f32 { std.f32.acos(clampf(x, -1.0, 1.0)) }
+pub fn asinf(x: f32) -> f32 { std.f32.asin(clampf(x, -1.0, 1.0)) }
 
 pub fn smoothstepf(t: f32) -> f32 {
     let c = clampf(t, 0.0, 1.0)
@@ -133,6 +136,10 @@ pub fn Vec3.scale(v: Vec3, s: f32) -> Vec3 {
     vec3(v.x * s, v.y * s, v.z * s)
 }
 
+pub fn Vec3.neg(v: Vec3) -> Vec3 {
+    vec3(-v.x, -v.y, -v.z)
+}
+
 pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
@@ -145,13 +152,29 @@ pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
     )
 }
 
+pub fn Vec3.len_sq(v: Vec3) -> f32 {
+    v.dot(v)
+}
+
 pub fn Vec3.len(v: Vec3) -> f32 {
     sqrtf(v.dot(v))
 }
 
-pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+pub fn Vec3.dist_sq(a: Vec3, b: Vec3) -> f32 {
+    a.sub(b).len_sq()
+}
+
+pub fn Vec3.dist(a: Vec3, b: Vec3) -> f32 {
+    a.sub(b).len()
+}
+
+pub fn Vec3.normalize_or(v: Vec3, fallback: Vec3) -> Vec3 {
     let l = v.len()
-    if l > 1.0e-7 { v.scale(1.0 / l) } else { vec3(0.0, 1.0, 0.0) }
+    if l > 1.0e-7 { v.scale(1.0 / l) } else { fallback }
+}
+
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    v.normalize_or(vec3(0.0, 1.0, 0.0))
 }
 
 pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
@@ -193,6 +216,79 @@ pub fn quat_mix(a: Quat, b: Quat, t: f32) -> Quat {
 
 pub fn Quat.mix(a: Quat, b: Quat, t: f32) -> Quat {
     quat_mix(a, b, t)
+}
+
+pub fn quat_conj(q: Quat) -> Quat {
+    Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w }
+}
+
+pub fn quat_normalize(q: Quat) -> Quat {
+    let l = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l > 1.0e-7 {
+        let inv = 1.0 / l
+        Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+    } else {
+        NO_TURN
+    }
+}
+
+pub fn quat_rotate(q: Quat, v: Vec3) -> Vec3 {
+    let qv = vec3(q.x, q.y, q.z)
+    let t = qv.cross(v).scale(2.0)
+    v.add(t.scale(q.w)).add(qv.cross(t))
+}
+
+pub fn quat_slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let tc = clampf(t, 0.0, 1.0)
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let bx = if dot < 0.0 { -b.x } else { b.x }
+    let by = if dot < 0.0 { -b.y } else { b.y }
+    let bz = if dot < 0.0 { -b.z } else { b.z }
+    let bw = if dot < 0.0 { -b.w } else { b.w }
+    let ad = absf(dot)
+    if ad > 0.9995 {
+        return quat_normalize(Quat {
+            x: lerpf(a.x, bx, tc)
+            y: lerpf(a.y, by, tc)
+            z: lerpf(a.z, bz, tc)
+            w: lerpf(a.w, bw, tc)
+        })
+    }
+    let theta = acosf(ad)
+    let sin_t = sinf(theta)
+    let wa = sinf((1.0 - tc) * theta) / sin_t
+    let wb = sinf(tc * theta) / sin_t
+    quat_normalize(Quat {
+        x: a.x * wa + bx * wb
+        y: a.y * wa + by * wb
+        z: a.z * wa + bz * wb
+        w: a.w * wa + bw * wb
+    })
+}
+
+pub fn quat_from_to_with_fallback(from: Vec3, to: Vec3, fallback_axis: Vec3) -> Quat {
+    let u = from.normalize()
+    let v = to.normalize()
+    let d = u.dot(v)
+    if d >= 0.999999 {
+        return NO_TURN
+    }
+    if d <= -0.999999 {
+        let proj = fallback_axis.sub(u.scale(fallback_axis.dot(u)))
+        let axis = if proj.len_sq() > 1.0e-6 {
+            proj.normalize()
+        } else {
+            let ref_axis = if absf(u.x) < 0.9 { vec3(1.0, 0.0, 0.0) } else { vec3(0.0, 1.0, 0.0) }
+            u.cross(ref_axis).normalize()
+        }
+        return Quat { x: axis.x, y: axis.y, z: axis.z, w: 0.0 }
+    }
+    let c = u.cross(v)
+    quat_normalize(Quat { x: c.x, y: c.y, z: c.z, w: 1.0 + d })
+}
+
+pub fn quat_from_to(from: Vec3, to: Vec3) -> Quat {
+    quat_from_to_with_fallback(from, to, vec3(1.0, 0.0, 0.0))
 }
 
 pub fn Affine.placed(turn: Quat, origin: Vec3) -> Affine {

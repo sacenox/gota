@@ -1,0 +1,8 @@
+Package {
+    name: "gota.physics"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+    ]
+}

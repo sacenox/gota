@@ -1,0 +1,408 @@
+namespace gota.physics
+
+pub const MAX_SUBSTEPS: u32 = 10
+pub const DEFAULT_RADIUS: f32 = 0.2
+pub const DEFAULT_MASS: f32 = 1.0
+pub const DEFAULT_RESTITUTION: f32 = 0.5
+pub const DEFAULT_FRICTION: f32 = 1.0
+pub const DEFAULT_JUMP_IMPULSE: f32 = 7.3
+pub const DEFAULT_AIR_ACCEL: f32 = 3.2
+pub const DEFAULT_MAX_DOT_SLIDE: f32 = 0.5
+pub const DEFAULT_MIN_BOUNCE_VEL: f32 = 0.5
+pub const CLOSING_VEL_EPS: f32 = -0.0001
+pub const ROLL_ANGULAR_ACCEL: f32 = 200.0
+pub const MAX_DRIVEN_OMEGA: f32 = 120.0
+pub const HARD_MAX_OMEGA: f32 = 300.0
+
+@repr(C)
+@derive(Copy)
+pub struct SphereBody {
+    pub pos: gota.math.Vec3
+    pub prev_pos: gota.math.Vec3
+    pub vel: gota.math.Vec3
+    pub ang_vel: gota.math.Vec3
+    pub orient: gota.math.Quat
+    pub prev_orient: gota.math.Quat
+    pub radius: f32
+    pub mass: f32
+    pub restitution: f32
+    pub friction: f32
+    pub gravity_up: gota.math.Vec3
+    pub gravity_mag: f32
+    pub last_contact_normal: gota.math.Vec3
+    pub last_contact_vel: gota.math.Vec3
+    pub last_surface_id: u32
+    pub last_body_id: i32
+    pub grounded: bool
+    pub sliding_timeout: i32
+    pub jump_impulse: f32
+    pub air_accel: f32
+    pub max_dot_slide: f32
+    pub min_bounce_vel: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SphereInput {
+    pub move_dir: gota.math.Vec3
+    pub jump: bool
+    pub boost_dir: gota.math.Vec3
+}
+
+pub const EMPTY_SPHERE_INPUT: SphereInput = SphereInput {
+    move_dir: gota.math.ZERO
+    jump: false
+    boost_dir: gota.math.ZERO
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SphereStepResult {
+    pub substeps: u32
+    pub contacts: u32
+    pub jumped: bool
+    pub hit_bumper: bool
+    pub hit_boost: bool
+    pub max_impact_speed: f32
+    pub roll_speed: f32
+    pub slide_speed: f32
+}
+
+pub fn SphereBody.new(pos: gota.math.Vec3) -> SphereBody {
+    SphereBody {
+        pos
+        prev_pos: pos
+        vel: gota.math.ZERO
+        ang_vel: gota.math.ZERO
+        orient: gota.math.NO_TURN
+        prev_orient: gota.math.NO_TURN
+        radius: DEFAULT_RADIUS
+        mass: DEFAULT_MASS
+        restitution: DEFAULT_RESTITUTION
+        friction: DEFAULT_FRICTION
+        gravity_up: gota.math.vec3(0.0, 1.0, 0.0)
+        gravity_mag: DEFAULT_GRAVITY_MAG
+        last_contact_normal: gota.math.vec3(0.0, 1.0, 0.0)
+        last_contact_vel: gota.math.ZERO
+        last_surface_id: SURFACE_PAPER
+        last_body_id: -1
+        grounded: false
+        sliding_timeout: 0
+        jump_impulse: DEFAULT_JUMP_IMPULSE
+        air_accel: DEFAULT_AIR_ACCEL
+        max_dot_slide: DEFAULT_MAX_DOT_SLIDE
+        min_bounce_vel: DEFAULT_MIN_BOUNCE_VEL
+    }
+}
+
+pub fn SphereBody.interpolated_pos(body: SphereBody, alpha: f32) -> gota.math.Vec3 {
+    body.prev_pos.lerp(body.pos, gota.math.clampf(alpha, 0.0, 1.0))
+}
+
+pub fn SphereBody.interpolated_orient(body: SphereBody, alpha: f32) -> gota.math.Quat {
+    gota.math.quat_slerp(body.prev_orient, body.orient, gota.math.clampf(alpha, 0.0, 1.0))
+}
+
+pub fn SphereBody.set_velocity_in_dir(mut body: SphereBody, dir: gota.math.Vec3, speed: f32, only_increase: bool) {
+    let d = dir.normalize_or(body.gravity_up)
+    let cur = body.vel.dot(d)
+    if !only_increase || cur < speed {
+        body.vel = body.vel.add(d.scale(speed - cur))
+    }
+}
+
+priv fn integrate_orient(q: gota.math.Quat, w: gota.math.Vec3, dt: f32) -> gota.math.Quat {
+    let speed = w.len()
+    if speed < 1.0e-6 { return q }
+    let angle = speed * dt
+    let axis = w.scale(1.0 / speed)
+    let dq = gota.math.quat_axis_angle(axis.x, axis.y, axis.z, angle)
+    gota.math.quat_normalize(gota.math.quat_mul(dq, q))
+}
+
+priv fn apply_controls(
+    mut body: SphereBody,
+    input: SphereInput,
+    mats: SurfaceTable,
+    dt: f32,
+) {
+    let u = body.gravity_up.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let r = gota.math.maxf(body.radius, 0.001)
+    let speed_fac = 0.2 / r
+
+    let horiz = input.move_dir.sub(u.scale(input.move_dir.dot(u)))
+    let raw_len = horiz.len()
+    let input_len = gota.math.minf(raw_len, 1.0)
+    let move_v = if raw_len > 1.0 { horiz.scale(1.0 / raw_len) } else { horiz }
+    let alpha = u.cross(move_v)
+
+    if body.grounded {
+        let n = body.last_contact_normal.normalize_or(u)
+        let mat = mats.get(body.last_surface_id)
+        let eff_mu = gota.math.maxf(0.0, body.friction * mat.friction)
+        let n_dot_u = gota.math.maxf(gota.math.absf(n.dot(u)), 0.1)
+
+        let rot_to_n = gota.math.quat_from_to(u, n)
+        let a_surf = gota.math.quat_rotate(rot_to_n, alpha)
+        let a_len = a_surf.len()
+        let a_hat = if a_len > 1.0e-6 { a_surf.scale(1.0 / a_len) } else { gota.math.ZERO }
+
+        let downhill_axis = u.cross(n)
+        let dh_len = downhill_axis.len()
+        let dh_hat = if dh_len > 1.0e-6 { downhill_axis.scale(1.0 / dh_len) } else { gota.math.ZERO }
+
+        let keep_drive = if a_len > 1.0e-6 {
+            let d = body.ang_vel.dot(a_hat)
+            if d > 0.0 { a_hat.scale(d) } else { gota.math.ZERO }
+        } else {
+            gota.math.ZERO
+        }
+        let rem1 = body.ang_vel.sub(keep_drive)
+        let keep_dh = if dh_len > 1.0e-6 {
+            let d = rem1.dot(dh_hat)
+            if d > 0.0 { dh_hat.scale(d) } else { gota.math.ZERO }
+        } else {
+            gota.math.ZERO
+        }
+        let undriven = rem1.sub(keep_dh)
+        let damp = gota.math.powf(0.02, gota.math.minf(1.0, eff_mu) * dt)
+        body.ang_vel = keep_drive.add(keep_dh).add(undriven.scale(damp))
+
+        if a_len > 1.0e-6 {
+            let climb_pen = gota.math.clampf(n_dot_u, 0.35, 1.0)
+            let flat_cap = 24.0 * gota.math.PI * input_len / n_dot_u
+            let max_omega = gota.math.minf(flat_cap, MAX_DRIVEN_OMEGA) * speed_fac
+            let cur_w = body.ang_vel.dot(a_hat)
+            if cur_w < max_omega {
+                let add_w = gota.math.minf(ROLL_ANGULAR_ACCEL * speed_fac * climb_pen * input_len * dt, max_omega - cur_w)
+                body.ang_vel = body.ang_vel.add(a_hat.scale(add_w))
+            }
+        }
+    } else {
+        if input_len > 1.0e-6 {
+            let a_hat = alpha.normalize()
+            let max_air_w = MAX_DRIVEN_OMEGA * speed_fac
+            let cur_w = body.ang_vel.dot(a_hat)
+            if cur_w < max_air_w {
+                let add_w = gota.math.minf(0.5 * ROLL_ANGULAR_ACCEL * speed_fac * input_len * dt, max_air_w - cur_w)
+                body.ang_vel = body.ang_vel.add(a_hat.scale(add_w))
+            }
+            body.vel = body.vel.add(move_v.scale(body.air_accel * dt))
+        }
+    }
+
+    let hard_max = HARD_MAX_OMEGA * speed_fac
+    let w_len = body.ang_vel.len()
+    if w_len > hard_max {
+        body.ang_vel = body.ang_vel.scale(hard_max / w_len)
+    }
+
+    body.vel = body.vel.add(u.scale(-body.gravity_mag * dt))
+}
+
+pub fn step_sphere(
+    mut body: SphereBody,
+    bvh: Bvh,
+    platforms: [KinematicBox],
+    mats: SurfaceTable,
+    input: SphereInput,
+    dt: f32,
+) -> SphereStepResult {
+    body.prev_pos = body.pos
+    body.prev_orient = body.orient
+
+    apply_controls(mut body, input, mats, dt)
+
+    let u = body.gravity_up.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let r = gota.math.maxf(body.radius, 0.001)
+    let mass = gota.math.maxf(body.mass, 0.001)
+    let inv_mass = 1.0 / mass
+    let inv_inertia = 2.5 / (mass * r * r)
+
+    let rem_dt = dt
+    let substeps: u32 = 0
+    let contacts: u32 = 0
+    let jumped = false
+    let hit_bumper = false
+    let hit_boost = false
+    let max_impact: f32 = 0.0
+    let max_slide: f32 = 0.0
+    let grounded_now = false
+    let best_up_dot: f32 = -2.0
+
+    for _ in 0u32..MAX_SUBSTEPS {
+        if rem_dt < 1.0e-5 { break }
+        substeps += 1
+        let delta = body.vel.scale(rem_dt)
+
+        let has_hit = false
+        let best_hit = SphereHit {
+            t: 2.0
+            point: body.pos
+            normal: u
+            face_normal: u
+            depth: 0.0
+            surface_id: SURFACE_PAPER
+            body_id: -1
+            tri_index: 0
+            on_edge: false
+        }
+        let best_surf_vel = gota.math.ZERO
+
+        if bvh.cast_sphere(body.pos, delta, r) is .Some(sh) {
+            best_hit = sh
+            has_hit = true
+        }
+
+        for pi in 0u64..platforms.len {
+            let lim = if has_hit { best_hit.t } else { 1.0 }
+            if platforms[pi].sweep_sphere(body.pos, delta, rem_dt, r, lim) is .Some(ph) {
+                if !has_hit || ph.t < best_hit.t - 1.0e-5 || (gota.math.absf(ph.t - best_hit.t) <= 1.0e-5 && ph.depth > best_hit.depth) {
+                    best_hit = ph
+                    best_surf_vel = platforms[pi].vel
+                    has_hit = true
+                }
+            }
+        }
+
+        if !has_hit {
+            body.pos = body.pos.add(delta)
+            body.orient = integrate_orient(body.orient, body.ang_vel, rem_dt)
+            rem_dt = 0.0
+            break
+        }
+
+        contacts += 1
+        let hit_dt = best_hit.t * rem_dt
+        if hit_dt > 0.0 {
+            body.pos = body.pos.add(body.vel.scale(hit_dt))
+            body.orient = integrate_orient(body.orient, body.ang_vel, hit_dt)
+        }
+        let n = best_hit.normal.normalize_or(u)
+        if best_hit.depth > 0.001 {
+            body.pos = body.pos.add(n.scale(best_hit.depth - 0.0005))
+        } else if best_hit.t > 0.0 {
+            body.pos = body.pos.add(n.scale(0.0002))
+        }
+
+        let mat = mats.get(best_hit.surface_id)
+        let r_vec = n.scale(-r)
+        let v_contact = body.vel.add(body.ang_vel.cross(r_vec)).sub(best_surf_vel)
+        let vn = v_contact.dot(n)
+        let rel_vel = body.vel.sub(best_surf_vel)
+
+        if (mat.flags & SURFACE_FLAG_BUMPER) != 0 {
+            let bump = if mat.boost_speed > 0.0 { mat.boost_speed } else { 15.0 }
+            body.set_velocity_in_dir(n, bump + best_surf_vel.dot(n), true)
+            body.sliding_timeout = 2
+            hit_bumper = true
+            max_impact = gota.math.maxf(max_impact, bump)
+        } else if vn < CLOSING_VEL_EPS {
+            let impact = -vn
+            max_impact = gota.math.maxf(max_impact, impact)
+
+            let e = gota.math.clampf(body.restitution * mat.restitution, 0.0, 1.0)
+            let rel_speed = rel_vel.len()
+            if body.sliding_timeout <= 0 && rel_speed > 0.01 {
+                let incidence = gota.math.absf(rel_vel.dot(n)) / rel_speed
+                if incidence < body.max_dot_slide {
+                    e = 0.0
+                }
+            }
+            if impact < body.min_bounce_vel {
+                e = 0.0
+            }
+
+            let j_n = gota.math.maxf(0.0, -(1.0 + e) * vn * mass)
+            body.vel = body.vel.add(n.scale(j_n * inv_mass))
+
+            let mu = gota.math.maxf(0.0, body.friction * mat.friction)
+            let v_tan = v_contact.sub(n.scale(vn))
+            let v_tan_len = v_tan.len()
+            max_slide = gota.math.maxf(max_slide, v_tan_len)
+            if v_tan_len > 1.0e-6 && mu > 0.0 {
+                let t_hat = v_tan.scale(1.0 / v_tan_len)
+                let j_t_stick = (2.0 / 7.0) * mass * v_tan_len
+                let j_t_cone = mu * j_n
+                let j_t = gota.math.minf(j_t_stick, j_t_cone)
+                let impulse_t = t_hat.scale(-j_t)
+                body.vel = body.vel.add(impulse_t.scale(inv_mass))
+                body.ang_vel = body.ang_vel.add(r_vec.cross(impulse_t).scale(inv_inertia))
+            }
+
+            if e < 0.5 && mu > 0.05 && n.dot(u) > 0.3 {
+                let spin_lin = body.ang_vel.cross(n.scale(r))
+                let cur_tan = body.vel.sub(best_surf_vel)
+                let cur_tan_plane = cur_tan.sub(n.scale(cur_tan.dot(n)))
+                let diff_spin = spin_lin.sub(cur_tan_plane)
+                let boost_blend = (0.5 - e) * 0.25 * gota.math.minf(1.0, mu)
+                body.vel = body.vel.add(diff_spin.scale(boost_blend))
+            }
+        }
+
+        if (mat.flags & SURFACE_FLAG_BOOST) != 0 && mat.boost_speed > 0.0 {
+            let raw_b = if input.boost_dir.len_sq() > 1.0e-4 {
+                input.boost_dir
+            } else if input.move_dir.len_sq() > 1.0e-4 {
+                input.move_dir
+            } else {
+                body.vel
+            }
+            let b_plane = raw_b.sub(n.scale(raw_b.dot(n)))
+            if b_plane.len_sq() > 1.0e-6 {
+                let b_dir = b_plane.normalize()
+                body.set_velocity_in_dir(b_dir, mat.boost_speed, true)
+                let target_w = n.cross(b_dir).scale(mat.boost_speed / r)
+                let cur_bw = body.ang_vel.dot(n.cross(b_dir))
+                if cur_bw < mat.boost_speed / r {
+                    body.ang_vel = body.ang_vel.add(target_w.sub(n.cross(b_dir).scale(cur_bw)))
+                }
+                hit_boost = true
+            }
+        }
+
+        let up_dot = n.dot(u)
+        if up_dot > 0.2 {
+            grounded_now = true
+            if up_dot > best_up_dot {
+                best_up_dot = up_dot
+                body.last_contact_normal = n
+                body.last_contact_vel = best_surf_vel
+                body.last_surface_id = best_hit.surface_id
+                body.last_body_id = best_hit.body_id
+            }
+            if input.jump && !jumped {
+                let target_vn = body.jump_impulse + best_surf_vel.dot(n)
+                body.set_velocity_in_dir(n, target_vn, true)
+                jumped = true
+            }
+        }
+
+        rem_dt = rem_dt * (1.0 - best_hit.t)
+    }
+
+    body.grounded = grounded_now && !jumped
+    if body.sliding_timeout > 0 {
+        body.sliding_timeout -= 1
+    }
+    if !grounded_now {
+        body.last_contact_vel = gota.math.ZERO
+    }
+
+    let roll_speed = if body.grounded {
+        body.vel.sub(body.last_contact_vel).len()
+    } else {
+        0.0
+    }
+
+    SphereStepResult {
+        substeps
+        contacts
+        jumped
+        hit_bumper
+        hit_boost
+        max_impact_speed: max_impact
+        roll_speed
+        slide_speed: max_slide
+    }
+}

@@ -1,0 +1,83 @@
+namespace gota.vfx
+
+test "particle pool spawns bursts, integrates gravity and drag, and expires cleanly" {
+    let pool = EMPTY_PARTICLE_POOL
+    pool.spawn_burst(
+        gota.math.vec3(0.0, 1.0, 0.0),
+        gota.math.vec3(0.0, 1.0, 0.0),
+        24,
+        2.0, 6.0,
+        0.2, 0.02,
+        0.5,
+        15.0,
+        1.5,
+        0.85, 0.12, 0.10, 1.0,
+        false,
+    )
+    assert pool.alive_count == 24
+    let mid = pool.step(0.2)
+    assert mid == 24
+    let done = pool.step(1.0)
+    assert done == 0
+}
+
+test "ribbon trail respects spacing, tapers alpha and width, and drops expired points" {
+    let trail = RibbonTrail.new(0.1)
+    assert trail.push_point(gota.math.vec3(0.0, 0.2, 0.0), 0.2, 0.5, 0.06, 0.06, 0.07, 0.9)
+    assert !trail.push_point(gota.math.vec3(0.02, 0.2, 0.0), 0.2, 0.5, 0.06, 0.06, 0.07, 0.9)
+    assert trail.push_point(gota.math.vec3(0.0, 0.2, -0.5), 0.2, 0.5, 0.06, 0.06, 0.07, 0.9)
+    assert trail.push_point(gota.math.vec3(0.0, 0.2, -1.0), 0.2, 0.5, 0.06, 0.06, 0.07, 0.9)
+    assert trail.count == 3
+
+    assert trail.step(0.25) == 3
+    assert trail.step(0.35) == 0
+}
+
+test "decal pool offsets along surface normal and emit_to_render encodes batched meshes" {
+    let particles = EMPTY_PARTICLE_POOL
+    particles.spawn_burst(
+        gota.math.vec3(0.0, 0.5, 0.0),
+        gota.math.vec3(0.0, 1.0, 0.0),
+        4,
+        1.0, 3.0,
+        0.15, 0.05,
+        1.0,
+        9.8,
+        0.5,
+        0.9, 0.1, 0.1, 1.0,
+        true,
+    )
+    let ribbon = RibbonTrail.new(0.05)
+    let _ = ribbon.push_point(gota.math.vec3(0.0, 0.2, 0.0), 0.18, 1.0, 0.08, 0.08, 0.09, 0.85)
+    let _ = ribbon.push_point(gota.math.vec3(0.0, 0.2, -0.4), 0.18, 1.0, 0.08, 0.08, 0.09, 0.85)
+    let _ = ribbon.push_point(gota.math.vec3(0.0, 0.2, -0.8), 0.18, 1.0, 0.08, 0.08, 0.09, 0.85)
+
+    let decals = EMPTY_DECAL_POOL
+    decals.spawn(
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 1.0, 0.0),
+        gota.math.vec3(0.0, 0.0, -1.0),
+        0.15, 0.3, 2.0,
+        0.05, 0.05, 0.06, 0.8,
+    )
+    assert decals.alive_count == 1
+    assert decals.items[0].pos.y > 0.001
+
+    let cmd = [0u32; 256]
+    let data = [0.0f32; 4096]
+    let idx = [0u32; 1024]
+    let w = gota.render.CmdWriter.new()
+    let stats = emit_to_render(
+        particles, ribbon, decals,
+        mut w, mut cmd, mut data, mut idx,
+        gota.math.vec3(0.0, 2.0, 4.0),
+        10, 11, 12,
+    )
+    assert stats.particles == 4
+    assert stats.ribbon_segments == 2
+    assert stats.decals == 1
+    assert w.cmd_len > 20
+    assert cmd[0] == gota.render.CMD_UPLOAD_MESH
+    assert cmd[2] == 12
+    assert decals.step(2.5) == 0
+}

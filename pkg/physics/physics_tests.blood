@@ -1,0 +1,335 @@
+namespace gota.physics
+
+priv fn make_quad_tris(
+    p0: gota.math.Vec3,
+    p1: gota.math.Vec3,
+    p2: gota.math.Vec3,
+    p3: gota.math.Vec3,
+    surface_id: u32,
+    body_id: i32,
+) -> (Tri, Tri) {
+    (
+        Tri.new(p0, p1, p2, surface_id, body_id),
+        Tri.new(p0, p2, p3, surface_id, body_id),
+    )
+}
+
+priv fn build_flat_floor(half_w: f32, half_l: f32, y: f32, surface_id: u32) -> Bvh {
+    let (t0, t1) = make_quad_tris(
+        gota.math.vec3(-half_w, y, -half_l),
+        gota.math.vec3(-half_w, y, half_l),
+        gota.math.vec3(half_w, y, half_l),
+        gota.math.vec3(half_w, y, -half_l),
+        surface_id,
+        0,
+    )
+    let tris = [t0, t1]
+    Bvh.build(tris)
+}
+
+test "fixed clock runs at 120 hz, clamps accumulator to 1 second, and computes alpha" {
+    let clk = FixedClock.new()
+    let s1 = clk.advance(1.0 / 60.0)
+    assert s1 == 2
+    assert clk.tick == 2
+    assert clk.alpha >= 0.0 && clk.alpha <= 1.0
+
+    let s2 = clk.advance(0.004)
+    assert s2 == 0
+    assert clk.alpha > 0.4 && clk.alpha < 0.55
+
+    let clamped = clk.advance(5.0)
+    assert clamped == 120
+    assert clk.tick == 122
+}
+
+test "free fall integrates g = 20 accurately over one second" {
+    let bvh = Bvh.empty()
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+    let body = SphereBody.new(gota.math.vec3(0.0, 50.0, 0.0))
+
+    for _ in 0u32..120u32 {
+        let _ = step_sphere(mut body, bvh, plats, mats, EMPTY_SPHERE_INPUT, FIXED_DT)
+    }
+    assert gota.math.absf(body.vel.y + 20.0) < 0.05
+    assert gota.math.absf(body.pos.y - 40.0) < 0.25
+    assert !body.grounded
+}
+
+test "flat roll reaches marble blast terminal speed near 15.08 u/s and jump fires at 7.3" {
+    let bvh = build_flat_floor(80.0, 80.0, 0.0, SURFACE_PAPER)
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+    let body = SphereBody.new(gota.math.vec3(0.0, 0.2, 0.0))
+
+    let drive = SphereInput {
+        move_dir: gota.math.vec3(0.0, 0.0, -1.0)
+        jump: false
+        boost_dir: gota.math.ZERO
+    }
+    for _ in 0u32..360u32 {
+        let _ = step_sphere(mut body, bvh, plats, mats, drive, FIXED_DT)
+    }
+    assert body.grounded
+    let speed = gota.math.absf(body.vel.z)
+    assert speed > 14.8 && speed < 15.35
+    assert gota.math.absf(body.pos.y - 0.2) < 0.01
+
+    let jump_in = SphereInput {
+        move_dir: gota.math.ZERO
+        jump: true
+        boost_dir: gota.math.ZERO
+    }
+    let res = step_sphere(mut body, bvh, plats, mats, jump_in, FIXED_DT)
+    assert res.jumped
+    assert gota.math.absf(body.vel.y - DEFAULT_JUMP_IMPULSE) < 0.05
+}
+
+test "slope climbing and ramp transition glide with zero bounce" {
+    let tris = Vec.new<Tri>()
+    let (f0, f1) = make_quad_tris(
+        gota.math.vec3(-10.0, 0.0, 10.0),
+        gota.math.vec3(10.0, 0.0, 10.0),
+        gota.math.vec3(10.0, 0.0, 0.0),
+        gota.math.vec3(-10.0, 0.0, 0.0),
+        SURFACE_PAPER,
+        0,
+    )
+    tris.push(f0)
+    tris.push(f1)
+    let (r0, r1) = make_quad_tris(
+        gota.math.vec3(-10.0, 0.0, 0.0),
+        gota.math.vec3(10.0, 0.0, 0.0),
+        gota.math.vec3(10.0, 3.0, -12.0),
+        gota.math.vec3(-10.0, 3.0, -12.0),
+        SURFACE_PAPER,
+        0,
+    )
+    tris.push(r0)
+    tris.push(r1)
+    let bvh = Bvh.build(tris)
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+
+    let body = SphereBody.new(gota.math.vec3(0.0, 0.2, 6.0))
+    let drive = SphereInput {
+        move_dir: gota.math.vec3(0.0, 0.0, -1.0)
+        jump: false
+        boost_dir: gota.math.ZERO
+    }
+    let climbed = false
+    for _ in 0u32..240u32 {
+        let _ = step_sphere(mut body, bvh, plats, mats, drive, FIXED_DT)
+        if body.pos.z < -2.0 && body.pos.z > -10.0 {
+            let expected_y = (-body.pos.z / 12.0) * 3.0 + 0.2
+            assert gota.math.absf(body.pos.y - expected_y) < 0.15
+            climbed = true
+        }
+    }
+    assert climbed
+    assert body.pos.y > 1.5
+}
+
+test "rolling across ten adjacent coplanar triangle seams produces zero snag or bounce" {
+    let tris = Vec.new<Tri>()
+    for i in 0u32..10u32 {
+        let z0 = -(i.to_f32() * 2.0)
+        let z1 = z0 - 2.0
+        let (t0, t1) = make_quad_tris(
+            gota.math.vec3(-4.0, 0.0, z0),
+            gota.math.vec3(4.0, 0.0, z0),
+            gota.math.vec3(4.0, 0.0, z1),
+            gota.math.vec3(-4.0, 0.0, z1),
+            SURFACE_PAPER,
+            0,
+        )
+        tris.push(t0)
+        tris.push(t1)
+    }
+    let bvh = Bvh.build(tris)
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+
+    let body = SphereBody.new(gota.math.vec3(0.0, 0.2, -0.5))
+    body.vel = gota.math.vec3(0.0, 0.0, -12.0)
+    body.ang_vel = gota.math.vec3(-60.0, 0.0, 0.0)
+    body.grounded = true
+
+    let drive = SphereInput {
+        move_dir: gota.math.vec3(0.0, 0.0, -1.0)
+        jump: false
+        boost_dir: gota.math.ZERO
+    }
+    for _ in 0u32..140u32 {
+        let _ = step_sphere(mut body, bvh, plats, mats, drive, FIXED_DT)
+        assert gota.math.absf(body.pos.y - 0.2) < 0.02
+        assert body.vel.y < 0.05
+        assert body.vel.z < -11.5
+    }
+    assert body.pos.z < -15.0
+}
+
+test "swept ccd prevents high speed sphere tunneling through a thin slab" {
+    let (t0, t1) = make_quad_tris(
+        gota.math.vec3(-5.0, -5.0, 0.0),
+        gota.math.vec3(5.0, -5.0, 0.0),
+        gota.math.vec3(5.0, 5.0, 0.0),
+        gota.math.vec3(-5.0, 5.0, 0.0),
+        SURFACE_BOUNCE,
+        0,
+    )
+    let tris = [t0, t1]
+    let bvh = Bvh.build(tris)
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+
+    let body = SphereBody.new(gota.math.vec3(0.0, 0.0, 2.0))
+    body.gravity_mag = 0.0
+    body.vel = gota.math.vec3(0.0, 0.0, -240.0)
+
+    let res = step_sphere(mut body, bvh, plats, mats, EMPTY_SPHERE_INPUT, FIXED_DT)
+    assert res.contacts >= 1
+    assert body.pos.z >= 0.19
+    assert body.vel.z > 50.0
+}
+
+test "moving kinematic platform transfers horizontal and jump velocity to sphere" {
+    let bvh = Bvh.empty()
+    let mats = SurfaceTable.default()
+    let plat = KinematicBox.new(
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(4.0, 0.5, 4.0),
+        SURFACE_HIGH_GRIP,
+        10,
+    )
+    let body = SphereBody.new(gota.math.vec3(0.0, 0.7, 0.0))
+
+    for step in 1u32..181u32 {
+        let next_x = step.to_f32() * FIXED_DT * 6.0
+        let next_y = step.to_f32() * FIXED_DT * 2.0
+        plat.move_to(gota.math.vec3(next_x, next_y, 0.0), FIXED_DT)
+        let plats = [plat]
+        let _ = step_sphere(mut body, bvh, plats, mats, EMPTY_SPHERE_INPUT, FIXED_DT)
+    }
+    assert body.grounded
+    assert body.vel.x > 5.0
+    assert gota.math.absf(body.vel.y - 2.0) < 0.3
+
+    plat.move_to(plat.pos.add(gota.math.vec3(6.0 * FIXED_DT, 2.0 * FIXED_DT, 0.0)), FIXED_DT)
+    let plats = [plat]
+    let jump_in = SphereInput { move_dir: gota.math.ZERO, jump: true, boost_dir: gota.math.ZERO }
+    let res = step_sphere(mut body, bvh, plats, mats, jump_in, FIXED_DT)
+    assert res.jumped
+    assert body.vel.y > DEFAULT_JUMP_IMPULSE + 1.5
+}
+
+test "bumper fires 15 u/s normal impulse and boost pad accelerates along chevron" {
+    let (b0, b1) = make_quad_tris(
+        gota.math.vec3(-2.0, 0.0, 0.0),
+        gota.math.vec3(2.0, 0.0, 0.0),
+        gota.math.vec3(2.0, 4.0, 0.0),
+        gota.math.vec3(-2.0, 4.0, 0.0),
+        SURFACE_BUMPER,
+        1,
+    )
+    let bvh = Bvh.build([b0, b1])
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+
+    let body = SphereBody.new(gota.math.vec3(0.0, 1.0, 0.24))
+    body.gravity_mag = 0.0
+    body.vel = gota.math.vec3(0.0, 0.0, -8.0)
+
+    let res = step_sphere(mut body, bvh, plats, mats, EMPTY_SPHERE_INPUT, FIXED_DT)
+    assert res.hit_bumper
+    assert body.vel.z >= 14.9
+    assert body.sliding_timeout >= 1
+
+    let boost_bvh = build_flat_floor(10.0, 10.0, 0.0, SURFACE_BOOST)
+    let runner = SphereBody.new(gota.math.vec3(0.0, 0.2, 0.0))
+    let boost_in = SphereInput {
+        move_dir: gota.math.ZERO
+        jump: false
+        boost_dir: gota.math.vec3(1.0, 0.0, 0.0)
+    }
+    let bres = step_sphere(mut runner, boost_bvh, plats, mats, boost_in, FIXED_DT)
+    assert bres.hit_boost
+    assert runner.vel.x >= 24.5
+}
+
+test "bvh raycast hits nearest wall and trigger volumes classify points and spheres" {
+    let (w0, w1) = make_quad_tris(
+        gota.math.vec3(-4.0, 0.0, -5.0),
+        gota.math.vec3(4.0, 0.0, -5.0),
+        gota.math.vec3(4.0, 4.0, -5.0),
+        gota.math.vec3(-4.0, 4.0, -5.0),
+        SURFACE_HIGH_GRIP,
+        7,
+    )
+    let (far0, far1) = make_quad_tris(
+        gota.math.vec3(-4.0, 0.0, -10.0),
+        gota.math.vec3(4.0, 0.0, -10.0),
+        gota.math.vec3(4.0, 4.0, -10.0),
+        gota.math.vec3(-4.0, 4.0, -10.0),
+        SURFACE_PAPER,
+        8,
+    )
+    let bvh = Bvh.build([far0, far1, w0, w1])
+
+    let .Some(hit) = bvh.raycast(gota.math.vec3(0.0, 2.0, 0.0), gota.math.vec3(0.0, 0.0, -1.0), 20.0) else {
+        assert false
+        return
+    }
+    assert gota.math.absf(hit.t - 5.0) < 0.001
+    assert gota.math.absf(hit.pos.z + 5.0) < 0.001
+    assert gota.math.absf(hit.normal.z - 1.0) < 0.001
+    assert hit.surface_id == SURFACE_HIGH_GRIP
+    assert hit.body_id == 7
+
+    let finish = TriggerVolume.Cylinder {
+        base: gota.math.vec3(0.0, 0.0, 0.0)
+        up: gota.math.vec3(0.0, 1.0, 0.0)
+        radius: 1.7
+        height: 4.8
+    }
+    assert finish.contains_point(gota.math.vec3(1.0, 2.0, 0.0))
+    assert !finish.contains_point(gota.math.vec3(2.0, 2.0, 0.0))
+    assert finish.overlaps_sphere(gota.math.vec3(1.85, 1.0, 0.0), 0.2)
+    assert !finish.overlaps_sphere(gota.math.vec3(2.2, 1.0, 0.0), 0.2)
+
+    let gem = TriggerVolume.Sphere { center: gota.math.vec3(3.0, 1.0, 0.0), radius: 0.4 }
+    assert gem.overlaps_sphere(gota.math.vec3(3.5, 1.0, 0.0), 0.2)
+}
+
+test "gravity frame handles 90 and 180 degree flips with 300 ms slerp and pulls sphere" {
+    let g = GravityFrame.new(20.0)
+    g.set_up(gota.math.vec3(1.0, 0.0, 0.0), 1000.0, false)
+    assert gota.math.absf(g.up.x - 1.0) < 0.001
+
+    let mid_up = g.cam_up(1150.0)
+    assert mid_up.x > 0.65 && mid_up.y > 0.65
+    let end_up = g.cam_up(1300.0)
+    assert gota.math.absf(end_up.x - 1.0) < 0.001
+    assert gota.math.absf(end_up.y) < 0.001
+
+    g.set_up(gota.math.vec3(-1.0, 0.0, 0.0), 2000.0, false)
+    assert gota.math.absf(g.up.x + 1.0) < 0.001
+    let flip_mid = g.cam_up(2150.0)
+    assert gota.math.absf(flip_mid.len() - 1.0) < 0.001
+    assert gota.math.absf(flip_mid.x) < 0.1
+    let flip_end = g.cam_up(2300.0)
+    assert gota.math.absf(flip_end.x + 1.0) < 0.001
+
+    let bvh = Bvh.empty()
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+    let body = SphereBody.new(gota.math.ZERO)
+    body.gravity_up = g.up
+    body.gravity_mag = g.mag
+    for _ in 0u32..60u32 {
+        let _ = step_sphere(mut body, bvh, plats, mats, EMPTY_SPHERE_INPUT, FIXED_DT)
+    }
+    assert body.vel.x > 9.5
+    assert gota.math.absf(body.vel.y) < 0.001
+}
