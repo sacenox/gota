@@ -2,6 +2,19 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.3.1] - 2026-12-31
+
+### Added
+- **`gota.physics`:** Added `EMPTY_BVH_NODE`, `EMPTY_TRI`, `Bvh.export_into`, `bvh_query_aabb_slices`, `bvh_raycast_slices`, `bvh_cast_sphere_slices`, and `step_sphere_slices` so flat `@repr(C)` fixed arrays inside `@export` WASM state structs run bit-identical zero-alloc BVH queries and sphere stepping without owning heap `Vec` buffers.
+- **`gota.camera`:** Added `@repr(C)` integer mode tags (`CHASE_MODE_FOLLOW`, `CHASE_MODE_FINISH_ORBIT`, `CHASE_MODE_FROZEN`) and conversion helpers (`chase_mode_to_tag`, `chase_mode_from_tag`, `ChaseOrbitCamera.chase_mode`, `ChaseOrbitCamera.set_mode`).
+- **`web/shell.js`:** Added conditional Pointer Lock through `bootGame({ pointerLock, wantsPointerLock })` with automatic `wasm.gota_wants_pointer_lock` / `${ffiPrefix}_wants_pointer_lock` querying and automatic `document.exitPointerLock()` after `step` when Pointer Lock turns off.
+
+### Changed
+- **`gota.camera`:** Marked `ChaseOrbitCamera` `@repr(C)` with a `u32` `mode` field so games embed it directly in `@export` `@repr(C)` WASM state structs with zero packing adapters.
+
+### Fixed
+- **`gota.font_gen`:** Wrote generated `.png` and `.blood` output files via `write_readable_bytes` with `0644` permissions (`OUTPUT_FILE_MODE`) instead of `0600`, allowing static HTTP servers to serve `font-sdf.png` directly without manual `chmod`.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added
