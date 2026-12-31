@@ -262,7 +262,7 @@ priv struct EmbeddedCam2DState {
 }
 
 test "camera2d embeds in repr C state, follows target, clamps lookahead within player bounds" {
-    let st = EmbeddedCam2DState {
+    let _st = EmbeddedCam2DState {
         cfg: DEFAULT_CAMERA_2D_CONFIG
         cam: EMPTY_CAMERA_2D
         tick: 0
@@ -374,4 +374,58 @@ test "camera2d screen_to_world_virtual removes physical-vs-virtual aim drift" {
     let nan = z / z
     let (nx, ny) = cam.screen_to_world_virtual(nan, nan, 1920.0, 1080.0, 1280.0, 720.0)
     assert gota.math.absf(nx - 150.0) < 0.01 && gota.math.absf(ny + 80.0) < 0.01
+}
+
+test "viewmodel_muzzle_to_world and viewmodel_point_to_world_ray match screen NDC across FOVs, aspects, and poses" {
+    let aspects: [f32; 3] = [16.0 / 9.0, 4.0 / 3.0, 21.0 / 9.0]
+    let world_fovs: [f32; 3] = [1.5707963, 1.7453293, 1.3962634]
+    let vm_fovs: [f32; 3] = [1.05, 0.90, 1.22]
+    let yaws: [f32; 3] = [0.0, 1.25, -2.35]
+    let pitches: [f32; 3] = [0.0, -0.45, 0.62]
+    let vm_local = gota.math.vec3(0.26, -0.19, -0.82)
+
+    for i in 0u64..3u64 {
+        let cfg = DEFAULT_FPS_CAMERA_CONFIG
+        cfg.fov_rad = world_fovs[i]
+        let cam = FpsCamera.new(gota.math.vec3(12.5 - i.to_f32() * 7.0, 1.75 + i.to_f32(), -8.25), yaws[i], cfg)
+        cam.pitch = pitches[i]
+        cam.roll_tilt = 0.025 * (i.to_f32() - 1.0)
+        let aspect = aspects[i]
+
+        let world_cam = cam.pose(aspect, 0.05, 300.0)
+        let vm_world_cam = make_viewmodel_camera_world(world_cam, vm_fovs[i], aspect, 0.01, 10.0)
+        let vm_origin_cam = make_viewmodel_camera(vm_fovs[i], aspect, 0.01, 10.0)
+
+        let local_mat = gota.math.mat4_translation(vm_local.x, vm_local.y, vm_local.z)
+        let vm_world_pt = gota.math.mat4_transform_point(viewmodel_local_to_world(world_cam, local_mat), gota.math.ZERO)
+        let ndc_vm = gota.math.mat4_transform_point(vm_world_cam.view_proj, vm_world_pt)
+
+        let (ray_o, ray_d) = viewmodel_point_to_world_ray(world_cam, vm_world_cam, vm_world_pt)
+        assert gota.math.absf(ray_d.len() - 1.0) < 1.0e-4
+        assert gota.math.absf(ray_o.dist(world_cam.position)) < 1.0e-4
+
+        let mapped_world = viewmodel_muzzle_to_world(world_cam, vm_world_cam, vm_local, 1.25)
+        let ndc_world = gota.math.mat4_transform_point(world_cam.view_proj, mapped_world)
+        assert gota.math.absf(ndc_world.x - ndc_vm.x) < 1.0e-4
+        assert gota.math.absf(ndc_world.y - ndc_vm.y) < 1.0e-4
+
+        let mapped_from_origin_vm = viewmodel_muzzle_to_world(world_cam, vm_origin_cam, vm_local, 0.85)
+        let ndc_from_origin = gota.math.mat4_transform_point(world_cam.view_proj, mapped_from_origin_vm)
+        assert gota.math.absf(ndc_from_origin.x - ndc_vm.x) < 1.0e-4
+        assert gota.math.absf(ndc_from_origin.y - ndc_vm.y) < 1.0e-4
+    }
+
+    let cfg_a = DEFAULT_FPS_CAMERA_CONFIG
+    let cam_w = FpsCamera.new(gota.math.vec3(3.0, 2.0, 5.0), 0.4, cfg_a)
+    cam_w.pitch = 0.15
+    let cam_v = FpsCamera.new(gota.math.vec3(-4.0, 1.0, 2.0), -0.8, cfg_a)
+    cam_v.pitch = -0.25
+    let w_out = cam_w.pose(16.0 / 9.0, 0.05, 200.0)
+    let v_out = cam_v.pose(16.0 / 9.0, 0.02, 20.0)
+    let arb_vm_pt = gota.math.mat4_transform_point(viewmodel_local_to_world(v_out, gota.math.IDENTITY_MAT4), vm_local)
+    let arb_ndc_vm = gota.math.mat4_transform_point(v_out.view_proj, arb_vm_pt)
+    let arb_mapped = viewmodel_muzzle_to_world(w_out, v_out, vm_local, 2.0)
+    let arb_ndc_w = gota.math.mat4_transform_point(w_out.view_proj, arb_mapped)
+    assert gota.math.absf(arb_ndc_w.x - arb_ndc_vm.x) < 1.0e-4
+    assert gota.math.absf(arb_ndc_w.y - arb_ndc_vm.y) < 1.0e-4
 }

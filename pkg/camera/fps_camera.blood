@@ -261,3 +261,51 @@ pub fn FpsCamera.viewmodel_pose(
     let world_cam = cam.pose(aspect, near, far)
     make_viewmodel_camera_world(world_cam, fov_rad, aspect, near, far)
 }
+
+pub fn viewmodel_point_to_world_ray(
+    world_cam: CameraOutput,
+    vm_cam: CameraOutput,
+    vm_world_point: gota.math.Vec3,
+) -> (gota.math.Vec3, gota.math.Vec3) {
+    let fallback = world_cam.forward.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+    if !fps_is_finite_vec3(vm_world_point) {
+        return (world_cam.position, fallback)
+    }
+    let m = vm_cam.view_proj.m
+    let cx = m[0] * vm_world_point.x + m[4] * vm_world_point.y + m[8] * vm_world_point.z + m[12]
+    let cy = m[1] * vm_world_point.x + m[5] * vm_world_point.y + m[9] * vm_world_point.z + m[13]
+    let cw = m[3] * vm_world_point.x + m[7] * vm_world_point.y + m[11] * vm_world_point.z + m[15]
+    if !fps_is_finite(cw) || cw <= 1.0e-6 {
+        return (world_cam.position, fallback)
+    }
+    let nx = cx / cw
+    let ny = cy / cw
+    let .Some(inv_vp) = gota.math.mat4_invert(world_cam.view_proj) else {
+        return (world_cam.position, fallback)
+    }
+    let p_near = gota.math.mat4_unproject(inv_vp, nx, ny, -1.0)
+    let p_far = gota.math.mat4_unproject(inv_vp, nx, ny, 1.0)
+    let is_persp = gota.math.absf(world_cam.proj.m[11] + 1.0) < 1.0e-4
+        && gota.math.mat4_transform_point(world_cam.view, world_cam.position).len_sq() < 1.0e-4
+    if is_persp {
+        let origin = world_cam.position
+        let dir = p_far.sub(origin).normalize_or(fallback)
+        (origin, dir)
+    } else {
+        let dir = p_far.sub(p_near).normalize_or(fallback)
+        (p_near, dir)
+    }
+}
+
+pub fn viewmodel_muzzle_to_world(
+    world_cam: CameraOutput,
+    vm_cam: CameraOutput,
+    vm_local_point: gota.math.Vec3,
+    world_depth: f32,
+) -> gota.math.Vec3 {
+    let vm_to_world = viewmodel_local_to_world(vm_cam, gota.math.IDENTITY_MAT4)
+    let vm_world_point = gota.math.mat4_transform_point(vm_to_world, vm_local_point)
+    let (origin, dir) = viewmodel_point_to_world_ray(world_cam, vm_cam, vm_world_point)
+    let depth = if fps_is_finite(world_depth) && world_depth > 0.0 { world_depth } else { 1.0 }
+    origin.add(dir.scale(depth))
+}
