@@ -1,0 +1,287 @@
+namespace gota.physics
+
+priv fn cap_quad(
+    p0: gota.math.Vec3,
+    p1: gota.math.Vec3,
+    p2: gota.math.Vec3,
+    p3: gota.math.Vec3,
+) -> (Tri, Tri) {
+    (
+        Tri.new(p0, p1, p2, SURFACE_PAPER, 0),
+        Tri.new(p0, p2, p3, SURFACE_PAPER, 0),
+    )
+}
+
+priv fn cap_floor_bvh(half_w: f32, half_l: f32, y: f32) -> Bvh {
+    let (t0, t1) = cap_quad(
+        gota.math.vec3(-half_w, y, -half_l),
+        gota.math.vec3(-half_w, y, half_l),
+        gota.math.vec3(half_w, y, half_l),
+        gota.math.vec3(half_w, y, -half_l),
+    )
+    Bvh.build([t0, t1])
+}
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedCapsuleState {
+    pub cfg: CapsuleConfig
+    pub body: CapsuleBody
+    pub input: CapsuleInput
+    pub last_res: CapsuleStepResult
+}
+
+test "capsule body embeds in repr C state and rests cleanly on flat floor" {
+    let st = EmbeddedCapsuleState {
+        cfg: DEFAULT_QW_CAPSULE_CONFIG
+        body: EMPTY_CAPSULE_BODY
+        input: EMPTY_CAPSULE_INPUT
+        last_res: EMPTY_CAPSULE_STEP_RESULT
+    }
+    assert std.mem.size_of<EmbeddedCapsuleState>() >= std.mem.size_of<CapsuleBody>()
+
+    let bvh = cap_floor_bvh(40.0, 40.0, 0.0)
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let body = CapsuleBody.new(gota.math.vec3(0.0, stand_y + 1.5, 0.0))
+
+    let landed_once = false
+    let max_land_spd: f32 = 0.0
+    for _ in 0u32..180u32 {
+        let res = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, EMPTY_CAPSULE_INPUT, FIXED_DT)
+        if res.landed {
+            landed_once = true
+            max_land_spd = gota.math.maxf(max_land_spd, res.land_speed)
+        }
+    }
+    assert landed_once
+    assert max_land_spd > 6.0
+    assert body.grounded == 1
+    assert gota.math.absf(body.pos.y - stand_y) < 0.02
+    assert gota.math.absf(body.vel.y) < 0.01
+    let feet = body.feet_pos(cfg)
+    assert gota.math.absf(feet.y) < 0.02
+    let eye = body.eye_pos(cfg, 1.55)
+    assert gota.math.absf(eye.y - 1.55) < 0.02
+}
+
+test "capsule bunnyhop and quakeworld air strafe gain speed while turning" {
+    let bvh = cap_floor_bvh(120.0, 120.0, 0.0)
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let body = CapsuleBody.new(gota.math.vec3(0.0, stand_y, 0.0))
+    body.vel = gota.math.vec3(0.0, 0.0, -cfg.max_speed)
+    body.grounded = 1
+
+    let first_jump = CapsuleInput {
+        wish_dir: gota.math.vec3(0.0, 0.0, -1.0)
+        jump: true
+        jump_held: true
+    }
+    let jres = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, first_jump, FIXED_DT)
+    assert jres.jumped
+    assert body.grounded == 0
+
+    let init_horiz = gota.math.sqrtf(body.vel.x * body.vel.x + body.vel.z * body.vel.z)
+    let yaw: f32 = 0.0
+    let bhop_jumps: u32 = 0
+    for _ in 0u32..240u32 {
+        yaw += 1.6 * FIXED_DT
+        let strafe_right = gota.math.vec3(gota.math.cosf(yaw), 0.0, gota.math.sinf(yaw))
+        let inp = CapsuleInput {
+            wish_dir: strafe_right
+            jump: false
+            jump_held: true
+        }
+        let r = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, inp, FIXED_DT)
+        if r.jumped {
+            bhop_jumps += 1
+        }
+    }
+    let final_horiz = gota.math.sqrtf(body.vel.x * body.vel.x + body.vel.z * body.vel.z)
+    assert bhop_jumps >= 2
+    assert final_horiz > init_horiz + 2.0
+}
+
+test "capsule climbs walkable ramp smoothly without losing contact" {
+    let tris = Vec.new<Tri>()
+    let (f0, f1) = cap_quad(
+        gota.math.vec3(-10.0, 0.0, 10.0),
+        gota.math.vec3(10.0, 0.0, 10.0),
+        gota.math.vec3(10.0, 0.0, 0.0),
+        gota.math.vec3(-10.0, 0.0, 0.0),
+    )
+    tris.push(f0)
+    tris.push(f1)
+    let (r0, r1) = cap_quad(
+        gota.math.vec3(-10.0, 0.0, 0.0),
+        gota.math.vec3(10.0, 0.0, 0.0),
+        gota.math.vec3(10.0, 6.0, -20.0),
+        gota.math.vec3(-10.0, 6.0, -20.0),
+    )
+    tris.push(r0)
+    tris.push(r1)
+    let bvh = Bvh.build(tris)
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let body = CapsuleBody.new(gota.math.vec3(0.0, stand_y, 5.0))
+    body.grounded = 1
+
+    let inp = CapsuleInput {
+        wish_dir: gota.math.vec3(0.0, 0.0, -1.0)
+        jump: false
+        jump_held: false
+    }
+    for _ in 0u32..180u32 {
+        let _ = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, inp, FIXED_DT)
+    }
+    assert body.grounded == 1
+    assert body.pos.z < -4.0
+    assert body.pos.y > stand_y + 1.0
+}
+
+test "capsule slides smoothly along angled wall without snagging" {
+    let tris = Vec.new<Tri>()
+    let (f0, f1) = cap_quad(
+        gota.math.vec3(-20.0, 0.0, -20.0),
+        gota.math.vec3(-20.0, 0.0, 20.0),
+        gota.math.vec3(30.0, 0.0, 20.0),
+        gota.math.vec3(30.0, 0.0, -20.0),
+    )
+    tris.push(f0)
+    tris.push(f1)
+    let (w0, w1) = cap_quad(
+        gota.math.vec3(-20.0, 0.0, -3.0),
+        gota.math.vec3(30.0, 0.0, -3.0),
+        gota.math.vec3(30.0, 5.0, -3.0),
+        gota.math.vec3(-20.0, 5.0, -3.0),
+    )
+    tris.push(w0)
+    tris.push(w1)
+    let bvh = Bvh.build(tris)
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let body = CapsuleBody.new(gota.math.vec3(0.0, stand_y, -1.5))
+    body.grounded = 1
+
+    let diag = gota.math.vec3(0.7071, 0.0, -0.7071)
+    let inp = CapsuleInput { wish_dir: diag, jump: false, jump_held: false }
+    let wall_hits: u32 = 0
+    for _ in 0u32..140u32 {
+        let r = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, inp, FIXED_DT)
+        if r.hit_wall {
+            wall_hits += 1
+        }
+    }
+    assert wall_hits > 0
+    assert body.pos.z >= -3.0 + cfg.radius - 0.05
+    assert body.pos.x > 3.5
+}
+
+test "capsule climbs stairs within step_height automatically" {
+    let tris = Vec.new<Tri>()
+    let (f0, f1) = cap_quad(
+        gota.math.vec3(-8.0, 0.0, 0.0),
+        gota.math.vec3(-8.0, 0.0, 10.0),
+        gota.math.vec3(8.0, 0.0, 10.0),
+        gota.math.vec3(8.0, 0.0, 0.0),
+    )
+    tris.push(f0)
+    tris.push(f1)
+    let step_h: f32 = 0.40
+    let (riser0, riser1) = cap_quad(
+        gota.math.vec3(-8.0, 0.0, 0.0),
+        gota.math.vec3(8.0, 0.0, 0.0),
+        gota.math.vec3(8.0, step_h, 0.0),
+        gota.math.vec3(-8.0, step_h, 0.0),
+    )
+    tris.push(riser0)
+    tris.push(riser1)
+    let (top0, top1) = cap_quad(
+        gota.math.vec3(-8.0, step_h, -10.0),
+        gota.math.vec3(-8.0, step_h, 0.0),
+        gota.math.vec3(8.0, step_h, 0.0),
+        gota.math.vec3(8.0, step_h, -10.0),
+    )
+    tris.push(top0)
+    tris.push(top1)
+    let bvh = Bvh.build(tris)
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let body = CapsuleBody.new(gota.math.vec3(0.0, stand_y, 2.0))
+    body.grounded = 1
+
+    let inp = CapsuleInput {
+        wish_dir: gota.math.vec3(0.0, 0.0, -1.0)
+        jump: false
+        jump_held: false
+    }
+    for _ in 0u32..120u32 {
+        let _ = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, inp, FIXED_DT)
+    }
+    assert body.grounded == 1
+    assert body.pos.z < -1.0
+    assert gota.math.absf(body.pos.y - (stand_y + step_h)) < 0.03
+}
+
+test "ground_trace_height_slices, apply_radial_impulse, and cast_segment_capsule work accurately" {
+    let bvh = cap_floor_bvh(10.0, 10.0, 0.0)
+    let h_floor = ground_trace_height_slices(bvh.nodes, bvh.tris, gota.math.vec3(0.0, 0.0, 0.0), 50.0)
+    assert gota.math.absf(h_floor) < 0.005
+    let h_air = ground_trace_height_slices(bvh.nodes, bvh.tris, gota.math.vec3(0.0, 4.25, 0.0), 50.0)
+    assert gota.math.absf(h_air - 4.25) < 0.01
+    let h_void = ground_trace_height_slices(bvh.nodes, bvh.tris, gota.math.vec3(50.0, 4.25, 0.0), 30.0)
+    assert gota.math.absf(h_void - 30.0) < 0.001
+
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let body = CapsuleBody.new(gota.math.vec3(0.0, cfg.half_height + cfg.radius, 0.0))
+    body.grounded = 1
+    let fo_miss = apply_radial_impulse(mut body, gota.math.vec3(10.0, 0.0, 0.0), 4.0, 18.0, 0.5, 1.0)
+    assert fo_miss == 0.0
+    assert body.grounded == 1
+
+    let fo_rj = apply_radial_impulse(mut body, gota.math.vec3(0.0, 0.0, 0.2), 4.0, 18.0, 0.6, 1.0)
+    assert fo_rj > 0.7 && fo_rj < 1.0
+    assert body.grounded == 0
+    assert body.vel.y > 10.0
+    assert body.vel.z < -1.0
+
+    let cap_pos = gota.math.vec3(0.0, 1.0, 0.0)
+    let .Some(t_body) = cast_segment_capsule(
+        gota.math.vec3(-5.0, 1.0, 0.0),
+        gota.math.vec3(5.0, 1.0, 0.0),
+        cap_pos,
+        0.5,
+        0.375,
+        0.1,
+    ) else { assert false; return }
+    assert gota.math.absf(t_body - 0.44) < 0.01
+
+    let .Some(t_head) = cast_segment_capsule(
+        gota.math.vec3(-5.0, 1.75, 0.0),
+        gota.math.vec3(5.0, 1.75, 0.0),
+        cap_pos,
+        0.5,
+        0.375,
+        0.1,
+    ) else { assert false; return }
+    assert t_head > 0.44 && t_head < 0.50
+
+    assert cast_segment_capsule(
+        gota.math.vec3(-5.0, 2.5, 0.0),
+        gota.math.vec3(5.0, 2.5, 0.0),
+        cap_pos,
+        0.5,
+        0.375,
+        0.1,
+    ) is .None
+
+    assert cast_segment_capsule(
+        gota.math.vec3(-5.0, 1.0, 2.0),
+        gota.math.vec3(5.0, 1.0, 2.0),
+        cap_pos,
+        0.5,
+        0.375,
+        0.1,
+    ) is .None
+}

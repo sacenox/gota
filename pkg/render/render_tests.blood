@@ -169,3 +169,51 @@ test "cmd writer encodes ui sprites, rotation, nine-slice, and world tex bind" {
     assert cmd[bind_at] == CMD_WORLD_BIND_TEX
     assert cmd[bind_at + 2] == 5
 }
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedLightArray {
+    pub lights: [PointLight; 16]
+}
+
+test "cmd writer encodes dynamic point lights with clamp and cel outline config" {
+    let holder = EmbeddedLightArray { lights: [EMPTY_POINT_LIGHT; 16] }
+    assert std.mem.size_of<EmbeddedLightArray>() == 16 * 8 * 4
+
+    let lights = [EMPTY_POINT_LIGHT; 20]
+    for i in 0u64..20u64 {
+        lights[i] = PointLight {
+            pos: gota.math.vec3(i.to_f32(), 2.0, -3.0)
+            radius: 8.0
+            r: 1.0
+            g: 0.5
+            b: 0.2
+            intensity: 2.5
+        }
+    }
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 256]
+    let w = CmdWriter.new()
+    w.emit_point_lights(mut cmd, mut data, lights, 20)
+    assert cmd[0] == CMD_POINT_LIGHTS
+    assert cmd[1] == 2
+    assert cmd[2] == MAX_POINT_LIGHTS
+    assert cmd[3] == 0
+    assert w.data_len == MAX_POINT_LIGHTS.to_u64() * POINT_LIGHT_STRIDE
+    assert data[0] == 0.0 && data[1] == 2.0 && data[2] == -3.0 && data[3] == 8.0
+    assert data[4] == 1.0 && data[5] == 0.5 && data[6] == 0.2 && data[7] == 2.5
+    assert data[15 * 8] == 15.0
+
+    let out_cmd_at = w.cmd_len
+    let out_data_at = w.data_len
+    w.emit_outline_config(mut cmd, mut data, 0.85, 0.22, 0.05, 0.04, 0.06)
+    assert cmd[out_cmd_at] == CMD_OUTLINE_CONFIG
+    assert cmd[out_cmd_at + 1] == 1
+    assert cmd[out_cmd_at + 2] == out_data_at.to_u32()
+    assert data[out_data_at] == 0.85
+    assert data[out_data_at + 1] == 0.22
+    assert data[out_data_at + 2] == 0.05
+    assert data[out_data_at + 3] == 0.04
+    assert data[out_data_at + 4] == 0.06
+}

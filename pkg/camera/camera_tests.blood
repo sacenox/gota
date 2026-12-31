@@ -153,3 +153,69 @@ test "chase orbit camera embeds cleanly in repr C struct with integer mode tags"
     assert chase_mode_from_tag(CHASE_MODE_FROZEN) is .Frozen
     assert chase_mode_from_tag(99) is .Follow
 }
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedFpsState {
+    pub cfg: FpsCameraConfig
+    pub cam: FpsCamera
+    pub tick: u32
+}
+
+test "fps camera embeds in repr C state, clamps pitch, rejects nan, keeps orthonormal basis, and decays recoil" {
+    let st = EmbeddedFpsState {
+        cfg: DEFAULT_FPS_CAMERA_CONFIG
+        cam: EMPTY_FPS_CAMERA
+        tick: 0
+    }
+    assert std.mem.size_of<EmbeddedFpsState>() > std.mem.size_of<FpsCamera>()
+    assert gota.math.absf(st.cam.fov_rad - FPS_DEFAULT_FOV_RAD) < 0.0005
+
+    let cfg = DEFAULT_FPS_CAMERA_CONFIG
+    let cam = FpsCamera.new(gota.math.vec3(0.0, 1.6, 0.0), 0.0, cfg)
+
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+    cam.look(nan, inf, cfg)
+    assert cam.yaw == 0.0 && cam.pitch == 0.0
+
+    cam.look(0.0, -100000.0, cfg)
+    assert cam.pitch <= FPS_MAX_PITCH + 0.0001 && cam.pitch >= FPS_MAX_PITCH - 0.0001
+    cam.look(0.0, 200000.0, cfg)
+    assert cam.pitch >= FPS_MIN_PITCH - 0.0001 && cam.pitch <= FPS_MIN_PITCH + 0.0001
+
+    cam.pitch = 0.25
+    cam.yaw = 0.6
+    cam.kick(0.15, 0.08)
+    cam.land_punch(8.0)
+    assert cam.recoil_pitch > 0.14
+    assert cam.recoil_kick > 0.07
+    assert cam.land_dip > 0.15
+
+    cam.step(gota.math.vec3(1.0, 1.6, -2.0), gota.math.vec3(8.0, 0.0, 0.0), true, cfg, 0.016)
+    let (fwd, right, up) = cam.basis()
+    assert gota.math.absf(fwd.len() - 1.0) < 0.0005
+    assert gota.math.absf(right.len() - 1.0) < 0.0005
+    assert gota.math.absf(up.len() - 1.0) < 0.0005
+    assert gota.math.absf(fwd.dot(right)) < 0.0005
+    assert gota.math.absf(fwd.dot(up)) < 0.0005
+    assert gota.math.absf(right.dot(up)) < 0.0005
+
+    let pose = cam.pose(16.0 / 9.0, 0.05, 300.0)
+    assert gota.math.absf(pose.forward.dist(fwd)) < 0.0005
+
+    for _ in 0u32..120u32 {
+        cam.step(gota.math.vec3(1.0, 1.6, -2.0), gota.math.ZERO, true, cfg, 1.0 / 60.0)
+    }
+    assert gota.math.absf(cam.recoil_pitch) < 0.001
+    assert gota.math.absf(cam.recoil_kick) < 0.001
+    assert gota.math.absf(cam.land_dip) < 0.001
+    assert gota.math.absf(cam.roll_tilt) < 0.001
+
+    let vm = make_viewmodel_camera(1.22, 16.0 / 9.0, 0.01, 10.0)
+    assert vm.position.x == 0.0 && vm.position.y == 0.0 && vm.position.z == 0.0
+    assert gota.math.absf(vm.forward.z + 1.0) < 0.0001
+    assert vm.view.m[0] == 1.0 && vm.view.m[5] == 1.0 && vm.view.m[10] == 1.0 && vm.view.m[15] == 1.0
+    assert vm.view_proj.m[11] == -1.0
+}

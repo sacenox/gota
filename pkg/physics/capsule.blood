@@ -1,0 +1,1055 @@
+namespace gota.physics
+
+pub const CAPSULE_COYOTE_SEC: f32 = 0.10
+pub const CAPSULE_MAX_CLIP_PLANES: u64 = 4
+
+@repr(C)
+@derive(Copy)
+pub struct CapsuleConfig {
+    pub radius: f32
+    pub half_height: f32
+    pub gravity: f32
+    pub max_speed: f32
+    pub ground_accel: f32
+    pub air_accel: f32
+    pub air_wish_cap: f32
+    pub friction: f32
+    pub stop_speed: f32
+    pub jump_speed: f32
+    pub step_height: f32
+    pub slope_min_ny: f32
+    pub max_speed_cap: f32
+}
+
+pub const DEFAULT_QW_CAPSULE_CONFIG: CapsuleConfig = CapsuleConfig {
+    radius: 0.50
+    half_height: 0.375
+    gravity: 25.0
+    max_speed: 10.0
+    ground_accel: 10.0
+    air_accel: 10.0
+    air_wish_cap: 0.9375
+    friction: 4.0
+    stop_speed: 3.125
+    jump_speed: 8.4375
+    step_height: 0.5625
+    slope_min_ny: 0.70
+    max_speed_cap: 62.5
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CapsuleBody {
+    pub pos: gota.math.Vec3
+    pub vel: gota.math.Vec3
+    pub grounded: u32
+    pub ground_normal: gota.math.Vec3
+    pub last_ground_y: f32
+    pub coyote_timer: f32
+}
+
+pub const EMPTY_CAPSULE_BODY: CapsuleBody = CapsuleBody {
+    pos: gota.math.ZERO
+    vel: gota.math.ZERO
+    grounded: 0
+    ground_normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    last_ground_y: 0.0
+    coyote_timer: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CapsuleInput {
+    pub wish_dir: gota.math.Vec3
+    pub jump: bool
+    pub jump_held: bool
+}
+
+pub const EMPTY_CAPSULE_INPUT: CapsuleInput = CapsuleInput {
+    wish_dir: gota.math.ZERO
+    jump: false
+    jump_held: false
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CapsuleStepResult {
+    pub landed: bool
+    pub land_speed: f32
+    pub jumped: bool
+    pub hit_wall: bool
+    pub wall_normal: gota.math.Vec3
+}
+
+pub const EMPTY_CAPSULE_STEP_RESULT: CapsuleStepResult = CapsuleStepResult {
+    landed: false
+    land_speed: 0.0
+    jumped: false
+    hit_wall: false
+    wall_normal: gota.math.ZERO
+}
+
+pub fn CapsuleBody.new(pos: gota.math.Vec3) -> CapsuleBody {
+    let b = EMPTY_CAPSULE_BODY
+    b.pos = pos
+    b
+}
+
+pub fn CapsuleBody.feet_pos(body: CapsuleBody, cfg: CapsuleConfig) -> gota.math.Vec3 {
+    gota.math.vec3(body.pos.x, body.pos.y - (cfg.half_height + cfg.radius), body.pos.z)
+}
+
+pub fn CapsuleBody.eye_pos(body: CapsuleBody, cfg: CapsuleConfig, eye_from_feet: f32) -> gota.math.Vec3 {
+    gota.math.vec3(body.pos.x, body.pos.y - (cfg.half_height + cfg.radius) + eye_from_feet, body.pos.z)
+}
+
+priv fn cap_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+priv fn cap_is_finite_vec3(v: gota.math.Vec3) -> bool {
+    cap_is_finite(v.x) && cap_is_finite(v.y) && cap_is_finite(v.z)
+}
+
+priv fn cap_solve_lowest_root(a: f32, b: f32, c: f32, max_t: f32) -> Option<f32> {
+    if gota.math.absf(a) < 1.0e-10 { return .None }
+    let disc = b * b - 4.0 * a * c
+    if disc < 0.0 { return .None }
+    let sq = gota.math.sqrtf(disc)
+    let inv = 0.5 / a
+    let r1 = (-b - sq) * inv
+    let r2 = (-b + sq) * inv
+    let lo = gota.math.minf(r1, r2)
+    let hi = gota.math.maxf(r1, r2)
+    if lo >= 0.0 && lo <= max_t { return .Some(lo) }
+    if hi >= 0.0 && hi <= max_t { return .Some(hi) }
+    .None
+}
+
+priv fn closest_points_segments(
+    p1: gota.math.Vec3,
+    q1: gota.math.Vec3,
+    p2: gota.math.Vec3,
+    q2: gota.math.Vec3,
+) -> (gota.math.Vec3, gota.math.Vec3) {
+    let d1 = q1.sub(p1)
+    let d2 = q2.sub(p2)
+    let r = p1.sub(p2)
+    let a = d1.dot(d1)
+    let e = d2.dot(d2)
+    let f = d2.dot(r)
+    let s: f32 = 0.0
+    let t: f32 = 0.0
+    if a <= 1.0e-10 && e <= 1.0e-10 {
+        return (p1, p2)
+    }
+    if a <= 1.0e-10 {
+        t = gota.math.clampf(f / e, 0.0, 1.0)
+    } else {
+        let c = d1.dot(r)
+        if e <= 1.0e-10 {
+            s = gota.math.clampf(-c / a, 0.0, 1.0)
+        } else {
+            let b = d1.dot(d2)
+            let denom = a * e - b * b
+            if denom > 1.0e-10 {
+                s = gota.math.clampf((b * f - c * e) / denom, 0.0, 1.0)
+            } else {
+                s = 0.0
+            }
+            let tnom = b * s + f
+            if tnom < 0.0 {
+                t = 0.0
+                s = gota.math.clampf(-c / a, 0.0, 1.0)
+            } else if tnom > e {
+                t = 1.0
+                s = gota.math.clampf((b - c) / a, 0.0, 1.0)
+            } else {
+                t = tnom / e
+            }
+        }
+    }
+    (p1.add(d1.scale(s)), p2.add(d2.scale(t)))
+}
+
+priv fn closest_seg_tri(
+    seg_a: gota.math.Vec3,
+    seg_b: gota.math.Vec3,
+    tri: Tri,
+) -> (gota.math.Vec3, gota.math.Vec3, bool) {
+    let (cp_a, edge_a) = closest_point_on_tri(seg_a, tri.v0, tri.v1, tri.v2)
+    let best_seg = seg_a
+    let best_tri = cp_a
+    let best_edge = edge_a
+    let best_d2 = seg_a.dist_sq(cp_a)
+
+    let (cp_b, edge_b) = closest_point_on_tri(seg_b, tri.v0, tri.v1, tri.v2)
+    let d2_b = seg_b.dist_sq(cp_b)
+    if d2_b < best_d2 {
+        best_d2 = d2_b
+        best_seg = seg_b
+        best_tri = cp_b
+        best_edge = edge_b
+    }
+
+    let n = tri.normal
+    if gota.math.absf(n.y) > 1.0e-6 {
+        let d_a = seg_a.sub(tri.v0).dot(n)
+        let d_b = seg_b.sub(tri.v0).dot(n)
+        if (d_a <= 0.0 && d_b >= 0.0) || (d_a >= 0.0 && d_b <= 0.0) {
+            let denom = d_a - d_b
+            let frac = if gota.math.absf(denom) > 1.0e-8 { gota.math.clampf(d_a / denom, 0.0, 1.0) } else { 0.5 }
+            let mid = seg_a.lerp(seg_b, frac)
+            let (cp_m, edge_m) = closest_point_on_tri(mid, tri.v0, tri.v1, tri.v2)
+            let d2_m = mid.dist_sq(cp_m)
+            if d2_m < best_d2 {
+                best_d2 = d2_m
+                best_seg = mid
+                best_tri = cp_m
+                best_edge = edge_m
+            }
+        }
+    }
+
+    let edges = [(tri.v0, tri.v1), (tri.v1, tri.v2), (tri.v2, tri.v0)]
+    for k in 0u64..3u64 {
+        let (e0, e1) = edges[k]
+        let (ps, pe) = closest_points_segments(seg_a, seg_b, e0, e1)
+        let d2 = ps.dist_sq(pe)
+        if d2 < best_d2 {
+            best_d2 = d2
+            best_seg = ps
+            best_tri = pe
+            best_edge = true
+        }
+    }
+
+    (best_seg, best_tri, best_edge)
+}
+
+priv fn take_better_hit(found: bool, best: SphereHit, cand: SphereHit) -> bool {
+    if !found { return true }
+    if cand.t < best.t - 1.0e-5 { return true }
+    if gota.math.absf(cand.t - best.t) <= 1.0e-5 {
+        if !cand.on_edge && best.on_edge { return true }
+        if cand.on_edge == best.on_edge { return cand.depth > best.depth }
+    }
+    false
+}
+
+priv fn sweep_capsule_tri(
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+    half_height: f32,
+    tri: Tri,
+    tri_index: u32,
+    max_t: f32,
+) -> Option<SphereHit> {
+    let hh = gota.math.maxf(half_height, 0.0)
+    let bot = gota.math.vec3(start.x, start.y - hh, start.z)
+    let top = gota.math.vec3(start.x, start.y + hh, start.z)
+    let n = tri.normal
+
+    let (seg_pt, tri_pt, ov_edge) = closest_seg_tri(bot, top, tri)
+    let diff = seg_pt.sub(tri_pt)
+    let dist_sq = diff.len_sq()
+    let r_sq = radius * radius
+    if dist_sq < (radius + 1.0e-4) * (radius + 1.0e-4) {
+        let dist = gota.math.sqrtf(dist_sq)
+        let depth = gota.math.maxf(0.0, radius - dist)
+        let hit_n = if dist > 1.0e-6 { diff.scale(1.0 / dist) } else { n }
+        let use_n = if hit_n.dot(n) < 0.0 { n } else { hit_n }
+        if delta.dot(use_n) < -1.0e-6 || depth > 0.0012 {
+            return .Some(SphereHit {
+                t: 0.0
+                point: tri_pt
+                normal: use_n
+                face_normal: n
+                depth
+                surface_id: tri.surface_id
+                body_id: tri.body_id
+                tri_index
+                on_edge: ov_edge
+            })
+        }
+    }
+
+    let found = false
+    let best = SphereHit {
+        t: max_t + 1.0
+        point: start
+        normal: n
+        face_normal: n
+        depth: 0.0
+        surface_id: tri.surface_id
+        body_id: tri.body_id
+        tri_index
+        on_edge: false
+    }
+
+    if sweep_sphere_tri(bot, delta, radius, tri, tri_index, max_t) is .Some(hb) {
+        if take_better_hit(found, best, hb) {
+            best = hb
+            found = true
+        }
+    }
+
+    if hh > 1.0e-6 {
+        let lim_top = if found { best.t } else { max_t }
+        if sweep_sphere_tri(top, delta, radius, tri, tri_index, lim_top) is .Some(ht) {
+            if take_better_hit(found, best, ht) {
+                best = ht
+                found = true
+            }
+        }
+
+        if gota.math.absf(n.y) < 0.02 {
+            let signed_dist = start.sub(tri.v0).dot(n)
+            let n_dot_v = delta.dot(n)
+            if n_dot_v < -1.0e-7 && signed_dist >= radius - 1.0e-3 {
+                let lim_f = if found { best.t } else { max_t }
+                let t_plane = gota.math.maxf(0.0, (radius - signed_dist) / n_dot_v)
+                if t_plane <= lim_f {
+                    let c_at = start.add(delta.scale(t_plane))
+                    let tri_min_y = gota.math.minf(tri.v0.y, gota.math.minf(tri.v1.y, tri.v2.y))
+                    let tri_max_y = gota.math.maxf(tri.v0.y, gota.math.maxf(tri.v1.y, tri.v2.y))
+                    let ov_lo = gota.math.maxf(c_at.y - hh, tri_min_y)
+                    let ov_hi = gota.math.minf(c_at.y + hh, tri_max_y)
+                    if ov_lo <= ov_hi + 1.0e-4 {
+                        let sample_y = 0.5 * (ov_lo + ov_hi)
+                        let plane_pt = gota.math.vec3(c_at.x, sample_y, c_at.z).sub(n.scale(radius))
+                        if point_in_tri(plane_pt, tri) {
+                            let hf = SphereHit {
+                                t: t_plane
+                                point: plane_pt
+                                normal: n
+                                face_normal: n
+                                depth: 0.0
+                                surface_id: tri.surface_id
+                                body_id: tri.body_id
+                                tri_index
+                                on_edge: false
+                            }
+                            if take_better_hit(found, best, hf) {
+                                best = hf
+                                found = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let d_xz_sq = delta.x * delta.x + delta.z * delta.z
+        if d_xz_sq > 1.0e-10 {
+            let verts = [tri.v0, tri.v1, tri.v2]
+            for k in 0u64..3u64 {
+                let lim_v = if found { best.t } else { max_t }
+                let v = verts[k]
+                let ox = start.x - v.x
+                let oz = start.z - v.z
+                let qb = 2.0 * (ox * delta.x + oz * delta.z)
+                let qc = ox * ox + oz * oz - r_sq
+                if cap_solve_lowest_root(d_xz_sq, qb, qc, lim_v) is .Some(tv) {
+                    let cy = start.y + delta.y * tv
+                    if v.y >= cy - hh - 1.0e-4 && v.y <= cy + hh + 1.0e-4 {
+                        let hx = (start.x + delta.x * tv) - v.x
+                        let hz = (start.z + delta.z * tv) - v.z
+                        let hit_n = gota.math.vec3(hx, 0.0, hz).normalize_or(n)
+                        if delta.dot(hit_n) < -1.0e-6 {
+                            let hv = SphereHit {
+                                t: tv
+                                point: v
+                                normal: hit_n
+                                face_normal: n
+                                depth: 0.0
+                                surface_id: tri.surface_id
+                                body_id: tri.body_id
+                                tri_index
+                                on_edge: true
+                            }
+                            if take_better_hit(found, best, hv) {
+                                best = hv
+                                found = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            let e_pairs = [(tri.v0, tri.v1), (tri.v1, tri.v2), (tri.v2, tri.v0)]
+            for k in 0u64..3u64 {
+                let lim_e = if found { best.t } else { max_t }
+                let (p0, p1) = e_pairs[k]
+                let ex = p1.x - p0.x
+                let ez = p1.z - p0.z
+                let e_sq = ex * ex + ez * ez
+                if e_sq > 1.0e-8 {
+                    let inv_len = 1.0 / gota.math.sqrtf(e_sq)
+                    let nx0 = -ez * inv_len
+                    let nz0 = ex * inv_len
+                    let sd0 = (start.x - p0.x) * nx0 + (start.z - p0.z) * nz0
+                    let side: f32 = if sd0 >= 0.0 { 1.0 } else { -1.0 }
+                    let nx = nx0 * side
+                    let nz = nz0 * side
+                    let sd = sd0 * side
+                    let dv = delta.x * nx + delta.z * nz
+                    if sd >= radius - 1.0e-4 && dv < -1.0e-7 {
+                        let te = (radius - sd) / dv
+                        if te >= 0.0 && te <= lim_e {
+                            let c_at = start.add(delta.scale(te))
+                            let u = ((c_at.x - p0.x) * ex + (c_at.z - p0.z) * ez) / e_sq
+                            if u >= 0.0 && u <= 1.0 {
+                                let ept = p0.lerp(p1, u)
+                                if ept.y >= c_at.y - hh - 1.0e-4 && ept.y <= c_at.y + hh + 1.0e-4 {
+                                    let hit_n = gota.math.vec3(nx, 0.0, nz)
+                                    if delta.dot(hit_n) < -1.0e-6 {
+                                        let he = SphereHit {
+                                            t: te
+                                            point: ept
+                                            normal: hit_n
+                                            face_normal: n
+                                            depth: 0.0
+                                            surface_id: tri.surface_id
+                                            body_id: tri.body_id
+                                            tri_index
+                                            on_edge: true
+                                        }
+                                        if take_better_hit(found, best, he) {
+                                            best = he
+                                            found = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !found { return .None }
+    .Some(best)
+}
+
+priv fn smooth_capsule_seam_normal(
+    nodes: [BvhNode],
+    tris: [Tri],
+    hit: SphereHit,
+    radius: f32,
+) -> SphereHit {
+    if !hit.on_edge || hit.tri_index.to_u64() >= tris.len { return hit }
+    let tri = tris[hit.tri_index.to_u64()]
+    let probe = Aabb.from_sphere(hit.point, radius * 0.25 + 0.05)
+    let neighbors = [0u32; 32]
+    let ncount = bvh_query_aabb_slices(nodes, tris, probe, mut neighbors)
+    let shared_coplanar = false
+    for i in 0u64..ncount.to_u64() {
+        let ni = neighbors[i]
+        if ni == hit.tri_index || ni.to_u64() >= tris.len { continue }
+        let other = tris[ni.to_u64()]
+        let (ocp, _) = closest_point_on_tri(hit.point, other.v0, other.v1, other.v2)
+        if ocp.dist_sq(hit.point) < 0.0025 && other.normal.dot(tri.normal) > 0.99 {
+            shared_coplanar = true
+            break
+        }
+    }
+    let out = hit
+    if shared_coplanar && tri.normal.dot(hit.normal) > 0.5 {
+        out.normal = tri.normal
+    }
+    out
+}
+
+pub fn bvh_cast_capsule_slices(
+    nodes: [BvhNode],
+    tris: [Tri],
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+    half_height: f32,
+) -> Option<SphereHit> {
+    if nodes.len == 0 || tris.len == 0 { return .None }
+    if !cap_is_finite_vec3(start) || !cap_is_finite_vec3(delta) || !cap_is_finite(radius) || !cap_is_finite(half_height) {
+        return .None
+    }
+    let r = gota.math.maxf(radius, 0.001)
+    let hh = gota.math.maxf(half_height, 0.0)
+    let end_pos = start.add(delta)
+    let ext = gota.math.vec3(r, hh + r, r)
+    let a0 = Aabb { min: start.sub(ext), max: start.add(ext) }
+    let a1 = Aabb { min: end_pos.sub(ext), max: end_pos.add(ext) }
+    let query = a0.union(a1).expand_margin(0.02)
+
+    let stack = [0u32; 64]
+    let sp: u64 = 1
+    stack[0] = 0
+    let found = false
+    let best = SphereHit {
+        t: 2.0
+        point: start
+        normal: gota.math.vec3(0.0, 1.0, 0.0)
+        face_normal: gota.math.vec3(0.0, 1.0, 0.0)
+        depth: 0.0
+        surface_id: 0
+        body_id: -1
+        tri_index: 0
+        on_edge: false
+    }
+
+    while sp > 0 {
+        sp -= 1
+        let ni = stack[sp].to_u64()
+        if ni >= nodes.len { continue }
+        let node = nodes[ni]
+        if !node.bounds.overlaps(query) { continue }
+        if node.tri_count > 0 {
+            let s = node.first_tri.to_u64()
+            if s >= tris.len { continue }
+            let e = std.num.min(s + node.tri_count.to_u64(), tris.len)
+            for ti in s..e {
+                let lim = if found { best.t } else { 1.0 }
+                if sweep_capsule_tri(start, delta, r, hh, tris[ti], ti.to_u32(), lim) is .Some(h) {
+                    if take_better_hit(found, best, h) {
+                        best = h
+                        found = true
+                    }
+                }
+            }
+        } else {
+            if node.left >= 0 && node.left.to_u64() < nodes.len && sp < 64 {
+                stack[sp] = node.left.to_u32()
+                sp += 1
+            }
+            if node.right >= 0 && node.right.to_u64() < nodes.len && sp < 64 {
+                stack[sp] = node.right.to_u32()
+                sp += 1
+            }
+        }
+    }
+
+    if !found { return .None }
+    .Some(smooth_capsule_seam_normal(nodes, tris, best, r))
+}
+
+priv fn clip_velocity(vel: gota.math.Vec3, normal: gota.math.Vec3, overbounce: f32) -> gota.math.Vec3 {
+    let backoff = vel.dot(normal)
+    let adj = if backoff < 0.0 { backoff * overbounce } else { backoff / overbounce }
+    let out = vel.sub(normal.scale(adj))
+    let rem = out.dot(normal)
+    if rem < 0.0 {
+        out = out.sub(normal.scale(rem))
+    }
+    out
+}
+
+priv struct SlideMoveOut {
+    pub pos: gota.math.Vec3
+    pub vel: gota.math.Vec3
+    pub hit_floor: bool
+    pub floor_normal: gota.math.Vec3
+    pub hit_wall: bool
+    pub wall_normal: gota.math.Vec3
+    pub land_speed: f32
+}
+
+priv fn slide_move_slices(
+    start_pos: gota.math.Vec3,
+    start_vel: gota.math.Vec3,
+    nodes: [BvhNode],
+    tris: [Tri],
+    radius: f32,
+    half_height: f32,
+    slope_min_ny: f32,
+    dt: f32,
+) -> SlideMoveOut {
+    let pos = start_pos
+    let vel = start_vel
+    let primal_vel = start_vel
+    let planes = [gota.math.ZERO; 4]
+    let num_planes: u64 = 0
+    let time_left = dt
+    let hit_floor = false
+    let floor_normal = gota.math.vec3(0.0, 1.0, 0.0)
+    let hit_wall = false
+    let wall_normal = gota.math.ZERO
+    let land_speed: f32 = 0.0
+
+    for _ in 0u64..CAPSULE_MAX_CLIP_PLANES {
+        if time_left <= 1.0e-6 { break }
+        let delta = vel.scale(time_left)
+        if delta.len_sq() < 1.0e-12 { break }
+
+        let hit_opt = bvh_cast_capsule_slices(nodes, tris, pos, delta, radius, half_height)
+        let .Some(hit) = hit_opt else {
+            pos = pos.add(delta)
+            break
+        }
+
+        if hit.t > 0.0 {
+            pos = pos.add(delta.scale(hit.t))
+            time_left *= (1.0 - hit.t)
+        }
+        let n = hit.normal.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+        if hit.depth > 0.0005 {
+            pos = pos.add(n.scale(hit.depth + 0.0005))
+        } else {
+            pos = pos.add(n.scale(0.0005))
+        }
+
+        if n.y >= slope_min_ny {
+            hit_floor = true
+            floor_normal = n
+            if -vel.y > land_speed {
+                land_speed = -vel.y
+            }
+        } else if n.y > -0.7 {
+            hit_wall = true
+            wall_normal = n
+        }
+
+        let dup = false
+        for pi in 0u64..num_planes {
+            if planes[pi].dot(n) > 0.99 {
+                dup = true
+                break
+            }
+        }
+        if !dup && num_planes < CAPSULE_MAX_CLIP_PLANES {
+            planes[num_planes] = n
+            num_planes += 1
+        }
+
+        let resolved = false
+        for i in 0u64..num_planes {
+            let cand = clip_velocity(vel, planes[i], 1.001)
+            let ok = true
+            for j in 0u64..num_planes {
+                if j != i && cand.dot(planes[j]) < -1.0e-4 {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                vel = cand
+                resolved = true
+                break
+            }
+        }
+
+        if !resolved {
+            if num_planes >= 2 {
+                let crease_ok = false
+                for i in 0u64..num_planes {
+                    for j in (i + 1)..num_planes {
+                        let dir = planes[i].cross(planes[j])
+                        let dlen = dir.len()
+                        if dlen > 1.0e-5 {
+                            let udir = dir.scale(1.0 / dlen)
+                            let cand = udir.scale(vel.dot(udir))
+                            let ok = true
+                            for k in 0u64..num_planes {
+                                if cand.dot(planes[k]) < -1.0e-4 {
+                                    ok = false
+                                    break
+                                }
+                            }
+                            if ok {
+                                vel = cand
+                                crease_ok = true
+                                break
+                            }
+                        }
+                    }
+                    if crease_ok { break }
+                }
+                if !crease_ok {
+                    vel = gota.math.ZERO
+                    break
+                }
+            } else {
+                vel = gota.math.ZERO
+                break
+            }
+        }
+
+        if vel.dot(primal_vel) <= 0.0 {
+            vel = gota.math.ZERO
+            break
+        }
+    }
+
+    SlideMoveOut {
+        pos
+        vel
+        hit_floor
+        floor_normal
+        hit_wall
+        wall_normal
+        land_speed
+    }
+}
+
+priv fn apply_capsule_friction(mut body: CapsuleBody, cfg: CapsuleConfig, dt: f32) {
+    let speed = gota.math.sqrtf(body.vel.x * body.vel.x + body.vel.z * body.vel.z)
+    if speed < 1.0e-5 {
+        body.vel.x = 0.0
+        body.vel.z = 0.0
+        return
+    }
+    let control = gota.math.maxf(speed, cfg.stop_speed)
+    let drop = control * cfg.friction * dt
+    let new_speed = gota.math.maxf(speed - drop, 0.0)
+    let scale = new_speed / speed
+    body.vel.x *= scale
+    body.vel.z *= scale
+}
+
+pub fn step_capsule_slices(
+    mut body: CapsuleBody,
+    nodes: [BvhNode],
+    tris: [Tri],
+    cfg: CapsuleConfig,
+    input: CapsuleInput,
+    dt: f32,
+) -> CapsuleStepResult {
+    if !cap_is_finite(dt) || dt <= 0.0 || dt > 1.0 {
+        return EMPTY_CAPSULE_STEP_RESULT
+    }
+    if !cap_is_finite_vec3(body.pos) || !cap_is_finite_vec3(body.vel) {
+        return EMPTY_CAPSULE_STEP_RESULT
+    }
+
+    let was_grounded = body.grounded != 0
+    let pre_vel_y = body.vel.y
+    let landed = false
+    let land_speed: f32 = 0.0
+    let jumped = false
+
+    let check_ground_start = body.vel.y <= 0.1 || (was_grounded && body.vel.dot(body.ground_normal) <= 0.5)
+    if check_ground_start {
+        if bvh_cast_capsule_slices(
+            nodes,
+            tris,
+            body.pos,
+            gota.math.vec3(0.0, -0.04, 0.0),
+            cfg.radius,
+            cfg.half_height,
+        ) is .Some(gh) {
+            if gh.normal.y >= cfg.slope_min_ny {
+                body.grounded = 1
+                body.ground_normal = gh.normal
+                body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
+                if !was_grounded && body.vel.y < -0.5 {
+                    landed = true
+                    land_speed = -body.vel.y
+                }
+                if body.vel.dot(gh.normal) < 0.0 {
+                    body.vel = clip_velocity(body.vel, gh.normal, 1.0)
+                }
+            } else {
+                body.grounded = 0
+            }
+        } else {
+            body.grounded = 0
+        }
+    } else {
+        body.grounded = 0
+    }
+
+    if body.grounded != 0 {
+        body.coyote_timer = CAPSULE_COYOTE_SEC
+    } else {
+        body.coyote_timer = gota.math.maxf(0.0, body.coyote_timer - dt)
+    }
+
+    let want_jump = (input.jump && (body.grounded != 0 || body.coyote_timer > 0.0))
+        || (input.jump_held && body.grounded != 0)
+    if want_jump {
+        body.vel.y = gota.math.maxf(body.vel.y, cfg.jump_speed)
+        body.grounded = 0
+        body.coyote_timer = 0.0
+        jumped = true
+    }
+
+    let raw_wish = if cap_is_finite_vec3(input.wish_dir) {
+        gota.math.vec3(input.wish_dir.x, 0.0, input.wish_dir.z)
+    } else {
+        gota.math.ZERO
+    }
+    let wish_len = raw_wish.len()
+    let wish_dir = if wish_len > 1.0e-6 { raw_wish.scale(1.0 / wish_len) } else { gota.math.ZERO }
+    let wish_mag = gota.math.minf(wish_len, 1.0)
+    let wish_speed = cfg.max_speed * wish_mag
+
+    if body.grounded != 0 {
+        apply_capsule_friction(mut body, cfg, dt)
+        if wish_speed > 0.0 {
+            let cur_speed = body.vel.x * wish_dir.x + body.vel.z * wish_dir.z
+            let add_speed = wish_speed - cur_speed
+            if add_speed > 0.0 {
+                let accel_speed = gota.math.minf(cfg.ground_accel * wish_speed * dt, add_speed)
+                body.vel.x += wish_dir.x * accel_speed
+                body.vel.z += wish_dir.z * accel_speed
+            }
+        }
+    } else {
+        if wish_speed > 0.0 {
+            let wishspd = gota.math.minf(wish_speed, cfg.air_wish_cap)
+            let cur_speed = body.vel.x * wish_dir.x + body.vel.z * wish_dir.z
+            let add_speed = wishspd - cur_speed
+            if add_speed > 0.0 {
+                let accel_speed = gota.math.minf(cfg.air_accel * wish_speed * dt, add_speed)
+                body.vel.x += wish_dir.x * accel_speed
+                body.vel.z += wish_dir.z * accel_speed
+            }
+        }
+        body.vel.y -= cfg.gravity * dt
+    }
+
+    if cfg.max_speed_cap > 0.0 {
+        let total_spd = body.vel.len()
+        if total_spd > cfg.max_speed_cap {
+            body.vel = body.vel.scale(cfg.max_speed_cap / total_spd)
+        }
+    }
+
+    let started_grounded = body.grounded != 0
+    let start_pos = body.pos
+    let start_vel = body.vel
+
+    let down = slide_move_slices(
+        start_pos,
+        start_vel,
+        nodes,
+        tris,
+        cfg.radius,
+        cfg.half_height,
+        cfg.slope_min_ny,
+        dt,
+    )
+
+    let chosen = down
+    if started_grounded && cfg.step_height > 0.001 && down.hit_wall {
+        let up_delta = gota.math.vec3(0.0, cfg.step_height, 0.0)
+        let actual_up = cfg.step_height
+        if bvh_cast_capsule_slices(nodes, tris, start_pos, up_delta, cfg.radius, cfg.half_height) is .Some(uh) {
+            actual_up = gota.math.maxf(0.0, uh.t * cfg.step_height - 0.002)
+        }
+        if actual_up > 0.01 {
+            let up_pos = gota.math.vec3(start_pos.x, start_pos.y + actual_up, start_pos.z)
+            let horiz_vel = gota.math.vec3(start_vel.x, 0.0, start_vel.z)
+            let stepped = slide_move_slices(
+                up_pos,
+                horiz_vel,
+                nodes,
+                tris,
+                cfg.radius,
+                cfg.half_height,
+                cfg.slope_min_ny,
+                dt,
+            )
+            let drop_dist = actual_up + 0.02
+            if bvh_cast_capsule_slices(
+                nodes,
+                tris,
+                stepped.pos,
+                gota.math.vec3(0.0, -drop_dist, 0.0),
+                cfg.radius,
+                cfg.half_height,
+            ) is .Some(dh) {
+                if dh.normal.y >= cfg.slope_min_ny {
+                    let settled_y = stepped.pos.y - drop_dist * dh.t + 0.0005
+                    let dx0 = down.pos.x - start_pos.x
+                    let dz0 = down.pos.z - start_pos.z
+                    let dx1 = stepped.pos.x - start_pos.x
+                    let dz1 = stepped.pos.z - start_pos.z
+                    if dx1 * dx1 + dz1 * dz1 > dx0 * dx0 + dz0 * dz0 + 1.0e-6 {
+                        chosen = SlideMoveOut {
+                            pos: gota.math.vec3(stepped.pos.x, settled_y, stepped.pos.z)
+                            vel: gota.math.vec3(stepped.vel.x, 0.0, stepped.vel.z)
+                            hit_floor: true
+                            floor_normal: dh.normal
+                            hit_wall: stepped.hit_wall
+                            wall_normal: stepped.wall_normal
+                            land_speed: stepped.land_speed
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    body.pos = chosen.pos
+    body.vel = chosen.vel
+
+    if !jumped {
+        if chosen.hit_floor {
+            body.grounded = 1
+            body.ground_normal = chosen.floor_normal
+            body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
+            if chosen.floor_normal.y > 0.99 && body.vel.y < 0.0 {
+                body.vel.y = 0.0
+            }
+        } else if body.vel.y <= 0.1 || (started_grounded && body.vel.dot(body.ground_normal) <= 0.5) {
+            let probe = if started_grounded { 0.08 } else { 0.02 }
+            if bvh_cast_capsule_slices(
+                nodes,
+                tris,
+                body.pos,
+                gota.math.vec3(0.0, -probe, 0.0),
+                cfg.radius,
+                cfg.half_height,
+            ) is .Some(ph) {
+                if ph.normal.y >= cfg.slope_min_ny {
+                    if started_grounded && ph.t > 0.0 {
+                        body.pos.y = body.pos.y - probe * ph.t + 0.0005
+                    }
+                    body.grounded = 1
+                    body.ground_normal = ph.normal
+                    body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
+                    if body.vel.dot(ph.normal) < 0.0 {
+                        body.vel = clip_velocity(body.vel, ph.normal, 1.0)
+                    }
+                } else {
+                    body.grounded = 0
+                }
+            } else {
+                body.grounded = 0
+            }
+        } else {
+            body.grounded = 0
+        }
+    } else {
+        body.grounded = 0
+    }
+
+    if body.grounded != 0 {
+        body.coyote_timer = CAPSULE_COYOTE_SEC
+        if !was_grounded && pre_vel_y < -0.1 {
+            landed = true
+            land_speed = gota.math.maxf(land_speed, gota.math.maxf(chosen.land_speed, -pre_vel_y))
+        }
+    }
+
+    CapsuleStepResult {
+        landed
+        land_speed
+        jumped
+        hit_wall: chosen.hit_wall
+        wall_normal: chosen.wall_normal
+    }
+}
+
+pub fn ground_trace_height_slices(
+    nodes: [BvhNode],
+    tris: [Tri],
+    feet_pos: gota.math.Vec3,
+    max_dist: f32,
+) -> f32 {
+    if !cap_is_finite_vec3(feet_pos) || !cap_is_finite(max_dist) || max_dist <= 0.0 {
+        return 0.0
+    }
+    let lift: f32 = 0.05
+    let origin = gota.math.vec3(feet_pos.x, feet_pos.y + lift, feet_pos.z)
+    if bvh_raycast_slices(nodes, tris, origin, gota.math.vec3(0.0, -1.0, 0.0), max_dist + lift) is .Some(hit) {
+        return gota.math.clampf(hit.t - lift, 0.0, max_dist)
+    }
+    max_dist
+}
+
+pub fn apply_radial_impulse(
+    mut body: CapsuleBody,
+    center: gota.math.Vec3,
+    radius: f32,
+    max_impulse: f32,
+    upward_bias: f32,
+    self_scale: f32,
+) -> f32 {
+    if !cap_is_finite_vec3(body.pos) || !cap_is_finite_vec3(center)
+        || !cap_is_finite(radius) || !cap_is_finite(max_impulse)
+        || !cap_is_finite(upward_bias) || !cap_is_finite(self_scale)
+        || radius <= 1.0e-6 {
+        return 0.0
+    }
+    let diff = body.pos.sub(center)
+    let dist = diff.len()
+    if dist >= radius { return 0.0 }
+    let falloff = gota.math.clampf(1.0 - dist / radius, 0.0, 1.0)
+    let dir = diff.add(gota.math.vec3(0.0, upward_bias, 0.0)).normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let mag = max_impulse * falloff * self_scale
+    body.vel = body.vel.add(dir.scale(mag))
+    if body.vel.y > 0.5 {
+        body.grounded = 0
+    }
+    falloff
+}
+
+pub fn cast_segment_capsule(
+    seg_a: gota.math.Vec3,
+    seg_b: gota.math.Vec3,
+    cap_pos: gota.math.Vec3,
+    cap_radius: f32,
+    cap_half_height: f32,
+    proj_radius: f32,
+) -> Option<f32> {
+    if !cap_is_finite_vec3(seg_a) || !cap_is_finite_vec3(seg_b) || !cap_is_finite_vec3(cap_pos)
+        || !cap_is_finite(cap_radius) || !cap_is_finite(cap_half_height) || !cap_is_finite(proj_radius) {
+        return .None
+    }
+    let r = cap_radius + gota.math.maxf(proj_radius, 0.0)
+    if !(r > 0.0) { return .None }
+    let hh = gota.math.maxf(cap_half_height, 0.0)
+    let a_y = cap_pos.y - hh
+    let b_y = cap_pos.y + hh
+
+    let cy0 = gota.math.clampf(seg_a.y, a_y, b_y)
+    let dx0 = seg_a.x - cap_pos.x
+    let dy0 = seg_a.y - cy0
+    let dz0 = seg_a.z - cap_pos.z
+    let r_sq = r * r
+    if dx0 * dx0 + dy0 * dy0 + dz0 * dz0 <= r_sq {
+        return .Some(0.0)
+    }
+
+    let d = seg_b.sub(seg_a)
+    let d_sq = d.len_sq()
+    if d_sq < 1.0e-12 { return .None }
+
+    let found = false
+    let best_t: f32 = 1.0
+
+    let ox = seg_a.x - cap_pos.x
+    let oz = seg_a.z - cap_pos.z
+    let qa = d.x * d.x + d.z * d.z
+    if qa > 1.0e-10 {
+        let qb = 2.0 * (ox * d.x + oz * d.z)
+        let qc = ox * ox + oz * oz - r_sq
+        if cap_solve_lowest_root(qa, qb, qc, best_t) is .Some(tc) {
+            let y_at = seg_a.y + d.y * tc
+            if y_at >= a_y && y_at <= b_y {
+                best_t = tc
+                found = true
+            }
+        }
+    }
+
+    let bot_c = gota.math.vec3(cap_pos.x, a_y, cap_pos.z)
+    let mb = seg_a.sub(bot_c)
+    if cap_solve_lowest_root(d_sq, 2.0 * d.dot(mb), mb.len_sq() - r_sq, best_t) is .Some(tb) {
+        best_t = tb
+        found = true
+    }
+
+    let top_c = gota.math.vec3(cap_pos.x, b_y, cap_pos.z)
+    let mt = seg_a.sub(top_c)
+    if cap_solve_lowest_root(d_sq, 2.0 * d.dot(mt), mt.len_sq() - r_sq, best_t) is .Some(tt) {
+        best_t = tt
+        found = true
+    }
+
+    if !found { return .None }
+    .Some(best_t)
+}

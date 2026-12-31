@@ -1,0 +1,220 @@
+namespace gota.camera
+
+pub const FPS_DEFAULT_FOV_RAD: f32 = 1.6580628
+pub const FPS_MIN_PITCH: f32 = -1.52
+pub const FPS_MAX_PITCH: f32 = 1.52
+
+@repr(C)
+@derive(Copy)
+pub struct FpsCameraConfig {
+    pub fov_rad: f32
+    pub min_pitch: f32
+    pub max_pitch: f32
+    pub look_yaw_sens: f32
+    pub look_pitch_sens: f32
+    pub roll_max_rad: f32
+    pub roll_speed_ref: f32
+    pub roll_omega: f32
+    pub bob_freq: f32
+    pub bob_max_amp: f32
+    pub bob_speed_ref: f32
+    pub recoil_decay: f32
+    pub land_dip_decay: f32
+}
+
+pub const DEFAULT_FPS_CAMERA_CONFIG: FpsCameraConfig = FpsCameraConfig {
+    fov_rad: FPS_DEFAULT_FOV_RAD
+    min_pitch: FPS_MIN_PITCH
+    max_pitch: FPS_MAX_PITCH
+    look_yaw_sens: 0.0022
+    look_pitch_sens: 0.0022
+    roll_max_rad: 0.032
+    roll_speed_ref: 10.0
+    roll_omega: 12.0
+    bob_freq: 10.0
+    bob_max_amp: 0.045
+    bob_speed_ref: 10.0
+    recoil_decay: 14.0
+    land_dip_decay: 12.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct FpsCamera {
+    pub yaw: f32
+    pub pitch: f32
+    pub eye_pos: gota.math.Vec3
+    pub fov_rad: f32
+    pub roll_tilt: f32
+    pub bob_phase: f32
+    pub bob_amp: f32
+    pub recoil_pitch: f32
+    pub recoil_kick: f32
+    pub land_dip: f32
+}
+
+pub const EMPTY_FPS_CAMERA: FpsCamera = FpsCamera {
+    yaw: 0.0
+    pitch: 0.0
+    eye_pos: gota.math.ZERO
+    fov_rad: FPS_DEFAULT_FOV_RAD
+    roll_tilt: 0.0
+    bob_phase: 0.0
+    bob_amp: 0.0
+    recoil_pitch: 0.0
+    recoil_kick: 0.0
+    land_dip: 0.0
+}
+
+priv fn fps_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+priv fn fps_is_finite_vec3(v: gota.math.Vec3) -> bool {
+    fps_is_finite(v.x) && fps_is_finite(v.y) && fps_is_finite(v.z)
+}
+
+pub fn FpsCamera.new(eye_pos: gota.math.Vec3, yaw: f32, cfg: FpsCameraConfig) -> FpsCamera {
+    let safe_eye = if fps_is_finite_vec3(eye_pos) { eye_pos } else { gota.math.ZERO }
+    let safe_yaw = if fps_is_finite(yaw) { yaw } else { 0.0 }
+    let fov = if fps_is_finite(cfg.fov_rad) && cfg.fov_rad > 0.05 { cfg.fov_rad } else { FPS_DEFAULT_FOV_RAD }
+    FpsCamera {
+        yaw: safe_yaw
+        pitch: 0.0
+        eye_pos: safe_eye
+        fov_rad: fov
+        roll_tilt: 0.0
+        bob_phase: 0.0
+        bob_amp: 0.0
+        recoil_pitch: 0.0
+        recoil_kick: 0.0
+        land_dip: 0.0
+    }
+}
+
+pub fn FpsCamera.look(mut cam: FpsCamera, dx: f32, dy: f32, cfg: FpsCameraConfig) {
+    if fps_is_finite(dx) && fps_is_finite(cfg.look_yaw_sens) {
+        cam.yaw += dx * cfg.look_yaw_sens
+    }
+    if fps_is_finite(dy) && fps_is_finite(cfg.look_pitch_sens) {
+        let lo = gota.math.maxf(FPS_MIN_PITCH, cfg.min_pitch)
+        let hi = gota.math.minf(FPS_MAX_PITCH, cfg.max_pitch)
+        cam.pitch = gota.math.clampf(cam.pitch - dy * cfg.look_pitch_sens, lo, hi)
+    }
+}
+
+pub fn FpsCamera.kick(mut cam: FpsCamera, pitch_kick: f32, back_kick: f32) {
+    if fps_is_finite(pitch_kick) {
+        cam.recoil_pitch = gota.math.clampf(cam.recoil_pitch + pitch_kick, -0.6, 0.6)
+    }
+    if fps_is_finite(back_kick) {
+        cam.recoil_kick = gota.math.clampf(cam.recoil_kick + back_kick, 0.0, 0.5)
+    }
+}
+
+pub fn FpsCamera.land_punch(mut cam: FpsCamera, impact_speed: f32) {
+    if fps_is_finite(impact_speed) && impact_speed > 0.0 {
+        cam.land_dip = gota.math.minf(cam.land_dip + impact_speed * 0.025, 0.25)
+    }
+}
+
+pub fn FpsCamera.step(
+    mut cam: FpsCamera,
+    eye_pos: gota.math.Vec3,
+    vel: gota.math.Vec3,
+    grounded: bool,
+    cfg: FpsCameraConfig,
+    dt: f32,
+) {
+    if fps_is_finite_vec3(eye_pos) {
+        cam.eye_pos = eye_pos
+    }
+    if !fps_is_finite(dt) || dt <= 0.0 || dt > 1.0 {
+        return
+    }
+    if !(cam.fov_rad > 0.05) {
+        cam.fov_rad = if fps_is_finite(cfg.fov_rad) && cfg.fov_rad > 0.05 { cfg.fov_rad } else { FPS_DEFAULT_FOV_RAD }
+    }
+    let safe_vel = if fps_is_finite_vec3(vel) { vel } else { gota.math.ZERO }
+
+    let h_right = gota.math.vec3(gota.math.cosf(cam.yaw), 0.0, gota.math.sinf(cam.yaw))
+    let side_speed = safe_vel.dot(h_right)
+    let roll_ref = gota.math.maxf(cfg.roll_speed_ref, 0.1)
+    let target_roll = gota.math.clampf(side_speed / roll_ref, -1.0, 1.0) * cfg.roll_max_rad
+    let roll_alpha = 1.0 - gota.math.expf(-gota.math.maxf(cfg.roll_omega, 0.1) * dt)
+    cam.roll_tilt = gota.math.lerpf(cam.roll_tilt, target_roll, roll_alpha)
+
+    let rec_decay = gota.math.expf(-gota.math.maxf(cfg.recoil_decay, 0.1) * dt)
+    cam.recoil_pitch *= rec_decay
+    cam.recoil_kick *= rec_decay
+    if gota.math.absf(cam.recoil_pitch) < 1.0e-5 { cam.recoil_pitch = 0.0 }
+    if gota.math.absf(cam.recoil_kick) < 1.0e-5 { cam.recoil_kick = 0.0 }
+
+    let dip_decay = gota.math.expf(-gota.math.maxf(cfg.land_dip_decay, 0.1) * dt)
+    cam.land_dip *= dip_decay
+    if gota.math.absf(cam.land_dip) < 1.0e-5 { cam.land_dip = 0.0 }
+
+    let horiz_speed = gota.math.sqrtf(safe_vel.x * safe_vel.x + safe_vel.z * safe_vel.z)
+    if grounded && horiz_speed > 0.2 {
+        let bob_ref = gota.math.maxf(cfg.bob_speed_ref, 0.1)
+        let bob_t = gota.math.clampf(horiz_speed / bob_ref, 0.0, 1.0)
+        cam.bob_phase += dt * cfg.bob_freq * (0.5 + 0.5 * bob_t)
+        if cam.bob_phase > gota.math.TAU {
+            cam.bob_phase -= gota.math.TAU
+        }
+        let bob_alpha = 1.0 - gota.math.expf(-12.0 * dt)
+        cam.bob_amp = gota.math.lerpf(cam.bob_amp, cfg.bob_max_amp * bob_t, bob_alpha)
+    } else {
+        let bob_alpha = 1.0 - gota.math.expf(-10.0 * dt)
+        cam.bob_amp = gota.math.lerpf(cam.bob_amp, 0.0, bob_alpha)
+    }
+}
+
+pub fn FpsCamera.basis(cam: FpsCamera) -> (gota.math.Vec3, gota.math.Vec3, gota.math.Vec3) {
+    let eff_pitch = gota.math.clampf(cam.pitch + cam.recoil_pitch, FPS_MIN_PITCH, FPS_MAX_PITCH)
+    let cp = gota.math.cosf(eff_pitch)
+    let sp = gota.math.sinf(eff_pitch)
+    let sy = gota.math.sinf(cam.yaw)
+    let cy = gota.math.cosf(cam.yaw)
+    let fwd = gota.math.vec3(sy * cp, sp, -cy * cp).normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+    let right0 = gota.math.vec3(cy, 0.0, sy).normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let up0 = right0.cross(fwd).normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+
+    let cr = gota.math.cosf(cam.roll_tilt)
+    let sr = gota.math.sinf(cam.roll_tilt)
+    let right = right0.scale(cr).add(up0.scale(sr)).normalize_or(right0)
+    let up = up0.scale(cr).sub(right0.scale(sr)).normalize_or(up0)
+    (fwd, right, up)
+}
+
+pub fn FpsCamera.pose(cam: FpsCamera, aspect: f32, near: f32, far: f32) -> CameraOutput {
+    let (fwd, right, up) = cam.basis()
+    let bob_y = gota.math.sinf(cam.bob_phase) * cam.bob_amp
+    let bob_x = gota.math.cosf(cam.bob_phase * 0.5) * cam.bob_amp * 0.5
+    let eye = cam.eye_pos
+        .add(gota.math.vec3(0.0, bob_y - cam.land_dip, 0.0))
+        .add(right.scale(bob_x))
+        .sub(fwd.scale(cam.recoil_kick))
+    let fov = if fps_is_finite(cam.fov_rad) && cam.fov_rad > 0.05 { cam.fov_rad } else { FPS_DEFAULT_FOV_RAD }
+    let view = gota.math.mat4_look_at(eye, eye.add(fwd), up)
+    let proj = gota.math.mat4_perspective(fov, aspect, near, far)
+    CameraOutput {
+        view_proj: gota.math.mat4_mul(proj, view)
+        view
+        proj
+        position: eye
+        forward: fwd
+    }
+}
+
+pub fn make_viewmodel_camera(fov_rad: f32, aspect: f32, near: f32, far: f32) -> CameraOutput {
+    let fov = if fps_is_finite(fov_rad) && fov_rad > 0.05 { fov_rad } else { 1.2217305 }
+    let proj = gota.math.mat4_perspective(fov, aspect, near, far)
+    CameraOutput {
+        view_proj: proj
+        view: gota.math.IDENTITY_MAT4
+        proj
+        position: gota.math.ZERO
+        forward: gota.math.vec3(0.0, 0.0, -1.0)
+    }
+}

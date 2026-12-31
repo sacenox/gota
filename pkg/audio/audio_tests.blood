@@ -95,3 +95,46 @@ test "merge_into copies events without double-jittering and loop bank manages vo
     bank.set_muted(true)
     assert bank.write_out(mut out) == 0
 }
+
+test "spatialize_3d and push_3d handle panning, distance rolloff, rear damping, max_dist cull, and nan safety" {
+    let listener = gota.math.vec3(0.0, 1.6, 0.0)
+    let right = gota.math.vec3(1.0, 0.0, 0.0)
+    let fwd = gota.math.vec3(0.0, 0.0, -1.0)
+
+    let sp_right = spatialize_3d(gota.math.vec3(2.0, 1.6, 0.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    assert gota.math.absf(sp_right.pan - 0.85) < 0.001
+    assert sp_right.gain > 0.90 && sp_right.gain <= 1.0
+
+    let sp_left = spatialize_3d(gota.math.vec3(-2.0, 1.6, 0.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    assert gota.math.absf(sp_left.pan + 0.85) < 0.001
+
+    let sp_front = spatialize_3d(gota.math.vec3(0.0, 1.6, -2.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    let sp_rear = spatialize_3d(gota.math.vec3(0.0, 1.6, 2.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    assert gota.math.absf(sp_front.pan) < 0.001
+    assert gota.math.absf(sp_front.gain - 1.0) < 0.001
+    assert gota.math.absf(sp_rear.gain - 0.85) < 0.001
+
+    let sp_mid = spatialize_3d(gota.math.vec3(0.0, 1.6, -6.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    let sp_far = spatialize_3d(gota.math.vec3(0.0, 1.6, -14.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    assert sp_mid.gain < sp_front.gain && sp_far.gain < sp_mid.gain && sp_far.gain > 0.0
+
+    let sp_out = spatialize_3d(gota.math.vec3(0.0, 1.6, -25.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    assert sp_out.gain == 0.0 && sp_out.pan == 0.0
+
+    let z = 0.0f32
+    let nan = z / z
+    let sp_nan = spatialize_3d(gota.math.vec3(nan, 0.0, 0.0), listener, right, fwd, 2.0, 20.0, 0.85)
+    assert sp_nan.gain == 0.0 && sp_nan.pan == 0.0
+
+    let q = EMPTY_SOUND_QUEUE
+    q.configure(5, 0.0, 0.0, 0.0)
+    assert !q.push_3d(5, gota.math.vec3(0.0, 1.6, -30.0), listener, right, fwd, 2.0, 20.0, 1.0, 1.0)
+    assert q.count == 0
+    assert !q.push_3d(5, gota.math.vec3(nan, 1.6, -2.0), listener, right, fwd, 2.0, 20.0, 1.0, 1.0)
+    assert q.count == 0
+    assert q.push_3d(5, gota.math.vec3(4.0, 1.6, 0.0), listener, right, fwd, 2.0, 20.0, 0.9, 1.1)
+    assert q.count == 1
+    assert q.events[0].pan > 0.80
+    assert q.events[0].vol > 0.2 && q.events[0].vol < 0.6
+    assert gota.math.absf(q.events[0].pitch - 1.1) < 0.001
+}

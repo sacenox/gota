@@ -9,6 +9,13 @@ pub const DEFAULT_MAX_PAN: f32 = 0.85
 
 @repr(C)
 @derive(Copy)
+pub struct SpatialParams {
+    pub gain: f32
+    pub pan: f32
+}
+
+@repr(C)
+@derive(Copy)
 pub struct CueConfig {
     pub min_interval: f32
     pub pitch_jitter: f32
@@ -131,8 +138,92 @@ pub fn SoundQueue.push(mut q: SoundQueue, cue_id: u32, vol: f32, pitch: f32, pan
     true
 }
 
+priv fn audio_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+priv fn audio_is_finite_vec3(v: gota.math.Vec3) -> bool {
+    audio_is_finite(v.x) && audio_is_finite(v.y) && audio_is_finite(v.z)
+}
+
+pub fn spatialize_3d(
+    source_pos: gota.math.Vec3,
+    listener_pos: gota.math.Vec3,
+    listener_right: gota.math.Vec3,
+    listener_fwd: gota.math.Vec3,
+    ref_dist: f32,
+    max_dist: f32,
+    max_pan: f32,
+) -> SpatialParams {
+    if !audio_is_finite_vec3(source_pos)
+        || !audio_is_finite_vec3(listener_pos)
+        || !audio_is_finite_vec3(listener_right)
+        || !audio_is_finite_vec3(listener_fwd)
+        || !audio_is_finite(ref_dist)
+        || !audio_is_finite(max_dist)
+        || !audio_is_finite(max_pan) {
+        return SpatialParams { gain: 0.0, pan: 0.0 }
+    }
+    let r_dist = gota.math.maxf(ref_dist, 0.001)
+    let m_dist = gota.math.maxf(max_dist, r_dist + 0.001)
+    let lim_pan = gota.math.clampf(max_pan, 0.0, 1.0)
+    let delta = source_pos.sub(listener_pos)
+    let dist = delta.len()
+    if dist >= m_dist {
+        return SpatialParams { gain: 0.0, pan: 0.0 }
+    }
+    if dist < 1.0e-4 {
+        return SpatialParams { gain: 1.0, pan: 0.0 }
+    }
+    let atten = if dist <= r_dist {
+        1.0
+    } else {
+        let t = (dist - r_dist) / (m_dist - r_dist)
+        (r_dist / dist) * (1.0 - t * t)
+    }
+    let dir = delta.scale(1.0 / dist)
+    let right_u = listener_right.normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let fwd_u = listener_fwd.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+    let pan = gota.math.clampf(dir.dot(right_u), -1.0, 1.0) * lim_pan
+    let front = gota.math.clampf(dir.dot(fwd_u), -1.0, 1.0)
+    let rear_damp = gota.math.lerpf(0.85, 1.0, front * 0.5 + 0.5)
+    SpatialParams {
+        gain: gota.math.clampf(atten * rear_damp, 0.0, 1.0)
+        pan
+    }
+}
+
 pub fn SoundQueue.push_world(mut q: SoundQueue, cue_id: u32, world_x: f32, half_span: f32, vol: f32, pitch: f32) -> bool {
     q.push(cue_id, vol, pitch, world_x_to_pan(world_x, half_span, DEFAULT_MAX_PAN))
+}
+
+pub fn SoundQueue.push_3d(
+    mut q: SoundQueue,
+    cue_id: u32,
+    source_pos: gota.math.Vec3,
+    listener_pos: gota.math.Vec3,
+    listener_right: gota.math.Vec3,
+    listener_fwd: gota.math.Vec3,
+    ref_dist: f32,
+    max_dist: f32,
+    vol_scale: f32,
+    pitch_scale: f32,
+) -> bool {
+    if !audio_is_finite(vol_scale) || !audio_is_finite(pitch_scale) || vol_scale <= 0.001 {
+        return false
+    }
+    let sp = spatialize_3d(
+        source_pos,
+        listener_pos,
+        listener_right,
+        listener_fwd,
+        ref_dist,
+        max_dist,
+        DEFAULT_MAX_PAN,
+    )
+    let vol = sp.gain * vol_scale
+    if !(vol > 0.001) { return false }
+    q.push(cue_id, vol, pitch_scale, sp.pan)
 }
 
 pub fn SoundQueue.merge_into(mut src: SoundQueue, mut dst: SoundQueue) -> u32 {
