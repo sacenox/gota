@@ -1,35 +1,34 @@
 # Contributing to Gota
 
-Thank you for helping build a code-first, agent-native 3D game engine in Blood.
+Thanks for helping build Gota, a code-first 2D and 3D game engine in Blood.
 
 ## Prerequisites
 
-- **Blood `0.0.28`** (`blood --version`) — download release binaries from [anomalyco/blood/releases](https://github.com/anomalyco/blood/releases/tag/v0.0.28).
-- **`wasm-ld` (`lld`)** — required to link `wasm32-unknown-unknown` builds (`apt install lld` / `pacman -S lld` / `brew install lld`).
-- **Node.js 20+** — required for `scripts/bench.sh` and JS syntax checks (`node --check`).
-- **Chromium or Firefox** — required for GPU/CPU pass profiling and screenshots (`scripts/bench.sh --shots build/shots`). `scripts/shots.sh` also uses `agent-browser` and `caddy`.
-- **Static HTTP server** — `python3 -m http.server`, `npx serve`, or `caddy` to serve `examples/sandbox/web/` locally.
+- Blood `0.0.28` (`blood --version`) from [anomalyco/blood/releases](https://github.com/anomalyco/blood/releases/tag/v0.0.28).
+- `wasm-ld` (`lld`) for linking `wasm32-unknown-unknown` builds (`apt install lld` / `pacman -S lld` / `brew install lld`).
+- Node.js 20+ for `scripts/bench.sh` and JS syntax checks (`node --check`).
+- Chromium or Firefox for GPU/CPU pass profiling and screenshots (`scripts/bench.sh --shots build/shots`). `scripts/shots.sh` also uses `agent-browser` and `caddy`.
+- A static HTTP server (`python3 -m http.server`, `npx serve`, or `caddy`) to serve `examples/sandbox/web/` and `examples/fps_starter/web/`.
 
 ## Development Workflow
 
 1. Fork and clone `sacenox/gota`, then create a focused branch.
-2. Run the full workspace test suite:
+2. Run the workspace test suite:
 
 ```bash
 ./scripts/test-all.sh
 ```
 
-3. Build both example WASM targets and verify zero regressions in a live browser:
+3. Build both example WASM targets and verify zero console or WebGL errors in a browser:
 
 ```bash
 ./scripts/build.sh
 ./scripts/bench.sh --browser chromium --res 1280x720 --frames 30 --shots build/bench-shots
 ```
 
-4. Benchmark GPU/CPU pass timings across Chromium and Firefox when touching `pkg/render`, `pkg/rig`, `pkg/camera`, or `web/gpu.js`:
+4. Profile Chromium and Firefox pass timings when changing `pkg/render`, `pkg/rig`, `pkg/camera`, or `web/gpu.js`:
 
 ```bash
-./scripts/bench.sh --browser chromium --res 1280x720 --frames 30
 ./scripts/bench.sh --res 1920x1080,1280x720 --out build/bench.json
 ```
 
@@ -37,31 +36,33 @@ Thank you for helping build a code-first, agent-native 3D game engine in Blood.
 
 Before opening a large PR for a new package (such as `gota.nav` or `gota.net`), check [ROADMAP.md](ROADMAP.md) and open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml) or [Discussion](https://github.com/sacenox/gota/discussions) to align on the API surface.
 
-Every runtime package under `pkg/<name>/` must follow these constraints:
+Every runtime package under `pkg/<name>/` follows five rules:
 
-1. **Declare `caps: []`** in `pkg/<name>/package.blood` so the package stays pure, deterministic, and portable across `wasm32-unknown-unknown` and native targets.
-2. **Avoid frame-loop heap churn** — prefer value types, `@repr(C)` layouts, fixed-capacity buffers, and caller-provided output slices.
-3. **Keep dependencies minimal** — depend only on Blood's standard library and existing `gota.*` packages.
-4. **Ship deterministic unit tests** in `pkg/<name>/<name>_tests.blood` runnable via `./scripts/test-all.sh`.
-5. **Preserve the thin JS boundary** — never move simulation, math, animation, or UI layout logic into `web/*.js`. Expose custom shader needs through `bootGame({ shaders })` ([docs/shaders.md](docs/shaders.md)).
+1. Declare `caps: []` in `pkg/<name>/package.blood` so the package compiles cleanly on `wasm32-unknown-unknown` and native targets.
+2. Avoid frame-loop heap allocation; use value types, `@repr(C)` layouts, fixed-capacity buffers, and caller-provided output slices.
+3. Depend only on Blood's standard library and existing `gota.*` packages.
+4. Ship deterministic unit tests in `pkg/<name>/<name>_tests.blood` runnable via `./scripts/test-all.sh`.
+5. Keep simulation, math, animation, and UI layout out of `web/*.js`; expose custom shaders via `bootGame({ shaders })` ([docs/shaders.md](docs/shaders.md)).
 
 ## Working with AI Coding Agents
 
-Gota welcomes PRs authored with or by AI coding agents. Point your agent at [AGENTS.md](AGENTS.md) before starting work. Key rules enforced in review:
+Gota welcomes PRs authored with or by coding agents. Point agents at [AGENTS.md](AGENTS.md) first. Review enforces four core rules:
 
-- **Blood for everything:** Implement runtime logic, math, rigging, font generation, GLB processing, and audio QA in `.blood`. Avoid Python or external Blender scripts.
-- **Zero comments in code and config:** Omit `//`, `/* */`, and `#` comments in `.blood`, `.js`, shell scripts, and config files (required shebangs `#!/bin/sh` and `#!/usr/bin/env bash` excepted). Express rationale in commit messages, PR descriptions, and `docs/`.
-- **Real verification:** Run `./scripts/test-all.sh`, inspect live WebGL2 screenshots when visuals change, and verify zero console/WebGL errors.
-- **Conventional commits:** Group related changes into clean, logical commits (`feat:`, `fix:`, `perf:`, `docs:`, `chore:`).
+- Write runtime logic, math, rigging, font generation, GLB processing, and audio QA in `.blood` rather than Python or external Blender scripts.
+- Omit `//`, `/* */`, and `#` comments in `.blood`, `.js`, shell scripts, and config files (required shebangs `#!/bin/sh` and `#!/usr/bin/env bash` excepted). Put rationale in commit messages, PR descriptions, and `docs/`.
+- Run `./scripts/test-all.sh`, inspect live WebGL2 screenshots when visuals change, and verify zero console or WebGL errors.
+- Group related changes into conventional commits (`feat:`, `fix:`, `perf:`, `docs:`, `chore:`).
 
-## Pull Request Checklist
+## Pre-Push Anti-Slop & Hygiene Checklist
 
-- [ ] `./scripts/test-all.sh` passes with zero failures.
-- [ ] `./scripts/build.sh` builds both `examples/sandbox` and `examples/fps_starter` cleanly for `wasm32-unknown-unknown`.
-- [ ] `node --check web/*.js` and `bash -n scripts/*.sh` pass.
-- [ ] Zero comments added in `.blood`, `.js`, `.sh`, or `.yml` files (beyond required shebangs).
-- [ ] Visual or renderer changes include live screenshot inspection and/or `scripts/bench.sh` numbers.
-- [ ] Docs (`README.md`, `docs/shaders.md`, `ROADMAP.md`) reflect any public API or CLI changes.
+Before pushing any commit or opening a PR, run this pass over your diff:
+
+- [ ] Prose reads in plain human engineering voice: zero contrast rhetoric ("Traditional X; we flip the stack"), zero bold-lead bullet walls, at most 5 em dashes per doc, and zero buzzwords (`artisanal`, `handcrafted`, `snappy`, `seamless`, `pillars`, `high-impact`, `verbatim`, `flagship`, `comprehensive`).
+- [ ] Every quoted version, test count, FPS number, and `.wasm` size matches the current build.
+- [ ] Public docs lead with real in-engine screenshots (never AI concept art at the top) and real-gameplay `1280x640` social previews.
+- [ ] Dead helpers, redundant wrappers, and code comments (beyond required shebangs) stay out of the diff.
+- [ ] `./scripts/test-all.sh`, `blood check`, `./scripts/build.sh`, `node --check web/*.js`, and `bash -n scripts/*.sh` pass locally (no GitHub Actions CI workflows).
+- [ ] Docs (`README.md`, `docs/*.md`, `ROADMAP.md`) match any public API or CLI changes.
 
 ## Community
 
