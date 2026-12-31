@@ -1,0 +1,22 @@
+Package {
+    name: "gota_native_3d"
+    src: "."
+    entry: "gota_native_3d.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    test_caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
+        Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
+        Dep { name: "gota.audio_out", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "gota.gltf", caps: [] }
+        Dep { name: "gota.native_host", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "gota_fps_starter", caps: [], allow_ffi: true }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.camera", caps: [] }
+        Dep { name: "gota.font", caps: [] }
+        Dep { name: "gota.audio", caps: [] }
+        Dep { name: "gota.input", caps: [] }
+        Dep { name: "gota.math", caps: [] }
+    ]
+}
