@@ -420,9 +420,10 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     let asset_dir = if cli.asset_dir.len() > 0u64 {
         cli.asset_dir.clone()
     } else {
-        match (try gota.native_host.resolve_asset_dir("index.html", ["web", "../web"])) {
-            .Ok(dir) => dir
-            .Err(_) => "web"
+        let found: Option<str> = try gota.native_host.resolve_asset_dir("index.html", ["web", "../web"])
+        match move found {
+            .Some(dir) => dir
+            .None => "web"
         }
     }
     let empty_cues: [str; 0] = []
@@ -836,9 +837,10 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     let asset_dir = if cli.asset_dir.len() > 0u64 {
         cli.asset_dir.clone()
     } else {
-        match (try gota.native_host.resolve_asset_dir("index.html", ["web", "../web"])) {
-            .Ok(dir) => dir
-            .Err(_) => "web"
+        let found: Option<str> = try gota.native_host.resolve_asset_dir("index.html", ["web", "../web"])
+        match move found {
+            .Some(dir) => dir
+            .None => "web"
         }
     }
     let empty_cues: [str; 0] = []
