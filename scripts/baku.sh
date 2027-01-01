@@ -15,8 +15,8 @@ if [ -z "${BLOOD:-}" ]; then
     BLOOD="$HOME/.blood/toolchains/v${req_ver}/blood"
   elif [ -x "$HOME/.blood/toolchains/v0.0.28/blood" ]; then
     BLOOD="$HOME/.blood/toolchains/v0.0.28/blood"
-  elif [ -x "$HOME/.blood/toolchains/v0.0.29/blood" ]; then
-    BLOOD="$HOME/.blood/toolchains/v0.0.29/blood"
+  elif [ -x "$HOME/.blood/toolchains/v0.0.30/blood" ]; then
+    BLOOD="$HOME/.blood/toolchains/v0.0.30/blood"
   else
     BLOOD="$(command -v blood)"
   fi

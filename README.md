@@ -5,11 +5,11 @@
   <a href="https://github.com/sacenox/gota/releases"><img src="https://img.shields.io/github/v/release/sacenox/gota?style=flat-square&color=c9121e" alt="Release"></a>
 </p>
 
-Gota provides 2D and 3D game engine packages written in [Blood](https://github.com/anomalyco/blood) (`0.0.29`) that run on WebAssembly (`wasm32-unknown-unknown`) with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell (`web/`) and natively on Linux (Wayland, X11, and Headless via runtime-loaded EGL 1.5, GLES 3.0, PipeWire/PulseAudio/ALSA) and Windows 11 (`x86_64-pc-windows-msvc` via runtime-loaded Win32, WGL OpenGL 3.3 Core, WASAPI, and Winsock2 TCP/UDP networking). All 13 core runtime packages under `pkg/` declare `caps: []` and run under `blood test` without a GPU.
+Gota provides 2D and 3D game engine packages written in [Blood](https://github.com/anomalyco/blood) (`0.0.30`) that run on WebAssembly (`wasm32-unknown-unknown`) with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell (`web/`) and natively on Linux (Wayland, X11, and Headless via runtime-loaded EGL 1.5, GLES 3.0, PipeWire/PulseAudio/ALSA) and Windows 11 (`x86_64-pc-windows-msvc` via runtime-loaded Win32, WGL OpenGL 3.3 Core, WASAPI, and Winsock2 TCP/UDP networking). All 13 core runtime packages under `pkg/` declare `caps: []` and run under `blood test` without a GPU.
 
 ## Status & Limitations
 
-- Pre-alpha (`v0.10.1`) targeting Blood `0.0.29`; APIs still shift between minor releases.
+- Pre-alpha (`v0.10.2`) targeting Blood `0.0.30`; APIs still shift between minor releases.
 - Ships a browser WebGL2 shell (`web/`) and native Linux and Windows 11 hosts (`pkg/native_host` + `pkg/{window,gl,audio_out}`) with zero third-party link-time dependencies; macOS remains unplanned for now.
 - Ships no visual scene editor by design; games define scenes, UI layout, and asset manifests in Blood code.
 - Current renderer ceilings: 16 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per draw, and a single 2048px directional shadow map.
@@ -27,7 +27,7 @@ All five games below run live in WebGL2 on `gota` `v0.7.0`.
 
 ## Quick Start
 
-Requires Blood `0.0.29` ([releases](https://github.com/anomalyco/blood/releases/tag/v0.0.29)), `wasm-ld` (`lld`), and a static HTTP server (`python3 -m http.server` or `caddy`). `scripts/bench.sh` also uses Node.js 22+ and Chromium or Firefox. Open `examples/sandbox/web/` or `examples/fps_starter/web/` after starting the server:
+Requires Blood `0.0.30` ([releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30)), `wasm-ld` (`lld`), and a static HTTP server (`python3 -m http.server` or `caddy`). `scripts/bench.sh` also uses Node.js 22+ and Chromium or Firefox. Open `examples/sandbox/web/` or `examples/fps_starter/web/` after starting the server:
 
 ```bash
 git clone https://github.com/sacenox/gota.git && cd gota
@@ -38,7 +38,7 @@ python3 -m http.server 4190
 Scaffold a new external dual-target (WebAssembly + native Linux/Windows 11) project in one command:
 
 ```bash
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.1
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.2
 cd /path/to/my_game && blood pkg lock && blood check && blood test && ./scripts/build.sh
 ```
 
@@ -68,9 +68,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/math" } }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/render" } }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/camera" } }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/camera" } }
     ]
 }
 ```
@@ -145,7 +145,7 @@ pub fn step(mut s: State, dt: f32, width: u32, height: u32, mut cmd: [u32], mut 
 }
 ```
 
-Add `web/index.html` (importing `web/main.js` with `import { bootGame } from './shell.js'; bootGame({ wasmUrl: 'my_game.wasm', ffiPrefix: 'game' });`), fetch the `v0.10.1` shell files, compile, and serve:
+Add `web/index.html` (importing `web/main.js` with `import { bootGame } from './shell.js'; bootGame({ wasmUrl: 'my_game.wasm', ffiPrefix: 'game' });`), fetch the `v0.10.2` shell files, compile, and serve:
 
 ```html
 <!doctype html>
@@ -156,7 +156,7 @@ Add `web/index.html` (importing `web/main.js` with `import { bootGame } from './
 ```
 
 ```bash
-for f in audio.js glb.js gpu.js net.js shell.js; do curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.10.1/web/$f" -o "web/$f"; done
+for f in audio.js glb.js gpu.js net.js shell.js; do curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.10.2/web/$f" -o "web/$f"; done
 blood pkg lock && blood check
 blood build my_game --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o web/my_game.wasm
 python3 -m http.server 4190 --directory web
@@ -172,7 +172,7 @@ Install the skill into any external game repository (Codex, Antigravity, Claude 
 npx skills add sacenox/gota --skill gota
 ```
 
-Pair this skill with the Blood `0.0.29` compiler skill (shipped with the Blood toolchain) and the Baku (`ba`) skill/guide (`ba guide`) when authoring 3D assets.
+Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood toolchain) and the Baku (`ba`) skill/guide (`ba guide`) when authoring 3D assets.
 
 ## Packages & Documentation
 

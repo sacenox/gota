@@ -354,7 +354,7 @@ pub fn State.step(
     gota.ui.draw_banner_toast(
         mut w, mut cmd, mut data, atlas, header_r,
         "GOTA FPS LOOKDEV",
-        "V0.10.1  |  IBL + SSAO + TANGENT + AGX + 5-MIP BLOOM",
+        "V0.10.2  |  IBL + SSAO + TANGENT + AGX + 5-MIP BLOOM",
         18.0, 0.92, theme,
     )
 

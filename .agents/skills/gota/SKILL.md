@@ -1,11 +1,11 @@
 ---
 name: gota
-description: Build, port, test, and ship 2D and 3D games with the Gota engine in Blood 0.0.29 for WebAssembly (WebGL2, Web Audio, WebRTC) and native Linux/Windows 11 desktop. Use when creating or editing Gota game projects, Baku (`ba`) 3D assets, 2D sprite atlases, SDF fonts, `gota.*` packages, `shaders/*.glsl`, `web/*.js` shells, or multiplayer co-op lobbies. Do not use for non-game Blood apps or Blood compiler work.
+description: Build, port, test, and ship 2D and 3D games with the Gota engine in Blood 0.0.30 for WebAssembly (WebGL2, Web Audio, WebRTC) and native Linux/Windows 11 desktop. Use when creating or editing Gota game projects, Baku (`ba`) 3D assets, 2D sprite atlases, SDF fonts, `gota.*` packages, `shaders/*.glsl`, `web/*.js` shells, or multiplayer co-op lobbies. Do not use for non-game Blood apps or Blood compiler work.
 ---
 
 # Gota
 
-Code-first 2D and 3D game engine in Blood `0.0.29` targeting WebAssembly (`wasm32-unknown-unknown`) and native Linux and Windows 11 desktops.
+Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm32-unknown-unknown`) and native Linux and Windows 11 desktops.
 
 - Delegate Blood syntax, ownership, effects, and `std` APIs to the `blood` skill or `blood guide`. Inspect exact Gota signatures with `blood map --sig 'gota.<pkg>.*'` instead of guessing.
 - Do not read all `references/*.md` upfront. Load only the 1 or 2 cookbooks needed for the active task from [Reference Cookbooks](#reference-cookbooks).
@@ -14,7 +14,7 @@ Code-first 2D and 3D game engine in Blood `0.0.29` targeting WebAssembly (`wasm3
 
 | Never reach for | Use instead |
 | :--- | :--- |
-| Blender GUI or Python (`bpy`, `PIL`, `numpy`, `scipy`) | Baku (`ba`) in Blood for 3D modeling/rigging/baking and Blood `0.0.29` tools |
+| Blender GUI or Python (`bpy`, `PIL`, `numpy`, `scipy`) | Baku (`ba`) in Blood for 3D modeling/rigging/baking and Blood `0.0.30` tools |
 | Node, npm, Vite, Three.js, Pixi, React | Zero-dependency `web/{shell,gpu,glb,audio,net}.js` via `scripts/sync-web.sh` |
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
 | Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shadersDir })` and `ShaderHooks.load_dir` |
@@ -32,11 +32,11 @@ my_game/
   workspace.blood          # game, native/vendor/gota/{window,gl,audio_out,native_host}, native
   game/                    # pure caps: [] simulation + WASM @export FFI
   native/                  # Linux & Windows 11 launcher
-    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.1
+    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.2
   web/                     # index.html, main.js, synced {audio,glb,gpu,net,shell}.js, assets/, shaders/
 ```
 
-Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.1 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
+Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.2 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
 
 ### `State.new()` and `State.init()` Contract
 
@@ -65,9 +65,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/math" }, caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/camera" }, caps: [] }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/camera" }, caps: [] }
     ]
 }
 ```
@@ -178,9 +178,9 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 
 ```bash
 ./scripts/test-all.sh && ./scripts/build.sh
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.1
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.1
-./scripts/sync-native.sh /path/to/my_game --tag v0.10.1
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.2
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.2
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.2
 ./scripts/baku.sh run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb && chmod 0644 web/assets/asset.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood

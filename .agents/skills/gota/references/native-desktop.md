@@ -4,11 +4,11 @@
 
 ## Vendoring Native Packages (`scripts/sync-native.sh` & `scripts/new-project.sh`)
 
-Blood `0.0.29` forbids `std.Unsafe` inside `.Git` dependencies. External game workspaces keep pure `caps: []` packages (`gota.math`, `gota.render`, `gota.net`, etc.) on `.Git` refs and vendor the four FFI host packages (`window`, `gl`, `audio_out`, `native_host`) locally under `native/vendor/gota/`. Start fresh projects with `./scripts/new-project.sh <dest> [--2d|--3d] --tag v0.10.1`, or sync existing projects:
+Blood `0.0.30` forbids `std.Unsafe` inside `.Git` dependencies. External game workspaces keep pure `caps: []` packages (`gota.math`, `gota.render`, `gota.net`, etc.) on `.Git` refs and vendor the four FFI host packages (`window`, `gl`, `audio_out`, `native_host`) locally under `native/vendor/gota/`. Start fresh projects with `./scripts/new-project.sh <dest> [--2d|--3d] --tag v0.10.2`, or sync existing projects:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.10.1
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.1
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.2
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.2
 ```
 
 Both sync scripts accept `--tag <vX.Y.Z>`, `--branch <name>`, or `--rev <sha>`. When syncing from an untagged local checkout, `sync-native.sh` emits portable `.Git { rev: "<HEAD>" }` dependencies by default (pass `--local-paths` only inside a shared monorepo workspace). Run `blood pkg lock` inside your game repo after updating `.Git` dependencies.
@@ -43,8 +43,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/net" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }

@@ -2,6 +2,12 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.10.2] - 2027-01-01
+
+### Changed
+- Migrated the workspace, all 13 pure `caps: []` runtime packages, all 4 native Linux/Windows 11 host packages (`window`, `gl`, `audio_out`, `native_host`), all 3 CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), all WASM and native examples, `scripts/baku.sh`, documentation (`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `docs/native-host.md`, `pkg/*/README.md`), and `.agents/skills/gota/` to Blood `0.0.30` (`#b47e811c` Linux, `#29ac5249` Windows 11). All packages compiled and passed cleanly under Blood `0.0.30` lent-local ownership diagnostics with zero runtime code changes.
+- Updated HUD subtitles in `examples/sandbox/game/sandbox.blood` (`BLOOD 0.0.30`) and `examples/fps_starter/game/fps_starter.blood` (`V0.10.2`).
+
 ## [0.10.1] - 2027-01-01
 
 ### Added

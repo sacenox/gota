@@ -4,7 +4,7 @@ Thanks for helping build Gota, a code-first 2D and 3D game engine in Blood.
 
 ## Prerequisites
 
-- Blood `0.0.29` (`blood --version`) from [anomalyco/blood/releases](https://github.com/anomalyco/blood/releases/tag/v0.0.29).
+- Blood `0.0.30` (`blood --version`) from [anomalyco/blood/releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30).
 - `wasm-ld` (`lld`) for linking `wasm32-unknown-unknown` builds (`apt install lld` / `pacman -S lld` / `brew install lld`).
 - Node.js 20+ for `scripts/bench.sh` and JS syntax checks (`node --check`).
 - Chromium or Firefox for GPU/CPU pass profiling and screenshots (`scripts/bench.sh --shots build/shots`). `scripts/shots.sh` also uses `agent-browser` and `caddy`.

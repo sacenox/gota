@@ -1,6 +1,6 @@
 # Gota Agent Guide
 
-Gota provides a code-first, agent-native 2D and 3D game engine framework written in Blood (`0.0.29`) for WebAssembly (`wasm32-unknown-unknown`) and native Linux and Windows 11 desktop targets, paired with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell.
+Gota provides a code-first, agent-native 2D and 3D game engine framework written in Blood (`0.0.30`) for WebAssembly (`wasm32-unknown-unknown`) and native Linux and Windows 11 desktop targets, paired with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell.
 
 ## Layout
 

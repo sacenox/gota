@@ -4,7 +4,7 @@ Author all 3D models, UVs, rigs, material bakes, and GLB processing in Blood thr
 
 ## Warm-Session Baku Workflow
 
-Keep one Baku session warm across edits so the scene and Cycles worker stay loaded between runs. Current `ba` (`0.0.0-dev-151` and `sacenox/baku`) requires Blood `0.0.28` (`BLOOD=$HOME/.blood/toolchains/v0.0.28/blood`) while game code compiles on Blood `0.0.29`. Use `./scripts/baku.sh` inside a `gota` checkout (auto-detects the Blood version `ba` expects) or set `BLOOD` explicitly before calling `ba`:
+Keep one Baku session warm across edits so the scene and Cycles worker stay loaded between runs. Current `ba` (`0.0.0-dev-151` and `sacenox/baku`) requires Blood `0.0.28` (`BLOOD=$HOME/.blood/toolchains/v0.0.28/blood`) while game code compiles on Blood `0.0.30`. Use `./scripts/baku.sh` inside a `gota` checkout (auto-detects the Blood version `ba` expects) or set `BLOOD` explicitly before calling `ba`:
 
 ```bash
 ./scripts/baku.sh run asset.blood --session s01 --preset workbench --views four_angles --rulers --render build/blockout.png
