@@ -166,7 +166,9 @@ priv fn fmt_f32_clean(v: f32) -> str {
 priv fn emit_collision_blood(ns: str, tris: [gota.physics.Tri], bvh_nodes: u64) -> str {
     let out = "namespace $ns\n\n"
     out.push("pub const COLLISION_TRI_COUNT: u32 = ${tris.len}\n")
-    out.push("pub const COLLISION_BVH_NODE_COUNT: u32 = ${bvh_nodes}\n\n")
+    out.push("pub const COLLISION_BVH_NODE_COUNT: u32 = ${bvh_nodes}\n")
+    out.push("pub const COL_BIN_TRIS: u64 = ${tris.len}\n")
+    out.push("pub const COL_BIN_NODES: u64 = ${bvh_nodes}\n\n")
     out.push("pub fn push_collision_tris(mut tris: Vec<gota.physics.Tri>) {\n")
     for i in 0u64..tris.len {
         let t = tris[i]
@@ -176,7 +178,7 @@ priv fn emit_collision_blood(ns: str, tris: [gota.physics.Tri], bvh_nodes: u64) 
     out
 }
 
-pub fn run_collision(cfg: CollisionConfig) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
+pub fn run_collision(cfg: CollisionConfig) -> (u64, u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
     if cfg.out_blood.len() == 0u64 && cfg.out_bin.len() == 0u64 {
         fail ToolError { message: "Specify --out <out.blood> and/or --out-bin <out.gcol>." }
     }
@@ -235,6 +237,7 @@ pub fn run_collision(cfg: CollisionConfig) -> (u64, u64) needs { std.sys.Fs } fa
 
     let bvh = gota.physics.Bvh.build(tris.view_of())
     let (node_count, tri_count) = bvh.counts()
+    std.sys.Stdio.write_err_bytes("collision: COL_BIN_TRIS=${tri_count}, COL_BIN_NODES=${node_count}\n")?
 
     if cfg.out_blood.len() > 0u64 {
         let bdir = parent_dir_of(cfg.out_blood)
