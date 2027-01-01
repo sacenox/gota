@@ -187,3 +187,124 @@ test "ribbon surface mesh hugs surface normal, tiles arc-length uvs, and guards 
         assert tiny_idx[k] < 4
     }
 }
+
+priv fn find_draw_mesh(cmd: [u32], cmd_len: u64, mesh_id: u32) -> Option<(u32, u64)> {
+    let i: u64 = 0
+    while i + 1 < cmd_len {
+        let op = cmd[i]
+        let argc = cmd[i + 1].to_u64()
+        if op == gota.render.CMD_DRAW_MESH && argc >= 3 && i + 5 <= cmd_len {
+            if cmd[i + 2] == mesh_id {
+                return .Some((cmd[i + 3], cmd[i + 4].to_u64()))
+            }
+        }
+        i += 2 + argc
+    }
+    .None
+}
+
+test "vfx pools default to alpha blend and zero emissive, and emit FLAG_ADDITIVE plus HDR emissive when enabled" {
+    let particles = ParticlePool.new()
+    let p = DEAD_PARTICLE
+    p.pos = gota.math.vec3(0.0, 1.0, 0.0)
+    p.start_size = 0.5
+    p.end_size = 0.2
+    p.lifetime = 1.0
+    particles.spawn(p)
+
+    let ribbon = RibbonTrail.new(0.05)
+    let _ = ribbon.push_point(gota.math.vec3(0.0, 1.0, 0.0), 0.2, 1.0, 0.4, 0.8, 1.0, 1.0)
+    let _ = ribbon.push_point(gota.math.vec3(1.0, 1.0, 0.0), 0.2, 1.0, 0.4, 0.8, 1.0, 1.0)
+
+    let decals = DecalPool.new()
+    decals.spawn(
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 1.0, 0.0),
+        gota.math.vec3(0.0, 0.0, -1.0),
+        0.5, 0.5, 1.0,
+        1.0, 0.5, 0.2, 1.0,
+    )
+
+    let cmd = [0u32; 256]
+    let data = [0.0f32; 4096]
+    let idx = [0u32; 1024]
+    let w_def = gota.render.CmdWriter.new()
+    let _ = emit_to_render(
+        particles, ribbon, decals,
+        mut w_def, mut cmd, mut data, mut idx,
+        gota.math.vec3(0.0, 2.0, 4.0),
+        40, 41, 42,
+    )
+
+    let def_ids: [u32; 3] = [40, 41, 42]
+    for k in 0u64..3u64 {
+        let .Some((flags, off)) = find_draw_mesh(cmd, w_def.cmd_len, def_ids[k]) else { assert false; return }
+        assert (flags & gota.render.FLAG_ALPHA_BLEND) != 0
+        assert (flags & gota.render.FLAG_ADDITIVE) == 0
+        assert data[off + 20] == 0.0
+        assert data[off + 21] == 0.0
+        assert data[off + 22] == 0.0
+    }
+
+    let w_once = gota.render.CmdWriter.new()
+    assert particles.emit_additive(mut w_once, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 2.0, 4.0), 43, 3.5, 1.5, 0.25) == 1
+    assert ribbon.emit_additive(mut w_once, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 2.0, 4.0), 44, 0.5, 4.0, 6.0) == 1
+    assert decals.emit_additive(mut w_once, mut cmd, mut data, mut idx, 45, 5.0, 2.5, 0.75) == 1
+
+    let .Some((pf, po)) = find_draw_mesh(cmd, w_once.cmd_len, 43) else { assert false; return }
+    assert (pf & gota.render.FLAG_ADDITIVE) != 0 && (pf & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[po + 20] == 3.5 && data[po + 21] == 1.5 && data[po + 22] == 0.25
+
+    let .Some((rf, ro)) = find_draw_mesh(cmd, w_once.cmd_len, 44) else { assert false; return }
+    assert (rf & gota.render.FLAG_ADDITIVE) != 0 && (rf & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[ro + 20] == 0.5 && data[ro + 21] == 4.0 && data[ro + 22] == 6.0
+
+    let .Some((df, doff)) = find_draw_mesh(cmd, w_once.cmd_len, 45) else { assert false; return }
+    assert (df & gota.render.FLAG_ADDITIVE) != 0 && (df & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[doff + 20] == 5.0 && data[doff + 21] == 2.5 && data[doff + 22] == 0.75
+
+    particles.set_additive(true)
+    particles.set_emissive(4.0, 2.0, 0.5)
+    ribbon.set_additive(true)
+    ribbon.set_emissive(1.2, 3.4, 5.6)
+    decals.set_additive(true)
+    decals.set_emissive(6.0, 1.0, 0.2)
+
+    let w_cfg = gota.render.CmdWriter.new()
+    let _ = emit_to_render(
+        particles, ribbon, decals,
+        mut w_cfg, mut cmd, mut data, mut idx,
+        gota.math.vec3(0.0, 2.0, 4.0),
+        50, 51, 52,
+    )
+    let .Some((pf2, po2)) = find_draw_mesh(cmd, w_cfg.cmd_len, 50) else { assert false; return }
+    assert (pf2 & gota.render.FLAG_ADDITIVE) != 0 && (pf2 & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[po2 + 20] == 4.0 && data[po2 + 21] == 2.0 && data[po2 + 22] == 0.5
+
+    let .Some((rf2, ro2)) = find_draw_mesh(cmd, w_cfg.cmd_len, 51) else { assert false; return }
+    assert (rf2 & gota.render.FLAG_ADDITIVE) != 0 && (rf2 & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[ro2 + 20] == 1.2 && data[ro2 + 21] == 3.4 && data[ro2 + 22] == 5.6
+
+    let .Some((df2, do2)) = find_draw_mesh(cmd, w_cfg.cmd_len, 52) else { assert false; return }
+    assert (df2 & gota.render.FLAG_ADDITIVE) != 0 && (df2 & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[do2 + 20] == 6.0 && data[do2 + 21] == 1.0 && data[do2 + 22] == 0.2
+
+    let w_surf = gota.render.CmdWriter.new()
+    let surf_flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
+    assert ribbon.emit_surface_mesh(
+        mut w_surf, mut cmd, mut data, mut idx, 53,
+        gota.math.vec3(0.0, 1.0, 0.0), 1.0, 0.0, 1.0,
+        surf_flags, gota.render.SHADING_UNLIT,
+    ) == 1
+    let .Some((sf, so)) = find_draw_mesh(cmd, w_surf.cmd_len, 53) else { assert false; return }
+    assert (sf & gota.render.FLAG_ADDITIVE) != 0 && (sf & gota.render.FLAG_ALPHA_BLEND) == 0
+    assert data[so + 20] == 1.2 && data[so + 21] == 3.4 && data[so + 22] == 5.6
+
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+    particles.set_emissive(-2.0, nan, inf)
+    assert particles.em_r == 0.0 && particles.em_g == 0.0 && particles.em_b == 0.0
+    particles.clear()
+    assert particles.additive
+}

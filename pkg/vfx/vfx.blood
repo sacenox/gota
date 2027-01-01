@@ -1,5 +1,14 @@
 namespace gota.vfx
 
+priv fn vfx_blend_flags(additive: bool) -> u32 {
+    let blend = if additive { gota.render.FLAG_ADDITIVE } else { gota.render.FLAG_ALPHA_BLEND }
+    blend | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
+}
+
+priv fn sanitize_em(v: f32) -> f32 {
+    if v > 0.0 && v - v == 0.0 && v < 1.0e30 { v } else { 0.0 }
+}
+
 @repr(C)
 @derive(Copy)
 pub struct VfxEmitStats {
