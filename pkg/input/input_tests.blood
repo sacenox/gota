@@ -132,3 +132,16 @@ test "sustained fast look deltas pass after idle and clear_all resets gamepad an
     let (dx, dy) = c.consume_look()
     assert dx == 0.0 && dy == 0.0
 }
+
+test "consume_jump_pressed fires directly without coyote arming and clears queued edge" {
+    let s = InputState.new()
+    s.on_scancode(KEY_SPACE, true)
+    assert !s.consume_jump()
+    assert s.consume_jump_pressed()
+    assert !s.consume_jump_pressed()
+    assert s.jump_buffer_timer == 0.0
+
+    s.on_gamepad(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, PAD_JUMP, true)
+    assert s.consume_jump_pressed()
+    assert !s.consume_jump_pressed()
+}

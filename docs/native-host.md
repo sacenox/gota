@@ -9,16 +9,22 @@
 
 Blood `0.0.29` restricts `std.Unsafe` in `.Git` dependencies, so native launchers vendor `pkg/{window,gl,audio_out,native_host}` under `native/vendor/gota/` while the game simulation package keeps `caps: []` and imports pure runtime packages from git tags.
 
-Sync the four native packages into `native/vendor/gota/`, exclude `*_tests.blood` so external workspace `blood test` runs cleanly without `gota` repo fixtures, rewrite `native_host/package.blood`'s six pure `caps: []` dependencies to match `--tag` (or local paths when omitted), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
+Sync the four native packages into `native/vendor/gota/`, exclude `*_tests.blood` so external workspace `blood test` runs cleanly without `gota` repo fixtures, rewrite `native_host/package.blood`'s six pure `caps: []` dependencies to portable `.Git` refs (`--tag`, `--branch`, `--rev`, or `HEAD` rev by default; pass `--local-paths` only inside a shared monorepo workspace), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.9.2
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.1
 ```
 
-Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `net.js`, `shell.js`) with `0644` permissions:
+Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `net.js`, `shell.js`) with `0644` permissions (`--tag`, `--branch`, or `--rev`):
 
 ```bash
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.9.2
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.1
+```
+
+To scaffold a complete external dual-target workspace (`workspace.blood`, `game/`, `native/`, `web/`, `scripts/build.sh`, plus synced vendor packages) in one command:
+
+```bash
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.1
 ```
 
 Configure the game root `workspace.blood` to cover the pure simulation package, the vendored native host packages, and the native desktop binary:
@@ -47,8 +53,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.2", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.2", path: "pkg/net" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
@@ -133,10 +139,10 @@ Create either renderer on an active `gota.gl.Gl` context and call `destroy(gl)` 
 | `Renderer2D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 2D sprite, normal-map lighting, shadow pre-pass, bloom, post, and UI pipelines |
 | `Renderer3D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 3D PBR, 2048px directional shadow, `MASK` cutout shadow, skybox, bloom, outline, post, and UI pipelines |
 | `r.resize(gl, w, h)` | Rebuilds scene and half-resolution bloom FBOs when framebuffer dimensions change |
-| `r.upload_texture_png(gl, tex_id, bytes, opts)` | Decodes PNG or baseline JPEG via `decode_image`, applies premultiplied alpha or `fix_alpha_edges_rgba` for straight alpha and normal maps |
-| `r3d.load_manifest_dir(gl, base_dir, manifest_rel)` | Loads GLB assets from `manifest.json` (`id >= 0`), honoring explicit `doubleSided` fields |
+| `r.upload_texture_png(gl, tex_id, bytes, opts)` | Decodes PNG or baseline JPEG via `decode_image`; `TextureOptions { normal: true }` disables premultiplication and enables `fix_alpha_edges_rgba` automatically, while SDF fonts use `TextureOptions { format: .SdfR8, premultiply_alpha: false }` |
+| `r3d.load_manifest_dir(gl, base_dir, manifest_rel)` | Loads GLB assets from `manifest.json` (`id` `0..127`; `0` works independently of texture slot `0`), honoring explicit `doubleSided` fields |
 | `r3d.load_manifest_dir_with(gl, base_dir, manifest_rel, default_ds)` | Same manifest loader with a fallback `DoubleSidedMode` (`.Off`, `.Gltf`, `.Always`) matching `bootGame({ assetOptions })` |
-| `r.execute(gl, cmd, cmd_len, data, data_len, [idx,] target_fbo)` | Runs the command stream into swapchain `0` or an offscreen FBO |
+| `r.execute(gl, cmd, cmd_len, data, data_len, [idx,] target_fbo)` | Runs the command stream into swapchain `0` or an offscreen FBO (`data_len` and `idx_len` accept the full backing buffer lengths `data.len()` and `idx.len()`) |
 | `r.execute_with_audio(..., audio_tx)` | Runs graphics and dispatches `CMD_AUDIO_EVENTS`, `CMD_AUDIO_LOOPS`, and `CMD_AUDIO_MUTE` to `gota.audio_out` |
 
 On Windows, `gota.gl.GlContext.create` initializes WGL through `opengl32.dll`, upgrades the context to OpenGL 3.3 Core via `wglCreateContextAttribsARB`, controls vsync via `wglSwapIntervalEXT`, and supports `NativeSurface.Headless` via a hidden Win32 window for offscreen FBO rendering. Inside `Gl.compile_shader`, desktop GL contexts automatically run `translate_glsl_es300_to_330_core` (`#version 300 es` to `#version 330 core`, stripping `precision highp/mediump/lowp ...;` lines while preserving line counts), so all engine shaders and custom `ShaderHooks` compile unchanged on Windows WGL.
@@ -177,6 +183,7 @@ gota.native_host.validate_shader_hooks_2d(hooks)?
 `InputBridge` maps `gota.window.Event` slices into `gota.input.InputState` and `gota.ui.UiPointer`:
 
 - Call `bridge.begin_frame()` before `bridge.apply_events(events.view_of())`.
+- Call `bridge.sync_into(mut state.input)` before `state.step(...)` to copy held state and drain one-frame look deltas and queued edges without risking stuck inputs; call `bridge.commit_from(state.input)` if syncing timer state back to `bridge.input`.
 - `apply_events` ignores `MOD_CTRL | MOD_ALT | MOD_SUPER` chords on game scancodes (matching `web/shell.js`), clears all held buttons on focus loss, and tracks `right_down` / `right_pressed` / `right_released` alongside `middle_down` / `middle_pressed` / `middle_released`.
 - `keysym_to_ascii(keycode, mods) -> u8` converts printable and numpad keysyms into ASCII (`32..126`), returning `0` for non-printable keys or Ctrl/Alt/Super chords.
 
@@ -188,13 +195,15 @@ Run `gota.audio_out.run_audio_worker(cfg, rx)` on a background `std.tasks` task 
 - `encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)` encodes IMA-ADPCM WAV files that play natively in browsers and `gota.audio_out`.
 - `load_audio_file(path)` decodes `.wav` files directly at `DEFAULT_SAMPLE_RATE` (`48000`) and automatically falls back to a sibling `.wav` when handed a `.mp3` path.
 
-## Opt-In Launcher Utilities (`host_util.blood`)
+## Recommended Launcher Pattern & Utilities (`host_util.blood`)
 
-`pkg/native_host/host_util.blood` removes repeated native runner boilerplate:
+Use `pkg/native_host/host_util.blood` as the primary launcher pattern (see `examples/native_2d/main.blood` and `scripts/new-project.sh`) to eliminate linear `Channel` scope errors and multi-arm `catch` matrices:
 
-- `HostCli.parse(args)` parses `--display` (`auto|wayland|x11|win32|headless`), `--windowed`, `--borderless`, `--fullscreen`, `--mode` (`windowed|borderless|fullscreen`), `--audio` (`auto|pulse|alsa|wasapi|null`), `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join <CODE>`, `+connect_lobby <CODE>`, `--port <N>`, `--name <NAME>`, and `--help`, automatically disabling vsync when `--frames` runs without an explicit vsync flag.
+- `parse_host_cli(args)` wraps `HostCli.parse(args)` (`--display`, `--windowed`, `--borderless`, `--fullscreen`, `--mode`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join`, `+connect_lobby`, `--port`, `--name`, `--help`) into a single `HostUtilError`, automatically disabling vsync when `--frames` runs without an explicit vsync flag.
+- `preload_wav_cues(base_dir, rel_paths) -> Vec<PreloadedClip>` decodes 1-indexed audio cues BEFORE opening the linear `Channel`, and non-failing `send_preloaded_cues(tx, move clips)` posts them inside `Channel.with_receiver` without requiring `?` inside the linear channel closure.
+- `format_window_error`, `format_gl_error`, `format_audio_error`, and `format_host_error` format every native error variant into a single concise string so `run_app` collapses errors into `HostUtilError` and `main()` needs only two `catch` arms.
+- Inside `Channel.with_receiver`, wrap fallible loop steps (`ctx.resize_surface`, `dump_framebuffer_png`, `ctx.swap_buffers`) with `match (try ...)` into `Option<...>` variables and re-fail after `Channel.release(move ch)`.
 - `resolve_asset_dir(marker_rel, candidates)` returns the first candidate directory containing `marker_rel`, falling back to `GOTA_ASSET_DIR`.
-- `load_wav_cues(base_dir, rel_paths, tx)` loads 1-indexed audio cue paths via `load_audio_file` (skipping empty strings) and posts `AudioCmd.LoadClip` to `tx`.
 - `dump_framebuffer_png(gl, fbo, width, height, out_path)` reads RGBA pixels, flips rows top-down, creates parent directories, and writes a `0644` PNG.
 - `xdg_state_path(app_name, file_name)` resolves `%LOCALAPPDATA%\<app_name>\<file_name>` on Windows (falling back to `%APPDATA%` or `%USERPROFILE%\AppData\Local`) and `$XDG_STATE_HOME/<app_name>/<file_name>` (or `$HOME/.local/state/<app_name>/<file_name>`) on Linux, creating the directory.
 

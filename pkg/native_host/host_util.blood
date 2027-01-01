@@ -188,6 +188,117 @@ pub fn resolve_asset_dir(marker_rel: str, candidates: [str]) -> str needs { std.
     fail HostUtilError { message: "Could not locate asset marker '$marker_rel' in any candidate directory or GOTA_ASSET_DIR." }
 }
 
+pub fn format_window_error(e: gota.window.WindowError) -> str {
+    match e {
+        .LibraryLoadFailed { name, detail } => "window library '$name': $detail"
+        .SymbolMissing { library, symbol } => "window library '$library' missing '$symbol'"
+        .DisplayConnectFailed { backend, detail } => "display connect ($backend): $detail"
+        .WindowCreateFailed { backend, detail } => "window create ($backend): $detail"
+        .UnsupportedBackend { name } => "unsupported display backend '$name'"
+        .InvalidState { detail } => "window state: $detail"
+    }
+}
+
+pub fn format_gl_error(e: gota.gl.GlError) -> str {
+    match e {
+        .LibraryLoadFailed { name, detail } => "GL library '$name': $detail"
+        .SymbolMissing { library, symbol } => "GL library '$library' missing '$symbol'"
+        .EglFailed { step, code } => "EGL $step failed ($code)"
+        .ShaderCompileFailed { stage, log } => "$stage shader compile failed:\n$log"
+        .ProgramLinkFailed { log } => "shader program link failed:\n$log"
+        .FramebufferIncomplete { status } => "framebuffer incomplete ($status)"
+        .GlRuntimeError { label, code } => "GL error at $label ($code)"
+        .InvalidState { detail } => "GL state: $detail"
+    }
+}
+
+pub fn format_audio_error(e: gota.audio_out.AudioError) -> str {
+    match e {
+        .LibraryLoadFailed { name, detail } => "audio library '$name': $detail"
+        .SymbolMissing { library, symbol } => "audio library '$library' missing '$symbol'"
+        .DeviceOpenFailed { backend, detail } => "audio device ($backend): $detail"
+        .UnsupportedBackend { name } => "unsupported audio backend '$name'"
+        .MalformedWav { detail } => "malformed audio: $detail"
+        .InvalidState { detail } => "audio state: $detail"
+    }
+}
+
+pub fn format_host_error(e: HostError) -> str {
+    match e {
+        .MalformedPng { detail } => "PNG error: $detail"
+        .MalformedJpeg { detail } => "JPEG error: $detail"
+        .InvalidTextureSlot { tex_id } => "invalid texture slot $tex_id"
+        .Gl { detail } => "host GL error: $detail"
+    }
+}
+
+pub fn parse_host_cli(args: [str]) -> HostCli fails { HostUtilError } {
+    try {
+        HostCli.parse(args)?
+    } catch {
+        HostUtilError { message } => fail HostUtilError { message }
+        std.Malformed { .. } => fail HostUtilError { message: "Malformed numeric CLI argument. Pass --help for usage." }
+        std.Overflow {} => fail HostUtilError { message: "Numeric CLI argument overflow. Pass --help for usage." }
+        gota.window.WindowError.UnsupportedBackend { name } => fail HostUtilError { message: format_window_error(.UnsupportedBackend { name }) }
+        gota.window.WindowError.LibraryLoadFailed { name, detail } => fail HostUtilError { message: format_window_error(.LibraryLoadFailed { name, detail }) }
+        gota.window.WindowError.SymbolMissing { library, symbol } => fail HostUtilError { message: format_window_error(.SymbolMissing { library, symbol }) }
+        gota.window.WindowError.DisplayConnectFailed { backend, detail } => fail HostUtilError { message: format_window_error(.DisplayConnectFailed { backend, detail }) }
+        gota.window.WindowError.WindowCreateFailed { backend, detail } => fail HostUtilError { message: format_window_error(.WindowCreateFailed { backend, detail }) }
+        gota.window.WindowError.InvalidState { detail } => fail HostUtilError { message: format_window_error(.InvalidState { detail }) }
+        gota.audio_out.AudioError.UnsupportedBackend { name } => fail HostUtilError { message: format_audio_error(.UnsupportedBackend { name }) }
+        gota.audio_out.AudioError.LibraryLoadFailed { name, detail } => fail HostUtilError { message: format_audio_error(.LibraryLoadFailed { name, detail }) }
+        gota.audio_out.AudioError.SymbolMissing { library, symbol } => fail HostUtilError { message: format_audio_error(.SymbolMissing { library, symbol }) }
+        gota.audio_out.AudioError.DeviceOpenFailed { backend, detail } => fail HostUtilError { message: format_audio_error(.DeviceOpenFailed { backend, detail }) }
+        gota.audio_out.AudioError.MalformedWav { detail } => fail HostUtilError { message: format_audio_error(.MalformedWav { detail }) }
+        gota.audio_out.AudioError.InvalidState { detail } => fail HostUtilError { message: format_audio_error(.InvalidState { detail }) }
+    }
+}
+
+pub struct PreloadedClip {
+    pub cue_id: u32
+    pub clip: gota.audio_out.AudioClip
+}
+
+pub fn preload_wav_cues(
+    base_dir: str,
+    rel_paths: [str],
+) -> Vec<PreloadedClip> needs { std.sys.Fs } fails { std.sys.IoError, gota.audio_out.AudioError } {
+    let out: Vec<PreloadedClip> = []
+    for i in 0u64..rel_paths.len {
+        let rel = rel_paths[i]
+        if rel.len() == 0u64 {
+            continue
+        }
+        let full = if base_dir.len() > 0u64 { std.path.join(base_dir, rel) } else { rel.clone() }
+        let clip = gota.audio_out.load_audio_file(full)?
+        out.push(PreloadedClip {
+            cue_id: (i + 1u64).to_u32()
+            clip: move clip
+        })
+    }
+    out
+}
+
+pub fn send_preloaded_cues(
+    tx: std.sync.Sink<gota.audio_out.AudioCmd>,
+    move clips: Vec<PreloadedClip>,
+) -> u32 {
+    let sent: u32 = 0u32
+    while clips.len() > 0u64 {
+        match (try clips.pop()) {
+            .Ok(entry) => {
+                let _ = tx.send(gota.audio_out.AudioCmd.LoadClip {
+                    cue_id: entry.cue_id
+                    clip: move entry.clip
+                })
+                sent += 1u32
+            }
+            .Err(_) => break
+        }
+    }
+    sent
+}
+
 pub fn load_wav_cues(
     base_dir: str,
     rel_paths: [str],

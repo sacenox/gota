@@ -195,3 +195,49 @@ pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event])
         }
     }
 }
+
+pub fn InputBridge.sync_into(mut b: InputBridge, mut dst: gota.input.InputState) {
+    dst.keys = b.input.keys
+    dst.pad = b.input.pad
+    dst.pointer_locked = b.input.pointer_locked
+    dst.look_dx += b.input.look_dx
+    dst.look_dy += b.input.look_dy
+    dst.last_look_dx = b.input.last_look_dx
+    dst.last_look_dy = b.input.last_look_dy
+    b.input.look_dx = 0.0f32
+    b.input.look_dy = 0.0f32
+    if b.input.jump_queued {
+        dst.jump_queued = true
+        dst.jump_buffer_timer = dst.jump_buffer_duration
+        b.input.jump_queued = false
+        b.input.jump_buffer_timer = 0.0f32
+    }
+    if b.input.use_queued {
+        dst.use_queued = true
+        b.input.use_queued = false
+    }
+    if b.input.restart_queued {
+        dst.restart_queued = true
+        b.input.restart_queued = false
+    }
+    if b.input.pause_queued {
+        dst.pause_queued = true
+        b.input.pause_queued = false
+    }
+    if b.input.mute_queued {
+        dst.mute_queued = true
+        b.input.mute_queued = false
+    }
+}
+
+pub fn InputBridge.commit_from(mut b: InputBridge, src: gota.input.InputState) {
+    b.input.look_dx = src.look_dx
+    b.input.look_dy = src.look_dy
+    b.input.jump_queued = src.jump_queued
+    b.input.use_queued = src.use_queued
+    b.input.restart_queued = src.restart_queued
+    b.input.pause_queued = src.pause_queued
+    b.input.mute_queued = src.mute_queued
+    b.input.coyote_timer = src.coyote_timer
+    b.input.jump_buffer_timer = src.jump_buffer_timer
+}

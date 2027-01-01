@@ -555,6 +555,10 @@ priv fn parent_dir(path: str) -> str {
 }
 
 pub const HAIRLINE_SDF_MIN_PEAK: u8 = 180
+pub const DEFAULT_CELL: u32 = 48
+pub const DEFAULT_COLS: u32 = 16
+pub const DEFAULT_EM_PX: f64 = 34.0
+pub const DEFAULT_SPREAD: f64 = 2.5
 
 @derive(Copy, Eq, Show)
 pub struct HairlineGlyph {
@@ -616,6 +620,26 @@ pub fn format_hairline_summary(hairlines: [HairlineGlyph]) -> str {
         parts.push("'$ch' (code ${h.code}, peak ${h.peak})")
     }
     std.text.join(parts, ", ")
+}
+
+pub fn format_strict_error(hairlines: [HairlineGlyph], cell: u32, em_px: f64, spread: f64) -> str {
+    let worst = hairlines[0u64]
+    for i in 1u64..hairlines.len {
+        if hairlines[i].peak < worst.peak {
+            worst = hairlines[i]
+        }
+    }
+    let wb: [u8; 1] = [worst.code.to_u8()]
+    let wch = match (try std.text.from_utf8(wb.to_vec())) {
+        .Ok(s) => s
+        .Err(_) => "?"
+    }
+    let sug_cell = if cell < 48u32 { 48u32 } else { cell + 16u32 }
+    let em_bump = std.f64.round(em_px * 1.4).to_u32()
+    let sug_em = if em_bump < 34u32 { 34u32 } else { em_bump }
+    let sug_spread = if spread > 2.5 { 2.5 } else { std.f64.max(1.5, spread - 0.5) }
+    let summary = format_hairline_summary(hairlines)
+    "Hairline SDF guard failed (--strict): ${hairlines.len} glyph(s) below peak ${HAIRLINE_SDF_MIN_PEAK} (worst: '$wch' code ${worst.code}, peak ${worst.peak}/255; current --cell $cell --em ${fmt_f32(em_px)} --spread ${fmt_f32(spread)}): $summary. Suggested fix: --cell $sug_cell --em $sug_em --spread ${fmt_f32(sug_spread)}"
 }
 
 pub fn format_atlas_blood(
@@ -780,9 +804,8 @@ pub fn generate_sdf_font(cfg: FontGenConfig) -> Vec<HairlineGlyph> needs { std.s
 
     let hairlines = find_hairline_glyphs(pixels.view_of(), atlas_w, cfg.cell, cols, HAIRLINE_SDF_MIN_PEAK)
     if cfg.strict && hairlines.len() > 0u64 {
-        let summary = format_hairline_summary(hairlines.view_of())
         fail FontGenError {
-            message: "Hairline SDF guard failed (--strict): ${hairlines.len()} glyph(s) below peak ${HAIRLINE_SDF_MIN_PEAK}: $summary. Increase --em or --cell, or reduce --spread."
+            message: format_strict_error(hairlines.view_of(), cfg.cell, cfg.em_px, cfg.spread)
         }
     }
 
@@ -813,54 +836,53 @@ pub fn generate_sdf_font(cfg: FontGenConfig) -> Vec<HairlineGlyph> needs { std.s
     hairlines
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, FontGenError } {
-    let args = std.os.args()
+priv fn run_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, FontGenError } {
     let ttf_path = ""
     let out_png = ""
     let out_blood = ""
     let ns_name = "game"
     let const_name = "FONT_ATLAS"
-    let cell: u32 = 32
-    let cols: u32 = 16
-    let em_px: f64 = 20.0
-    let spread: f64 = 4.5
+    let cell: u32 = DEFAULT_CELL
+    let cols: u32 = DEFAULT_COLS
+    let em_px: f64 = DEFAULT_EM_PX
+    let spread: f64 = DEFAULT_SPREAD
     let baseline_override: f64 = -1.0
     let strict = false
 
     let i: u64 = 0
-    while i < args.len() {
+    while i < args.len {
         let a = args[i]
         if a == "-h" || a == "--help" {
-            std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--cols 16] [--em 20] [--spread 4.5] [--baseline <f32>] [--strict]\n")?
+            std.sys.Stdio.write_out("Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 48] [--cols 16] [--em 34] [--spread 2.5] [--baseline <f32>] [--strict]\n")?
             return 0
-        } else if a == "--ttf" && i + 1 < args.len() {
+        } else if a == "--ttf" && i + 1 < args.len {
             ttf_path = args[i + 1].clone()
             i += 2
-        } else if a == "--out-png" && i + 1 < args.len() {
+        } else if a == "--out-png" && i + 1 < args.len {
             out_png = args[i + 1].clone()
             i += 2
-        } else if a == "--out-blood" && i + 1 < args.len() {
+        } else if a == "--out-blood" && i + 1 < args.len {
             out_blood = args[i + 1].clone()
             i += 2
-        } else if a == "--namespace" && i + 1 < args.len() {
+        } else if a == "--namespace" && i + 1 < args.len {
             ns_name = args[i + 1].clone()
             i += 2
-        } else if a == "--const" && i + 1 < args.len() {
+        } else if a == "--const" && i + 1 < args.len {
             const_name = args[i + 1].clone()
             i += 2
-        } else if a == "--cell" && i + 1 < args.len() {
+        } else if a == "--cell" && i + 1 < args.len {
             cell = std.num.parse_u32(args[i + 1])?
             i += 2
-        } else if a == "--cols" && i + 1 < args.len() {
+        } else if a == "--cols" && i + 1 < args.len {
             cols = std.num.parse_u32(args[i + 1])?
             i += 2
-        } else if a == "--em" && i + 1 < args.len() {
+        } else if a == "--em" && i + 1 < args.len {
             em_px = std.num.parse_f64(args[i + 1])?
             i += 2
-        } else if a == "--spread" && i + 1 < args.len() {
+        } else if a == "--spread" && i + 1 < args.len {
             spread = std.num.parse_f64(args[i + 1])?
             i += 2
-        } else if a == "--baseline" && i + 1 < args.len() {
+        } else if a == "--baseline" && i + 1 < args.len {
             baseline_override = std.num.parse_f64(args[i + 1])?
             i += 2
         } else if a == "--strict" {
@@ -868,7 +890,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
             i += 1
         } else {
             fail FontGenError {
-                message: "Unknown or incomplete argument '$a'. Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 32] [--em 20] [--spread 4.5] [--baseline <f32>] [--strict]"
+                message: "Unknown or incomplete argument '$a'. Usage: font_gen --ttf <path> --out-png <path> --out-blood <path> [--namespace <ns>] [--const <NAME>] [--cell 48] [--em 34] [--spread 2.5] [--baseline <f32>] [--strict]"
             }
         }
     }
@@ -900,4 +922,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     }
     std.sys.Stdio.write_out("Generated $png_label and $blood_label\n")?
     0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        run_cli(args.view_of())?
+    } catch {
+        FontGenError { message } => {
+            std.sys.Stdio.eprintln("font_gen: $message")
+            1u8
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("font_gen: IO error '$path': $kind")
+            1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("font_gen: malformed numeric flag value")
+            2u8
+        }
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("font_gen: numeric flag value overflow")
+            2u8
+        }
+    }
 }

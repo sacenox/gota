@@ -77,7 +77,7 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 
 - `emit_world_bind_tex(mut cmd, tex_id: u32)`: binds `tex_id` (`1..31`) or unbinds (`0`) for subsequent `emit_draw_mesh` calls.
 - `emit_draw_mesh(mut cmd, mut data, mesh_id, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)`: draws uploaded procedural mesh `0..63`.
-- `emit_draw_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)`: draws static GLB asset (`part_mask = 0xffffffff` draws all parts).
+- `emit_draw_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)`: draws static GLB asset `0..127` (`0` works as a valid asset ID, independent of texture slot `0`; `part_mask = 0xffffffff` draws all parts, or combine `ASSET_<NAME>_PART_<NODE>` bitmasks emitted by `gota.glb_tools gen-manifest`).
 - `emit_draw_skinned_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading, bones: [Mat4], bone_count: u32)`: draws up to `16`-bone GPU-skinned GLB asset.
 - `push_instance(mut data, tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost) -> bool` + `emit_draw_asset_instanced(mut cmd, asset_id, instance_count, flags, data_off)`: draws instanced GLB meshes.
 
@@ -94,6 +94,7 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 - `emit_light2d_ambient(mut cmd, mut data, r, g, b, intensity, vignette, grain, chromatic_split)`: sets 2D ambient lighting and 2D post effects.
 - `emit_point_lights_2d(mut cmd, mut data, lights: [PointLight2D], count)`: uploads up to `32` 2.5D point lights (`{ x, y, z_height, radius, r, g, b, intensity }`).
 - `push_sprite_2d(...) -> bool` + `emit_sprite_batch(mut cmd, sprite_count, data_off)`: emits instanced 2D sprites (normally driven through `gota.sprite.SpriteBatch`).
-- `push_ui_quad(...)` / `push_solid_quad(...)` + `emit_ui_quads(mut cmd, tex_id, quad_count, data_off)`: axis-aligned UI quads and SDF glyphs (`tex_id = 0` for solid/SDF font).
+- `push_ui_quad(...)` / `push_solid_quad(...)` + `emit_ui_quads(mut cmd, tex_id, quad_count, data_off)`: axis-aligned UI quads and SDF glyphs (`tex_id = 0` for solid/SDF font). Compound `gota.ui` widgets (`draw_banner_toast`, `draw_segmented_bar`, `draw_button`, etc.) emit `CMD_UI_QUADS` internally; close any open manual quad batch before invoking them.
 - `push_ui_sprite(...)` / `push_ui_sprite_rot(...)` / `push_ui_quad_rot(...)` / `push_ui_nine_slice(...)` + `emit_ui_sprites(mut cmd, tex_id, flags, sprite_count, data_off)`: rotated/textured/9-slice UI quads.
 - `emit_sound_queue(mut cmd, mut data, mut q: SoundQueue) -> u32`, `emit_loop_bank(mut cmd, mut data, bank: LoopBank) -> u32`, `emit_audio_mute(mut cmd, muted: bool)`.
+- Native execution note: `Renderer2D.execute_with_audio` and `Renderer3D.execute_with_audio` take `data_len` (and `idx_len` for 3D) as bounds checks, so passing the full backing buffer length (`data.len()` and `idx.len()`) works safely whenever the game's `step` returns only `cmd_len`.

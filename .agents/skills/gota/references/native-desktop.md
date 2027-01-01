@@ -2,21 +2,18 @@
 
 `gota.native_host` executes the exact `CmdWriter` stream produced by pure `caps: []` Blood games on Linux (Wayland, X11, Headless) and Windows 11 (`x86_64-pc-windows-msvc`) with zero third-party link-time dependencies.
 
-## Vendoring Native Packages (`scripts/sync-native.sh`)
+## Vendoring Native Packages (`scripts/sync-native.sh` & `scripts/new-project.sh`)
 
-Blood `0.0.29` forbids `std.Unsafe` inside `.Git` dependencies. External game workspaces keep pure `caps: []` packages (`gota.math`, `gota.render`, `gota.net`, etc.) on `.Git` tags and vendor the four FFI host packages (`window`, `gl`, `audio_out`, `native_host`) locally under `native/vendor/gota/`:
+Blood `0.0.29` forbids `std.Unsafe` inside `.Git` dependencies. External game workspaces keep pure `caps: []` packages (`gota.math`, `gota.render`, `gota.net`, etc.) on `.Git` refs and vendor the four FFI host packages (`window`, `gl`, `audio_out`, `native_host`) locally under `native/vendor/gota/`. Start fresh projects with `./scripts/new-project.sh <dest> [--2d|--3d] --tag v0.10.1`, or sync existing projects:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.10.0
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.0
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.1
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.1
 ```
 
-`sync-native.sh` handles four critical steps automatically:
+Both sync scripts accept `--tag <vX.Y.Z>`, `--branch <name>`, or `--rev <sha>`. When syncing from an untagged local checkout, `sync-native.sh` emits portable `.Git { rev: "<HEAD>" }` dependencies by default (pass `--local-paths` only inside a shared monorepo workspace). Run `blood pkg lock` inside your game repo after updating `.Git` dependencies.
 
-1. Copies `pkg/{window,gl,audio_out,native_host}` into `<dest>/native/vendor/gota/` with `0644` file permissions.
-2. Deletes `*_tests.blood`, `*_spec.blood`, and `tests.blood` inside the vendored copy so external `blood test` runs cleanly without `gota` repo test fixtures.
-3. Rewrites `native/vendor/gota/native_host/package.blood` so its six pure `caps: []` dependencies point at `--tag` (or local `.Path` when omitting `--tag`).
-4. Stamps `native/vendor/gota/gota-native.json` with the synced version and commit.
+`sync-native.sh` copies `pkg/{window,gl,audio_out,native_host}` with `0644` permissions, removes `*_tests.blood`/`*_spec.blood`/`tests.blood`, rewrites `native_host/package.blood` to match the chosen git ref, and stamps `native/vendor/gota/gota-native.json`.
 
 ## Workspace & Package Manifests
 
@@ -46,8 +43,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/net" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
@@ -65,15 +62,17 @@ provide {
 } { ... }
 ```
 
-## Linux Runtime Stack, Display Modes, and `HostCli`
+## Recommended Launcher Pattern (`HostCli` + `preload_wav_cues` + `format_*_error`)
 
-Linux binaries link only `libc.so.6`, `libm`, and `ld-linux`, loading Wayland, X11, EGL 1.5, GLES 3.0, PipeWire/PulseAudio, and ALSA at runtime via `dlopen`.
+Linux binaries link only `libc.so.6`, `libm`, and `ld-linux`, loading Wayland, X11, EGL 1.5, GLES 3.0, PipeWire/PulseAudio, and ALSA via `dlopen`. Follow this primary launcher pattern (modeled in `examples/native_2d/main.blood` and `scripts/new-project.sh`) to avoid linear `Channel` scope errors and verbose `catch` matrices:
 
-- Display modes: set `WindowDesc { display_mode: .Windowed, .. }` (`.Windowed`, `.Borderless`, `.Fullscreen`) and toggle live via `win.set_display_mode(mode)`. Wayland handles `zxdg_decoration_manager_v1` and HiDPI fractional scaling (`win.fb_width()`, `win.fb_height()`, `win.scale()`); X11 handles `_MOTIF_WM_HINTS` and `_NET_WM_STATE_FULLSCREEN`.
-- `HostCli.parse(args)` supports `--display auto|wayland|x11|win32|headless`, `--windowed`, `--borderless`, `--fullscreen`, `--mode windowed|borderless|fullscreen`, `--audio auto|pulse|alsa|wasapi|null`, `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join <CODE>`, `+connect_lobby <CODE>`, `--port <N>`, and `--name <NAME>`.
-- `InputBridge`: call `bridge.begin_frame()` then `bridge.apply_events(events.view_of())` to populate `gota.input.InputState` and `gota.ui.UiPointer` with Ctrl/Alt/Super scancode guards, right/middle buttons, and `keysym_to_ascii(keycode, mods)`.
-- Render loop skeleton: open with `Window.open(desc)?`, create GL via `GlContext.create(win.native_surface(), fb_w, fb_h, win.vsync())?`, build `Renderer3D.create_with_shaders(ctx.gl, fb_w, fb_h, hooks)?` (or `Renderer2D`), then each frame call `win.poll_events(mut evs)`, `state.step(...)`, `r3d.execute_with_audio(ctx.gl, cmd, cmd_len, data, data_len, idx, idx_len, target_fbo, audio_tx)`, and `ctx.swap_buffers()?`.
-- Helpers in `host_util.blood`: `resolve_asset_dir`, `load_wav_cues`, `dump_framebuffer_png`, and `xdg_state_path` (`$XDG_STATE_HOME` on Linux, `%LOCALAPPDATA%` on Windows).
+1. Parse arguments via `parse_host_cli(args.view_of())?` (wraps `HostCli.parse` into a single `HostUtilError`, covering `--display`, `--windowed`/`--borderless`/`--fullscreen`/`--mode`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`/`--no-vsync`, `--host`, `--join`, `+connect_lobby`, `--port`, `--name`).
+2. Decode audio clips before opening the linear audio channel: call `let clips = preload_wav_cues(asset_dir, cue_paths)?`, then open `std.sync.Channel.with_receiver(ch) { rx => scope { let worker = fork { ... }; let _ = send_preloaded_cues(tx, move clips); ... } }` so no `?` executes inside the linear channel closure.
+3. Convert `WindowError`, `GlError`, `AudioError`, and `HostError` with `format_window_error`, `format_gl_error`, `format_audio_error`, and `format_host_error` into `HostUtilError`, leaving only two `catch` arms in `main()`.
+4. Inside the frame loop, call `bridge.begin_frame()`, `bridge.apply_events(events.view_of())`, and `bridge.sync_into(mut state.input)` (automatically drains one-frame look deltas and queued edges; call `bridge.commit_from(state.input)` if syncing timers back). Wrap `ctx.resize_surface`, `dump_framebuffer_png`, and `ctx.swap_buffers` with `match (try ...)` inside the channel closure and re-fail stored errors after `Channel.release(move ch)`.
+5. Execute commands via `r3d.execute_with_audio(ctx.gl, cmd.view_of(), written.to_u64(), data.view_of(), data.len(), idx.view_of(), idx.len(), target_fbo, tx)` (or `r2d.execute_with_audio` without `idx`); `data_len` accepts the full backing buffer length `data.len()`.
+6. Native texture uploads (`upload_texture_png`): `TextureOptions { format: .Rgba8, normal: false, premultiply_alpha: true, fix_alpha_edges: false, filter: .Linear, wrap: .Clamp }`. Setting `normal: true` disables alpha premultiplication and enables `fix_alpha_edges` automatically; SDF fonts use `format: .SdfR8, premultiply_alpha: false`.
+7. Display modes (`win.set_display_mode`), `resolve_asset_dir`, `dump_framebuffer_png`, and `xdg_state_path` (`$XDG_STATE_HOME` on Linux, `%LOCALAPPDATA%` on Windows) work identically across Wayland, X11, Win32, and Headless.
 
 ## Windows 11 (`Win32` / `WGL` / `WASAPI`)
 

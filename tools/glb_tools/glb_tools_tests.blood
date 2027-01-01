@@ -331,3 +331,33 @@ test "collision accepts documented schema aliases and rejects unknown keys" {
         assert bad_res
     }
 }
+
+test "gen-manifest emits PART_* bitmask constants matching exact GLB node order" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-parts-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/beacon.glb"
+        let json_str = "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0,1,2,3,4]}],\"scene\":0,\"nodes\":[{\"name\":\"Core\",\"mesh\":0},{\"name\":\"EmptyRig\"},{\"name\":\"Base-Ring\",\"mesh\":0},{\"name\":\"Base Ring\",\"mesh\":0},{\"name\":\"01-Cap\",\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],\"buffers\":[{\"byteLength\":36}]}"
+        let bin = Vec.filled<u8>(36u64, 0u8)
+        std.sys.Fs.write(glb_path, pack_glb(std.bytes.of_str(json_str), bin.view_of()))?
+
+        let spec_path = "$dir/assets.json"
+        let out_manifest = "$dir/manifest.json"
+        let out_blood = "$dir/assets_gen.blood"
+        std.sys.write_text(spec_path, "{\"namespace\":\"courtyard\",\"assets\":[{\"const_name\":\"ASSET_BEACON\",\"name\":\"beacon\",\"path\":\"beacon.glb\",\"double_sided\":false}],\"rigs\":[]}")?
+
+        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        assert ac == 1u64 && rc == 0u64
+
+        let btxt = std.sys.Fs.read_text(out_blood)?
+        assert btxt.contains("pub const ASSET_BEACON: u32 = 0\n")
+        assert btxt.contains("pub const ASSET_BEACON_PART_CORE: u32 = 1u32 << 0\n")
+        assert btxt.contains("pub const ASSET_BEACON_PART_BASE_RING: u32 = 1u32 << 1\n")
+        assert btxt.contains("pub const ASSET_BEACON_PART_BASE_RING_2: u32 = 1u32 << 2\n")
+        assert btxt.contains("pub const ASSET_BEACON_PART_N_01_CAP: u32 = 1u32 << 3\n")
+        assert !btxt.contains("EMPTYRIG")
+    }
+}

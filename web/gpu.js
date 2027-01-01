@@ -1210,6 +1210,7 @@ void main() {
 
 const SSAO_FS = `#version 300 es
 precision highp float;
+precision highp sampler2D;
 in vec2 vUv;
 uniform sampler2D uDepthTex;
 uniform mat4 uInvViewProj;
@@ -1241,29 +1242,40 @@ const vec3 SSAO_KERNEL[12] = vec3[12](
 );
 
 void main() {
-  float dC = texture(uDepthTex, vUv).r;
+  ivec2 fullSize = textureSize(uDepthTex, 0);
+  vec2 fullRes = vec2(fullSize);
+  vec2 invRes = 1.0 / fullRes;
+  ivec2 cTex = clamp(ivec2(floor(vUv * fullRes)), ivec2(0), fullSize - ivec2(1));
+  vec2 uvC = (vec2(cTex) + 0.5) * invRes;
+  float dC = texelFetch(uDepthTex, cTex, 0).r;
   if (dC >= 0.9995) {
     fragColor = vec4(1.0);
     return;
   }
-  vec3 pC = reconstructWorld(vUv, dC);
+  vec3 pC = reconstructWorld(uvC, dC);
   float camDist = length(uCamPos - pC);
   float distFade = 1.0 - smoothstep(26.0, 46.0, camDist);
   if (distFade <= 0.001) {
     fragColor = vec4(1.0);
     return;
   }
-  float dL = texture(uDepthTex, clamp(vUv - vec2(uInvFullRes.x, 0.0), vec2(0.0), vec2(1.0))).r;
-  float dR = texture(uDepthTex, clamp(vUv + vec2(uInvFullRes.x, 0.0), vec2(0.0), vec2(1.0))).r;
-  float dD = texture(uDepthTex, clamp(vUv - vec2(0.0, uInvFullRes.y), vec2(0.0), vec2(1.0))).r;
-  float dU = texture(uDepthTex, clamp(vUv + vec2(0.0, uInvFullRes.y), vec2(0.0), vec2(1.0))).r;
+  ivec2 lTex = ivec2(max(cTex.x - 1, 0), cTex.y);
+  ivec2 rTex = ivec2(min(cTex.x + 1, fullSize.x - 1), cTex.y);
+  ivec2 dTex = ivec2(cTex.x, max(cTex.y - 1, 0));
+  ivec2 uTex = ivec2(cTex.x, min(cTex.y + 1, fullSize.y - 1));
 
-  vec3 ddx = abs(dR - dC) < abs(dC - dL)
-    ? (reconstructWorld(vUv + vec2(uInvFullRes.x, 0.0), dR) - pC)
-    : (pC - reconstructWorld(vUv - vec2(uInvFullRes.x, 0.0), dL));
-  vec3 ddy = abs(dU - dC) < abs(dC - dD)
-    ? (reconstructWorld(vUv + vec2(0.0, uInvFullRes.y), dU) - pC)
-    : (pC - reconstructWorld(vUv - vec2(0.0, uInvFullRes.y), dD));
+  float dL = texelFetch(uDepthTex, lTex, 0).r;
+  float dR = texelFetch(uDepthTex, rTex, 0).r;
+  float dD = texelFetch(uDepthTex, dTex, 0).r;
+  float dU = texelFetch(uDepthTex, uTex, 0).r;
+
+  vec3 pL = reconstructWorld((vec2(lTex) + 0.5) * invRes, dL);
+  vec3 pR = reconstructWorld((vec2(rTex) + 0.5) * invRes, dR);
+  vec3 pD = reconstructWorld((vec2(dTex) + 0.5) * invRes, dD);
+  vec3 pU = reconstructWorld((vec2(uTex) + 0.5) * invRes, dU);
+
+  vec3 ddx = abs(dR - dC) < abs(dC - dL) ? (pR - pC) : (pC - pL);
+  vec3 ddy = abs(dU - dC) < abs(dC - dD) ? (pU - pC) : (pC - pD);
   vec3 nCross = cross(ddx, ddy);
   float nLen = length(nCross);
   if (nLen < 1e-6) {
@@ -1277,6 +1289,9 @@ void main() {
   float strength = uSsaoParams.x;
   float radius = max(uSsaoParams.y, 0.05);
   float bias = max(uSsaoParams.z, 0.002);
+  float ndotv = clamp(dot(N, V), 0.0, 1.0);
+  float effBias = min(bias / max(ndotv, 0.2) + 0.002 * camDist, 0.40);
+  vec3 sampleOrigin = pC + N * min(0.015 + 0.003 * camDist, radius * 0.15);
 
   float angle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
   float ca = cos(angle);
@@ -1290,20 +1305,23 @@ void main() {
   float occ = 0.0;
   for (int i = 0; i < 12; i++) {
     vec3 k = SSAO_KERNEL[i];
-    vec3 samplePos = pC + (T * k.x + B * k.y + N * k.z) * radius;
+    vec3 samplePos = sampleOrigin + (T * k.x + B * k.y + N * k.z) * radius;
     vec4 proj = uViewProj * vec4(samplePos, 1.0);
     if (proj.w <= 1e-4) continue;
     vec2 suv = (proj.xy / proj.w) * 0.5 + 0.5;
     if (suv.x < 0.001 || suv.x > 0.999 || suv.y < 0.001 || suv.y > 0.999) continue;
-    float occD = texture(uDepthTex, suv).r;
+    ivec2 sTex = clamp(ivec2(floor(suv * fullRes)), ivec2(0), fullSize - ivec2(1));
+    if (sTex == cTex) continue;
+    float occD = texelFetch(uDepthTex, sTex, 0).r;
     if (occD >= 0.9995) continue;
-    vec3 occPos = reconstructWorld(suv, occD);
-    vec3 diff = occPos - pC;
+    vec2 snappedSuv = (vec2(sTex) + 0.5) * invRes;
+    vec3 occPos = reconstructWorld(snappedSuv, occD);
+    vec3 diff = occPos - sampleOrigin;
     float dist = length(diff);
     if (dist < 1e-4 || dist > radius * 1.45) continue;
     float horizon = dot(N, diff / dist);
     float rangeFade = 1.0 - smoothstep(radius * 0.35, radius * 1.45, dist);
-    occ += max(0.0, horizon - bias) * rangeFade;
+    occ += max(0.0, horizon - effBias) * rangeFade;
   }
 
   float ao = clamp(1.0 - (occ / 12.0) * strength * 2.4 * distFade, 0.14, 1.0);
@@ -1313,6 +1331,7 @@ void main() {
 
 const SSAO_BLUR_FS = `#version 300 es
 precision highp float;
+precision highp sampler2D;
 in vec2 vUv;
 uniform sampler2D uSsaoTex;
 uniform sampler2D uDepthTex;
@@ -1322,9 +1341,13 @@ uniform vec3 uCamPos;
 out vec4 fragColor;
 
 float linearDist(vec2 uv) {
-  float d = texture(uDepthTex, uv).r;
+  ivec2 fullSize = textureSize(uDepthTex, 0);
+  vec2 fullRes = vec2(fullSize);
+  ivec2 tex = clamp(ivec2(floor(uv * fullRes)), ivec2(0), fullSize - ivec2(1));
+  float d = texelFetch(uDepthTex, tex, 0).r;
   if (d >= 0.9995) return 1000.0;
-  vec4 clip = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  vec2 snappedUv = (vec2(tex) + 0.5) / fullRes;
+  vec4 clip = vec4(snappedUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
   vec4 wp = uInvViewProj * clip;
   vec3 p = wp.xyz / (abs(wp.w) > 1e-5 ? wp.w : 1.0);
   return length(p - uCamPos);
@@ -1457,6 +1480,7 @@ function buildPostFs(postProcessHook) {
   }
   return `#version 300 es
 precision highp float;
+precision highp sampler2D;
 in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform sampler2D uBloomTex;

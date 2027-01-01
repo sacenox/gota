@@ -52,23 +52,25 @@ Use `TileGrid2D` (`TILE_EMPTY`, `TILE_SOLID`, `TILE_HALF_WALL`, `TILE_CHASM`, `T
 
 ## SDF Fonts (`gota.font_gen` + `gota.font`)
 
-Generate R8 SDF font atlases and Blood metric tables with `gota.font_gen`. Always pass `--strict` so thin fonts cannot ship broken hairline glyphs:
+Generate R8 SDF font atlases and Blood metric tables with `gota.font_gen` (run from a `gota` checkout, passing external game paths). Default flags (`--cell 48 --em 34 --spread 2.5`) pass `--strict` out of the box on standard bold system fonts:
 
 ```bash
-blood run gota.font_gen.main -- --ttf assets/font.ttf --out-png web/textures/font-sdf.png --out-blood game/font_data.blood --namespace my_game --const FONT_ATLAS --cell 32 --em 20 --spread 4.5 --strict
+blood run gota.font_gen.main -- --ttf assets/font.ttf --out-png web/textures/font-sdf.png --out-blood game/font_data.blood --namespace my_game --const FONT_ATLAS --strict
 ```
 
-- `--strict` fails if any printable ASCII glyph (`33..126`) falls below peak `180` (`HAIRLINE_SDF_MIN_PEAK`). Fix failures by raising `--em` or `--cell`, lowering `--spread`, or choosing a heavier font weight.
+- `--strict` prints the exact failing glyph codepoints, worst peak value (threshold `180`), and a concrete `--cell`/`--em`/`--spread` suggestion to stderr before exiting non-zero.
 - Both output files write with `0644` permissions.
 - Center labels optically inside boxes with `atlas.text_y_centered(rect_y, rect_h, size_px)` (uses measured `cap_height_ratio` rather than raw em-box height) and measure width via `text_width_str` / `text_width_bytes`.
 - Emit straight text with `emit_text` + `emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, count, off)` and rotated text with `emit_text_rot` + `emit_ui_sprites(mut cmd, gota.font.FONT_TEX_ID, gota.render.UI_FLAG_NONE, count, off)`.
 
-## Immediate-Mode UI (`gota.ui`)
+## Immediate-Mode UI (`gota.ui`) & Input Contracts
 
 Compose HUDs and menus directly in Blood using pixel-space `UiRect` combinators (`inset`, `inset_xy`, `split_top`, `split_bottom`, `split_left`, `split_right`, `grid_cell`, `align_center`, `contains`):
 
-- Interactive widgets: `draw_button` (`hovered`, `held`, `clicked`), `draw_slider`, `draw_slider_captured` (pass persistent `@repr(C)` `UiDragState` for off-rect slider dragging), and `draw_toggle` (uses `UiTheme.toggle_off_text` for crisp `OFF` contrast).
-- HUD widgets: `draw_segmented_bar`, `draw_minimap_grid` (`ROOM_HIDDEN`/`SEEN`/`CURRENT`/`BOSS`/`SHOP`/`TREASURE`), `draw_banner_toast`, and `draw_nine_slice_rect`.
+- Interactive widgets: `draw_button` (`hovered`, `held`, `clicked`), `draw_slider`, `draw_slider_captured` (pass persistent `@repr(C)` `UiDragState` for off-rect slider dragging), and `draw_toggle` (uses `UiTheme.toggle_off_text`; `ToggleResult.value` returns the next value, `!value` when `changed == true`).
+- Pointer edges: `UiPointer.pressed` and `.released` represent one-frame edges; the game owns and clears both (`ptr.pressed = false; ptr.released = false`) at the end of `step`.
+- Jump consumption: `InputState.consume_jump()` requires `step_timers(dt, grounded)` to arm coyote time; call `InputState.consume_jump_pressed()` for direct jump-press consumption without coyote timers.
+- Compound HUD batching: `draw_banner_toast`, `draw_segmented_bar`, `draw_minimap_grid`, `draw_button`, `draw_slider`, and `draw_toggle` emit `CMD_UI_QUADS` internally. Finish and emit any open manual `push_solid_quad` / `emit_text` batch before calling a compound widget, or call compound widgets before opening a manual batch.
 - Text entry without DOM inputs: embed `@repr(C)` `gota.ui.TextInputState` (`TextInputState.new()` or `TextInputState.for_room_code()`), feed keyboard events to `handle_key`, paste clipboard text via `paste_str` / `paste_bytes`, check `take_submitted()`, and draw with `render_text_input`.
 - Ink-on-paper multiply blending: pass `gota.render.UI_FLAG_MULTIPLY` (`1`) to `emit_ui_sprites` for fringe-free dark overlays over bright textured backgrounds.
 

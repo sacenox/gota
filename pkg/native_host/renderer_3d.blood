@@ -1299,7 +1299,9 @@ priv fn run_ssao_pass(r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe, gota.gl
     gl.uniform_matrix4fv(r.ssao.u_inv_vp, 1, false, r.world_cam_inv_vp)
     gl.uniform_matrix4fv(r.ssao.u_vp, 1, false, r.world_cam_vp)
     gl.uniform3fv(r.ssao.u_cam_pos, 1, r.world_cam_pos)
-    gl.uniform2f(r.ssao.u_inv_full_res, 1.0f32 / r.width.to_f32(), 1.0f32 / r.height.to_f32())
+    if r.ssao.u_inv_full_res >= 0 {
+        gl.uniform2f(r.ssao.u_inv_full_res, 1.0f32 / r.width.to_f32(), 1.0f32 / r.height.to_f32())
+    }
     gl.uniform4fv(r.ssao.u_params, 1, r.ssao_params)
     gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
 

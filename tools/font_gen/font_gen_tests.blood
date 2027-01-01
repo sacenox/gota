@@ -145,3 +145,19 @@ test "parse_tables rejects malformed TTF table directory offsets and lengths" {
     }
     assert r3
 }
+
+test "defaults and format_strict_error report worst glyph peak and suggested flags" {
+    assert DEFAULT_CELL == 48u32
+    assert DEFAULT_COLS == 16u32
+    assert std.f64.abs(DEFAULT_EM_PX - 34.0) < 1e-6
+    assert std.f64.abs(DEFAULT_SPREAD - 2.5) < 1e-6
+
+    let bad = [
+        HairlineGlyph { code: 45u32, peak: 171u8 },
+        HairlineGlyph { code: 124u32, peak: 132u8 },
+    ]
+    let msg = format_strict_error(bad, 32u32, 20.0, 4.5)
+    assert msg.contains("worst: '|' code 124, peak 132/255")
+    assert msg.contains("Suggested fix: --cell 48 --em 34 --spread 2.5000")
+    assert msg.contains("'-' (code 45, peak 171)")
+}

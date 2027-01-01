@@ -4,14 +4,17 @@ Author all 3D models, UVs, rigs, material bakes, and GLB processing in Blood thr
 
 ## Warm-Session Baku Workflow
 
-Keep one Baku session warm across edits so the scene and Cycles worker stay loaded between runs. Use `scripts/baku.sh` inside the `gota` repo or invoke `ba` directly with `BLOOD` pointed at Blood `0.0.29` (or Baku's default Blood binary):
+Keep one Baku session warm across edits so the scene and Cycles worker stay loaded between runs. Current `ba` (`0.0.0-dev-151` and `sacenox/baku`) requires Blood `0.0.28` (`BLOOD=$HOME/.blood/toolchains/v0.0.28/blood`) while game code compiles on Blood `0.0.29`. Use `./scripts/baku.sh` inside a `gota` checkout (auto-detects the Blood version `ba` expects) or set `BLOOD` explicitly before calling `ba`:
 
 ```bash
-ba run asset.blood --session s01 --preset workbench --views four_angles --rulers --render build/blockout.png
-ba run asset.blood --session s01 --views four_angles --rulers --render build/lookdev.png --spp 16 --device GPU --out web/assets/asset.glb
-ba --session s01 session.save --path build/asset.blend
-ba --session s01 session.shutdown
+./scripts/baku.sh run asset.blood --session s01 --preset workbench --views four_angles --rulers --render build/blockout.png
+./scripts/baku.sh run asset.blood --session s01 --views four_angles --rulers --render build/lookdev.png --spp 16 --device GPU --out web/assets/asset.glb
+chmod 0644 web/assets/asset.glb
+./scripts/baku.sh --session s01 session.save --path build/asset.blend
+./scripts/baku.sh --session s01 session.shutdown
 ```
+
+Note two Baku GLB export defaults: `--out` creates `.glb` files with `0600` mode (run `chmod 0644` before serving or shipping), and Baku marks exported glTF materials `doubleSided: true` by default (override per asset in `manifest.json` or via `DoubleSidedMode`).
 
 For fast in-place tweaks without rewriting the whole script, pipe a Blood snippet into the warm session via stdin (`-`):
 
@@ -96,11 +99,13 @@ The generated `.blood` file contains zero comments (`caps: []`) and exports `COL
 
 ### 2. Asset Manifest & Blood Bindings (`gen-manifest`)
 
-Generate 0-indexed `manifest.json` and typed Blood asset/rig ID constants from declarative `assets.json` (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "assets/hero.glb"}]}`):
+Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
 
 ```bash
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 ```
+
+When the referenced `.glb` exists on disk, `gen-manifest` parses its mesh-bearing nodes via `gota.gltf` in exact GLB order and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants alongside each asset ID so `part_mask` toggles never rely on hand-guessing or Python inspection. Run `blood run gota.glb_tools.main` from a `gota` checkout and pass paths to your external game files.
 
 ### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
 

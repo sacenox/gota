@@ -2,6 +2,26 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.10.1] - 2027-01-01
+
+### Added
+- `scripts/new-project.sh`: added a self-contained dual-target external workspace scaffolder (`scripts/new-project.sh <dest> [--2d|--3d] [--tag vX.Y.Z | --branch <name> | --rev <sha>]`) generating `workspace.blood`, pure `caps: []` `game/` + tests, `native/` launcher using `parse_host_cli` + `preload_wav_cues` + `format_*_error` + `InputBridge.sync_into`, `web/` shell, and `scripts/build.sh`.
+- `scripts/sync-native.sh` and `scripts/sync-web.sh`: added `--branch <name>` and `--rev <sha>` support alongside `--tag <vX.Y.Z>`; `sync-native.sh` now emits portable `.Git` dependencies by default when syncing untagged local checkouts (pass `--local-paths` explicitly for monorepo `.Path` dependencies).
+- `pkg/native_host/host_util.blood`: added `PreloadedClip`, `preload_wav_cues`, non-failing `send_preloaded_cues` (decoding clips before opening the linear audio channel), `parse_host_cli`, and shared error formatters (`format_window_error`, `format_gl_error`, `format_audio_error`, `format_host_error`); updated `examples/native_2d/main.blood` to follow this launcher pattern.
+- `tools/glb_tools/manifest.blood`: extended `gen-manifest` to parse referenced `.glb` files via `gota.gltf` and emit `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants matching exact GLB mesh-node order with identifier sanitization and duplicate disambiguation.
+- `pkg/input/input.blood` and `pkg/native_host/input_bridge.blood`: added `InputState.consume_jump_pressed()` for direct jump-edge consumption without coyote timer arming, plus `InputBridge.sync_into` and `InputBridge.commit_from` for drift-free one-frame input synchronization.
+
+### Fixed
+- `web/gpu.js` and `pkg/native_host/shaders_3d.blood`: eliminated grazing-angle vertical SSAO wall striping across WebGL2, Native Linux GLES 3.0, and Windows 11 WGL 3.3 Core by declaring `precision highp sampler2D;` on depth-sampling shaders (preventing GLSL ES 3.00 `lowp` depth quantization), sampling exact full-resolution texel centers via `texelFetch`/`textureSize`, applying normal-offset sample origins (`min(0.015 + 0.003 * camDist, radius * 0.15)`), and scaling horizon bias by grazing angle (`1.0 / max(dot(N, V), 0.2)`) while preserving tight wall-floor and prop-floor contact shadows.
+- `scripts/baku.sh`: auto-detects the Blood toolchain version `ba` expects (preferring Blood `0.0.28` when `ba` requires `0.0.28` while staying forward-compatible as `ba` advances).
+- `tools/font_gen/main.blood`: changed defaults to `--cell 48 --em 34 --spread 2.5`, caught `FontGenError` in `main()`, and printed full hairline peak diagnostics (worst glyph codepoint/peak + concrete `--cell`/`--em`/`--spread` fix suggestion) to stderr before exiting non-zero under `--strict`.
+- Hardening wave (`#21` to `#45`):
+  - Pure runtime packages (`pkg/math`, `pkg/input`, `pkg/ui`, `pkg/font`, `pkg/rig`, `pkg/physics`, `pkg/sprite`, `pkg/vfx`, `pkg/audio`, `pkg/net`): rejected NaN/infinite inputs across look deltas, gamepad axes, timer steps, camera updates, and BVH/physics queries; hardened UI slider capture and `TextInputState` UTF-8/cursor handling; preserved rig matrix reflection signs and optical font centering bounds.
+  - GLB parser and CLI tools (`pkg/gltf`, `tools/glb_tools`, `tools/font_gen`, `tools/sfx_qa`): validated TTF table bounds, GLB sparse accessor remapping, matrix-to-TRS pivot decomposition and rotation swizzle, collision schema aliases with unknown-key rejection, and JSON string escaping in `gen-manifest`.
+  - Native host, audio, GL, and windowing (`pkg/gl`, `pkg/audio_out`, `pkg/window`, `pkg/native_host`): injected portable GLSL 330 Core `packHalf2x16`/`packSnorm2x16`/`packUnorm2x16` helpers on desktop WGL when referenced; resampled decoded audio clips to the active mixer rate; restored X11/Wayland cursor shape and visibility; emitted `MouseMove` before unmoved button and wheel events; hardened PNG/JPEG decoders against malformed dimensions/tables and hardened LAN `NetTransport` against oversized/unwelcomed peer floods.
+  - Browser shell (`web/net.js`, `web/shell.js`): hardened WebSocket teardown, WebRTC fallback handling, and keyup chord tracking.
+- `.agents/skills/gota/`, `docs/`, and `README.md`: documented `scripts/new-project.sh`, `scripts/baku.sh` Blood `0.0.28` selection, `font_gen --strict` defaults, `gen-manifest` `PART_*` bitmasks, `HostCli` + `preload_wav_cues` + `format_*_error`, `consume_jump_pressed`, `UiPointer` edge clearing, `ToggleResult.value`, compound `gota.ui` batch ordering, GLB asset IDs `0..127`, Baku `0600`/`doubleSided` export defaults, native `TextureOptions`, and `blood pkg lock` ordering.
+
 ## [0.10.0] - 2027-01-01
 
 ### Added

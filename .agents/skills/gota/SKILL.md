@@ -32,9 +32,11 @@ my_game/
   workspace.blood          # game, native/vendor/gota/{window,gl,audio_out,native_host}, native
   game/                    # pure caps: [] simulation + WASM @export FFI
   native/                  # Linux & Windows 11 launcher
-    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.0
+    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.1
   web/                     # index.html, main.js, synced {audio,glb,gpu,net,shell}.js, assets/, shaders/
 ```
+
+Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.1 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
 
 ### `State.new()` and `State.init()` Contract
 
@@ -63,9 +65,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/math" }, caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/camera" }, caps: [] }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.1", path: "pkg/camera" }, caps: [] }
     ]
 }
 ```
@@ -106,9 +108,11 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`) after post-processing.
 9. Audio (`emit_audio_mute`, `emit_sound_queue`, `emit_loop_bank`) anywhere in the frame.
 
-### Baku (`ba`) Fork Note for Rigged & Multi-Morph GLBs
+### Baku (`ba`) Toolchain & Fork Notes
 
-Upstream `anomalyco/baku` currently carries open bugs affecting rigged and morph-target GLBs (`#712` multi-target morph animations, `#713` bone roll, `#714` `MeshVertexLookup` on same-count evaluated meshes). Build and run `ba` from `https://github.com/sacenox/baku` (which ships fixes for `#712` to `#714` synced with upstream `dev`) whenever authoring rigged or multi-morph assets; see [references/3d-baku-assets.md](references/3d-baku-assets.md).
+- Current `ba` (`0.0.0-dev-151` and `sacenox/baku`) compiles scenes with Blood `0.0.28` (`BLOOD=$HOME/.blood/toolchains/v0.0.28/blood`). Invoke `./scripts/baku.sh` inside a `gota` checkout to auto-detect the Blood version `ba` expects, or set `BLOOD` explicitly when calling `ba` directly.
+- `ba run --out` writes `.glb` files with `0600` permissions and exports materials with `doubleSided: true` by default; run `chmod 644 web/assets/*.glb` and control culling via `manifest.json` (`doubleSided`) or `DoubleSidedMode`.
+- Upstream `anomalyco/baku` carries open bugs affecting rigged and morph-target GLBs (`#712` multi-target morph animations, `#713` bone roll, `#714` `MeshVertexLookup` on same-count evaluated meshes). Build `ba` from `https://github.com/sacenox/baku` whenever authoring rigged or multi-morph assets; see [references/3d-baku-assets.md](references/3d-baku-assets.md).
 
 ## Package Map, Tools & Ceilings
 
@@ -147,16 +151,16 @@ Upstream `anomalyco/baku` currently carries open bugs affecting rigged and morph
 | Subsystem | Hard limits |
 | :--- | :--- |
 | Render buffers | `CMD_CAPACITY = 16384`, `DATA_CAPACITY = 262144`, `IDX_CAPACITY = 131072` |
-| 3D slots & shadows | `64` procedural meshes, `128` GLB assets, `32` texture slots (`0` font/solid, `1..31` user), `16` 3D point lights, `16` skin/FK bones per draw, `4` morph targets, single `2048px` shadow map |
+| 3D slots & shadows | `64` procedural meshes, `128` GLB assets (`0..127`; ID `0` works independently of texture slot `0`), `32` texture slots (`0` font/solid, `1..31` user), `16` 3D point lights, `16` skin/FK bones per draw, `4` morph targets, single `2048px` shadow map |
 | 2D slots | `32` 2D point lights, `2048` sprites per `SpriteBatch`, `4096` tilemap cells, `256` 2D decals |
 | Audio, VFX & Net | `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `24576` B wire buffers |
 
 ## Exact Commands
 
-Game workspace commands (run inside your game repo):
+Game workspace commands (run inside your game repo; always run `blood pkg lock` after creating or updating `.Git` dependencies):
 
 ```bash
-blood check && blood lint && blood test
+blood pkg lock && blood check && blood lint && blood test
 blood build my_game --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o web/my_game.wasm && chmod 0644 web/my_game.wasm
 blood build my_game_native.main --release -o build/my_game_native
 blood build my_game_native.main --target windows-x64 --emit ir -o build/win-ir
@@ -165,17 +169,19 @@ blood build my_game_native.main --target windows-x64 --emit ir -o build/win-ir
 Windows native build (PowerShell; use `build-windows.ps1` inside a `gota` checkout to build Gota's five demos):
 
 ```powershell
+blood pkg lock && blood check
 blood build my_game_native.main --release -o build\my_game_native.exe
 pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build
 ```
 
-Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your game files):
+Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your external game files when running `blood run gota.<tool>.main`):
 
 ```bash
 ./scripts/test-all.sh && ./scripts/build.sh
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.0
-./scripts/sync-native.sh /path/to/my_game --tag v0.10.0
-ba run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.1
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.1
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.1
+./scripts/baku.sh run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb && chmod 0644 web/assets/asset.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json

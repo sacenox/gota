@@ -273,6 +273,13 @@ pub fn InputState.consume_jump(mut s: InputState) -> bool {
     false
 }
 
+pub fn InputState.consume_jump_pressed(mut s: InputState) -> bool {
+    let v = s.jump_queued
+    s.jump_queued = false
+    s.jump_buffer_timer = 0.0
+    v
+}
+
 pub fn InputState.consume_use(mut s: InputState) -> bool {
     let v = s.use_queued
     s.use_queued = false

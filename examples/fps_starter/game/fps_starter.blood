@@ -3,6 +3,7 @@ namespace gota_fps_starter
 priv const MESH_FLOOR: u32 = 1
 priv const MESH_PILLAR: u32 = 2
 priv const MESH_WALL: u32 = 3
+priv const MESH_SIDE_WALL: u32 = 4
 
 priv const ASSET_GRATE: u32 = 1
 priv const ASSET_DECAL: u32 = 2
@@ -112,6 +113,12 @@ priv fn build_wall_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: 
     mb.finish(mut w, mut cmd, MESH_WALL)
 }
 
+priv fn build_side_wall_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
+    let mb = gota.render.MeshBuilder.begin(w)
+    push_box(mut mb, mut w, mut data, mut idx, -0.25, 0.0, -10.0, 0.25, 3.6, 8.0, 0.56, 0.54, 0.52)
+    mb.finish(mut w, mut cmd, MESH_SIDE_WALL)
+}
+
 pub fn State.init(mut s: State) {
     let cfg = gota.camera.DEFAULT_FPS_CAMERA_CONFIG
     s.player_pos = gota.math.vec3(20.0, 1.65, 4.35)
@@ -208,6 +215,7 @@ pub fn State.step(
         build_floor_mesh(mut w, mut cmd, mut data, mut idx)
         build_pillar_mesh(mut w, mut cmd, mut data, mut idx)
         build_wall_mesh(mut w, mut cmd, mut data, mut idx)
+        build_side_wall_mesh(mut w, mut cmd, mut data, mut idx)
         s.uploaded = 1
     }
 
@@ -304,6 +312,8 @@ pub fn State.step(
 
     w.emit_draw_mesh(mut cmd, mut data, MESH_FLOOR, 0, gota.math.IDENTITY_MAT4, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
     w.emit_draw_mesh(mut cmd, mut data, MESH_WALL, 0, wall_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_mesh(mut cmd, mut data, MESH_SIDE_WALL, 0, gota.math.mat4_translation(anchor_x - 4.8, 0.0, -1.0), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_mesh(mut cmd, mut data, MESH_SIDE_WALL, 0, gota.math.mat4_translation(anchor_x + 4.8, 0.0, -1.0), 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
 
     let dists: [f32; 4] = [-10.0, -24.0, -44.0, -72.0]
     for d in 0u64..4u64 {
@@ -344,7 +354,7 @@ pub fn State.step(
     gota.ui.draw_banner_toast(
         mut w, mut cmd, mut data, atlas, header_r,
         "GOTA FPS LOOKDEV",
-        "V0.10.0  |  IBL + SSAO + TANGENT + AGX + 5-MIP BLOOM",
+        "V0.10.1  |  IBL + SSAO + TANGENT + AGX + 5-MIP BLOOM",
         18.0, 0.92, theme,
     )
 

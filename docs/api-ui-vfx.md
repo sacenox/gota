@@ -6,14 +6,15 @@ All runtime packages under `pkg/*` declare pure `caps: []` and `@repr(C)` fixed-
 
 Immediate-mode screen-space layout and widgets (pixel coordinates, origin top-left).
 
-- **Types:** `UiColor` (`rgba(r, g, b, a)`), `UiRect` (`rect(x, y, w, h)`), `UiPointer` (`EMPTY_UI_POINTER`), `UiTheme` (`DEFAULT_UI_THEME`, `DEFAULT_TOGGLE_OFF_TEXT`), `UiDragState` (`EMPTY_UI_DRAG_STATE`, `new`, `clear`, `is_active`, `update`).
-- **Rect layout combinators:** `inset(pad)`, `inset_xy(pad_x, pad_y)`, `split_top(h, gap)`, `split_bottom(h, gap)`, `split_left(w, gap)`, `split_right(w, gap)`, `grid_cell(cols, rows, col, row, gap_x, gap_y)`, `align_center(w, h)`, `contains(px, py)`.
-- **Widgets:**
+- Types: `UiColor` (`rgba(r, g, b, a)`), `UiRect` (`rect(x, y, w, h)`), `UiPointer` (`EMPTY_UI_POINTER`), `UiTheme` (`DEFAULT_UI_THEME`, `DEFAULT_TOGGLE_OFF_TEXT`), `UiDragState` (`EMPTY_UI_DRAG_STATE`, `new`, `clear`, `is_active`, `update`).
+- Pointer edge contract: `UiPointer.pressed` and `UiPointer.released` represent one-frame edges; the game owns and clears both (`ptr.pressed = false; ptr.released = false`) at the end of `step`.
+- Rect layout combinators: `inset(pad)`, `inset_xy(pad_x, pad_y)`, `split_top(h, gap)`, `split_bottom(h, gap)`, `split_left(w, gap)`, `split_right(w, gap)`, `grid_cell(cols, rows, col, row, gap_x, gap_y)`, `align_center(w, h)`, `contains(px, py)`.
+- Widgets (note that compound widgets emit `CMD_UI_QUADS` internally; finish and emit any open manual `push_solid_quad`/`emit_text` batch before calling them, or open manual batches afterward):
   - `draw_nine_slice_rect(mut w, mut cmd, mut data, r, tex_id, u0, v0, u1, v1, border_px, border_u, border_v, col) -> u32`
   - `draw_button(mut w, mut cmd, mut data, atlas, r, label, font_size, ptr, theme) -> ButtonResult` (`{ hovered, held, clicked }`)
   - `draw_slider(mut w, mut cmd, mut data, r, value, min_val, max_val, ptr, theme) -> SliderResult`
   - `draw_slider_captured(mut w, mut cmd, mut data, r, widget_id, value, min_val, max_val, ptr, mut drag, theme) -> SliderResult` (persistent off-rect drag capture)
-  - `draw_toggle(mut w, mut cmd, mut data, atlas, r, label, value, font_size, ptr, theme) -> ToggleResult`
+  - `draw_toggle(mut w, mut cmd, mut data, atlas, r, label, value, font_size, ptr, theme) -> ToggleResult` (`ToggleResult.value` returns the next value, `!value` when `changed == true`)
   - `draw_segmented_bar(mut w, mut cmd, mut data, r, ratio, segments, fill, bg, border)`
   - `draw_minimap_grid(mut w, mut cmd, mut data, r, cells: [u8], cols, rows, gap)` (`ROOM_HIDDEN`/`ROOM_SEEN`/`ROOM_CURRENT`/`ROOM_BOSS`/`ROOM_SHOP`/`ROOM_TREASURE`)
   - `draw_banner_toast(mut w, mut cmd, mut data, atlas, r, title, subtitle, font_size, alpha, theme)`
@@ -69,5 +70,6 @@ Deterministic sound event queue and continuous loop bank.
 
 Physical scancode bitmask (`KEY_W`..`KEY_M`), gamepad deadzone handling, and Pointer Lock raw mouse look with spike rejection.
 
-- `InputState` (`EMPTY_INPUT_STATE`): `on_scancode(mask, down)`, `on_look(dx, dy)`, `consume_look() -> (f32, f32)`, `on_gamepad(lx, ly, rx, ry, lt, rt, buttons, connected)`, `step_timers(dt, grounded)`, `is_key_down(mask)`, `move_axes() -> (f32, f32)`, `look_axes() -> (f32, f32)`, `jump_held()`, `consume_jump()`, `consume_use()`, `consume_restart()`, `consume_pause()`, `consume_mute()`, `clear_all()`.
+- `InputState` (`EMPTY_INPUT_STATE`): `on_scancode(mask, down)`, `on_look(dx, dy)`, `consume_look() -> (f32, f32)`, `on_gamepad(lx, ly, rx, ry, lt, rt, buttons, connected)`, `step_timers(dt, grounded)`, `is_key_down(mask)`, `move_axes() -> (f32, f32)`, `look_axes() -> (f32, f32)`, `jump_held()`, `consume_jump()`, `consume_jump_pressed()`, `consume_use()`, `consume_restart()`, `consume_pause()`, `consume_mute()`, `clear_all()`.
+- Jump consumption: `consume_jump()` requires `step_timers(dt, grounded)` to arm coyote time (ideal for platformers and FPS). Call `consume_jump_pressed()` to consume `jump_queued` directly without coyote timers.
 - Pointer lock status lives in `input.pointer_locked: bool` (updated from your `${ffiPrefix}_input_pointer_lock` export).

@@ -1369,3 +1369,71 @@ test "native_host net transport enforces handshake timeout and caps per-peer TCP
         assert joined
     }
 }
+
+test "preload_wav_cues, send_preloaded_cues, error formatters, parse_host_cli, and InputBridge sync_into/commit_from" {
+    provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks, gota.audio_out.AudioSys } {
+        let dir = std.r#test.TempDir.with_prefix("gota_preload_")?
+        defer { let _ = try std.r#test.TempDir.close(move dir) }
+        let wav_path = std.path.join(dir.path(), "ping.wav")
+        let samples = Vec.filled<f32>(256u64, 0.25f32)
+        let wav_bytes = gota.audio_out.encode_wav_pcm16(48000u32, samples.view_of())
+        std.sys.Fs.write(wav_path, wav_bytes)?
+
+        let clips = preload_wav_cues(dir.path(), ["", "ping.wav"])?
+        assert clips.len() == 1u64
+        assert clips[0u64].cue_id == 2u32
+
+        let ch = std.sync.Channel.unbounded<gota.audio_out.AudioCmd>()
+        let tx = ch.sink()
+        let sent_count: u32 = 0u32
+        std.sync.Channel.with_receiver(ch) { rx =>
+            scope {
+                let worker = fork { gota.audio_out.run_audio_worker(gota.audio_out.AudioConfig { backend: .Null }, rx) }
+                sent_count = send_preloaded_cues(tx, move clips)
+                let _ = tx.send(gota.audio_out.AudioCmd.Stop)
+                std.sync.Sink.close(tx)
+                let _ = std.tasks.Task.join_ok(move worker)
+            }
+        }
+        std.sync.Sink.release(move tx)
+        std.sync.Channel.release(move ch)
+        assert sent_count == 1u32
+
+        let cli = parse_host_cli(["--display", "headless", "--audio", "null", "--frames", "3"])?
+        assert cli.frames == 3u64
+        let bad_cli = match (try parse_host_cli(["--display", "bogus"])) {
+            .Err(HostUtilError { message }) => message.contains("unsupported display backend")
+            _ => false
+        }
+        assert bad_cli
+
+        assert format_window_error(.UnsupportedBackend { name: "x" }).contains("unsupported display backend")
+        assert format_gl_error(.GlRuntimeError { label: "draw", code: 1280u32 }).contains("1280")
+        assert format_audio_error(.MalformedWav { detail: "bad" }).contains("malformed audio")
+        assert format_host_error(.InvalidTextureSlot { tex_id: 99u32 }).contains("99")
+
+        let bridge = InputBridge.new(1280u32, 720u32)
+        let game_input = gota.input.InputState.new()
+        bridge.apply_events([
+            gota.window.Event.KeyDown { scancode: 0u32, keycode: gota.window.KEY_SPACE, mods: 0u32 },
+            gota.window.Event.KeyDown { scancode: 0u32, keycode: 0x0065u32, mods: 0u32 },
+            gota.window.Event.MouseDelta { dx: 12.0f32, dy: -4.0f32 },
+        ])
+        bridge.sync_into(mut game_input)
+        assert game_input.consume_jump_pressed()
+        assert game_input.consume_use()
+        let (dx, dy) = game_input.consume_look()
+        assert std.f32.abs(dx - 12.0f32) < 0.001f32 && std.f32.abs(dy + 4.0f32) < 0.001f32
+
+        bridge.begin_frame()
+        bridge.sync_into(mut game_input)
+        assert !game_input.consume_jump_pressed()
+        assert !game_input.consume_use()
+        let (dx2, dy2) = game_input.consume_look()
+        assert dx2 == 0.0f32 && dy2 == 0.0f32
+
+        game_input.step_timers(0.016f32, true)
+        bridge.commit_from(game_input)
+        assert bridge.input.coyote_timer > 0.0f32
+    }
+}
