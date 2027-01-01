@@ -11,8 +11,6 @@ priv const WL_SURFACE_SET_BUFFER_SCALE: u32 = 8
 priv const WL_SEAT_GET_POINTER: u32 = 0
 priv const WL_SEAT_GET_KEYBOARD: u32 = 1
 priv const WL_POINTER_SET_CURSOR: u32 = 0
-priv const WL_POINTER_RELEASE: u32 = 1
-priv const WL_KEYBOARD_RELEASE: u32 = 0
 
 priv const XDG_WM_BASE_DESTROY: u32 = 0
 priv const XDG_WM_BASE_GET_XDG_SURFACE: u32 = 2

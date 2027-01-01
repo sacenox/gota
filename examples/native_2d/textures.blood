@@ -344,7 +344,7 @@ pub fn synthesize_chime_wav() -> Vec<u8> {
         stereo.push(sample)
         stereo.push(sample)
     }
-    gota.audio_out.encode_wav_pcm16(rate, stereo.view_of())
+    gota.audio.encode_wav_pcm16(rate, stereo.view_of())
 }
 
 pub fn synthesize_drone_wav() -> Vec<u8> {
@@ -360,5 +360,5 @@ pub fn synthesize_drone_wav() -> Vec<u8> {
         stereo.push(v)
         stereo.push(v)
     }
-    gota.audio_out.encode_wav_pcm16(rate, stereo.view_of())
+    gota.audio.encode_wav_pcm16(rate, stereo.view_of())
 }

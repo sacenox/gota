@@ -3,9 +3,6 @@ Package {
     src: "."
     caps: [.Fs, .Scheduler]
     test_caps: [.Env, .Fs, .Scheduler]
-    deps: [
-        Dep { name: "gota.audio", caps: [] }
-    ]
     ffi: Ffi {
         symbols: [
             "dlopen"

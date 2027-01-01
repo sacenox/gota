@@ -1,158 +1,10 @@
 namespace gota_native_sandbox
 
-@derive(Show)
-pub struct AppError {
-    pub message: str
-}
-
-priv struct CliConfig {
-    pub display: gota.window.DisplayBackend
-    pub audio: gota.audio_out.AudioBackend
-    pub frames: u64
-    pub dump_png: str
-    pub width: u32
-    pub height: u32
-    pub vsync: bool
-    pub show_help: bool
-}
-
-priv const DROP_SHADER_HOOK: str = "
-bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec4 color, vec3 emissive, float time, out vec4 result) {
-  if (shadingId != 16) {
-    result = vec4(0.0);
-    return false;
-  }
-  vec3 keyDir = length(uKeyDirAmbient.xyz) > 0.001
-    ? normalize(uKeyDirAmbient.xyz)
-    : normalize(vec3(-0.56, 0.82, 0.42));
-  vec3 H = normalize(keyDir + V);
-  float ndl = max(dot(N, keyDir), 0.0);
-  float ndv = max(dot(N, V), 0.0);
-  float ndh = max(dot(N, H), 0.0);
-  float fres = pow(1.0 - ndv, 3.2);
-  float specSharp = pow(ndh, 210.0) * 2.6;
-  float specBroad = pow(ndh, 32.0) * 0.22;
-  float coreGlow = smoothstep(0.0, 0.9, 1.0 - abs(localPos.y - 0.56) * 0.95) * (0.38 + 0.62 * (1.0 - fres));
-  float pulse = 0.93 + 0.07 * sin(time * 2.8);
-  vec3 deepBlood = vec3(0.032, 0.001, 0.003);
-  vec3 arterial = vec3(0.58, 0.009, 0.014);
-  vec3 hotCore = vec3(0.95, 0.032, 0.028);
-  vec3 body = mix(deepBlood, arterial, 0.24 + 0.76 * ndl);
-  body += hotCore * coreGlow * 0.28 * pulse;
-  body += vec3(1.0, 0.90, 0.86) * (specSharp + specBroad);
-  body += vec3(0.75, 0.04, 0.07) * fres * 0.42;
-  body += emissive;
-  result = vec4(body, color.a);
-  return true;
-}
-"
-
-priv fn parent_dir(path: str) -> str {
-    match (try std.path.parent(path)) {
-        .Ok(p) => p
-        .Err(_) => ""
+priv fn resolve_sandbox_web_dir(override_dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, gota.native_host.HostUtilError } {
+    if override_dir.len() > 0u64 {
+        return override_dir.clone()
     }
-}
-
-priv fn fmt_f64_1(v: f64) -> str {
-    let scaled = std.f64.round(v * 10.0).to_u64()
-    let whole = scaled / 10u64
-    let frac = scaled % 10u64
-    "$whole.$frac"
-}
-
-priv fn parse_cli(args: [str]) -> CliConfig fails { AppError, std.Malformed, std.Overflow, gota.window.WindowError, gota.audio_out.AudioError } {
-    let display = gota.window.DisplayBackend.Auto
-    let audio = gota.audio_out.AudioBackend.Auto
-    let frames: u64 = 0u64
-    let dump_png = ""
-    let width: u32 = 1280u32
-    let height: u32 = 720u32
-    let vsync = true
-    let vsync_set = false
-    let show_help = false
-
-    let i: u64 = 0u64
-    while i < args.len {
-        let a = args[i]
-        if a == "-h" || a == "--help" {
-            show_help = true
-            i += 1u64
-        } else if a == "--display" && i + 1u64 < args.len {
-            display = gota.window.DisplayBackend.parse(args[i + 1u64])?
-            i += 2u64
-        } else if a == "--audio" && i + 1u64 < args.len {
-            audio = gota.audio_out.AudioBackend.parse(args[i + 1u64])?
-            i += 2u64
-        } else if a == "--frames" && i + 1u64 < args.len {
-            frames = std.num.parse_u64(args[i + 1u64])?
-            i += 2u64
-        } else if a == "--dump-png" && i + 1u64 < args.len {
-            dump_png = args[i + 1u64].clone()
-            i += 2u64
-        } else if a == "--width" && i + 1u64 < args.len {
-            width = std.num.parse_u32(args[i + 1u64])?
-            i += 2u64
-        } else if a == "--height" && i + 1u64 < args.len {
-            height = std.num.parse_u32(args[i + 1u64])?
-            i += 2u64
-        } else if a == "--vsync" {
-            vsync = true
-            vsync_set = true
-            i += 1u64
-        } else if a == "--no-vsync" {
-            vsync = false
-            vsync_set = true
-            i += 1u64
-        } else {
-            fail AppError { message: "Unknown or incomplete argument '$a'. Pass --help for usage." }
-        }
-    }
-
-    if frames > 0u64 && !vsync_set {
-        vsync = false
-    }
-
-    CliConfig {
-        display
-        audio
-        frames
-        dump_png: move dump_png
-        width
-        height
-        vsync
-        show_help
-    }
-}
-
-priv fn resolve_sandbox_web_dir() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Fs.exists("examples/sandbox/web/textures/font-sdf.png")? {
-        return "examples/sandbox/web"
-    }
-    if std.sys.Fs.exists("../web/textures/font-sdf.png")? {
-        return "../web"
-    }
-    "web"
-}
-
-priv fn new_sandbox_state() -> gota_sandbox.State {
-    let s = gota_sandbox.State {
-        cam: gota.camera.EMPTY_ORBIT_CAMERA
-        audio: gota.audio.SoundQueue.new()
-        pulse: gota.math.ZERO_SPRING
-        elapsed: 0.0f32
-        width: 1280u32
-        height: 720u32
-        uploaded: 0u32
-        dragging: false
-        drag_pan: false
-        drag_moved: false
-        last_x: 0.0f32
-        last_y: 0.0f32
-        clicks: 0u32
-    }
-    s.init()
-    s
+    gota.native_host.resolve_asset_dir("textures/font-sdf.png", ["examples/sandbox/web", "../web", "web"])?
 }
 
 priv fn map_sandbox_keycode(keycode: u32) -> u32 {
@@ -169,7 +21,7 @@ priv fn map_sandbox_button(button: u32) -> u32 {
     else { 0u32 }
 }
 
-priv fn run_app(cfg: CliConfig) -> u8 needs {
+priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
     std.Unsafe,
     std.sys.Env,
     std.sys.Fs,
@@ -180,37 +32,53 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
     gota.gl.GlSys,
     gota.audio_out.AudioSys,
 } fails {
-    gota.window.WindowError,
-    gota.gl.GlError,
-    gota.audio_out.AudioError,
-    gota.native_host.HostError,
+    gota.native_host.HostUtilError,
     std.sys.IoError,
 } {
-    let win = gota.window.Window.open(gota.window.WindowDesc {
-        title: "Gota Sandbox (Native)"
-        width: cfg.width
-        height: cfg.height
-        resizable: true
-        vsync: cfg.vsync
-        backend: cfg.display
-    })?
+    let win = try {
+        gota.window.Window.open(gota.window.WindowDesc {
+            title: "Gota Sandbox (Native)"
+            width: cfg.width
+            height: cfg.height
+            resizable: true
+            vsync: cfg.vsync
+            backend: cfg.display
+            display_mode: cfg.display_mode
+        })?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_window_error(e) }
+    }
     defer win.close()
 
-    let ctx = gota.gl.GlContext.create(win.native_surface(), win.fb_width(), win.fb_height(), cfg.vsync)?
+    let ctx = try {
+        gota.gl.GlContext.create(win.native_surface(), win.fb_width(), win.fb_height(), cfg.vsync)?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+    }
     defer ctx.destroy()
 
-    let hooks = gota.native_host.ShaderHooks {
-        world_custom_fs: DROP_SHADER_HOOK
+    let web_dir = resolve_sandbox_web_dir(cfg.asset_dir)?
+    let hooks = try {
+        gota.native_host.ShaderHooks.load_dir(std.path.join(web_dir, "shaders"))?
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        std.Malformed { .. } => fail gota.native_host.HostUtilError { message: "shader hook file contains invalid UTF-8" }
     }
-    let r3d = gota.native_host.Renderer3D.create_with_shaders(ctx.gl, win.fb_width(), win.fb_height(), hooks)?
+    let r3d = try {
+        gota.native_host.Renderer3D.create_with_shaders(ctx.gl, win.fb_width(), win.fb_height(), hooks)?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+    }
     defer r3d.destroy(ctx.gl)
 
-    let web_dir = resolve_sandbox_web_dir()?
     let font_png = std.sys.Fs.read(std.path.join(web_dir, "textures/font-sdf.png"))?
-    r3d.upload_texture_png(ctx.gl, gota.font.FONT_TEX_ID, font_png.view_of(), gota.native_host.TextureOptions { format: .SdfR8, premultiply_alpha: false })?
+    try {
+        r3d.upload_texture_png(ctx.gl, gota.font.FONT_TEX_ID, font_png.view_of(), gota.native_host.TextureOptions { format: .SdfR8, premultiply_alpha: false })?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_host_error(e) }
+    }
 
-    let click_wav = std.sys.Fs.read(std.path.join(web_dir, "audio/click.wav"))?
-    let click_clip = gota.audio_out.decode_wav(click_wav.view_of(), gota.audio_out.DEFAULT_SAMPLE_RATE)?
+    let clips = gota.native_host.preload_wav_cues(web_dir, ["audio/click.wav"])?
 
     let offscreen_fbo: u32 = 0u32
     let offscreen_tex: u32 = 0u32
@@ -239,7 +107,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
     let idx = Vec.filled<u32>(gota.render.IDX_CAPACITY.to_u64(), 0u32)
     let events: Vec<gota.window.Event> = []
     let bridge = gota.native_host.InputBridge.new(win.fb_width(), win.fb_height())
-    let state = new_sandbox_state()
+    let state = gota_sandbox.State.new()
     let mouse_x: f32 = win.fb_width().to_f32() * 0.5f32
     let mouse_y: f32 = win.fb_height().to_f32() * 0.5f32
     let rendered: u64 = 0u64
@@ -258,7 +126,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
     std.sync.Channel.with_receiver(ch) { rx =>
         scope {
             let worker = fork { gota.audio_out.run_audio_worker(audio_cfg, rx) }
-            let _ = tx.send(gota.audio_out.AudioCmd.LoadClip { cue_id: 1u32, clip: move click_clip })
+            let _ = gota.native_host.send_preloaded_cues(tx, move clips)
 
             while !win.should_close() {
                 events.clear()
@@ -282,7 +150,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
                         }
                         gota.window.Event.MouseButton { button, down } => {
                             let kind: u32 = if down { 2u32 } else { 3u32 }
-                            state.handle_pointer(kind, mouse_x, mouse_y, map_sandbox_button(button), 0.0f32)
+                            state.handle_pointer(kind, mouse_x, mouse_y, map_sandbox_button(button), 0u32.to_f32())
                         }
                         gota.window.Event.MouseWheel { dy, .. } => {
                             state.handle_pointer(4u32, mouse_x, mouse_y, 0u32, -dy * 120.0f32)
@@ -296,8 +164,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
                     break
                 }
                 if bridge.resized {
-                    let rz = try ctx.resize_surface(bridge.fb_width, bridge.fb_height)
-                    match move rz {
+                    match (try ctx.resize_surface(bridge.fb_width, bridge.fb_height)) {
                         .Err(e) => {
                             loop_err = .Some(move e)
                             break
@@ -334,15 +201,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
                 }
                 if is_final && cfg.dump_png.len() > 0u64 {
                     ctx.gl.finish()
-                    ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, offscreen_fbo)
-                    let pixels = ctx.gl.read_pixels_rgba(0, 0, r3d.width, r3d.height)
-                    let png = gota.native_host.encode_rgba_png_flipped(r3d.width, r3d.height, pixels.view_of())
-                    let dir = parent_dir(cfg.dump_png)
-                    let wr: Result<(), std.sys.IoError> = try {
-                        if dir.len() > 0u64 { std.sys.Fs.make_dir_all(dir)? }
-                        std.sys.Fs.write(cfg.dump_png, png)?
-                    }
-                    match move wr {
+                    match (try gota.native_host.dump_framebuffer_png(ctx.gl, offscreen_fbo, r3d.width, r3d.height, cfg.dump_png)) {
                         .Err(e) => {
                             io_err = .Some(move e)
                             break
@@ -351,8 +210,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
                     }
                 }
 
-                let sw = try ctx.swap_buffers()
-                match move sw {
+                match (try ctx.swap_buffers()) {
                     .Err(e) => {
                         loop_err = .Some(move e)
                         break
@@ -379,7 +237,7 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
     }
 
     match move loop_err {
-        .Some(e) => fail e
+        .Some(e) => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
         .None => {}
     }
     match move io_err {
@@ -390,55 +248,34 @@ priv fn run_app(cfg: CliConfig) -> u8 needs {
     let end_ns = if render_end_ns > start_ns { render_end_ns } else { std.perf.now_ns() }
     let elapsed_ns = end_ns - start_ns
     let secs = if elapsed_ns > 0u64 { elapsed_ns.to_f64() / 1_000_000_000.0 } else { 0.000001 }
-    let fps = rendered.to_f64() / secs
+    let ms = std.f64.round(secs * 1000.0).to_u64()
+    let fps = std.f64.round(rendered.to_f64() / secs).to_u64()
     if cfg.dump_png.len() > 0u64 {
         std.sys.Stdio.write_out("Saved PNG: ${cfg.dump_png} (${r3d.width}x${r3d.height})\n")?
     }
     std.sys.Stdio.write_out("Audio worker: ${audio_rep.backend.name()} (${audio_rep.frames_mixed} frames mixed)\n")?
-    std.sys.Stdio.write_out("Rendered $rendered frames in ${fmt_f64_1(secs * 1000.0)} ms (${fmt_f64_1(fps)} FPS)\n")?
-    ctx.gl.check_error("shutdown")?
+    std.sys.Stdio.write_out("Rendered $rendered frames in $ms ms ($fps FPS)\n")?
+    try {
+        ctx.gl.check_error("shutdown")?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+    }
     0u8
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys, gota.audio_out.AudioSys } {
         let args = std.os.args()
-        let cfg = try { parse_cli(args.view_of())? } catch {
-            AppError { message } => {
+        let cli = try { gota.native_host.parse_host_cli(args.view_of())? } catch {
+            gota.native_host.HostUtilError { message } => {
                 std.sys.Stdio.eprintln("native_sandbox: $message")
                 return 2u8
             }
-            std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("native_sandbox: malformed numeric argument")
-                return 2u8
-            }
-            std.Overflow {} => {
-                std.sys.Stdio.eprintln("native_sandbox: numeric argument overflow")
-                return 2u8
-            }
-            gota.window.WindowError.UnsupportedBackend { name } => {
-                std.sys.Stdio.eprintln("native_sandbox: unsupported display backend '$name'")
-                return 2u8
-            }
-            gota.audio_out.AudioError.UnsupportedBackend { name } => {
-                std.sys.Stdio.eprintln("native_sandbox: unsupported audio backend '$name'")
-                return 2u8
-            }
-            gota.window.WindowError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("native_sandbox: $name: $detail"); return 1u8 }
-            gota.window.WindowError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("native_sandbox: $library missing $symbol"); return 1u8 }
-            gota.window.WindowError.DisplayConnectFailed { backend, detail } => { std.sys.Stdio.eprintln("native_sandbox: $backend: $detail"); return 1u8 }
-            gota.window.WindowError.WindowCreateFailed { backend, detail } => { std.sys.Stdio.eprintln("native_sandbox: $backend: $detail"); return 1u8 }
-            gota.window.WindowError.InvalidState { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); return 1u8 }
-            gota.audio_out.AudioError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("native_sandbox: $name: $detail"); return 1u8 }
-            gota.audio_out.AudioError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("native_sandbox: $library missing $symbol"); return 1u8 }
-            gota.audio_out.AudioError.DeviceOpenFailed { backend, detail } => { std.sys.Stdio.eprintln("native_sandbox: $backend: $detail"); return 1u8 }
-            gota.audio_out.AudioError.MalformedWav { detail } => { std.sys.Stdio.eprintln("native_sandbox: WAV $detail"); return 1u8 }
-            gota.audio_out.AudioError.InvalidState { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); return 1u8 }
         }
 
-        if cfg.show_help {
+        if cli.show_help {
             return try {
-                std.sys.Stdio.write_out("Usage: native_sandbox [--display auto|wayland|x11|win32|headless] [--audio auto|pulse|alsa|wasapi|null] [--frames N] [--dump-png <path>] [--width W] [--height H] [--vsync|--no-vsync]\n")?
+                std.sys.Stdio.write_out(gota.native_host.HostCli.usage("native_sandbox"))?
                 0u8
             } catch {
                 std.sys.IoError { .. } => 1u8
@@ -446,33 +283,16 @@ pub fn main() -> u8 {
         }
 
         try {
-            run_app(cfg)?
+            run_app(cli)?
         } catch {
-            gota.window.WindowError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("native_sandbox: $name: $detail"); 1u8 }
-            gota.window.WindowError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("native_sandbox: $library missing $symbol"); 1u8 }
-            gota.window.WindowError.DisplayConnectFailed { backend, detail } => { std.sys.Stdio.eprintln("native_sandbox: $backend: $detail"); 1u8 }
-            gota.window.WindowError.WindowCreateFailed { backend, detail } => { std.sys.Stdio.eprintln("native_sandbox: $backend: $detail"); 1u8 }
-            gota.window.WindowError.UnsupportedBackend { name } => { std.sys.Stdio.eprintln("native_sandbox: unsupported display '$name'"); 1u8 }
-            gota.window.WindowError.InvalidState { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); 1u8 }
-            gota.gl.GlError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("native_sandbox: $name: $detail"); 1u8 }
-            gota.gl.GlError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("native_sandbox: $library missing $symbol"); 1u8 }
-            gota.gl.GlError.EglFailed { step, code } => { std.sys.Stdio.eprintln("native_sandbox: EGL $step ($code)"); 1u8 }
-            gota.gl.GlError.ShaderCompileFailed { stage, log } => { std.sys.Stdio.eprintln("native_sandbox: $stage shader:\n$log"); 1u8 }
-            gota.gl.GlError.ProgramLinkFailed { log } => { std.sys.Stdio.eprintln("native_sandbox: link:\n$log"); 1u8 }
-            gota.gl.GlError.FramebufferIncomplete { status } => { std.sys.Stdio.eprintln("native_sandbox: FBO incomplete ($status)"); 1u8 }
-            gota.gl.GlError.GlRuntimeError { label, code } => { std.sys.Stdio.eprintln("native_sandbox: GL $label ($code)"); 1u8 }
-            gota.gl.GlError.InvalidState { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); 1u8 }
-            gota.audio_out.AudioError.LibraryLoadFailed { name, detail } => { std.sys.Stdio.eprintln("native_sandbox: $name: $detail"); 1u8 }
-            gota.audio_out.AudioError.SymbolMissing { library, symbol } => { std.sys.Stdio.eprintln("native_sandbox: $library missing $symbol"); 1u8 }
-            gota.audio_out.AudioError.DeviceOpenFailed { backend, detail } => { std.sys.Stdio.eprintln("native_sandbox: $backend: $detail"); 1u8 }
-            gota.audio_out.AudioError.UnsupportedBackend { name } => { std.sys.Stdio.eprintln("native_sandbox: unsupported audio '$name'"); 1u8 }
-            gota.audio_out.AudioError.MalformedWav { detail } => { std.sys.Stdio.eprintln("native_sandbox: WAV $detail"); 1u8 }
-            gota.audio_out.AudioError.InvalidState { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); 1u8 }
-            gota.native_host.HostError.MalformedPng { detail } => { std.sys.Stdio.eprintln("native_sandbox: PNG $detail"); 1u8 }
-            gota.native_host.HostError.MalformedJpeg { detail } => { std.sys.Stdio.eprintln("native_sandbox: JPEG $detail"); 1u8 }
-            gota.native_host.HostError.InvalidTextureSlot { tex_id } => { std.sys.Stdio.eprintln("native_sandbox: bad texture slot $tex_id"); 1u8 }
-            gota.native_host.HostError.Gl { detail } => { std.sys.Stdio.eprintln("native_sandbox: $detail"); 1u8 }
-            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("native_sandbox: IO error '$path': $kind"); 1u8 }
+            gota.native_host.HostUtilError { message } => {
+                std.sys.Stdio.eprintln("native_sandbox: $message")
+                1u8
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("native_sandbox: IO error '$path': $kind")
+                1u8
+            }
         }
     }
 }

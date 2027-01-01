@@ -282,14 +282,6 @@ pub fn decode_wav(bytes: [u8], target_sample_rate: u32) -> AudioClip fails { Aud
     }
 }
 
-pub fn encode_wav_ima_adpcm(sample_rate: u32, stereo_samples: [f32], stereo: bool) -> Vec<u8> {
-    gota.audio.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)
-}
-
-pub fn encode_wav_ima_adpcm_mono(sample_rate: u32, mono_samples: [f32]) -> Vec<u8> {
-    gota.audio.encode_wav_ima_adpcm_mono(sample_rate, mono_samples)
-}
-
 priv fn sibling_wav_for_mp3(path: str) -> Option<str> {
     let b = std.bytes.of_str(path)
     if b.len() < 4u64 {
@@ -334,8 +326,4 @@ pub fn load_audio_file_at_rate(path: str, target_sample_rate: u32) -> AudioClip 
 
 pub fn load_audio_file(path: str) -> AudioClip needs { std.sys.Fs } fails { std.sys.IoError, AudioError } {
     load_audio_file_at_rate(path, 0u32)?
-}
-
-pub fn encode_wav_pcm16(sample_rate: u32, stereo_samples: [f32]) -> Vec<u8> {
-    gota.audio.encode_wav_pcm16(sample_rate, stereo_samples)
 }

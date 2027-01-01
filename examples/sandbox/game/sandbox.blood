@@ -38,6 +38,26 @@ priv fn make_sandbox_camera() -> gota.camera.OrbitCamera {
     gota.camera.OrbitCamera.new(cfg)
 }
 
+pub fn State.new() -> State {
+    let s = State {
+        cam: gota.camera.EMPTY_ORBIT_CAMERA
+        audio: gota.audio.SoundQueue.new()
+        pulse: gota.math.ZERO_SPRING
+        elapsed: 0.0
+        width: 1280
+        height: 720
+        uploaded: 0
+        dragging: false
+        drag_pan: false
+        drag_moved: false
+        last_x: 0.0
+        last_y: 0.0
+        clicks: 0
+    }
+    s.init()
+    s
+}
+
 pub fn State.init(mut s: State) {
     s.cam = make_sandbox_camera()
     s.audio = gota.audio.SoundQueue.new()

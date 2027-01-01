@@ -621,7 +621,7 @@ test "HostCli, resolve_asset_dir, load_wav_cues, dump_framebuffer_png, xdg_state
         assert found == dir
 
         let tone: [f32; 64] = [0.2f32; 64]
-        let wav = gota.audio_out.encode_wav_pcm16(48000u32, tone)
+        let wav = gota.audio.encode_wav_pcm16(48000u32, tone)
         std.sys.Fs.write(std.path.join(dir, "click.wav"), wav)?
         let ch = std.sync.Channel.unbounded<gota.audio_out.AudioCmd>()
         let tx = ch.sink()
@@ -1075,7 +1075,7 @@ test "load_wav_cues preserves native non-48kHz sample rate for mixer resampling"
             let _ = try std.sys.Fs.remove_tree(dir)
         }
         let tone: [f32; 200] = [0.25f32; 200]
-        let wav = gota.audio_out.encode_wav_pcm16(44100u32, tone)
+        let wav = gota.audio.encode_wav_pcm16(44100u32, tone)
         std.sys.Fs.write(std.path.join(dir, "tone44.wav"), wav)?
 
         let ch = std.sync.Channel.unbounded<gota.audio_out.AudioCmd>()
@@ -1396,7 +1396,7 @@ test "preload_wav_cues, send_preloaded_cues, error formatters, parse_host_cli, a
         defer { let _ = try std.r#test.TempDir.close(move dir) }
         let wav_path = std.path.join(dir.path(), "ping.wav")
         let samples = Vec.filled<f32>(256u64, 0.25f32)
-        let wav_bytes = gota.audio_out.encode_wav_pcm16(48000u32, samples.view_of())
+        let wav_bytes = gota.audio.encode_wav_pcm16(48000u32, samples.view_of())
         std.sys.Fs.write(wav_path, wav_bytes)?
 
         let clips = preload_wav_cues(dir.path(), ["", "ping.wav"])?
@@ -1491,4 +1491,39 @@ test "InputBridge propagates sub-frame KEY_1..KEY_4 taps through sync_into and c
     bridge.begin_frame()
     bridge.sync_into(mut game_input)
     assert game_input.take_pressed() == 0u32
+}
+
+test "gota.audio IMA-ADPCM mono and stereo WAV roundtrip cleanly through gota.audio_out.decode_wav" {
+    let stereo: Vec<f32> = []
+    for i in 0u64..2020u64 {
+        let phase = i.to_f64() * 0.08
+        stereo.push(std.f64.sin(phase).to_f32() * 0.6f32)
+        stereo.push(std.f64.cos(phase * 0.5).to_f32() * 0.45f32)
+    }
+    let pcm_wav = gota.audio.encode_wav_pcm16(48000u32, stereo.view_of())
+    let ima_stereo = gota.audio.encode_wav_ima_adpcm(48000u32, stereo.view_of(), true)
+    assert ima_stereo.len() * 3u64 < pcm_wav.len()
+    let dec_s = gota.audio_out.decode_wav(ima_stereo.view_of(), 48000u32)?
+    assert dec_s.sample_rate == 48000u32
+    assert dec_s.samples.len() == 4040u64
+    let err_sum: f64 = 0.0
+    for i in 0u64..4040u64 {
+        err_sum += std.f32.abs(dec_s.samples[i] - stereo[i]).to_f64()
+    }
+    assert err_sum / 4040.0 < 0.03
+
+    let mono_src: Vec<f32> = []
+    for i in 0u64..800u64 {
+        mono_src.push((std.f64.sin(i.to_f64() * 0.07) * 0.55).to_f32())
+    }
+    let ima_mono = gota.audio.encode_wav_ima_adpcm_mono(48000u32, mono_src.view_of())
+    let dec_mono = gota.audio_out.decode_wav(ima_mono.view_of(), 48000u32)?
+    assert dec_mono.sample_rate == 48000u32
+    assert dec_mono.samples.len() == 1600u64
+    let mono_err: f64 = 0.0
+    for i in 0u64..800u64 {
+        assert std.f32.abs(dec_mono.samples[i * 2u64] - dec_mono.samples[i * 2u64 + 1u64]) < 0.0001f32
+        mono_err += std.f32.abs(dec_mono.samples[i * 2u64] - mono_src[i]).to_f64()
+    }
+    assert mono_err / 800.0 < 0.03
 }

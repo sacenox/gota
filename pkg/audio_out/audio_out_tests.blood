@@ -1,5 +1,88 @@
 namespace gota.audio_out
 
+priv fn test_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8) & 0xFFu16).to_u8())
+}
+
+priv fn test_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8) & 0xFFu32).to_u8())
+    out.push(((v >> 16) & 0xFFu32).to_u8())
+    out.push(((v >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn test_push_tag(mut out: Vec<u8>, t: str) {
+    for i in 0u64..4u64 { out.push(t.byte(i)) }
+}
+
+priv fn test_wav_pcm16(sample_rate: u32, stereo: [f32]) -> Vec<u8> {
+    let data_bytes = (stereo.len * 2u64).to_u32()
+    let out = Vec.with_capacity<u8>(44u64 + data_bytes.to_u64())
+    test_push_tag(mut out, "RIFF")
+    test_push_u32_le(mut out, 36u32 + data_bytes)
+    test_push_tag(mut out, "WAVE")
+    test_push_tag(mut out, "fmt ")
+    test_push_u32_le(mut out, 16u32)
+    test_push_u16_le(mut out, 1u16)
+    test_push_u16_le(mut out, 2u16)
+    test_push_u32_le(mut out, sample_rate)
+    test_push_u32_le(mut out, sample_rate * 4u32)
+    test_push_u16_le(mut out, 4u16)
+    test_push_u16_le(mut out, 16u16)
+    test_push_tag(mut out, "data")
+    test_push_u32_le(mut out, data_bytes)
+    for i in 0u64..stereo.len {
+        let clamped = std.f32.clamp(stereo[i], -1.0f32, 1.0f32)
+        let q = std.f32.round(clamped * 32767.0f32).to_i32()
+        let bits = (if q < 0 { q + 65536 } else { q }).to_u16()
+        test_push_u16_le(mut out, bits)
+    }
+    out
+}
+
+priv fn test_wav_ima_block(sample_rate: u32, channels: u16, pred_l: i16, pred_r: i16, fact_samples: u32) -> Vec<u8> {
+    let block_align: u16 = if channels == 1u16 { 12u16 } else { 24u16 }
+    let spb: u16 = 17u16
+    let data_bytes = block_align.to_u32()
+    let out = Vec.with_capacity<u8>(60u64 + data_bytes.to_u64())
+    test_push_tag(mut out, "RIFF")
+    test_push_u32_le(mut out, 52u32 + data_bytes)
+    test_push_tag(mut out, "WAVE")
+    test_push_tag(mut out, "fmt ")
+    test_push_u32_le(mut out, 20u32)
+    test_push_u16_le(mut out, 0x0011u16)
+    test_push_u16_le(mut out, channels)
+    test_push_u32_le(mut out, sample_rate)
+    test_push_u32_le(mut out, sample_rate * block_align.to_u32() / spb.to_u32())
+    test_push_u16_le(mut out, block_align)
+    test_push_u16_le(mut out, 4u16)
+    test_push_u16_le(mut out, 2u16)
+    test_push_u16_le(mut out, spb)
+    test_push_tag(mut out, "fact")
+    test_push_u32_le(mut out, 4u32)
+    test_push_u32_le(mut out, fact_samples)
+    test_push_tag(mut out, "data")
+    test_push_u32_le(mut out, data_bytes)
+    let pl = (if pred_l < 0i16 { pred_l.to_i32() + 65536 } else { pred_l.to_i32() }).to_u16()
+    test_push_u16_le(mut out, pl)
+    out.push(20u8)
+    out.push(0u8)
+    if channels == 2u16 {
+        let pr = (if pred_r < 0i16 { pred_r.to_i32() + 65536 } else { pred_r.to_i32() }).to_u16()
+        test_push_u16_le(mut out, pr)
+        out.push(20u8)
+        out.push(0u8)
+        for _ in 0u64..2u64 {
+            for _ in 0u64..4u64 { out.push(0x11u8) }
+            for _ in 0u64..4u64 { out.push(0x99u8) }
+        }
+    } else {
+        for _ in 0u64..8u64 { out.push(0x11u8) }
+    }
+    out
+}
+
 test "wav roundtrip decodes pcm16 stereo and resamples cleanly" {
     let stereo: Vec<f32> = []
     for i in 0u64..120u64 {
@@ -7,7 +90,7 @@ test "wav roundtrip decodes pcm16 stereo and resamples cleanly" {
         stereo.push(std.f64.sin(phase).to_f32() * 0.5f32)
         stereo.push(std.f64.cos(phase).to_f32() * 0.5f32)
     }
-    let wav = encode_wav_pcm16(24000u32, stereo.view_of())
+    let wav = test_wav_pcm16(24000u32, stereo.view_of())
     let clip = decode_wav(wav.view_of(), 48000u32)?
     assert clip.sample_rate == 48000u32
     assert clip.samples.len() == 480u64
@@ -21,45 +104,22 @@ test "wav roundtrip decodes pcm16 stereo and resamples cleanly" {
     assert bad
 }
 
-test "ima adpcm wav decodes mono and stereo 0x0011 with 4x compression and sibling mp3 fallback" {
-    let stereo: Vec<f32> = []
-    for i in 0u64..2020u64 {
-        let phase = i.to_f64() * 0.08
-        stereo.push(std.f64.sin(phase).to_f32() * 0.6f32)
-        stereo.push(std.f64.cos(phase * 0.5).to_f32() * 0.45f32)
-    }
-    let pcm_wav = encode_wav_pcm16(48000u32, stereo.view_of())
-    let ima_stereo = encode_wav_ima_adpcm(48000u32, stereo.view_of(), true)
-    assert ima_stereo.len() * 3u64 < pcm_wav.len()
+test "ima adpcm wav decodes mono and stereo 0x0011 and sibling mp3 fallback" {
+    let ima_stereo = test_wav_ima_block(48000u32, 2u16, 16384i16, -16384i16, 15u32)
     let dec_s = decode_wav(ima_stereo.view_of(), 48000u32)?
     assert dec_s.sample_rate == 48000u32
-    assert dec_s.samples.len() == 4040u64
-    let err_sum: f64 = 0.0
-    for i in 0u64..4040u64 {
-        err_sum += std.f32.abs(dec_s.samples[i] - stereo[i]).to_f64()
-    }
-    assert err_sum / 4040.0 < 0.03
+    assert dec_s.samples.len() == 30u64
+    assert std.f32.abs(dec_s.samples[0u64] - 0.5f32) < 0.001f32
+    assert std.f32.abs(dec_s.samples[1u64] + 0.5f32) < 0.001f32
+    assert dec_s.samples[2u64] > dec_s.samples[0u64]
+    assert dec_s.samples[3u64] < dec_s.samples[1u64]
 
-    let partial = encode_wav_ima_adpcm(24000u32, stereo.view_of()[0u64..1200u64], false)
-    let dec_m = decode_wav(partial.view_of(), 48000u32)?
+    let ima_mono = test_wav_ima_block(24000u32, 1u16, 8192i16, 0i16, 12u32)
+    let dec_m = decode_wav(ima_mono.view_of(), 48000u32)?
     assert dec_m.sample_rate == 48000u32
-    assert dec_m.samples.len() == 2400u64
+    assert dec_m.samples.len() == 48u64
+    assert std.f32.abs(dec_m.samples[0u64] - 0.25f32) < 0.001f32
     assert std.f32.abs(dec_m.samples[0u64] - dec_m.samples[1u64]) < 0.0001f32
-
-    let mono_src: Vec<f32> = []
-    for i in 0u64..800u64 {
-        mono_src.push((std.f64.sin(i.to_f64() * 0.07) * 0.55).to_f32())
-    }
-    let ima_mono = encode_wav_ima_adpcm_mono(48000u32, mono_src.view_of())
-    let dec_mono = decode_wav(ima_mono.view_of(), 48000u32)?
-    assert dec_mono.sample_rate == 48000u32
-    assert dec_mono.samples.len() == 1600u64
-    let mono_err: f64 = 0.0
-    for i in 0u64..800u64 {
-        assert std.f32.abs(dec_mono.samples[i * 2u64] - dec_mono.samples[i * 2u64 + 1u64]) < 0.0001f32
-        mono_err += std.f32.abs(dec_mono.samples[i * 2u64] - mono_src[i]).to_f64()
-    }
-    assert mono_err / 800.0 < 0.03
 
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gota_audio_out_")?
@@ -72,9 +132,9 @@ test "ima adpcm wav decodes mono and stereo 0x0011 with 4x compression and sibli
         let miss_mp3 = std.path.join(dir, "missing.mp3")
         std.sys.Fs.write(wav_path, ima_stereo)?
         let direct = load_audio_file(wav_path)?
-        assert direct.samples.len() == 4040u64
+        assert direct.samples.len() == 30u64
         let fallback = load_audio_file(mp3_path)?
-        assert fallback.samples.len() == 4040u64
+        assert fallback.samples.len() == 30u64
         let miss_err = try {
             let _ = load_audio_file(miss_mp3)?
             false
@@ -189,7 +249,7 @@ test "load_audio_file preserves native rate and mixer resamples non-48kHz clips 
         defer {
             let _ = try std.sys.Fs.remove_tree(dir)
         }
-        let wav_44k = encode_wav_pcm16(44100u32, tone_44k.view_of())
+        let wav_44k = test_wav_pcm16(44100u32, tone_44k.view_of())
         let path_44k = std.path.join(dir, "tone44k.wav")
         std.sys.Fs.write(path_44k, wav_44k)?
         let loaded = load_audio_file(path_44k)?

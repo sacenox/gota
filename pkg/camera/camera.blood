@@ -126,10 +126,6 @@ priv fn camctl_is_finite(x: f32) -> bool {
     x == x && gota.math.absf(x) < 1.0e30
 }
 
-priv fn camctl_vec3_finite(v: gota.math.Vec3) -> bool {
-    camctl_is_finite(v.x) && camctl_is_finite(v.y) && camctl_is_finite(v.z)
-}
-
 priv fn camctl_dt_ok(dt: f32) -> bool {
     camctl_is_finite(dt) && dt > 0.0 && dt <= 1.0
 }
