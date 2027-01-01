@@ -1,0 +1,812 @@
+namespace gota.nav
+
+priv fn tri_area2_xz(a: gota.math.Vec3, b: gota.math.Vec3, c: gota.math.Vec3) -> f32 {
+    (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)
+}
+
+priv fn veq_xz(a: gota.math.Vec3, b: gota.math.Vec3) -> bool {
+    let dx = a.x - b.x
+    let dz = a.z - b.z
+    dx * dx + dz * dz < 1.0e-10
+}
+
+priv fn aabb_dist_sq(lo: gota.math.Vec3, hi: gota.math.Vec3, p: gota.math.Vec3) -> f32 {
+    let dx = if p.x < lo.x { lo.x - p.x } else if p.x > hi.x { p.x - hi.x } else { 0.0 }
+    let dy = if p.y < lo.y { lo.y - p.y } else if p.y > hi.y { p.y - hi.y } else { 0.0 }
+    let dz = if p.z < lo.z { lo.z - p.z } else if p.z > hi.z { p.z - hi.z } else { 0.0 }
+    dx * dx + dy * dy + dz * dz
+}
+
+priv fn closest_point_on_tri(
+    p: gota.math.Vec3,
+    a: gota.math.Vec3,
+    b: gota.math.Vec3,
+    c: gota.math.Vec3,
+) -> gota.math.Vec3 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a
+    }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 {
+        return b
+    }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let denom = d1 - d3
+        let v = if denom > 1.0e-12 { d1 / denom } else { 0.0 }
+        return a.add(ab.scale(v))
+    }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 {
+        return c
+    }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let denom = d2 - d6
+        let w = if denom > 1.0e-12 { d2 / denom } else { 0.0 }
+        return a.add(ac.scale(w))
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let denom = (d4 - d3) + (d5 - d6)
+        let w = if denom > 1.0e-12 { (d4 - d3) / denom } else { 0.0 }
+        return b.add(c.sub(b).scale(w))
+    }
+    let denom_sum = va + vb + vc
+    if denom_sum <= 1.0e-12 {
+        return a
+    }
+    let inv = 1.0 / denom_sum
+    let v = vb * inv
+    let w = vc * inv
+    a.add(ab.scale(v)).add(ac.scale(w))
+}
+
+pub fn closest_point_on_poly(nav: NavMesh, poly_idx: i32, pos: gota.math.Vec3) -> gota.math.Vec3 {
+    let p = nav.polys[poly_idx.to_u64()]
+    let vc = p.vert_count.to_u64()
+    if vc < 3u64 {
+        return p.center
+    }
+    let v0 = nav.verts[p.verts[0u64].to_u64()]
+    let best = v0
+    let best_d2: f32 = 1.0e30
+    for i in 1u64..(vc - 1u64) {
+        let va = nav.verts[p.verts[i].to_u64()]
+        let vb = nav.verts[p.verts[i + 1u64].to_u64()]
+        let cp = closest_point_on_tri(pos, v0, va, vb)
+        let d2 = cp.dist_sq(pos)
+        if d2 < best_d2 {
+            best_d2 = d2
+            best = cp
+        }
+    }
+    best
+}
+
+pub fn project_y_on_poly(nav: NavMesh, poly_idx: i32, x: f32, z: f32) -> f32 {
+    let p = nav.polys[poly_idx.to_u64()]
+    let ny = p.normal.y
+    if gota.math.absf(ny) > 1.0e-4 {
+        let y = p.center.y - (p.normal.x * (x - p.center.x) + p.normal.z * (z - p.center.z)) / ny
+        return gota.math.clampf(y, p.bounds_min.y - 0.05, p.bounds_max.y + 0.05)
+    }
+    p.center.y
+}
+
+pub fn poly_edge_verts(nav: NavMesh, poly_idx: i32, edge: i32) -> (gota.math.Vec3, gota.math.Vec3) {
+    let p = nav.polys[poly_idx.to_u64()]
+    let vc = p.vert_count.to_u64()
+    let e0 = edge.to_u64() % vc
+    let e1 = (e0 + 1u64) % vc
+    (nav.verts[p.verts[e0].to_u64()], nav.verts[p.verts[e1].to_u64()])
+}
+
+pub fn find_nearest_point(nav: NavMesh, pos: gota.math.Vec3, max_dist: f32) -> Option<NavPoint> {
+    if nav.polys.len() == 0u64 || !nav_is_finite_vec3(pos) || !nav_is_finite(max_dist) || max_dist < 0.0 {
+        return .None
+    }
+    let best_d2 = max_dist * max_dist
+    let best_poly: i32 = -1
+    let best_pos = gota.math.ZERO
+    let found = false
+
+    let cols = nav.grid.cols
+    let rows = nav.grid.rows
+    let use_grid = cols > 0u32 && rows > 0u32 && nav.grid.cell_size > 0.0
+    if use_grid {
+        let grid_max_x = nav.grid.origin_x + cols.to_f32() * nav.grid.cell_size
+        let grid_max_z = nav.grid.origin_z + rows.to_f32() * nav.grid.cell_size
+        if pos.x + max_dist < nav.grid.origin_x || pos.x - max_dist > grid_max_x
+            || pos.z + max_dist < nav.grid.origin_z || pos.z - max_dist > grid_max_z {
+            return .None
+        }
+        let inv_cs = 1.0 / nav.grid.cell_size
+        let x0 = gota.math.floorf((pos.x - max_dist - nav.grid.origin_x) * inv_cs).to_i32()
+        let x1 = gota.math.floorf((pos.x + max_dist - nav.grid.origin_x) * inv_cs).to_i32()
+        let z0 = gota.math.floorf((pos.z - max_dist - nav.grid.origin_z) * inv_cs).to_i32()
+        let z1 = gota.math.floorf((pos.z + max_dist - nav.grid.origin_z) * inv_cs).to_i32()
+        let cx0 = if x0 < 0 { 0u32 } else if x0.to_u32() >= cols { cols - 1u32 } else { x0.to_u32() }
+        let cx1 = if x1 < 0 { 0u32 } else if x1.to_u32() >= cols { cols - 1u32 } else { x1.to_u32() }
+        let cz0 = if z0 < 0 { 0u32 } else if z0.to_u32() >= rows { rows - 1u32 } else { z0.to_u32() }
+        let cz1 = if z1 < 0 { 0u32 } else if z1.to_u32() >= rows { rows - 1u32 } else { z1.to_u32() }
+        let cell_span = (cx1 - cx0 + 1u32).to_u64() * (cz1 - cz0 + 1u32).to_u64()
+        if cell_span <= nav.polys.len() {
+            for cz in cz0..(cz1 + 1u32) {
+                let row_base = cz.to_u64() * cols.to_u64()
+                for cx in cx0..(cx1 + 1u32) {
+                    let ci = row_base + cx.to_u64()
+                    let s = nav.grid.cell_offsets[ci].to_u64()
+                    let e = nav.grid.cell_offsets[ci + 1u64].to_u64()
+                    for k in s..e {
+                        let pi = nav.grid.cell_polys[k].to_i32()
+                        let p = nav.polys[pi.to_u64()]
+                        if aabb_dist_sq(p.bounds_min, p.bounds_max, pos) > best_d2 {
+                            continue
+                        }
+                        let cp = closest_point_on_poly(nav, pi, pos)
+                        let d2 = cp.dist_sq(pos)
+                        if d2 <= best_d2 && (!found || d2 < best_d2 || (d2 == best_d2 && pi < best_poly)) {
+                            best_d2 = d2
+                            best_poly = pi
+                            best_pos = cp
+                            found = true
+                        }
+                    }
+                }
+            }
+            if !found { return .None }
+            return .Some(NavPoint { poly: best_poly, pos: best_pos, dist: gota.math.sqrtf(best_d2) })
+        }
+    }
+
+    for pi in 0u64..nav.polys.len() {
+        let p = nav.polys[pi]
+        if aabb_dist_sq(p.bounds_min, p.bounds_max, pos) > best_d2 {
+            continue
+        }
+        let cp = closest_point_on_poly(nav, pi.to_i32(), pos)
+        let d2 = cp.dist_sq(pos)
+        if d2 <= best_d2 && (!found || d2 < best_d2) {
+            best_d2 = d2
+            best_poly = pi.to_i32()
+            best_pos = cp
+            found = true
+        }
+    }
+    if !found { return .None }
+    .Some(NavPoint { poly: best_poly, pos: best_pos, dist: gota.math.sqrtf(best_d2) })
+}
+
+priv fn scratch_next_stamp(mut s: NavQueryScratch, poly_count: u64) -> u32 {
+    scratch_ensure_capacity(mut s, poly_count)
+    if s.stamp == 0xFFFF_FFFEu32 {
+        for i in 0u64..s.seen_stamp.len() {
+            s.seen_stamp[i] = 0u32
+            s.closed_stamp[i] = 0u32
+        }
+        s.stamp = 1u32
+    } else {
+        s.stamp += 1u32
+    }
+    s.stamp
+}
+
+priv fn astar_heap_push(mut s: NavQueryScratch, poly: i32, f: f32) {
+    let idx = s.heap_len
+    if idx >= s.heap_poly.len() {
+        s.heap_poly.push(poly)
+        s.heap_f.push(f)
+    } else {
+        s.heap_poly[idx] = poly
+        s.heap_f[idx] = f
+    }
+    s.heap_len += 1u64
+    let cur = idx
+    while cur > 0u64 {
+        let par = (cur - 1u64) / 2u64
+        if s.heap_f[cur] < s.heap_f[par] {
+            let tp = s.heap_poly[cur]
+            let tf = s.heap_f[cur]
+            s.heap_poly[cur] = s.heap_poly[par]
+            s.heap_f[cur] = s.heap_f[par]
+            s.heap_poly[par] = tp
+            s.heap_f[par] = tf
+            cur = par
+        } else {
+            break
+        }
+    }
+}
+
+priv fn astar_heap_pop(mut s: NavQueryScratch) -> i32 {
+    let top = s.heap_poly[0u64]
+    s.heap_len -= 1u64
+    if s.heap_len == 0u64 {
+        return top
+    }
+    s.heap_poly[0u64] = s.heap_poly[s.heap_len]
+    s.heap_f[0u64] = s.heap_f[s.heap_len]
+    let cur: u64 = 0u64
+    while true {
+        let left = cur * 2u64 + 1u64
+        if left >= s.heap_len { break }
+        let right = left + 1u64
+        let best = if right < s.heap_len && s.heap_f[right] < s.heap_f[left] { right } else { left }
+        if s.heap_f[best] < s.heap_f[cur] {
+            let tp = s.heap_poly[cur]
+            let tf = s.heap_f[cur]
+            s.heap_poly[cur] = s.heap_poly[best]
+            s.heap_f[cur] = s.heap_f[best]
+            s.heap_poly[best] = tp
+            s.heap_f[best] = tf
+            cur = best
+        } else {
+            break
+        }
+    }
+    top
+}
+
+priv fn intersect_xz_segments(
+    p0: gota.math.Vec3,
+    p1: gota.math.Vec3,
+    q0: gota.math.Vec3,
+    q1: gota.math.Vec3,
+) -> (bool, f32, f32) {
+    let rx = p1.x - p0.x
+    let rz = p1.z - p0.z
+    let sx = q1.x - q0.x
+    let sz = q1.z - q0.z
+    let denom = rx * sz - rz * sx
+    if gota.math.absf(denom) < 1.0e-8 {
+        return (false, 0.0, 0.0)
+    }
+    let qpx = q0.x - p0.x
+    let qpz = q0.z - p0.z
+    let t = (qpx * sz - qpz * sx) / denom
+    let u = (qpx * rz - qpz * rx) / denom
+    (true, gota.math.clampf(t, 0.0, 1.0), gota.math.clampf(u, 0.0, 1.0))
+}
+
+priv fn emit_waypoint_checked(
+    mut out: [gota.math.Vec3],
+    mut count: u64,
+    pt: gota.math.Vec3,
+) -> u64 {
+    if count >= out.len {
+        return count
+    }
+    if count > 0u64 && out[count - 1u64].dist_sq(pt) < 1.0e-6 {
+        return count
+    }
+    out[count] = pt
+    count + 1u64
+}
+
+priv fn emit_slope_creases(
+    nav: NavMesh,
+    s: NavQueryScratch,
+    p0: gota.math.Vec3,
+    p1: gota.math.Vec3,
+    from_portal: u64,
+    to_portal: u64,
+    mut out: [gota.math.Vec3],
+    mut count: u64,
+) -> u64 {
+    if to_portal <= from_portal + 1u64 || count >= out.len {
+        return count
+    }
+    let last_pt = p0
+    for k in (from_portal + 1u64)..to_portal {
+        let pa = s.portal_poly_a[k]
+        let pb = s.portal_poly_b[k]
+        if pa < 0 || pb < 0 { continue }
+        let na = nav.polys[pa.to_u64()].normal
+        let nb = nav.polys[pb.to_u64()].normal
+        if na.dot(nb) >= 0.995 { continue }
+        let pr = s.portal_right[k]
+        let pl = s.portal_left[k]
+        let (ok, t_seg, u_port) = intersect_xz_segments(last_pt, p1, pr, pl)
+        if !ok { continue }
+        let cross_pt = pr.lerp(pl, u_port)
+        let expected_y = gota.math.lerpf(last_pt.y, p1.y, t_seg)
+        if gota.math.absf(cross_pt.y - expected_y) > 0.08 {
+            count = emit_waypoint_checked(mut out, mut count, cross_pt)
+            last_pt = cross_pt
+        }
+    }
+    count
+}
+
+priv fn run_funnel(
+    nav: NavMesh,
+    mut s: NavQueryScratch,
+    start_pos: gota.math.Vec3,
+    end_pos: gota.math.Vec3,
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    if out_waypoints.len == 0u64 { return 0 }
+    let n_portals: u64 = 0u64
+    s.portal_left[0u64] = start_pos
+    s.portal_right[0u64] = start_pos
+    s.portal_poly_a[0u64] = -1
+    s.portal_poly_b[0u64] = -1
+    n_portals = 1u64
+    if s.corridor_len > 1u64 {
+        for i in 0u64..(s.corridor_len - 1u64) {
+            let pa = s.corridor[i]
+            let pb = s.corridor[i + 1u64]
+            let edge = s.corridor_edges[i]
+            let (va, vb) = poly_edge_verts(nav, pa, edge)
+            s.portal_right[n_portals] = va
+            s.portal_left[n_portals] = vb
+            s.portal_poly_a[n_portals] = pa
+            s.portal_poly_b[n_portals] = pb
+            n_portals += 1u64
+        }
+    }
+    s.portal_left[n_portals] = end_pos
+    s.portal_right[n_portals] = end_pos
+    s.portal_poly_a[n_portals] = -1
+    s.portal_poly_b[n_portals] = -1
+    n_portals += 1u64
+    s.portal_len = n_portals
+
+    let out_count: u64 = 0u64
+    out_count = emit_waypoint_checked(mut out_waypoints, mut out_count, start_pos)
+
+    let apex = start_pos
+    let portal_left = start_pos
+    let portal_right = start_pos
+    let apex_index: u64 = 0u64
+    let left_index: u64 = 0u64
+    let right_index: u64 = 0u64
+
+    let i: u64 = 1u64
+    while i < n_portals && out_count < out_waypoints.len {
+        let left = s.portal_left[i]
+        let right = s.portal_right[i]
+
+        if tri_area2_xz(apex, portal_right, right) >= 0.0 {
+            if veq_xz(apex, portal_right) || tri_area2_xz(apex, portal_left, right) < 0.0 {
+                portal_right = right
+                right_index = i
+            } else {
+                out_count = emit_slope_creases(nav, s, apex, portal_left, apex_index, left_index, mut out_waypoints, mut out_count)
+                out_count = emit_waypoint_checked(mut out_waypoints, mut out_count, portal_left)
+                apex = portal_left
+                apex_index = left_index
+                portal_left = apex
+                portal_right = apex
+                left_index = apex_index
+                right_index = apex_index
+                i = apex_index + 1u64
+                continue
+            }
+        }
+
+        if tri_area2_xz(apex, portal_left, left) <= 0.0 {
+            if veq_xz(apex, portal_left) || tri_area2_xz(apex, portal_right, left) > 0.0 {
+                portal_left = left
+                left_index = i
+            } else {
+                out_count = emit_slope_creases(nav, s, apex, portal_right, apex_index, right_index, mut out_waypoints, mut out_count)
+                out_count = emit_waypoint_checked(mut out_waypoints, mut out_count, portal_right)
+                apex = portal_right
+                apex_index = right_index
+                portal_left = apex
+                portal_right = apex
+                left_index = apex_index
+                right_index = apex_index
+                i = apex_index + 1u64
+                continue
+            }
+        }
+
+        i += 1u64
+    }
+
+    out_count = emit_slope_creases(nav, s, apex, end_pos, apex_index, n_portals - 1u64, mut out_waypoints, mut out_count)
+    out_count = emit_waypoint_checked(mut out_waypoints, mut out_count, end_pos)
+    out_count.to_i32()
+}
+
+priv fn find_path_impl(
+    nav: NavMesh,
+    mut scratch: NavQueryScratch,
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    allow_partial: bool,
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    if nav.polys.len() == 0u64 || out_waypoints.len == 0u64 {
+        return 0
+    }
+    let .Some(start_pt) = find_nearest_point(nav, start, 1.0e9) else { return 0 }
+    let .Some(goal_pt) = find_nearest_point(nav, goal, 1.0e9) else { return 0 }
+
+    if start_pt.poly == goal_pt.poly {
+        let cnt: u64 = 0u64
+        cnt = emit_waypoint_checked(mut out_waypoints, mut cnt, start_pt.pos)
+        cnt = emit_waypoint_checked(mut out_waypoints, mut cnt, goal_pt.pos)
+        return cnt.to_i32()
+    }
+
+    let poly_count = nav.polys.len()
+    let stamp = scratch_next_stamp(mut scratch, poly_count)
+    scratch.heap_len = 0u64
+
+    let sp = start_pt.poly.to_u64()
+    scratch.seen_stamp[sp] = stamp
+    scratch.g_cost[sp] = 0.0
+    let h0 = start_pt.pos.dist(goal_pt.pos)
+    scratch.f_cost[sp] = h0
+    scratch.parent[sp] = -1
+    scratch.parent_edge[sp] = -1
+    scratch.entry_pos[sp] = start_pt.pos
+    astar_heap_push(mut scratch, start_pt.poly, h0)
+
+    let best_partial = start_pt.poly
+    let best_partial_d2 = start_pt.pos.dist_sq(goal_pt.pos)
+    let reached = false
+
+    while scratch.heap_len > 0u64 {
+        let cur = astar_heap_pop(mut scratch)
+        let cu = cur.to_u64()
+        if scratch.closed_stamp[cu] == stamp {
+            continue
+        }
+        scratch.closed_stamp[cu] = stamp
+        if cur == goal_pt.poly {
+            reached = true
+            break
+        }
+        let cp = closest_point_on_poly(nav, cur, goal_pt.pos)
+        let pd2 = cp.dist_sq(goal_pt.pos)
+        if pd2 < best_partial_d2 {
+            best_partial_d2 = pd2
+            best_partial = cur
+        }
+        let poly = nav.polys[cu]
+        let vc = poly.vert_count.to_u64()
+        let cur_g = scratch.g_cost[cu]
+        let cur_entry = scratch.entry_pos[cu]
+        for e in 0u64..vc {
+            let nb = poly.neighbors[e]
+            if nb < 0 { continue }
+            let nu = nb.to_u64()
+            if scratch.closed_stamp[nu] == stamp { continue }
+            let (va, vb) = poly_edge_verts(nav, cur, e.to_i32())
+            let mid = va.add(vb).scale(0.5)
+            let new_g = cur_g + cur_entry.dist(mid)
+            if scratch.seen_stamp[nu] != stamp || new_g < scratch.g_cost[nu] {
+                scratch.seen_stamp[nu] = stamp
+                scratch.g_cost[nu] = new_g
+                let new_f = new_g + mid.dist(goal_pt.pos)
+                scratch.f_cost[nu] = new_f
+                scratch.parent[nu] = cur
+                scratch.parent_edge[nu] = e.to_i32()
+                scratch.entry_pos[nu] = mid
+                astar_heap_push(mut scratch, nb, new_f)
+            }
+        }
+    }
+
+    if !reached && !allow_partial {
+        return 0
+    }
+
+    let end_poly = if reached { goal_pt.poly } else { best_partial }
+    let end_pos = if reached { goal_pt.pos } else { closest_point_on_poly(nav, best_partial, goal_pt.pos) }
+
+    let rev_len: u64 = 0u64
+    let walk = end_poly
+    while walk >= 0 && rev_len < poly_count {
+        scratch.corridor[rev_len] = walk
+        rev_len += 1u64
+        if walk == start_pt.poly { break }
+        walk = scratch.parent[walk.to_u64()]
+    }
+    let lo: u64 = 0u64
+    let hi = rev_len - 1u64
+    while lo < hi {
+        let tmp = scratch.corridor[lo]
+        scratch.corridor[lo] = scratch.corridor[hi]
+        scratch.corridor[hi] = tmp
+        lo += 1u64
+        hi -= 1u64
+    }
+    scratch.corridor_len = rev_len
+    if rev_len > 1u64 {
+        for i in 0u64..(rev_len - 1u64) {
+            let child = scratch.corridor[i + 1u64].to_u64()
+            scratch.corridor_edges[i] = scratch.parent_edge[child]
+        }
+    }
+
+    run_funnel(nav, mut scratch, start_pt.pos, end_pos, mut out_waypoints)
+}
+
+pub fn find_path(
+    nav: NavMesh,
+    mut scratch: NavQueryScratch,
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    find_path_impl(nav, mut scratch, start, goal, false, mut out_waypoints)
+}
+
+pub fn find_path_partial(
+    nav: NavMesh,
+    mut scratch: NavQueryScratch,
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    find_path_impl(nav, mut scratch, start, goal, true, mut out_waypoints)
+}
+
+pub fn nav_raycast(nav: NavMesh, start: gota.math.Vec3, target: gota.math.Vec3) -> NavRayHit {
+    if nav.polys.len() == 0u64 || !nav_is_finite_vec3(start) || !nav_is_finite_vec3(target) {
+        return NavRayHit { hit: true, t: 0.0, pos: start, hit_normal: gota.math.ZERO, end_poly: -1 }
+    }
+    let .Some(start_pt) = find_nearest_point(nav, start, 4.0) else {
+        return NavRayHit { hit: true, t: 0.0, pos: start, hit_normal: gota.math.ZERO, end_poly: -1 }
+    }
+    let sx = start_pt.pos.x
+    let sz = start_pt.pos.z
+    let dx = target.x - sx
+    let dz = target.z - sz
+    let cur_poly = start_pt.poly
+    if dx * dx + dz * dz < 1.0e-10 {
+        return NavRayHit {
+            hit: false
+            t: 1.0
+            pos: start_pt.pos
+            hit_normal: gota.math.ZERO
+            end_poly: cur_poly
+        }
+    }
+
+    let prev_poly: i32 = -1
+    let cur_t: f32 = 0.0
+    let max_steps = nav.polys.len() + 4u64
+    for _ in 0u64..max_steps {
+        let p = nav.polys[cur_poly.to_u64()]
+        let vc = p.vert_count.to_u64()
+        let best_t: f32 = 1.0e30
+        let best_edge: i32 = -1
+        let best_has_nb = false
+        for e in 0u64..vc {
+            let va = nav.verts[p.verts[e].to_u64()]
+            let vb = nav.verts[p.verts[(e + 1u64) % vc].to_u64()]
+            let ex = vb.x - va.x
+            let ez = vb.z - va.z
+            let out_nx = -ez
+            let out_nz = ex
+            let denom = out_nx * dx + out_nz * dz
+            if denom <= 1.0e-8 { continue }
+            let num = -(out_nx * (sx - va.x) + out_nz * (sz - va.z))
+            let t_edge = num / denom
+            if t_edge < cur_t - 1.0e-4 { continue }
+            let hx = sx + t_edge * dx
+            let hz = sz + t_edge * dz
+            let edge_len2 = ex * ex + ez * ez
+            if edge_len2 > 1.0e-10 {
+                let u = ((hx - va.x) * ex + (hz - va.z) * ez) / edge_len2
+                if u < -1.0e-3 || u > 1.0 + 1.0e-3 { continue }
+            }
+            let nb = p.neighbors[e]
+            let has_nb = nb >= 0 && nb != prev_poly
+            let better = if best_edge < 0 {
+                true
+            } else if t_edge < best_t - 1.0e-5 {
+                true
+            } else if gota.math.absf(t_edge - best_t) <= 1.0e-5 {
+                has_nb && !best_has_nb
+            } else {
+                false
+            }
+            if better {
+                best_t = t_edge
+                best_edge = e.to_i32()
+                best_has_nb = has_nb
+            }
+        }
+        if best_edge < 0 || best_t >= 1.0 - 1.0e-6 {
+            let end_y = project_y_on_poly(nav, cur_poly, target.x, target.z)
+            return NavRayHit {
+                hit: false
+                t: 1.0
+                pos: gota.math.vec3(target.x, end_y, target.z)
+                hit_normal: gota.math.ZERO
+                end_poly: cur_poly
+            }
+        }
+        let nb = p.neighbors[best_edge.to_u64()]
+        if nb >= 0 && nb != prev_poly {
+            prev_poly = cur_poly
+            cur_poly = nb
+            if best_t > cur_t {
+                cur_t = best_t
+            }
+            continue
+        }
+        let t_hit = gota.math.clampf(best_t, 0.0, 1.0)
+        let hx = sx + t_hit * dx
+        let hz = sz + t_hit * dz
+        let hy = project_y_on_poly(nav, cur_poly, hx, hz)
+        let (va, vb) = poly_edge_verts(nav, cur_poly, best_edge)
+        let in_n = gota.math.vec3(vb.z - va.z, 0.0, -(vb.x - va.x)).normalize_or(gota.math.ZERO)
+        return NavRayHit {
+            hit: true
+            t: t_hit
+            pos: gota.math.vec3(hx, hy, hz)
+            hit_normal: in_n
+            end_poly: cur_poly
+        }
+    }
+
+    let t_fin = gota.math.clampf(cur_t, 0.0, 1.0)
+    let fx = sx + t_fin * dx
+    let fz = sz + t_fin * dz
+    let fy = project_y_on_poly(nav, cur_poly, fx, fz)
+    NavRayHit {
+        hit: true
+        t: t_fin
+        pos: gota.math.vec3(fx, fy, fz)
+        hit_normal: gota.math.ZERO
+        end_poly: cur_poly
+    }
+}
+
+priv fn xorshift64_next(mut state: u64) -> u64 {
+    let x = state
+    if x == 0u64 { x = 0x9E37_79B9_7F4A_7C15u64 }
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    state = x
+    x
+}
+
+priv fn prng_seed(seed: u64) -> u64 {
+    let s = seed ^ 0x9E37_79B9_7F4A_7C15u64
+    if s == 0u64 { s = 0xD1B5_4A32_D192_ED03u64 }
+    let _ = xorshift64_next(mut s)
+    let _ = xorshift64_next(mut s)
+    let _ = xorshift64_next(mut s)
+    s
+}
+
+priv fn prng_unit_f32(mut state: u64) -> f32 {
+    let bits = xorshift64_next(mut state) >> 40
+    bits.to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+pub fn random_reachable_point(
+    nav: NavMesh,
+    mut scratch: NavQueryScratch,
+    origin: gota.math.Vec3,
+    max_radius: f32,
+    seed: u64,
+) -> Option<NavPoint> {
+    if nav.polys.len() == 0u64 || !nav_is_finite_vec3(origin) || !nav_is_finite(max_radius) || max_radius < 0.0 {
+        return .None
+    }
+    let .Some(start_pt) = find_nearest_point(nav, origin, 4.0) else { return .None }
+    if max_radius <= 1.0e-5 {
+        return .Some(NavPoint { poly: start_pt.poly, pos: start_pt.pos, dist: start_pt.pos.dist(origin) })
+    }
+
+    let poly_count = nav.polys.len()
+    let stamp = scratch_next_stamp(mut scratch, poly_count)
+    let rad_sq = max_radius * max_radius
+    let q_head: u64 = 0u64
+    let q_tail: u64 = 0u64
+    let reach_len: u64 = 0u64
+    let total_area: f32 = 0.0
+
+    scratch.seen_stamp[start_pt.poly.to_u64()] = stamp
+    scratch.bfs_queue[0u64] = start_pt.poly
+    q_tail = 1u64
+
+    while q_head < q_tail {
+        let cur = scratch.bfs_queue[q_head]
+        q_head += 1u64
+        let p = nav.polys[cur.to_u64()]
+        let area = if p.area > 1.0e-6 { p.area } else { 1.0e-6 }
+        total_area += area
+        scratch.reach_polys[reach_len] = cur
+        scratch.reach_cum_area[reach_len] = total_area
+        reach_len += 1u64
+
+        let vc = p.vert_count.to_u64()
+        for e in 0u64..vc {
+            let nb = p.neighbors[e]
+            if nb < 0 { continue }
+            let nu = nb.to_u64()
+            if scratch.seen_stamp[nu] == stamp { continue }
+            let cp = closest_point_on_poly(nav, nb, origin)
+            if cp.dist_sq(origin) <= rad_sq {
+                scratch.seen_stamp[nu] = stamp
+                scratch.bfs_queue[q_tail] = nb
+                q_tail += 1u64
+            }
+        }
+    }
+
+    let rng = prng_seed(seed)
+    let pick_area = prng_unit_f32(mut rng) * total_area
+    let lo: u64 = 0u64
+    let hi = reach_len - 1u64
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if scratch.reach_cum_area[mid] < pick_area {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    let chosen_poly = scratch.reach_polys[lo]
+    let poly = nav.polys[chosen_poly.to_u64()]
+    let vc = poly.vert_count.to_u64()
+    let v0 = nav.verts[poly.verts[0u64].to_u64()]
+
+    let tri_areas = [0.0f32; 4]
+    let tri_count = vc - 2u64
+    let tri_total: f32 = 0.0
+    for t in 0u64..tri_count {
+        let va = nav.verts[poly.verts[t + 1u64].to_u64()]
+        let vb = nav.verts[poly.verts[t + 2u64].to_u64()]
+        let ta = va.sub(v0).cross(vb.sub(v0)).len() * 0.5
+        tri_total += ta
+        tri_areas[t] = tri_total
+    }
+
+    let anchor = closest_point_on_poly(nav, chosen_poly, origin)
+    let chosen_pos = anchor
+    for _ in 0u32..8u32 {
+        let tu = prng_unit_f32(mut rng) * tri_total
+        let ti: u64 = 0u64
+        while ti + 1u64 < tri_count && tri_areas[ti] < tu {
+            ti += 1u64
+        }
+        let va = nav.verts[poly.verts[ti + 1u64].to_u64()]
+        let vb = nav.verts[poly.verts[ti + 2u64].to_u64()]
+        let r1 = gota.math.sqrtf(prng_unit_f32(mut rng))
+        let r2 = prng_unit_f32(mut rng)
+        let w0 = 1.0 - r1
+        let w1 = r1 * (1.0 - r2)
+        let w2 = r1 * r2
+        let cand = v0.scale(w0).add(va.scale(w1)).add(vb.scale(w2))
+        if cand.dist_sq(origin) <= rad_sq {
+            chosen_pos = cand
+            break
+        }
+        let d_anc = anchor.dist(origin)
+        let d_cand = cand.dist(origin)
+        if d_cand > d_anc + 1.0e-5 && d_anc <= max_radius {
+            let frac = gota.math.clampf((max_radius - d_anc) / (d_cand - d_anc), 0.0, 1.0)
+            chosen_pos = anchor.lerp(cand, frac * 0.98)
+            break
+        }
+    }
+
+    .Some(NavPoint {
+        poly: chosen_poly
+        pos: chosen_pos
+        dist: chosen_pos.dist(origin)
+    })
+}

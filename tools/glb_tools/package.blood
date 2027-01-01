@@ -9,5 +9,6 @@ Package {
         Dep { name: "gota.gltf", caps: [] }
         Dep { name: "gota.physics", caps: [] }
         Dep { name: "gota.rig", caps: [] }
+        Dep { name: "gota.nav", caps: [] }
     ]
 }

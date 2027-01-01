@@ -1,0 +1,311 @@
+namespace gota.glb_tools
+
+priv fn push_quad_up(
+    mut tris: Vec<gota.physics.Tri>,
+    x0: f32,
+    z0: f32,
+    x1: f32,
+    z1: f32,
+    y: f32,
+) {
+    let v0 = gota.math.vec3(x0, y, z0)
+    let v1 = gota.math.vec3(x0, y, z1)
+    let v2 = gota.math.vec3(x1, y, z1)
+    let v3 = gota.math.vec3(x1, y, z0)
+    tris.push(gota.physics.Tri.new(v0, v1, v2, 0u32, -1))
+    tris.push(gota.physics.Tri.new(v0, v2, v3, 0u32, -1))
+}
+
+priv fn push_box_solid(
+    mut tris: Vec<gota.physics.Tri>,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+) {
+    let p000 = gota.math.vec3(x0, y0, z0)
+    let p100 = gota.math.vec3(x1, y0, z0)
+    let p101 = gota.math.vec3(x1, y0, z1)
+    let p001 = gota.math.vec3(x0, y0, z1)
+    let p010 = gota.math.vec3(x0, y1, z0)
+    let p110 = gota.math.vec3(x1, y1, z0)
+    let p111 = gota.math.vec3(x1, y1, z1)
+    let p011 = gota.math.vec3(x0, y1, z1)
+
+    tris.push(gota.physics.Tri.new(p010, p011, p111, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p010, p111, p110, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p000, p100, p101, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p000, p101, p001, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p000, p001, p011, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p000, p011, p010, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p100, p110, p111, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p100, p111, p101, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p000, p010, p110, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p000, p110, p100, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p001, p101, p111, 0u32, -1))
+    tris.push(gota.physics.Tri.new(p001, p111, p011, 0u32, -1))
+}
+
+priv fn push_ramp_x(
+    mut tris: Vec<gota.physics.Tri>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    z0: f32,
+    z1: f32,
+) {
+    let a0 = gota.math.vec3(x0, y0, z0)
+    let a1 = gota.math.vec3(x0, y0, z1)
+    let b1 = gota.math.vec3(x1, y1, z1)
+    let b0 = gota.math.vec3(x1, y1, z0)
+    tris.push(gota.physics.Tri.new(a0, a1, b1, 0u32, -1))
+    tris.push(gota.physics.Tri.new(a0, b1, b0, 0u32, -1))
+}
+
+priv fn build_courtyard_catwalk_scene() -> Vec<gota.physics.Tri> {
+    let tris: Vec<gota.physics.Tri> = []
+    push_quad_up(mut tris, 0.0, 0.0, 22.0, 16.0, 0.0)
+    push_box_solid(mut tris, 6.5, 0.0, 6.0, 10.5, 1.5, 9.0)
+    push_box_solid(mut tris, 4.8, 0.0, 3.8, 5.2, 1.2, 4.2)
+    push_box_solid(mut tris, 4.8, 0.0, 7.3, 5.2, 1.2, 7.7)
+    push_box_solid(mut tris, 4.8, 0.0, 10.8, 5.2, 1.2, 11.2)
+    push_ramp_x(mut tris, 11.57, 0.0, 18.0, 3.0, 1.5, 4.5)
+    push_box_solid(mut tris, 18.0, 2.8, 1.5, 21.0, 3.0, 13.5)
+    push_box_solid(mut tris, 11.0, 2.8, 10.0, 18.0, 3.0, 13.5)
+    move tris
+}
+
+priv fn point_inside_box_xz(p: gota.math.Vec3, x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
+    p.x > x0 && p.x < x1 && p.z > z0 && p.z < z1
+}
+
+test "multi-level courtyard with parked car, bollards, 25-deg ramp, and catwalk bakes and navigates cleanly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-nav-courtyard-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+
+        let scene_tris = build_courtyard_catwalk_scene()
+        let gcol_path = "$dir/courtyard.gcol"
+        let gnav_path = "$dir/courtyard.gnav"
+        let blood_path = "$dir/courtyard_nav.blood"
+
+        let gcol_bytes = gota.physics.encode_collision_bin(scene_tris.view_of())
+        write_readable_bytes(gcol_path, gcol_bytes.view_of())?
+
+        let cfg = default_nav_bake_config()
+        cfg.input_path = gcol_path
+        cfg.out_bin = gnav_path.clone()
+        cfg.out_blood = blood_path.clone()
+        cfg.namespace_name = "courtyard_nav"
+        let stats = run_nav(cfg)?
+
+        assert stats.poly_count > 4u64
+        assert stats.vert_count > 8u64
+        assert stats.layer_count >= 2u32
+        assert stats.byte_count > gota.nav.GNAV_HEADER_BYTES
+
+        let gnav_stat = std.sys.Fs.stat(gnav_path)?
+        let blood_stat = std.sys.Fs.stat(blood_path)?
+        assert (gnav_stat.mode & 0o777u16) == 0o644u16
+        assert (blood_stat.mode & 0o777u16) == 0o644u16
+
+        let blood_txt = std.sys.Fs.read_text(blood_path)?
+        assert blood_txt.contains("namespace courtyard_nav")
+        assert blood_txt.contains("pub fn load_nav() -> gota.nav.NavMesh")
+        assert !blood_txt.contains("//")
+
+        let gnav_bytes = std.sys.Fs.read(gnav_path)?
+        let nav = gota.nav.load_nav_bin(gnav_bytes.view_of())?
+        assert nav.layer_count >= 2u32
+
+        let .Some(under_floor) = gota.nav.find_nearest_point(nav, gota.math.vec3(14.5, 0.2, 11.75), 1.5) else { assert false; return }
+        let .Some(over_catwalk) = gota.nav.find_nearest_point(nav, gota.math.vec3(14.5, 3.1, 11.75), 1.5) else { assert false; return }
+        assert under_floor.poly != over_catwalk.poly
+        assert gota.math.absf(under_floor.pos.y - 0.0) < 0.2
+        assert gota.math.absf(over_catwalk.pos.y - 3.0) < 0.2
+        assert nav.polys[under_floor.poly.to_u64()].layer_id == 0u16
+        assert nav.polys[over_catwalk.poly.to_u64()].layer_id >= 1u16
+
+        let scratch = gota.nav.NavQueryScratch.for_mesh(nav)
+        let waypoints = [gota.math.ZERO; 64]
+        let wp_count = gota.nav.find_path(
+            nav,
+            mut scratch,
+            gota.math.vec3(2.0, 0.0, 7.5),
+            gota.math.vec3(14.5, 3.0, 11.75),
+            mut waypoints,
+        )
+        assert wp_count >= 4
+        assert wp_count.to_u64() < scratch.corridor_len
+        assert waypoints[0u64].dist(gota.math.vec3(2.0, 0.0, 7.5)) < 0.5
+        assert waypoints[(wp_count - 1).to_u64()].dist(gota.math.vec3(14.5, 3.0, 11.75)) < 0.5
+
+        for wi in 0u64..wp_count.to_u64() {
+            let wp = waypoints[wi]
+            if wp.y < 2.0 {
+                assert !point_inside_box_xz(wp, 6.5, 6.0, 10.5, 9.0)
+                assert !point_inside_box_xz(wp, 4.8, 3.8, 5.2, 4.2)
+                assert !point_inside_box_xz(wp, 4.8, 7.3, 5.2, 7.7)
+                assert !point_inside_box_xz(wp, 4.8, 10.8, 5.2, 11.2)
+            }
+        }
+
+        let car_ray = gota.nav.nav_raycast(nav, gota.math.vec3(2.0, 0.0, 7.5), gota.math.vec3(10.0, 0.0, 7.5))
+        assert car_ray.hit
+        assert car_ray.pos.x < 6.6
+
+        let ramp_ray = gota.nav.nav_raycast(nav, gota.math.vec3(12.2, 0.3, 3.0), gota.math.vec3(19.5, 3.0, 3.0))
+        assert !ramp_ray.hit
+        assert gota.math.absf(ramp_ray.pos.y - 3.0) < 0.25
+
+        let ledge_ray = gota.nav.nav_raycast(nav, gota.math.vec3(14.5, 3.0, 11.75), gota.math.vec3(14.5, 3.0, 6.0))
+        assert ledge_ray.hit
+        assert ledge_ray.pos.z >= 9.9
+        assert gota.math.absf(ledge_ray.pos.y - 3.0) < 0.2
+
+        let .Some(rp1) = gota.nav.random_reachable_point(nav, mut scratch, gota.math.vec3(2.0, 0.0, 2.0), 8.0, 999u64) else { assert false; return }
+        let .Some(rp2) = gota.nav.random_reachable_point(nav, mut scratch, gota.math.vec3(2.0, 0.0, 2.0), 8.0, 999u64) else { assert false; return }
+        let .Some(rp3) = gota.nav.random_reachable_point(nav, mut scratch, gota.math.vec3(2.0, 0.0, 2.0), 8.0, 1000u64) else { assert false; return }
+        assert rp1.poly == rp2.poly
+        assert rp1.pos.dist(rp2.pos) < 1.0e-5
+        assert rp1.pos.dist(gota.math.vec3(2.0, 0.0, 2.0)) <= 8.05
+        assert rp3.pos.dist(rp1.pos) > 0.01
+
+        let field = gota.nav.NavFlowField.for_mesh(nav)
+        let goals = [
+            gota.math.vec3(14.5, 3.0, 11.75),
+            gota.math.vec3(2.5, 0.0, 13.5),
+            gota.math.vec3(19.5, 3.0, 7.0),
+        ]
+        gota.nav.build_flow_field(nav, goals, mut field)
+        assert field.goal_count == 3u32
+
+        let valid_dirs: u32 = 0u32
+        for i in 0u64..60u64 {
+            let ax = 1.5 + (i % 10u64).to_f32() * 1.8
+            let az = 1.5 + (i / 10u64).to_f32() * 2.2
+            let .Some(sp) = gota.nav.find_nearest_point(nav, gota.math.vec3(ax, 0.0, az), 3.0) else { continue }
+            let d = gota.nav.sample_flow_direction(nav, field, sp.pos)
+            if d.len_sq() > 0.25 {
+                valid_dirs += 1u32
+            }
+        }
+        assert valid_dirs == 60u32
+
+        let single_catwalk_goal = [gota.math.vec3(14.5, 3.0, 11.75)]
+        gota.nav.build_flow_field(nav, single_catwalk_goal, mut field)
+        let agent_pos = gota.math.vec3(2.0, 0.0, 7.5)
+        let climbed = false
+        for _ in 0u32..320u32 {
+            let dir = gota.nav.sample_flow_direction(nav, field, agent_pos)
+            assert dir.len_sq() > 0.01
+            let next_raw = agent_pos.add(dir.scale(0.25))
+            let step_pt = gota.nav.constrain_to_nav(nav, agent_pos, next_raw)
+            agent_pos = step_pt.pos
+            if agent_pos.dist(gota.math.vec3(14.5, 3.0, 11.75)) < 1.2 {
+                climbed = true
+                break
+            }
+        }
+        assert climbed
+
+        let crowd_pos = [
+            gota.math.vec3(14.5, 0.0, 11.75),
+            gota.math.vec3(14.8, 0.0, 11.75),
+            gota.math.vec3(14.5, 3.0, 11.75),
+        ]
+        let crowd_vel = [gota.math.ZERO; 3]
+        let crowd_rad = [0.45f32, 0.45f32, 0.45f32]
+        let cf0 = gota.nav.steer_crowd_agent(nav, gota.math.ZERO, 0, crowd_pos, crowd_vel, crowd_rad, 2.0, 4.0, 1.0, 0.05)
+        let cf1 = gota.nav.steer_crowd_agent(nav, gota.math.ZERO, 1, crowd_pos, crowd_vel, crowd_rad, 2.0, 4.0, 1.0, 0.05)
+        let cc2 = gota.nav.steer_crowd_agent(nav, gota.math.ZERO, 2, crowd_pos, crowd_vel, crowd_rad, 2.0, 4.0, 1.0, 0.05)
+        assert cf0.next_pos.x < crowd_pos[0u64].x - 0.01
+        assert cf1.next_pos.x > crowd_pos[1u64].x + 0.01
+        assert cc2.next_pos.dist(crowd_pos[2u64]) < 1.0e-3
+    }
+}
+
+priv fn push_f32_le_bytes(mut out: Vec<u8>, v: f32) {
+    let b = v.to_bits()
+    out.push((b & 0xFFu32).to_u8())
+    out.push(((b >> 8) & 0xFFu32).to_u8())
+    out.push(((b >> 16) & 0xFFu32).to_u8())
+    out.push(((b >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn push_u16_le_bytes(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8) & 0xFFu16).to_u8())
+}
+
+priv fn write_floor_glb(path: str, half_extent: f32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bin: Vec<u8> = []
+    let h = half_extent
+    let verts = [
+        -h, 0.0f32, -h,
+        -h, 0.0f32, h,
+        h, 0.0f32, h,
+        h, 0.0f32, -h,
+    ]
+    for i in 0u64..12u64 {
+        push_f32_le_bytes(mut bin, verts[i])
+    }
+    let idxs = [0u16, 1u16, 2u16, 0u16, 2u16, 3u16]
+    for i in 0u64..6u64 {
+        push_u16_le_bytes(mut bin, idxs[i])
+    }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":48,\"byteLength\":12}],\"buffers\":[{\"byteLength\":60}]}"
+    let packed = pack_glb(std.bytes.of_str(json), bin.view_of())
+    write_readable_bytes(path, packed.view_of())?
+}
+
+test "glb_tools nav bakes directly from GLB and scene JSON inputs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-nav-glb-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let floor_path = "$dir/floor.glb"
+        write_floor_glb(floor_path, 6.0f32)?
+
+        let out_glb_nav = "$dir/floor.gnav"
+        let cfg1 = default_nav_bake_config()
+        cfg1.input_path = floor_path.clone()
+        cfg1.out_bin = out_glb_nav.clone()
+        cfg1.radius = 0.45f32
+        cfg1.cell_size = 0.35f32
+        let stats1 = run_nav(cfg1)?
+        assert stats1.poly_count > 0u64
+        let b1 = std.sys.Fs.read(out_glb_nav)?
+        let n1 = gota.nav.load_nav_bin(b1.view_of())?
+        assert n1.polys.len() == stats1.poly_count
+
+        let pillar_path = resolve_fps_asset("chrome_pillar.glb")?
+        let scene_path = "$dir/nav_scene.json"
+        let floor_json = json_path_str(floor_path)
+        let pillar_json = json_path_str(pillar_path)
+        let scene_json = "{\"namespace\":\"scene_nav\",\"instances\":[{\"glb\":\"$floor_json\",\"pos\":[0.0,0.0,0.0],\"rot_y\":0.0,\"scale\":[1.0,1.0,1.0]},{\"glb\":\"$pillar_json\",\"pos\":[0.0,0.0,0.0],\"rot_y\":0.0,\"scale\":[1.0,1.0,1.0]}]}"
+        std.sys.write_text(scene_path, scene_json)?
+        let out_scene_nav = "$dir/scene.gnav"
+        let cfg2 = default_nav_bake_config()
+        cfg2.input_path = scene_path
+        cfg2.out_bin = out_scene_nav.clone()
+        cfg2.radius = 0.45f32
+        cfg2.cell_size = 0.35f32
+        let stats2 = run_nav(cfg2)?
+        assert stats2.poly_count > 0u64
+
+        let b2 = std.sys.Fs.read(out_scene_nav)?
+        let n2 = gota.nav.load_nav_bin(b2.view_of())?
+        let pillar_hit = gota.nav.nav_raycast(n2, gota.math.vec3(-4.0, 0.0, 0.0), gota.math.vec3(4.0, 0.0, 0.0))
+        assert pillar_hit.hit
+        assert pillar_hit.pos.x < 0.0
+    }
+}
