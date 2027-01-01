@@ -203,10 +203,14 @@ priv fn rewrite_nodes(
             let cy = std.f64.cos(hy)
             let sz = std.f64.sin(hz)
             let cz = std.f64.cos(hz)
-            pivot_qx = sx * cy * cz - cx * sy * sz
-            pivot_qy = cx * sy * cz + sx * cy * sz
-            pivot_qz = cx * cy * sz - sx * sy * cz
-            pivot_qw = cx * cy * cz + sx * sy * sz
+            let bx = sx * cy * cz - cx * sy * sz
+            let by = cx * sy * cz + sx * cy * sz
+            let bz = cx * cy * sz - sx * sy * cz
+            let bw = cx * cy * cz + sx * sy * sz
+            pivot_qx = bx
+            pivot_qy = bz
+            pivot_qz = -by
+            pivot_qw = bw
         }
 
         out.push_byte(123u8)

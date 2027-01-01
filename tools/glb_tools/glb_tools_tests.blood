@@ -192,6 +192,20 @@ test "pivots decomposes matrix nodes to TRS without emitting matrix" {
         assert std.f64.abs(tr2.index(2)?.as_f64()? - 7.0) < 1e-6
         let sc2 = node1.field("scale")?
         assert std.f64.abs(sc2.index(0)?.as_f64()? - 2.0) < 1e-6
+
+        let glb_rot = "$dir/matrix_rot.glb"
+        let inspect_rot = "$dir/inspect_rot.json"
+        std.sys.Fs.write(glb_rot, pack_glb(std.bytes.of_str(json_str), []))?
+        std.sys.write_text(inspect_rot, "{\"objects\":[{\"name\":\"Cube\",\"location\":[0.0,0.0,0.0],\"rotation_euler\":[0.0,0.0,1.5707963267948966]}]}")?
+        run_pivots(glb_rot, [inspect_rot], true)?
+        let reread_rot = read_glb(glb_rot)?
+        let doc_rot = std.json.Cursor.new(reread_rot.json)
+        let rot = doc_rot.field("nodes")?.index(0)?.field("rotation")?
+        let half_sqrt2 = 0.7071067811865475
+        assert std.f64.abs(rot.index(0)?.as_f64()?) < 1e-6
+        assert std.f64.abs(rot.index(1)?.as_f64()? - half_sqrt2) < 1e-6
+        assert std.f64.abs(rot.index(2)?.as_f64()?) < 1e-6
+        assert std.f64.abs(rot.index(3)?.as_f64()? - half_sqrt2) < 1e-6
     }
 }
 
