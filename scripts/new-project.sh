@@ -1002,15 +1002,17 @@ cat <<EOF > "$DEST/web/index.html"
   <meta name="description" content="$PROJ_NAME built with Blood and Gota.">
   <meta property="og:title" content="$PROJ_NAME">
   <meta property="og:description" content="$PROJ_NAME built with Blood and Gota.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4C32 4 52 25 52 38C52 50 43 58 32 58C21 58 12 50 12 38C12 25 32 4 32 4Z' fill='%23c9121e'/%3E%3C/svg%3E">
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0e121a; }
     #view { display: block; width: 100%; height: 100%; }
-    #problem { position: fixed; inset: 16px; color: #f6f7fb; font: 14px/1.5 monospace; }
+    #problem, noscript p { position: fixed; inset: 16px; color: #f6f7fb; font: 14px/1.5 monospace; }
   </style>
 </head>
 <body>
   <canvas id="view"></canvas>
   <p id="problem" role="alert" hidden></p>
+  <noscript><p>$PROJ_NAME requires JavaScript and WebGL2.</p></noscript>
   <script type="module" src="main.js"></script>
 </body>
 </html>

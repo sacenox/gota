@@ -84,6 +84,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+fetch_tarball_web() {
+  url="$1"
+  label="$2"
+  curl -fsSL "$url" | tar -xz -C "$TMP_DIR"
+  top_dir="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  if [ -z "$top_dir" ] || [ ! -f "$top_dir/web/shell.js" ]; then
+    printf 'Downloaded archive for %s misses web/shell.js.\n' "$label" >&2
+    exit 1
+  fi
+  SRC_WEB_DIR="$top_dir/web"
+}
+
 SRC_WEB_DIR=""
 COMMIT="unknown"
 VERSION_STAMP="local"
@@ -96,14 +108,7 @@ if [ -n "$TAG" ]; then
     git -C "$REPO_ROOT" archive "$TAG" web/audio.js web/glb.js web/gpu.js web/net.js web/shell.js | tar -x -C "$TMP_DIR"
     SRC_WEB_DIR="$TMP_DIR/web"
   else
-    TARBALL_URL="https://github.com/sacenox/gota/archive/refs/tags/${TAG}.tar.gz"
-    curl -fsSL "$TARBALL_URL" | tar -xz -C "$TMP_DIR"
-    TOP_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$TOP_DIR" ] || [ ! -f "$TOP_DIR/web/shell.js" ]; then
-      printf 'Downloaded archive for %s misses web/shell.js.\n' "$TAG" >&2
-      exit 1
-    fi
-    SRC_WEB_DIR="$TOP_DIR/web"
+    fetch_tarball_web "https://github.com/sacenox/gota/archive/refs/tags/${TAG}.tar.gz" "$TAG"
     COMMIT="$TAG"
   fi
 elif [ -n "$BRANCH" ]; then
@@ -120,14 +125,7 @@ elif [ -n "$BRANCH" ]; then
     git -C "$REPO_ROOT" archive "$COMMIT" web/audio.js web/glb.js web/gpu.js web/net.js web/shell.js | tar -x -C "$TMP_DIR"
     SRC_WEB_DIR="$TMP_DIR/web"
   else
-    TARBALL_URL="https://github.com/sacenox/gota/archive/refs/heads/${BRANCH}.tar.gz"
-    curl -fsSL "$TARBALL_URL" | tar -xz -C "$TMP_DIR"
-    TOP_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$TOP_DIR" ] || [ ! -f "$TOP_DIR/web/shell.js" ]; then
-      printf 'Downloaded archive for branch %s misses web/shell.js.\n' "$BRANCH" >&2
-      exit 1
-    fi
-    SRC_WEB_DIR="$TOP_DIR/web"
+    fetch_tarball_web "https://github.com/sacenox/gota/archive/refs/heads/${BRANCH}.tar.gz" "branch $BRANCH"
     COMMIT="$BRANCH"
   fi
 elif [ -n "$REV" ]; then
@@ -138,14 +136,7 @@ elif [ -n "$REV" ]; then
     git -C "$REPO_ROOT" archive "$COMMIT" web/audio.js web/glb.js web/gpu.js web/net.js web/shell.js | tar -x -C "$TMP_DIR"
     SRC_WEB_DIR="$TMP_DIR/web"
   else
-    TARBALL_URL="https://github.com/sacenox/gota/archive/${REV}.tar.gz"
-    curl -fsSL "$TARBALL_URL" | tar -xz -C "$TMP_DIR"
-    TOP_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$TOP_DIR" ] || [ ! -f "$TOP_DIR/web/shell.js" ]; then
-      printf 'Downloaded archive for rev %s misses web/shell.js.\n' "$REV" >&2
-      exit 1
-    fi
-    SRC_WEB_DIR="$TOP_DIR/web"
+    fetch_tarball_web "https://github.com/sacenox/gota/archive/${REV}.tar.gz" "rev $REV"
     COMMIT="$REV"
     VERSION_STAMP="rev:$REV"
   fi

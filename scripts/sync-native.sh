@@ -93,6 +93,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+fetch_tarball_pkg() {
+  url="$1"
+  label="$2"
+  curl -fsSL "$url" | tar -xz -C "$TMP_DIR"
+  top_dir="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  if [ -z "$top_dir" ] || [ ! -d "$top_dir/pkg/native_host" ]; then
+    printf 'Downloaded archive for %s misses pkg/native_host.\n' "$label" >&2
+    exit 1
+  fi
+  SRC_PKG_DIR="$top_dir/pkg"
+}
+
 SRC_PKG_DIR=""
 COMMIT="unknown"
 VERSION_STAMP="local"
@@ -109,14 +121,7 @@ if [ -n "$TAG" ]; then
     git -C "$REPO_ROOT" archive "$TAG" pkg/window pkg/gl pkg/audio_out pkg/native_host | tar -x -C "$TMP_DIR"
     SRC_PKG_DIR="$TMP_DIR/pkg"
   else
-    TARBALL_URL="https://github.com/sacenox/gota/archive/refs/tags/${TAG}.tar.gz"
-    curl -fsSL "$TARBALL_URL" | tar -xz -C "$TMP_DIR"
-    TOP_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$TOP_DIR" ] || [ ! -d "$TOP_DIR/pkg/native_host" ]; then
-      printf 'Downloaded archive for %s misses pkg/native_host.\n' "$TAG" >&2
-      exit 1
-    fi
-    SRC_PKG_DIR="$TOP_DIR/pkg"
+    fetch_tarball_pkg "https://github.com/sacenox/gota/archive/refs/tags/${TAG}.tar.gz" "$TAG"
     COMMIT="$TAG"
   fi
 elif [ -n "$BRANCH" ]; then
@@ -135,14 +140,7 @@ elif [ -n "$BRANCH" ]; then
     git -C "$REPO_ROOT" archive "$COMMIT" pkg/window pkg/gl pkg/audio_out pkg/native_host | tar -x -C "$TMP_DIR"
     SRC_PKG_DIR="$TMP_DIR/pkg"
   else
-    TARBALL_URL="https://github.com/sacenox/gota/archive/refs/heads/${BRANCH}.tar.gz"
-    curl -fsSL "$TARBALL_URL" | tar -xz -C "$TMP_DIR"
-    TOP_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$TOP_DIR" ] || [ ! -d "$TOP_DIR/pkg/native_host" ]; then
-      printf 'Downloaded archive for branch %s misses pkg/native_host.\n' "$BRANCH" >&2
-      exit 1
-    fi
-    SRC_PKG_DIR="$TOP_DIR/pkg"
+    fetch_tarball_pkg "https://github.com/sacenox/gota/archive/refs/heads/${BRANCH}.tar.gz" "branch $BRANCH"
     COMMIT="$BRANCH"
   fi
 elif [ -n "$REV" ]; then
@@ -155,14 +153,7 @@ elif [ -n "$REV" ]; then
     git -C "$REPO_ROOT" archive "$COMMIT" pkg/window pkg/gl pkg/audio_out pkg/native_host | tar -x -C "$TMP_DIR"
     SRC_PKG_DIR="$TMP_DIR/pkg"
   else
-    TARBALL_URL="https://github.com/sacenox/gota/archive/${REV}.tar.gz"
-    curl -fsSL "$TARBALL_URL" | tar -xz -C "$TMP_DIR"
-    TOP_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    if [ -z "$TOP_DIR" ] || [ ! -d "$TOP_DIR/pkg/native_host" ]; then
-      printf 'Downloaded archive for rev %s misses pkg/native_host.\n' "$REV" >&2
-      exit 1
-    fi
-    SRC_PKG_DIR="$TOP_DIR/pkg"
+    fetch_tarball_pkg "https://github.com/sacenox/gota/archive/${REV}.tar.gz" "rev $REV"
     COMMIT="$REV"
     DEP_REF="$REV"
     VERSION_STAMP="rev:$REV"
@@ -228,41 +219,6 @@ emit_pure_dep() {
       ;;
   esac
 }
-
-if grep -q '"gota.audio"' "$VENDOR_DIR/audio_out/package.blood" 2>/dev/null; then
-  {
-    cat <<'EOF'
-Package {
-    name: "gota.audio_out"
-    src: "."
-    caps: [.Fs, .Scheduler]
-    test_caps: [.Env, .Fs, .Scheduler]
-    deps: [
-EOF
-    emit_pure_dep "gota.audio" "audio"
-    cat <<'EOF'
-    ]
-    ffi: Ffi {
-        symbols: [
-            "dlopen"
-            "dlsym"
-            "dlclose"
-            "dlerror"
-            "LoadLibraryA"
-            "GetProcAddress"
-            "FreeLibrary"
-            "GetLastError"
-            "@indirect"
-        ]
-        windows: Link {
-            libs: ["kernel32"]
-        }
-    }
-}
-EOF
-  } > "$VENDOR_DIR/audio_out/package.blood"
-  chmod 0644 "$VENDOR_DIR/audio_out/package.blood"
-fi
 
 {
   cat <<'EOF'
