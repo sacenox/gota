@@ -5,6 +5,20 @@ pub const GCOL_VERSION: u32 = 1
 pub const GCOL_HEADER_BYTES: u64 = 16
 pub const GCOL_TRI_BYTES: u64 = 40
 
+@derive(Copy, Eq, Show)
+pub enum ColError {
+    TruncatedBuffer
+    InvalidMagic
+    UnsupportedVersion
+    InvalidFloat
+    TrailingBytes
+    BufferTooSmall { needed_tris: u32, needed_nodes: u32 }
+}
+
+priv fn gcol_is_finite(x: f32) -> bool {
+    x == x && (x - x) == 0.0f32
+}
+
 priv fn gcol_read_u32_le(b: [u8], off: u64) -> u32 {
     b[off].to_u32()
         | (b[off + 1u64].to_u32() << 8)
@@ -95,4 +109,56 @@ pub fn load_collision_bin(bytes: [u8], mut tris: Vec<Tri>) -> Option<u32> {
         added += 1u32
     }
     .Some(added)
+}
+
+pub fn load_col_bin_into(
+    bytes: [u8],
+    mut nodes_out: [BvhNode],
+    mut tris_out: [Tri],
+) -> (u64, u64) fails { ColError } {
+    if bytes.len < GCOL_HEADER_BYTES {
+        fail ColError.TruncatedBuffer
+    }
+    if gcol_read_u32_le(bytes, 0u64) != GCOL_MAGIC {
+        fail ColError.InvalidMagic
+    }
+    if gcol_read_u32_le(bytes, 4u64) != GCOL_VERSION {
+        fail ColError.UnsupportedVersion
+    }
+    let count = gcol_read_u32_le(bytes, 8u64).to_u64()
+    let remaining = bytes.len - GCOL_HEADER_BYTES
+    if count > remaining / GCOL_TRI_BYTES {
+        fail ColError.TruncatedBuffer
+    }
+    if GCOL_HEADER_BYTES + count * GCOL_TRI_BYTES != bytes.len {
+        fail ColError.TrailingBytes
+    }
+    let tris = Vec.with_capacity<Tri>(count)
+    for i in 0u64..count {
+        let off = GCOL_HEADER_BYTES + i * GCOL_TRI_BYTES
+        let x0 = gcol_read_f32_le(bytes, off)
+        let y0 = gcol_read_f32_le(bytes, off + 4u64)
+        let z0 = gcol_read_f32_le(bytes, off + 8u64)
+        let x1 = gcol_read_f32_le(bytes, off + 12u64)
+        let y1 = gcol_read_f32_le(bytes, off + 16u64)
+        let z1 = gcol_read_f32_le(bytes, off + 20u64)
+        let x2 = gcol_read_f32_le(bytes, off + 24u64)
+        let y2 = gcol_read_f32_le(bytes, off + 28u64)
+        let z2 = gcol_read_f32_le(bytes, off + 32u64)
+        if !gcol_is_finite(x0) || !gcol_is_finite(y0) || !gcol_is_finite(z0)
+            || !gcol_is_finite(x1) || !gcol_is_finite(y1) || !gcol_is_finite(z1)
+            || !gcol_is_finite(x2) || !gcol_is_finite(y2) || !gcol_is_finite(z2) {
+            fail ColError.InvalidFloat
+        }
+        let surf = gcol_read_u32_le(bytes, off + 36u64)
+        tris.push(Tri.new(
+            gota.math.vec3(x0, y0, z0),
+            gota.math.vec3(x1, y1, z1),
+            gota.math.vec3(x2, y2, z2),
+            surf,
+            -1,
+        ))
+    }
+    let bvh = Bvh.build(tris.view_of())
+    bvh.export_into_exact(mut nodes_out, mut tris_out)?
 }
