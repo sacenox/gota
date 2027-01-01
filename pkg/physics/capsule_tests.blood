@@ -285,3 +285,18 @@ test "ground_trace_height_slices, apply_radial_impulse, and cast_segment_capsule
         0.1,
     ) is .None
 }
+
+test "grounded capsule recovers from initial floor penetration while standing still" {
+    let bvh = cap_floor_bvh(20.0, 20.0, 0.0)
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let body = CapsuleBody.new(gota.math.vec3(0.0, 0.575, 0.0))
+    body.grounded = 1
+    for _ in 0u32..8u32 {
+        let _ = step_capsule_slices(mut body, bvh.nodes, bvh.tris, cfg, EMPTY_CAPSULE_INPUT, FIXED_DT)
+    }
+    assert body.grounded == 1
+    assert gota.math.absf(body.pos.y - stand_y) < 0.01
+    let h = ground_trace_height_slices(bvh.nodes, bvh.tris, body.feet_pos(cfg), 1.0)
+    assert h < 0.05
+}

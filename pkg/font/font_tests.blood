@@ -88,3 +88,22 @@ test "optical cap_height_ratio defaults cleanly and centers text within half a p
     let top2 = base2 - custom.text_cap_h(20.0)
     assert gota.math.absf((top2 + base2) * 0.5 - 105.0) < 0.001
 }
+
+test "utf8 non-ascii codepoints advance once without billing continuation bytes" {
+    let atlas = sample_atlas()
+    assert text_width_str(atlas, "é", 20.0) == 0.0
+    let data = [0.0f32; 256]
+    let cw = gota.render.CmdWriter.new()
+    assert emit_text(atlas, mut cw, mut data, "é", 0.0, 0.0, TextStyle.plain(20.0, 1.0, 1.0, 1.0, 1.0)) == 0
+    assert cw.data_len == 0
+
+    let mixed = text_width_str(atlas, "AéB", 20.0)
+    assert gota.math.absf(mixed - 24.0) < 0.001
+    let cw2 = gota.render.CmdWriter.new()
+    assert emit_text(atlas, mut cw2, mut data, "AéB", 0.0, 0.0, TextStyle.plain(20.0, 1.0, 1.0, 1.0, 1.0)) == 2
+    assert cw2.data_len == 24
+
+    let buf = [0xC3u8, 0xA9u8, 0xE6u8, 0x97u8, 0xA5u8, 0u8]
+    assert text_width_bytes(atlas, buf, 6, 20.0) == 0.0
+    assert emit_text_rot(atlas, mut cw, mut data, "é", 10.0, 10.0, 0.2, TextStyle.plain(20.0, 1.0, 1.0, 1.0, 1.0)) == 0
+}

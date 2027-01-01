@@ -122,6 +122,22 @@ pub fn default_orbit_config(pivot: gota.math.Vec3, base_dist: f32) -> OrbitConfi
     cfg
 }
 
+priv fn camctl_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+priv fn camctl_vec3_finite(v: gota.math.Vec3) -> bool {
+    camctl_is_finite(v.x) && camctl_is_finite(v.y) && camctl_is_finite(v.z)
+}
+
+priv fn camctl_dt_ok(dt: f32) -> bool {
+    camctl_is_finite(dt) && dt > 0.0 && dt <= 1.0
+}
+
+priv fn camctl_omega(w: f32, fallback: f32) -> f32 {
+    if camctl_is_finite(w) && w > 1.0e-4 { w } else { fallback }
+}
+
 pub fn OrbitCamera.new(config: OrbitConfig) -> OrbitCamera {
     OrbitCamera {
         config
@@ -170,6 +186,7 @@ pub fn OrbitCamera.clamp_targets(mut cam: OrbitCamera) {
 }
 
 pub fn OrbitCamera.drag(mut cam: OrbitCamera, dx: f32, dy: f32, orbit: bool) {
+    if !camctl_is_finite(dx) || !camctl_is_finite(dy) { return }
     if orbit {
         cam.yaw.target -= dx * cam.config.drag_yaw_speed
         cam.pitch.target += dy * cam.config.drag_pitch_speed
@@ -245,14 +262,16 @@ pub fn OrbitCamera.pointer_ray(cam: OrbitCamera, nx: f32, ny: f32, aspect: f32) 
 }
 
 pub fn OrbitCamera.wheel_zoom(mut cam: OrbitCamera, delta_y: f32, nx: f32, ny: f32, aspect: f32, anchor_plane_z: f32) -> bool {
+    if !camctl_is_finite(delta_y) { return false }
     let cfg = cam.config
     let clamped = gota.math.clampf(delta_y, -240.0, 240.0)
-    let factor = gota.math.expf(clamped * cfg.wheel_zoom_speed)
+    let wspeed = if camctl_is_finite(cfg.wheel_zoom_speed) { cfg.wheel_zoom_speed } else { 0.00125 }
+    let factor = gota.math.expf(clamped * wspeed)
     let prev = cam.zoom.target
     let next = gota.math.clampf(prev * factor, cfg.min_zoom, cfg.max_zoom)
     if next == prev { return false }
     if next < prev {
-        if cfg.wheel_pull > 0.0 {
+        if cfg.wheel_pull > 0.0 && camctl_is_finite(nx) && camctl_is_finite(ny) && camctl_is_finite(aspect) && camctl_is_finite(anchor_plane_z) {
             if cam.pointer_ray(nx, ny, aspect) is .Some(ray) {
                 if gota.math.ray_hit_plane_z(ray, anchor_plane_z) is .Some(hit) {
                     let pull = (1.0 - next / prev) * cfg.wheel_pull
@@ -273,27 +292,36 @@ pub fn OrbitCamera.wheel_zoom(mut cam: OrbitCamera, delta_y: f32, nx: f32, ny: f
 }
 
 pub fn OrbitCamera.step(mut cam: OrbitCamera, dt: f32, pan_x_dir: f32, pan_y_dir: f32, zoom_dir: f32) -> bool {
+    if !camctl_dt_ok(dt) { return false }
     let cfg = cam.config
-    if zoom_dir != 0.0 {
+    let px = if camctl_is_finite(pan_x_dir) { pan_x_dir } else { 0.0 }
+    let py = if camctl_is_finite(pan_y_dir) { pan_y_dir } else { 0.0 }
+    let zd = if camctl_is_finite(zoom_dir) { zoom_dir } else { 0.0 }
+    if zd != 0.0 {
+        let zspeed = if camctl_is_finite(cfg.zoom_key_speed) { cfg.zoom_key_speed } else { 1.15 }
         cam.zoom.target = gota.math.clampf(
-            cam.zoom.target * gota.math.expf(zoom_dir * cfg.zoom_key_speed * dt),
+            cam.zoom.target * gota.math.expf(zd * zspeed * dt),
             cfg.min_zoom,
             cfg.max_zoom,
         )
         cam.clamp_targets()
     }
-    if pan_x_dir != 0.0 || pan_y_dir != 0.0 {
-        let speed = cfg.pan_speed * gota.math.maxf(0.35, cam.zoom.target) * dt
-        cam.pan_x.target += pan_x_dir * speed
-        cam.pan_y.target += pan_y_dir * speed
+    if px != 0.0 || py != 0.0 {
+        let pspeed = if camctl_is_finite(cfg.pan_speed) { cfg.pan_speed } else { 6.0 }
+        let speed = pspeed * gota.math.maxf(0.35, cam.zoom.target) * dt
+        cam.pan_x.target += px * speed
+        cam.pan_y.target += py * speed
         cam.clamp_targets()
     }
     let moved = false
-    if cam.pan_x.step(cfg.pan_omega, dt) { moved = true }
-    if cam.pan_y.step(cfg.pan_omega, dt) { moved = true }
-    if cam.zoom.step(cfg.zoom_omega, dt) { moved = true }
-    if cam.yaw.step(cfg.orbit_omega, dt) { moved = true }
-    if cam.pitch.step(cfg.orbit_omega, dt) { moved = true }
+    let pan_w = camctl_omega(cfg.pan_omega, 15.0)
+    let zoom_w = camctl_omega(cfg.zoom_omega, 12.0)
+    let orbit_w = camctl_omega(cfg.orbit_omega, 14.0)
+    if cam.pan_x.step(pan_w, dt) { moved = true }
+    if cam.pan_y.step(pan_w, dt) { moved = true }
+    if cam.zoom.step(zoom_w, dt) { moved = true }
+    if cam.yaw.step(orbit_w, dt) { moved = true }
+    if cam.pitch.step(orbit_w, dt) { moved = true }
     moved
 }
 
@@ -349,38 +377,45 @@ pub const EMPTY_ISO_FOLLOW_CAMERA: IsoFollowCamera = IsoFollowCamera {
 
 pub fn IsoFollowCamera.new(config: IsoFollowConfig, x: f32, z: f32) -> IsoFollowCamera {
     let z0 = gota.math.clampf(config.default_zoom, 0.0, 1.0)
+    let sx = if camctl_is_finite(x) { x } else { 0.0 }
+    let sz = if camctl_is_finite(z) { z } else { 0.0 }
     IsoFollowCamera {
         config
-        target_x: gota.math.spring_settled(x)
-        target_z: gota.math.spring_settled(z)
+        target_x: gota.math.spring_settled(sx)
+        target_z: gota.math.spring_settled(sz)
         zoom: gota.math.spring_settled(z0)
     }
 }
 
 pub fn IsoFollowCamera.set_target(mut cam: IsoFollowCamera, x: f32, z: f32) {
-    cam.target_x.target = x
-    cam.target_z.target = z
+    if camctl_is_finite(x) { cam.target_x.target = x }
+    if camctl_is_finite(z) { cam.target_z.target = z }
 }
 
 pub fn IsoFollowCamera.snap_target(mut cam: IsoFollowCamera, x: f32, z: f32) {
-    cam.target_x = gota.math.spring_settled(x)
-    cam.target_z = gota.math.spring_settled(z)
+    if camctl_is_finite(x) { cam.target_x = gota.math.spring_settled(x) }
+    if camctl_is_finite(z) { cam.target_z = gota.math.spring_settled(z) }
 }
 
 pub fn IsoFollowCamera.wheel_zoom(mut cam: IsoFollowCamera, delta_y: f32) -> bool {
+    if !camctl_is_finite(delta_y) { return false }
     let clamped = gota.math.clampf(delta_y, -240.0, 240.0)
+    let speed = if camctl_is_finite(cam.config.wheel_zoom_speed) { cam.config.wheel_zoom_speed } else { 0.001 }
     let prev = cam.zoom.target
-    let next = gota.math.clampf(prev + clamped * cam.config.wheel_zoom_speed, 0.0, 1.0)
+    let next = gota.math.clampf(prev + clamped * speed, 0.0, 1.0)
     if next == prev { return false }
     cam.zoom.target = next
     true
 }
 
 pub fn IsoFollowCamera.step(mut cam: IsoFollowCamera, dt: f32) -> bool {
+    if !camctl_dt_ok(dt) { return false }
+    let follow_w = camctl_omega(cam.config.follow_omega, 10.0)
+    let zoom_w = camctl_omega(cam.config.zoom_omega, 12.0)
     let moved = false
-    if cam.target_x.step(cam.config.follow_omega, dt) { moved = true }
-    if cam.target_z.step(cam.config.follow_omega, dt) { moved = true }
-    if cam.zoom.step(cam.config.zoom_omega, dt) { moved = true }
+    if cam.target_x.step(follow_w, dt) { moved = true }
+    if cam.target_z.step(follow_w, dt) { moved = true }
+    if cam.zoom.step(zoom_w, dt) { moved = true }
     moved
 }
 
@@ -532,11 +567,13 @@ pub struct ChaseOrbitConfig {
     pub look_pitch_sens: f32
 }
 
+pub const CHASE_PITCH_LIMIT: f32 = 1.5507963
+
 pub const DEFAULT_CHASE_ORBIT_CONFIG: ChaseOrbitConfig = ChaseOrbitConfig {
     dist: 2.5
     default_pitch: 0.45
     min_pitch: -0.7853982
-    max_pitch: 1.5706963
+    max_pitch: CHASE_PITCH_LIMIT
     look_over_up: 0.3
     wall_closeness: 0.1
     min_wall_dist: 0.25
@@ -583,13 +620,29 @@ pub const EMPTY_CHASE_ORBIT_CAMERA: ChaseOrbitCamera = ChaseOrbitCamera {
     last_eye: gota.math.ZERO
 }
 
+priv fn chase_pitch_bounds(cfg: ChaseOrbitConfig) -> (f32, f32) {
+    let lim = CHASE_PITCH_LIMIT
+    let hi_raw = if camctl_is_finite(cfg.max_pitch) { cfg.max_pitch } else { lim }
+    let lo_raw = if camctl_is_finite(cfg.min_pitch) { cfg.min_pitch } else { -lim }
+    let hi = gota.math.clampf(hi_raw, -lim, lim)
+    let lo = gota.math.clampf(lo_raw, -lim, lim)
+    if lo > hi { (hi, hi) } else { (lo, hi) }
+}
+
 pub fn ChaseOrbitCamera.new(config: ChaseOrbitConfig, yaw: f32) -> ChaseOrbitCamera {
+    let cfg = config
+    let (lo, hi) = chase_pitch_bounds(cfg)
+    cfg.min_pitch = lo
+    cfg.max_pitch = hi
+    let sy = if camctl_is_finite(yaw) { yaw } else { 0.0 }
+    let dp = if camctl_is_finite(cfg.default_pitch) { cfg.default_pitch } else { 0.45 }
+    let fov = if camctl_is_finite(cfg.fov_rad) && cfg.fov_rad > 0.01 { cfg.fov_rad } else { 1.0471976 }
     ChaseOrbitCamera {
-        config
+        config: cfg
         mode: CHASE_MODE_FOLLOW
-        yaw
-        pitch: gota.math.clampf(config.default_pitch, config.min_pitch, config.max_pitch)
-        fov_rad: config.fov_rad
+        yaw: sy
+        pitch: gota.math.clampf(dp, lo, hi)
+        fov_rad: fov
         grav_from: gota.math.NO_TURN
         grav_to: gota.math.NO_TURN
         grav_rot: gota.math.NO_TURN
@@ -609,8 +662,10 @@ pub fn ChaseOrbitCamera.set_mode(mut cam: ChaseOrbitCamera, mode: ChaseMode) {
 
 pub fn ChaseOrbitCamera.reset(mut cam: ChaseOrbitCamera, yaw: f32) {
     cam.mode = CHASE_MODE_FOLLOW
-    cam.yaw = yaw
-    cam.pitch = gota.math.clampf(cam.config.default_pitch, cam.config.min_pitch, cam.config.max_pitch)
+    cam.yaw = if camctl_is_finite(yaw) { yaw } else { 0.0 }
+    let (lo, hi) = chase_pitch_bounds(cam.config)
+    let dp = if camctl_is_finite(cam.config.default_pitch) { cam.config.default_pitch } else { 0.45 }
+    cam.pitch = gota.math.clampf(dp, lo, hi)
     cam.fov_rad = cam.config.fov_rad
     cam.grav_from = gota.math.NO_TURN
     cam.grav_to = gota.math.NO_TURN
@@ -619,12 +674,16 @@ pub fn ChaseOrbitCamera.reset(mut cam: ChaseOrbitCamera, yaw: f32) {
 }
 
 pub fn ChaseOrbitCamera.look(mut cam: ChaseOrbitCamera, dx: f32, dy: f32) {
-    if cam.mode == CHASE_MODE_FOLLOW {
+    if cam.mode != CHASE_MODE_FOLLOW { return }
+    if camctl_is_finite(dx) && camctl_is_finite(cam.config.look_yaw_sens) {
         cam.yaw += dx * cam.config.look_yaw_sens
+    }
+    if camctl_is_finite(dy) && camctl_is_finite(cam.config.look_pitch_sens) {
+        let (lo, hi) = chase_pitch_bounds(cam.config)
         cam.pitch = gota.math.clampf(
             cam.pitch + dy * cam.config.look_pitch_sens,
-            cam.config.min_pitch,
-            cam.config.max_pitch,
+            lo,
+            hi,
         )
     }
 }
@@ -685,19 +744,32 @@ pub fn ChaseOrbitCamera.horizontal_right(cam: ChaseOrbitCamera) -> gota.math.Vec
 }
 
 pub fn ChaseOrbitCamera.step(mut cam: ChaseOrbitCamera, dt: f32, speed: f32) {
+    if !camctl_dt_ok(dt) { return }
+    let spd = if camctl_is_finite(speed) { speed } else { 0.0 }
     if cam.grav_t < 1.0 {
-        let dur = gota.math.maxf(cam.config.gravity_slerp_sec, 1.0e-5)
-        cam.grav_t = gota.math.minf(1.0, cam.grav_t + dt / dur)
+        let gsec = if camctl_is_finite(cam.config.gravity_slerp_sec) && cam.config.gravity_slerp_sec > 1.0e-5 {
+            cam.config.gravity_slerp_sec
+        } else {
+            1.0e-5
+        }
+        cam.grav_t = gota.math.minf(1.0, cam.grav_t + dt / gsec)
         cam.grav_rot = gota.math.quat_slerp(cam.grav_from, cam.grav_to, cam.grav_t)
     }
     if cam.mode == CHASE_MODE_FINISH_ORBIT {
-        cam.yaw += cam.config.finish_orbit_speed * dt
+        let fspeed = if camctl_is_finite(cam.config.finish_orbit_speed) { cam.config.finish_orbit_speed } else { 0.85 }
+        cam.yaw += fspeed * dt
     }
-    let span = gota.math.maxf(cam.config.fov_warp_end_speed - cam.config.fov_warp_start_speed, 0.001)
-    let warp_t = gota.math.clampf((speed - cam.config.fov_warp_start_speed) / span, 0.0, 1.0)
-    let target_fov = cam.config.fov_rad + cam.config.max_fov_warp * warp_t
-    let alpha = 1.0 - gota.math.expf(-cam.config.fov_omega * dt)
-    cam.fov_rad = gota.math.lerpf(cam.fov_rad, target_fov, alpha)
+    let start_spd = if camctl_is_finite(cam.config.fov_warp_start_speed) { cam.config.fov_warp_start_speed } else { 8.0 }
+    let end_spd = if camctl_is_finite(cam.config.fov_warp_end_speed) { cam.config.fov_warp_end_speed } else { 28.0 }
+    let span = gota.math.maxf(end_spd - start_spd, 0.001)
+    let warp_t = gota.math.clampf((spd - start_spd) / span, 0.0, 1.0)
+    let base_fov = if camctl_is_finite(cam.config.fov_rad) && cam.config.fov_rad > 0.01 { cam.config.fov_rad } else { 1.0471976 }
+    let warp = if camctl_is_finite(cam.config.max_fov_warp) { cam.config.max_fov_warp } else { 0.2094395 }
+    let target_fov = base_fov + warp * warp_t
+    let omega = camctl_omega(cam.config.fov_omega, 8.0)
+    let alpha = 1.0 - gota.math.expf(-omega * dt)
+    let cur_fov = if camctl_is_finite(cam.fov_rad) { cam.fov_rad } else { base_fov }
+    cam.fov_rad = gota.math.lerpf(cur_fov, target_fov, alpha)
 }
 
 pub fn ChaseOrbitCamera.ideal_eye(cam: ChaseOrbitCamera, focus: gota.math.Vec3) -> gota.math.Vec3 {

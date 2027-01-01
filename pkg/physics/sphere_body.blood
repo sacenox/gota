@@ -209,6 +209,18 @@ pub fn step_sphere_slices(
     input: SphereInput,
     dt: f32,
 ) -> SphereStepResult {
+    if !cap_is_finite(dt) || dt <= 0.0 || dt > 1.0 {
+        return SphereStepResult {
+            substeps: 0
+            contacts: 0
+            jumped: false
+            hit_bumper: false
+            hit_boost: false
+            max_impact_speed: 0.0
+            roll_speed: 0.0
+            slide_speed: 0.0
+        }
+    }
     body.prev_pos = body.pos
     body.prev_orient = body.orient
 

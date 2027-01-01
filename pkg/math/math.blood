@@ -108,6 +108,9 @@ pub fn spring_settled(v: f32) -> Spring {
 }
 
 pub fn Spring.step(mut s: Spring, omega: f32, dt: f32) -> bool {
+    if !(omega > 0.0) || omega - omega != 0.0 || !(dt > 0.0) || dt - dt != 0.0 {
+        return false
+    }
     let d = s.value - s.target
     if absf(d) < 0.00015 && absf(s.vel) < 0.0005 {
         if s.value != s.target || s.vel != 0.0 {
@@ -199,10 +202,14 @@ pub fn quat_mul(a: Quat, b: Quat) -> Quat {
 }
 
 pub fn quat_axis_angle(ax: f32, ay: f32, az: f32, rad: f32) -> Quat {
-    let axis = vec3(ax, ay, az).normalize()
+    let len = sqrtf(ax * ax + ay * ay + az * az)
+    if !(len > 1.0e-7) || len - len != 0.0 || rad - rad != 0.0 {
+        return NO_TURN
+    }
+    let inv = 1.0 / len
     let h = rad * 0.5
     let s = sinf(h)
-    Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: cosf(h) }
+    Quat { x: ax * inv * s, y: ay * inv * s, z: az * inv * s, w: cosf(h) }
 }
 
 pub fn quat_mix(a: Quat, b: Quat, t: f32) -> Quat {

@@ -755,8 +755,9 @@ pub fn CmdWriter.emit_draw_skinned_asset(
     bones: [gota.math.Mat4],
     bone_count: u32,
 ) {
-    let bc = if bone_count > 16 { 16 } else { bone_count }
-    if bc.to_u64() > bones.len { return }
+    if bone_count > 16 { w.overflowed = true; return }
+    let bc = bone_count
+    if bc.to_u64() > bones.len { w.overflowed = true; return }
     let needed = 24 + bc.to_u64() * 16
     if w.data_len + needed > data.len { w.overflowed = true; return }
     let off = w.data_len.to_u32()

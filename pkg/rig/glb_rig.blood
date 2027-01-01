@@ -19,6 +19,7 @@ pub struct Glb {
     pub json_start: u64
     pub json_end: u64
     pub data_start: u64
+    pub bytes_len: u64
 }
 
 @derive(Copy)
@@ -53,6 +54,7 @@ pub const STILL_KEY: TrsKey = TrsKey {
 @repr(C)
 pub struct Skeleton {
     pub joints: [SkinJoint; 16]
+    pub rest: [TrsKey; 16]
     pub joint_count: u64
     pub node_to_joint: [u64; 128]
 }
@@ -93,11 +95,20 @@ pub fn Glb.open(bytes: [u8]) -> Glb fails { RigError } {
     if bytes.len < 28 || read_u32_le(bytes, 0) != 0x46546c67 {
         fail RigError { message: "Input bytes miss a valid GLB header." }
     }
-    let json_end = 20u64 + read_u32_le(bytes, 12).to_u64()
-    if json_end + 8 > bytes.len {
+    let json_len = read_u32_le(bytes, 12).to_u64()
+    if json_len > bytes.len - 20 {
         fail RigError { message: "GLB JSON chunk exceeds buffer bounds." }
     }
-    Glb { json_start: 20, json_end, data_start: json_end + 8 }
+    let json_end = 20u64 + json_len
+    if json_end + 8 > bytes.len {
+        fail RigError { message: "GLB binary chunk header exceeds buffer bounds." }
+    }
+    let bin_len = read_u32_le(bytes, json_end).to_u64()
+    let data_start = json_end + 8
+    if bin_len > bytes.len - data_start {
+        fail RigError { message: "GLB binary chunk exceeds buffer bounds." }
+    }
+    Glb { json_start: 20, json_end, data_start, bytes_len: bytes.len }
 }
 
 priv fn comp_width(kind: u64) -> u64 fails { RigError } {
@@ -121,26 +132,65 @@ pub fn Glb.accessor(glb: Glb, doc: std.json.Cursor, index: u64) -> Accessor fail
     let view = doc.field("bufferViews")?.index(a.field("bufferView")?.as_u64()?)?
     let kind = a.field("componentType")?.as_u64()?
     let packed = comp_width(kind)? * shape_parts(a.field("type")?.as_str()?)?
+    let count = a.field("count")?.as_u64()?
+    let view_offset = view.u64_or("byteOffset", 0)?
+    let view_length = view.u64_or("byteLength", 0)?
+    if glb.data_start > glb.bytes_len {
+        fail RigError { message: "GLB binary data starts beyond buffer bounds." }
+    }
+    let avail = glb.bytes_len - glb.data_start
+    if view_offset > avail || view_length > avail - view_offset {
+        fail RigError { message: "GLB bufferView $index exceeds BIN chunk bounds." }
+    }
+    let acc_offset = a.u64_or("byteOffset", 0)?
+    let stride = view.u64_or("byteStride", packed)?
+    if stride < packed || stride == 0 {
+        fail RigError { message: "GLB accessor $index stride $stride is below packed width $packed." }
+    }
+    if acc_offset > view_length {
+        fail RigError { message: "GLB accessor $index offset exceeds bufferView length." }
+    }
+    if count > 0 {
+        let span_cap = view_length - acc_offset
+        if packed > span_cap {
+            fail RigError { message: "GLB accessor $index element exceeds bufferView length." }
+        }
+        let max_rows = (span_cap - packed) / stride
+        if count - 1 > max_rows {
+            fail RigError { message: "GLB accessor $index count $count exceeds bufferView bounds." }
+        }
+    }
     Accessor {
-        start: glb.data_start + view.u64_or("byteOffset", 0)? + a.u64_or("byteOffset", 0)?
-        stride: view.u64_or("byteStride", packed)?
+        start: glb.data_start + view_offset + acc_offset
+        stride
         kind
-        count: a.field("count")?.as_u64()?
+        count
     }
 }
 
 pub fn Accessor.whole(a: Accessor, bytes: [u8], item: u64, part: u64) -> u32 {
+    if item >= a.count { return 0 }
     let row = a.start + item * a.stride
-    if a.kind == COMP_U8 { return bytes[row + part].to_u32() }
+    if a.kind == COMP_U8 {
+        let at = row + part
+        if at >= bytes.len { return 0 }
+        return bytes[at].to_u32()
+    }
     if a.kind == COMP_U16 {
         let at = row + part * 2
+        if bytes.len < 2 || at > bytes.len - 2 { return 0 }
         return bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8)
     }
-    read_u32_le(bytes, row + part * 4)
+    let at = row + part * 4
+    if bytes.len < 4 || at > bytes.len - 4 { return 0 }
+    read_u32_le(bytes, at)
 }
 
 pub fn Accessor.real(a: Accessor, bytes: [u8], item: u64, part: u64) -> f32 {
-    std.f32.from_bits(read_u32_le(bytes, a.start + item * a.stride + part * 4))
+    if item >= a.count { return 0.0 }
+    let at = a.start + item * a.stride + part * 4
+    if bytes.len < 4 || at > bytes.len - 4 { return 0.0 }
+    std.f32.from_bits(read_u32_le(bytes, at))
 }
 
 pub fn Accessor.vec3(a: Accessor, bytes: [u8], item: u64) -> gota.math.Vec3 {
@@ -172,6 +222,109 @@ priv fn find_moment(times: Accessor, bytes: [u8], time: f32) -> Moment {
     Moment { before: last, after: last, blend: 0.0 }
 }
 
+priv fn read_f32_into(c: std.json.Cursor, mut out: [f32]) -> u64 fails { std.json.Bad } {
+    let cur = c
+    let idx: u64 = 0
+    while idx < out.len {
+        match cur.next_elem()? {
+            .Some(el) => {
+                out[idx] = el.as_f64()?.to_f32()
+                idx += 1
+            }
+            .None => break
+        }
+    }
+    idx
+}
+
+priv fn trs_from_matrix(m: [f32; 16]) -> TrsKey {
+    let sx0 = gota.math.sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2])
+    let sy0 = gota.math.sqrtf(m[4] * m[4] + m[5] * m[5] + m[6] * m[6])
+    let sz0 = gota.math.sqrtf(m[8] * m[8] + m[9] * m[9] + m[10] * m[10])
+    let sx = if sx0 > 1.0e-7 { sx0 } else { 1.0 }
+    let sy = if sy0 > 1.0e-7 { sy0 } else { 1.0 }
+    let sz = if sz0 > 1.0e-7 { sz0 } else { 1.0 }
+    let r00 = m[0] / sx
+    let r10 = m[1] / sx
+    let r20 = m[2] / sx
+    let r01 = m[4] / sy
+    let r11 = m[5] / sy
+    let r21 = m[6] / sy
+    let r02 = m[8] / sz
+    let r12 = m[9] / sz
+    let r22 = m[10] / sz
+    let trace = r00 + r11 + r22
+    let q = if trace > 0.0 {
+        let s = gota.math.sqrtf(trace + 1.0) * 2.0
+        gota.math.Quat {
+            x: (r21 - r12) / s
+            y: (r02 - r20) / s
+            z: (r10 - r01) / s
+            w: 0.25 * s
+        }
+    } else if r00 > r11 && r00 > r22 {
+        let s = gota.math.sqrtf(1.0 + r00 - r11 - r22) * 2.0
+        gota.math.Quat {
+            x: 0.25 * s
+            y: (r01 + r10) / s
+            z: (r02 + r20) / s
+            w: (r21 - r12) / s
+        }
+    } else if r11 > r22 {
+        let s = gota.math.sqrtf(1.0 + r11 - r00 - r22) * 2.0
+        gota.math.Quat {
+            x: (r01 + r10) / s
+            y: 0.25 * s
+            z: (r12 + r21) / s
+            w: (r02 - r20) / s
+        }
+    } else {
+        let s = gota.math.sqrtf(1.0 + r22 - r00 - r11) * 2.0
+        gota.math.Quat {
+            x: (r02 + r20) / s
+            y: (r12 + r21) / s
+            z: 0.25 * s
+            w: (r10 - r01) / s
+        }
+    }
+    TrsKey {
+        turn: gota.math.quat_normalize(q)
+        offset: gota.math.vec3(m[12], m[13], m[14])
+        scale: gota.math.vec3(sx0, sy0, sz0)
+    }
+}
+
+priv fn node_rest_trs(node: std.json.Cursor) -> TrsKey fails { std.json.Bad } {
+    let has_matrix = node.opt_field("matrix")?
+    if has_matrix is .Some(mc) {
+        let mat = [0.0f32; 16]
+        let got = read_f32_into(mc, mut mat)?
+        if got >= 16 {
+            return trs_from_matrix(mat)
+        }
+    }
+    let tr = [0.0f32, 0.0f32, 0.0f32]
+    let rot = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let sc = [1.0f32, 1.0f32, 1.0f32]
+    let t_opt = node.opt_field("translation")?
+    if t_opt is .Some(tc) {
+        let _ = read_f32_into(tc, mut tr)?
+    }
+    let r_opt = node.opt_field("rotation")?
+    if r_opt is .Some(rc) {
+        let _ = read_f32_into(rc, mut rot)?
+    }
+    let s_opt = node.opt_field("scale")?
+    if s_opt is .Some(scc) {
+        let _ = read_f32_into(scc, mut sc)?
+    }
+    TrsKey {
+        turn: gota.math.quat_normalize(gota.math.Quat { x: rot[0], y: rot[1], z: rot[2], w: rot[3] })
+        offset: gota.math.vec3(tr[0], tr[1], tr[2])
+        scale: gota.math.vec3(sc[0], sc[1], sc[2])
+    }
+}
+
 priv fn find_node_index(doc: std.json.Cursor, name: str) -> Option<u64> fails { std.json.Bad } {
     if name.len() == 0 { return .None }
     let nodes = doc.field("nodes")?
@@ -188,6 +341,9 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
     let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
     let skin = doc.field("skins")?.index(skin_index)?
     let unbind = glb.accessor(doc, skin.field("inverseBindMatrices")?.as_u64()?)?
+    if unbind.kind != COMP_F32 {
+        fail RigError { message: "Skin $skin_index inverseBindMatrices must use F32 components." }
+    }
     let jcount = unbind.count
     if jcount == 0 || jcount > MAX_SKIN_JOINTS {
         fail RigError { message: "Skin $skin_index holds $jcount joints; supported range spans 1..$MAX_SKIN_JOINTS." }
@@ -201,6 +357,7 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
         node_to_joint[nid] = j
     }
     let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 16]
+    let rest = [STILL_KEY; 16]
     for j in 0u64..jcount {
         joints[j].unbind = gota.math.Affine {
             x: gota.math.vec3(unbind.real(bytes, j, 0), unbind.real(bytes, j, 1), unbind.real(bytes, j, 2))
@@ -210,6 +367,7 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
         }
         let nid = skin.field("joints")?.index(j)?.as_u64()?
         let node = doc.field("nodes")?.index(nid)?
+        rest[j] = node_rest_trs(node)?
         if node.opt_field("children")? is .Some(found) {
             let children = found
             while children.next_elem()? is .Some(child) {
@@ -224,7 +382,7 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
             }
         }
     }
-    Skeleton { joints, joint_count: jcount, node_to_joint }
+    Skeleton { joints, rest, joint_count: jcount, node_to_joint }
 }
 
 pub fn Skeleton.read_clip_from(
@@ -244,6 +402,12 @@ pub fn Skeleton.read_clip_from(
     let mcount = if morph_count > MAX_MORPH_TARGETS { MAX_MORPH_TARGETS } else { morph_count }
     let morph_node = find_node_index(doc, morph_node_name)?
     let keys = Vec.filled<TrsKey>(key_count * skel.joint_count, STILL_KEY)
+    for k in 0u64..key_count {
+        let base = k * skel.joint_count
+        for j in 0u64..skel.joint_count {
+            keys[base + j] = skel.rest[j]
+        }
+    }
     let morphs = Vec.filled<f32>(key_count * mcount, 0.0)
     let matched = false
     let animations = doc.field("animations")?
@@ -255,10 +419,22 @@ pub fn Skeleton.read_clip_from(
             let sampler = animation.field("samplers")?.index(channel.field("sampler")?.as_u64()?)?
             let times = glb.accessor(doc, sampler.field("input")?.as_u64()?)?
             let values = glb.accessor(doc, sampler.field("output")?.as_u64()?)?
+            if times.kind != COMP_F32 || values.kind != COMP_F32 {
+                fail RigError { message: "Animation sampler accessors must use F32 components." }
+            }
+            if times.count == 0 {
+                fail RigError { message: "Animation sampler input accessor holds zero keys." }
+            }
+            if values.count < times.count {
+                fail RigError { message: "Animation sampler output holds fewer rows than input keys." }
+            }
+            let target_stride = values.count / times.count
+            if target_stride == 0 {
+                fail RigError { message: "Animation sampler output stride resolves to zero." }
+            }
             let node = channel.field("target")?.field("node")?.as_u64()?
             let path = channel.field("target")?.field("path")?.as_str()?
             let joint = if node < MAX_NODES { skel.node_to_joint[node] } else { NO_PARENT }
-            let target_stride = if times.count > 0 { values.count / times.count } else { 1 }
             let is_morph_target = match morph_node {
                 .Some(mn) => mn == node
                 .None => false

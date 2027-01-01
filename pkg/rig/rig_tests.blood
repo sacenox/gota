@@ -166,3 +166,123 @@ test "eval_pose_slices and blend_pose_slices evaluate static key arrays with zer
     assert gota.math.absf(out_j[0].origin.x - 2.0) < 0.001
     assert gota.math.absf(out_m[0] - 0.25) < 0.001
 }
+
+priv fn pack_glb(json_str: str, bin_bytes: Vec<u8>) -> Vec<u8> {
+    let json_raw = std.bytes.of_str(json_str)
+    let jpad = (4 - (json_raw.len() % 4)) % 4
+    let bpad = (4 - (bin_bytes.len() % 4)) % 4
+    let jlen = json_raw.len() + jpad
+    let blen = bin_bytes.len() + bpad
+    let total = 12 + 8 + jlen + 8 + blen
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x46546c67u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(jlen.to_u32())
+    out.push_u32_le(0x4e4f534au32)
+    out.push_bytes(json_raw)
+    for _ in 0u64..jpad { out.push_byte(32u8) }
+    out.push_u32_le(blen.to_u32())
+    out.push_u32_le(0x004e4942u32)
+    out.push_bytes(bin_bytes)
+    for _ in 0u64..bpad { out.push_byte(0u8) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_rest_glb() -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    let ibms = [
+        1.0f32, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, -1.0, 0.0, 1.0,
+    ]
+    for v in ibms { push_f32_le(mut bin, v) }
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 1.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 2.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 2.0)
+    push_f32_le(mut bin, 0.0)
+    let rot = [
+        0.0f32, 0.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for v in rot { push_f32_le(mut bin, v) }
+    let json_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Root\",\"translation\":[0,2,0]},{\"name\":\"Tip\",\"translation\":[0,3,0]}],\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":0}],\"animations\":[{\"name\":\"spin\",\"samplers\":[{\"input\":1,\"output\":2},{\"input\":1,\"output\":3}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},{\"sampler\":1,\"target\":{\"node\":1,\"path\":\"rotation\"}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":128},{\"buffer\":0,\"byteOffset\":128,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":136,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":160,\"byteLength\":32}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},{\"bufferView\":3,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"}],\"buffers\":[{\"byteLength\":192}]}"
+    pack_glb(json_str, std.bytes.Bytes.into_vec(move bin))
+}
+
+priv fn make_bad_clip_glb(bad_count: bool) -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    let ibms = [
+        1.0f32, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for v in ibms { push_f32_le(mut bin, v) }
+    push_f32_le(mut bin, 0.0)
+    push_f32_le(mut bin, 1.0)
+    for _ in 0u64..6u64 { push_f32_le(mut bin, 0.0) }
+    let json_str = if bad_count {
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Root\"}],\"skins\":[{\"joints\":[0],\"inverseBindMatrices\":0}],\"animations\":[{\"name\":\"bad\",\"samplers\":[{\"input\":1,\"output\":2}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":64},{\"buffer\":0,\"byteOffset\":64,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],\"buffers\":[{\"byteLength\":96}]}"
+    } else {
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Root\"}],\"skins\":[{\"joints\":[0],\"inverseBindMatrices\":0}],\"animations\":[{\"name\":\"bad\",\"samplers\":[{\"input\":1,\"output\":2}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":64},{\"buffer\":0,\"byteOffset\":64,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":9000,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"buffers\":[{\"byteLength\":96}]}"
+    }
+    pack_glb(json_str, std.bytes.Bytes.into_vec(move bin))
+}
+
+test "skeleton reader applies glTF node rest transforms to unanimated channels" {
+    let glb_bytes = make_rest_glb()
+    let skel = Skeleton.read_glb(glb_bytes, 0)?
+    assert gota.math.absf(skel.rest[0].offset.y - 2.0) < 0.001
+    assert gota.math.absf(skel.rest[1].offset.y - 3.0) < 0.001
+    assert gota.math.absf(skel.rest[1].turn.z) < 0.001
+    assert gota.math.absf(skel.rest[1].turn.w - 1.0) < 0.001
+
+    let clip = skel.read_clip(glb_bytes, "spin", 3, 1.0, "", 0)?
+    let pose = skel.eval_pose(clip, 0.0, gota.math.ZERO, 1.0)
+    assert gota.math.absf(pose.joints[0].origin.y - 2.0) < 0.001
+    assert gota.math.absf(pose.joints[1].origin.y - 2.0) < 0.001
+}
+
+test "malformed glb accessors and truncated chunks fail with RigError instead of trapping" {
+    let bad_offset = make_bad_clip_glb(false)
+    let skel = Skeleton.read_glb(bad_offset, 0)?
+    let ok_offset = try {
+        let _ = skel.read_clip(bad_offset, "bad", 2, 1.0, "", 0)?
+        true
+    } catch {
+        RigError { .. } => false
+        std.json.Bad { .. } => false
+    }
+    assert !ok_offset
+
+    let bad_count = make_bad_clip_glb(true)
+    let skel2 = Skeleton.read_glb(bad_count, 0)?
+    let ok_count = try {
+        let _ = skel2.read_clip(bad_count, "bad", 2, 1.0, "", 0)?
+        true
+    } catch {
+        RigError { .. } => false
+        std.json.Bad { .. } => false
+    }
+    assert !ok_count
+
+    let valid = make_test_glb()
+    let trunc = valid[0..(valid.len() - 12)]
+    let ok_trunc = try {
+        let _ = Glb.open(trunc)?
+        true
+    } catch {
+        RigError { .. } => false
+    }
+    assert !ok_trunc
+}

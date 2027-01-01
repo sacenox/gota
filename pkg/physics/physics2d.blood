@@ -527,11 +527,18 @@ pub fn SpatialHash2D.insert(mut h: SpatialHash2D, id: u32, x: f32, y: f32, radiu
     let cy0 = gota.math.floorf((y - r) / cs).to_i32()
     let cx1 = gota.math.floorf((x + r) / cs).to_i32()
     let cy1 = gota.math.floorf((y + r) / cs).to_i32()
-    let inserted = false
+    let nx = cx1.to_i64() - cx0.to_i64() + 1
+    let ny = cy1.to_i64() - cy0.to_i64() + 1
+    if nx <= 0 || ny <= 0 { return false }
+    let ux = nx.to_u64()
+    let uy = ny.to_u64()
+    if ux > SPATIAL_HASH_MAX_ENTRIES || uy > SPATIAL_HASH_MAX_ENTRIES { return false }
+    if h.count.to_u64() >= SPATIAL_HASH_MAX_ENTRIES { return false }
+    let cells = ux * uy
+    if cells > SPATIAL_HASH_MAX_ENTRIES - h.count.to_u64() { return false }
     for cy in cy0..=cy1 {
         for cx in cx0..=cx1 {
             let slot = h.count.to_u64()
-            if slot >= SPATIAL_HASH_MAX_ENTRIES { return inserted }
             let b = spatial_bucket(cx, cy)
             let prev = h.heads[b]
             h.entries[slot] = SpatialEntry2D {
@@ -543,10 +550,9 @@ pub fn SpatialHash2D.insert(mut h: SpatialHash2D, id: u32, x: f32, y: f32, radiu
             }
             h.heads[b] = slot.to_i32()
             h.count += 1
-            inserted = true
         }
     }
-    inserted
+    true
 }
 
 priv fn slice_contains_u32(buf: [u32], count: u64, val: u32) -> bool {

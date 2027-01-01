@@ -99,3 +99,36 @@ test "input rejects nan and infinite look deltas, gamepad axes, and timer steps"
     s.step_timers(pos_inf, false)
     assert s.coyote_timer == before_coyote
 }
+
+test "sustained fast look deltas pass after idle and clear_all resets gamepad and look history" {
+    let s = InputState.new()
+    for _ in 0u32..10u32 {
+        s.on_look(140.0, 0.0)
+        let (dx, _) = s.consume_look()
+        assert dx > 0.0
+    }
+    let b = InputState.new()
+    b.on_look(6.0, 0.0)
+    let (first, _) = b.consume_look()
+    assert first > 0.0
+    b.on_look(140.0, 0.0)
+    let (spike_first, _) = b.consume_look()
+    assert spike_first == 0.0
+    for _ in 0u32..6u32 {
+        b.on_look(140.0, 0.0)
+        let (dx, _) = b.consume_look()
+        assert dx > 0.0
+    }
+
+    let c = InputState.new()
+    c.on_gamepad(0.8, -0.7, 0.6, -0.5, 0.4, 0.9, PAD_JUMP | PAD_USE, true)
+    c.on_look(12.0, -8.0)
+    c.clear_all()
+    assert c.keys == 0
+    assert c.pad.lx == 0.0 && c.pad.ly == 0.0 && c.pad.rx == 0.0 && c.pad.ry == 0.0
+    assert c.pad.lt == 0.0 && c.pad.rt == 0.0
+    assert c.pad.buttons == 0 && c.pad.prev_buttons == 0
+    assert c.last_look_dx == 0.0 && c.last_look_dy == 0.0
+    let (dx, dy) = c.consume_look()
+    assert dx == 0.0 && dy == 0.0
+}

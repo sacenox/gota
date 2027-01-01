@@ -59,9 +59,9 @@ test "ui button, toggle, and slider handle pointer interaction and emit commands
     let w = gota.render.CmdWriter.new()
 
     let btn_r = rect(100.0, 100.0, 160.0, 44.0)
-    let p_click = UiPointer { x: 150.0, y: 120.0, down: false, pressed: false, released: true }
+    let p_click = UiPointer { x: 150.0, y: 120.0, down: true, pressed: true, released: false }
     let br = draw_button(mut w, mut cmd, mut data, atlas, btn_r, "PLAY", 18.0, p_click, DEFAULT_UI_THEME)
-    assert br.hovered && !br.held && br.clicked
+    assert br.hovered && br.held && br.clicked
     assert cmd[0] == gota.render.CMD_UI_QUADS
 
     let p_miss = EMPTY_UI_POINTER
@@ -75,7 +75,7 @@ test "ui button, toggle, and slider handle pointer interaction and emit commands
     assert gota.math.absf(sr.value - 50.0) < 2.0
 
     let tog_r = rect(100.0, 260.0, 200.0, 32.0)
-    let p_tog = UiPointer { x: 180.0, y: 276.0, down: false, pressed: false, released: true }
+    let p_tog = UiPointer { x: 180.0, y: 276.0, down: true, pressed: true, released: false }
     let tr = draw_toggle(mut w, mut cmd, mut data, atlas, tog_r, "VSYNC", false, 16.0, p_tog, DEFAULT_UI_THEME)
     assert tr.hovered && tr.changed && tr.value
 }
@@ -154,7 +154,7 @@ test "ui toggle and button ignore non-release hover and handle held state" {
     let data = [0.0f32; 1024]
     let w = gota.render.CmdWriter.new()
     let r = rect(50.0, 50.0, 120.0, 36.0)
-    let p_hold = UiPointer { x: 80.0, y: 65.0, down: true, pressed: true, released: false }
+    let p_hold = UiPointer { x: 80.0, y: 65.0, down: true, pressed: false, released: false }
     let br = draw_button(mut w, mut cmd, mut data, atlas, r, "GO", 16.0, p_hold, DEFAULT_UI_THEME)
     assert br.hovered && br.held && !br.clicked
 
@@ -263,4 +263,46 @@ test "ui text input handles typing, cursor, backspace, paste, focus, and render"
     assert res.submitted
     assert !ti.submitted
     assert w.cmd_len > 0
+}
+
+test "ui buttons and toggles require owned press and slider applies release pointer position" {
+    let atlas = test_atlas()
+    let cmd = [0u32; 512]
+    let data = [0.0f32; 8192]
+    let w = gota.render.CmdWriter.new()
+    let r = rect(50.0, 50.0, 160.0, 36.0)
+    let p_rel = UiPointer { x: 80.0, y: 65.0, down: false, pressed: false, released: true }
+    let p_down = UiPointer { x: 80.0, y: 65.0, down: true, pressed: true, released: false }
+    let p_elsewhere = UiPointer { x: 5.0, y: 5.0, down: true, pressed: true, released: false }
+
+    let br_rel = draw_button(mut w, mut cmd, mut data, atlas, r, "OK", 16.0, p_rel, DEFAULT_UI_THEME)
+    assert br_rel.hovered && !br_rel.clicked
+    let tr_rel = draw_toggle(mut w, mut cmd, mut data, atlas, r, "SFX", false, 16.0, p_rel, DEFAULT_UI_THEME)
+    assert tr_rel.hovered && !tr_rel.changed && !tr_rel.value
+
+    let press = UiPressState.new()
+    let br_down = draw_button_captured(mut w, mut cmd, mut data, atlas, r, 11, "OK", 16.0, p_down, mut press, DEFAULT_UI_THEME)
+    assert br_down.hovered && br_down.held && !br_down.clicked && press.is_active(11)
+    let br_up = draw_button_captured(mut w, mut cmd, mut data, atlas, r, 11, "OK", 16.0, p_rel, mut press, DEFAULT_UI_THEME)
+    assert br_up.clicked && !press.is_active(11)
+
+    let press2 = UiPressState.new()
+    let _ = draw_button_captured(mut w, mut cmd, mut data, atlas, r, 12, "OK", 16.0, p_elsewhere, mut press2, DEFAULT_UI_THEME)
+    let stray = draw_button_captured(mut w, mut cmd, mut data, atlas, r, 12, "OK", 16.0, p_rel, mut press2, DEFAULT_UI_THEME)
+    assert !stray.clicked
+
+    let press3 = UiPressState.new()
+    let tr_down = draw_toggle_captured(mut w, mut cmd, mut data, atlas, r, 13, "SFX", false, 16.0, p_down, mut press3, DEFAULT_UI_THEME)
+    assert !tr_down.changed && press3.is_active(13)
+    let tr_up = draw_toggle_captured(mut w, mut cmd, mut data, atlas, r, 13, "SFX", false, 16.0, p_rel, mut press3, DEFAULT_UI_THEME)
+    assert tr_up.changed && tr_up.value && !press3.is_active(13)
+
+    let drag = UiDragState.new()
+    let sr = rect(100.0, 100.0, 200.0, 24.0)
+    let p_sdown = UiPointer { x: 150.0, y: 112.0, down: true, pressed: true, released: false }
+    let s0 = draw_slider_captured(mut w, mut cmd, mut data, sr, 7, 0.0, 0.0, 100.0, p_sdown, mut drag, DEFAULT_UI_THEME)
+    assert drag.is_active(7) && s0.changed && s0.value > 15.0 && s0.value < 35.0
+    let p_srel = UiPointer { x: 350.0, y: 112.0, down: false, pressed: false, released: true }
+    let s1 = draw_slider_captured(mut w, mut cmd, mut data, sr, 7, s0.value, 0.0, 100.0, p_srel, mut drag, DEFAULT_UI_THEME)
+    assert s1.changed && gota.math.absf(s1.value - 100.0) < 0.001 && !drag.is_active(7)
 }

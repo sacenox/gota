@@ -73,7 +73,10 @@ pub fn SoundQueue.new() -> SoundQueue {
 pub fn SoundQueue.configure(mut q: SoundQueue, cue_id: u32, min_interval: f32, pitch_jitter: f32, gain_jitter: f32) {
     let idx = cue_id.to_u64()
     if idx == 0 || idx >= MAX_SOUND_CUES { return }
-    q.configs[idx] = CueConfig { min_interval, pitch_jitter, gain_jitter }
+    let mi = if audio_is_finite(min_interval) && min_interval > 0.0 { min_interval } else { 0.0 }
+    let pj = if audio_is_finite(pitch_jitter) && pitch_jitter > 0.0 { pitch_jitter } else { 0.0 }
+    let gj = if audio_is_finite(gain_jitter) && gain_jitter > 0.0 { gain_jitter } else { 0.0 }
+    q.configs[idx] = CueConfig { min_interval: mi, pitch_jitter: pj, gain_jitter: gj }
 }
 
 pub fn SoundQueue.set_muted(mut q: SoundQueue, muted: bool) {
@@ -91,6 +94,7 @@ pub fn SoundQueue.clear(mut q: SoundQueue) {
 }
 
 pub fn SoundQueue.advance(mut q: SoundQueue, dt: f32) {
+    if !audio_is_finite(dt) || dt <= 0.0 { return }
     q.clock += dt
 }
 
@@ -105,12 +109,16 @@ priv fn SoundQueue.next_unit(mut q: SoundQueue) -> f32 {
 }
 
 pub fn world_x_to_pan(world_x: f32, half_span: f32, max_pan: f32) -> f32 {
+    if !audio_is_finite(world_x) || !audio_is_finite(half_span) || !audio_is_finite(max_pan) {
+        return 0.0
+    }
     let span = if half_span > 1.0e-4 { half_span } else { 1.0 }
-    let lim = std.f32.clamp(max_pan, 0.0, 1.0)
-    std.f32.clamp(world_x / span, -lim, lim)
+    let lim = gota.math.clampf(max_pan, 0.0, 1.0)
+    gota.math.clampf(world_x / span, -lim, lim)
 }
 
 pub fn SoundQueue.push(mut q: SoundQueue, cue_id: u32, vol: f32, pitch: f32, pan: f32) -> bool {
+    if !audio_is_finite(vol) || !audio_is_finite(pitch) || !audio_is_finite(pan) { return false }
     if q.muted || cue_id == 0 || vol <= 0.001 { return false }
     let idx = cue_id.to_u64()
     if idx >= MAX_SOUND_CUES { return false }
@@ -127,6 +135,7 @@ pub fn SoundQueue.push(mut q: SoundQueue, cue_id: u32, vol: f32, pitch: f32, pan
     } else {
         vol
     }
+    if !audio_is_finite(p) || !audio_is_finite(g) { return false }
     q.last_played[idx] = q.clock
     q.events[q.count.to_u64()] = SoundEvent {
         cue_id
@@ -318,6 +327,7 @@ pub fn LoopBank.clear(mut bank: LoopBank) {
 }
 
 pub fn LoopBank.set_slot(mut bank: LoopBank, slot: u32, cue_id: u32, gain: f32, pitch: f32, pan: f32) -> bool {
+    if !audio_is_finite(gain) || !audio_is_finite(pitch) || !audio_is_finite(pan) { return false }
     let idx = slot.to_u64()
     if idx >= MAX_LOOP_VOICES { return false }
     bank.voices[idx] = LoopVoice {
@@ -333,7 +343,7 @@ pub fn LoopBank.set_slot(mut bank: LoopBank, slot: u32, cue_id: u32, gain: f32, 
 }
 
 pub fn LoopBank.set_cue(mut bank: LoopBank, cue_id: u32, gain: f32, pitch: f32, pan: f32) -> bool {
-    if cue_id == 0 { return false }
+    if cue_id == 0 || !audio_is_finite(gain) || !audio_is_finite(pitch) || !audio_is_finite(pan) { return false }
     let g = std.f32.clamp(gain, 0.0, 1.5)
     let p = std.f32.clamp(pitch, 0.25, 4.0)
     let pn = std.f32.clamp(pan, -1.0, 1.0)
@@ -375,7 +385,8 @@ pub fn LoopBank.write_out(bank: LoopBank, mut out: [f32]) -> u32 {
     for i in 0u64..n {
         if written >= cap { break }
         let v = bank.voices[i]
-        if v.cue_id == 0 || v.gain <= 0.001 { continue }
+        if v.cue_id == 0 || !audio_is_finite(v.gain) || !audio_is_finite(v.pitch) || !audio_is_finite(v.pan) { continue }
+        if v.gain <= 0.001 { continue }
         let off = written * AUDIO_LOOP_FLOATS
         out[off] = v.cue_id.to_f32()
         out[off + 1] = v.gain

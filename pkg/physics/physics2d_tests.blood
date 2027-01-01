@@ -240,3 +240,19 @@ test "tilegrid2d and spatialhash2d reset in place without leaving stale state" {
     assert sh.insert(99, 60.0, 60.0, 4.0)
     assert sh.query_circle(60.0, 60.0, 8.0, mut out) == 1 && out[0] == 99
 }
+
+test "spatial hash insert rejects capacity overflow without partial insertion" {
+    let sh = SpatialHash2D.new(32.0)
+    assert !sh.insert(1, 0.0, 0.0, 1000.0)
+    assert sh.count == 0
+    let out = [0u32; 8]
+    assert sh.query_circle(0.0, 0.0, 2000.0, mut out) == 0
+
+    let small = SpatialHash2D.new(32.0)
+    for i in 0u32..1024u32 {
+        assert small.insert(i + 1u32, 16.0, 16.0, 0.0)
+    }
+    assert small.count == 1024
+    assert !small.insert(9999, 16.0, 16.0, 0.0)
+    assert small.count == 1024
+}

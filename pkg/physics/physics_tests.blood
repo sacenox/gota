@@ -504,3 +504,21 @@ test "push_flat_triangles and gcol binary collision round-trip preserve geometry
     let bad: [u8; 8] = [0u8; 8]
     assert load_collision_bin(bad, mut loaded) is .None
 }
+
+test "step_sphere_slices rejects non-finite and negative dt without mutating state" {
+    let bvh = Bvh.empty()
+    let plats: [KinematicBox; 0] = []
+    let mats = SurfaceTable.default()
+    let body = SphereBody.new(gota.math.vec3(1.0, 2.0, 3.0))
+    body.prev_pos = gota.math.vec3(1.0, 2.0, 3.0)
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+    let r1 = step_sphere_slices(mut body, bvh.nodes, bvh.tris, plats, mats, EMPTY_SPHERE_INPUT, nan)
+    assert r1.substeps == 0 && r1.contacts == 0
+    let r2 = step_sphere_slices(mut body, bvh.nodes, bvh.tris, plats, mats, EMPTY_SPHERE_INPUT, -0.5)
+    assert r2.substeps == 0 && r2.contacts == 0
+    let r3 = step_sphere_slices(mut body, bvh.nodes, bvh.tris, plats, mats, EMPTY_SPHERE_INPUT, inf)
+    assert r3.substeps == 0 && r3.contacts == 0
+    assert body.pos.y == 2.0 && body.vel.y == 0.0
+}

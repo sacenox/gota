@@ -91,6 +91,16 @@ pub const EMPTY_UI_DRAG_STATE: UiDragState = UiDragState {
 
 @repr(C)
 @derive(Copy)
+pub struct UiPressState {
+    pub active_id: u32
+}
+
+pub const EMPTY_UI_PRESS_STATE: UiPressState = UiPressState {
+    active_id: 0
+}
+
+@repr(C)
+@derive(Copy)
 pub struct ButtonResult {
     pub hovered: bool
     pub held: bool
@@ -244,7 +254,7 @@ pub fn draw_nine_slice_rect(
     count
 }
 
-pub fn draw_button(
+priv fn render_button(
     mut w: gota.render.CmdWriter,
     mut cmd: [u32],
     mut data: [f32],
@@ -252,13 +262,11 @@ pub fn draw_button(
     r: UiRect,
     label: str,
     font_size: f32,
-    ptr: UiPointer,
+    hovered: bool,
+    held: bool,
+    clicked: bool,
     theme: UiTheme,
 ) -> ButtonResult {
-    let hovered = r.contains(ptr.x, ptr.y)
-    let held = hovered && ptr.down
-    let clicked = hovered && ptr.released
-
     let bg = if held {
         theme.button_active
     } else if hovered {
@@ -278,6 +286,42 @@ pub fn draw_button(
     w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
 
     ButtonResult { hovered, held, clicked }
+}
+
+pub fn draw_button(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    label: str,
+    font_size: f32,
+    ptr: UiPointer,
+    theme: UiTheme,
+) -> ButtonResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let held = hovered && ptr.down
+    let clicked = hovered && ptr.pressed
+    render_button(mut w, mut cmd, mut data, atlas, r, label, font_size, hovered, held, clicked, theme)
+}
+
+pub fn draw_button_captured(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    widget_id: u32,
+    label: str,
+    font_size: f32,
+    ptr: UiPointer,
+    mut press: UiPressState,
+    theme: UiTheme,
+) -> ButtonResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let (captured, clicked) = press.update(widget_id, hovered, ptr)
+    let held = hovered && (ptr.down || captured)
+    render_button(mut w, mut cmd, mut data, atlas, r, label, font_size, hovered, held, clicked, theme)
 }
 
 pub fn UiDragState.new() -> UiDragState {
@@ -302,8 +346,39 @@ pub fn UiDragState.update(mut d: UiDragState, widget_id: u32, hovered: bool, ptr
             return true
         }
         d.active_id = 0
+        return ptr.released
     }
     false
+}
+
+pub fn UiPressState.new() -> UiPressState {
+    EMPTY_UI_PRESS_STATE
+}
+
+pub fn UiPressState.clear(mut p: UiPressState) {
+    p.active_id = 0
+}
+
+pub fn UiPressState.is_active(p: UiPressState, widget_id: u32) -> bool {
+    widget_id != 0 && p.active_id == widget_id
+}
+
+pub fn UiPressState.update(mut p: UiPressState, widget_id: u32, hovered: bool, ptr: UiPointer) -> (bool, bool) {
+    if widget_id == 0 { return (false, false) }
+    if p.active_id == 0 && hovered && ptr.pressed {
+        p.active_id = widget_id
+    }
+    if p.active_id == widget_id {
+        if ptr.released {
+            p.active_id = 0
+            return (false, hovered)
+        }
+        if ptr.down || ptr.pressed {
+            return (true, false)
+        }
+        p.active_id = 0
+    }
+    (false, false)
 }
 
 priv fn render_slider(
@@ -388,7 +463,7 @@ pub fn draw_slider_captured(
     render_slider(mut w, mut cmd, mut data, r, value, min_val, max_val, ptr, hovered, dragging, theme)
 }
 
-pub fn draw_toggle(
+priv fn render_toggle(
     mut w: gota.render.CmdWriter,
     mut cmd: [u32],
     mut data: [f32],
@@ -396,17 +471,12 @@ pub fn draw_toggle(
     r: UiRect,
     label: str,
     value: bool,
+    changed: bool,
     font_size: f32,
-    ptr: UiPointer,
+    hovered: bool,
     theme: UiTheme,
 ) -> ToggleResult {
-    let hovered = r.contains(ptr.x, ptr.y)
-    let next_val = value
-    let changed = false
-    if hovered && ptr.released {
-        next_val = !value
-        changed = true
-    }
+    let next_val = if changed { !value } else { value }
 
     let pill_w = gota.math.clampf(r.h * 2.1, 46.0, r.w * 0.45)
     let (pill_r, label_r) = r.split_right(pill_w, 8.0)
@@ -432,6 +502,42 @@ pub fn draw_toggle(
 
     w.emit_ui_quads(mut cmd, gota.font.FONT_TEX_ID, q, off)
     ToggleResult { value: next_val, changed, hovered }
+}
+
+pub fn draw_toggle(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    label: str,
+    value: bool,
+    font_size: f32,
+    ptr: UiPointer,
+    theme: UiTheme,
+) -> ToggleResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let changed = hovered && ptr.pressed
+    render_toggle(mut w, mut cmd, mut data, atlas, r, label, value, changed, font_size, hovered, theme)
+}
+
+pub fn draw_toggle_captured(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    atlas: gota.font.FontAtlas,
+    r: UiRect,
+    widget_id: u32,
+    label: str,
+    value: bool,
+    font_size: f32,
+    ptr: UiPointer,
+    mut press: UiPressState,
+    theme: UiTheme,
+) -> ToggleResult {
+    let hovered = r.contains(ptr.x, ptr.y)
+    let (_, clicked) = press.update(widget_id, hovered, ptr)
+    render_toggle(mut w, mut cmd, mut data, atlas, r, label, value, clicked, font_size, hovered, theme)
 }
 
 pub fn draw_segmented_bar(

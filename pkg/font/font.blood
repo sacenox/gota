@@ -73,6 +73,58 @@ pub fn FontAtlas.offset_x_em(atlas: FontAtlas, ch: u8) -> f32 {
     atlas.offsets_x[(ch - GLYPH_FIRST).to_u64()]
 }
 
+priv fn utf8_decode(b0: u8, b1: u8, b2: u8, b3: u8, avail: u64) -> (u32, u64) {
+    let c0 = b0.to_u32()
+    if c0 < 0x80u32 { return (c0, 1) }
+    if (c0 & 0xE0u32) == 0xC0u32 && avail >= 2 {
+        let c1 = b1.to_u32()
+        if (c1 & 0xC0u32) != 0x80u32 { return (0xFFFDu32, 1) }
+        let cp = ((c0 & 0x1Fu32) << 6) | (c1 & 0x3Fu32)
+        if cp < 0x80u32 { return (0xFFFDu32, 2) }
+        return (cp, 2)
+    }
+    if (c0 & 0xF0u32) == 0xE0u32 && avail >= 3 {
+        let c1 = b1.to_u32()
+        let c2 = b2.to_u32()
+        if (c1 & 0xC0u32) != 0x80u32 || (c2 & 0xC0u32) != 0x80u32 { return (0xFFFDu32, 1) }
+        let cp = ((c0 & 0x0Fu32) << 12) | ((c1 & 0x3Fu32) << 6) | (c2 & 0x3Fu32)
+        if cp < 0x800u32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) { return (0xFFFDu32, 3) }
+        return (cp, 3)
+    }
+    if (c0 & 0xF8u32) == 0xF0u32 && avail >= 4 {
+        let c1 = b1.to_u32()
+        let c2 = b2.to_u32()
+        let c3 = b3.to_u32()
+        if (c1 & 0xC0u32) != 0x80u32 || (c2 & 0xC0u32) != 0x80u32 || (c3 & 0xC0u32) != 0x80u32 {
+            return (0xFFFDu32, 1)
+        }
+        let cp = ((c0 & 0x07u32) << 18) | ((c1 & 0x3Fu32) << 12) | ((c2 & 0x3Fu32) << 6) | (c3 & 0x3Fu32)
+        if cp < 0x10000u32 || cp > 0x10FFFFu32 { return (0xFFFDu32, 4) }
+        return (cp, 4)
+    }
+    (0xFFFDu32, 1)
+}
+
+priv fn utf8_step_str(s: str, i: u64, n: u64) -> (u32, u64) {
+    let b0 = s.byte(i)
+    let b1 = if i + 1 < n { s.byte(i + 1) } else { 0u8 }
+    let b2 = if i + 2 < n { s.byte(i + 2) } else { 0u8 }
+    let b3 = if i + 3 < n { s.byte(i + 3) } else { 0u8 }
+    utf8_decode(b0, b1, b2, b3, n - i)
+}
+
+priv fn utf8_step_bytes(bytes: [u8], i: u64, n: u64) -> (u32, u64) {
+    let b0 = bytes[i]
+    let b1 = if i + 1 < n { bytes[i + 1] } else { 0u8 }
+    let b2 = if i + 2 < n { bytes[i + 2] } else { 0u8 }
+    let b3 = if i + 3 < n { bytes[i + 3] } else { 0u8 }
+    utf8_decode(b0, b1, b2, b3, n - i)
+}
+
+priv fn printable_ascii(cp: u32) -> bool {
+    cp >= 32u32 && cp <= 126u32
+}
+
 pub fn FontAtlas.cap_ratio(atlas: FontAtlas) -> f32 {
     let r = atlas.cap_height_ratio
     if r == r && r > 0.2 && r < 1.2 { r } else { DEFAULT_CAP_HEIGHT_RATIO }
@@ -100,8 +152,14 @@ pub fn text_y_centered(rect_y: f32, rect_h: f32, size_px: f32) -> f32 {
 pub fn text_width_str(atlas: FontAtlas, s: str, size_px: f32) -> f32 {
     let w: f32 = 0.0
     let n = s.len()
-    for i in 0u64..n {
-        w += atlas.advance_em(s.byte(i)) * size_px
+    let i: u64 = 0
+    while i < n {
+        let (cp, step) = utf8_step_str(s, i, n)
+        if cp == 0u32 { break }
+        if printable_ascii(cp) {
+            w += atlas.advance_em(cp.to_u8()) * size_px
+        }
+        i += step
     }
     w
 }
@@ -109,10 +167,14 @@ pub fn text_width_str(atlas: FontAtlas, s: str, size_px: f32) -> f32 {
 pub fn text_width_bytes(atlas: FontAtlas, bytes: [u8], count: u64, size_px: f32) -> f32 {
     let w: f32 = 0.0
     let n = if count < bytes.len { count } else { bytes.len }
-    for i in 0u64..n {
-        let ch = bytes[i]
-        if ch == 0 { break }
-        w += atlas.advance_em(ch) * size_px
+    let i: u64 = 0
+    while i < n {
+        let (cp, step) = utf8_step_bytes(bytes, i, n)
+        if cp == 0u32 { break }
+        if printable_ascii(cp) {
+            w += atlas.advance_em(cp.to_u8()) * size_px
+        }
+        i += step
     }
     w
 }
@@ -175,11 +237,16 @@ pub fn emit_text_bytes(
     let cx = x
     let quads: u32 = 0
     let n = if count < bytes.len { count } else { bytes.len }
-    for i in 0u64..n {
-        let ch = bytes[i]
-        if ch == 0 { break }
-        quads += emit_glyph(atlas, mut w, mut data, ch, cx, y, style)
-        cx += atlas.advance_em(ch) * style.size_px
+    let i: u64 = 0
+    while i < n {
+        let (cp, step) = utf8_step_bytes(bytes, i, n)
+        if cp == 0u32 { break }
+        if printable_ascii(cp) {
+            let ch = cp.to_u8()
+            quads += emit_glyph(atlas, mut w, mut data, ch, cx, y, style)
+            cx += atlas.advance_em(ch) * style.size_px
+        }
+        i += step
     }
     quads
 }
@@ -196,10 +263,16 @@ pub fn emit_text(
     let cx = x
     let quads: u32 = 0
     let n = s.len()
-    for i in 0u64..n {
-        let ch = s.byte(i)
-        quads += emit_glyph(atlas, mut w, mut data, ch, cx, y, style)
-        cx += atlas.advance_em(ch) * style.size_px
+    let i: u64 = 0
+    while i < n {
+        let (cp, step) = utf8_step_str(s, i, n)
+        if cp == 0u32 { break }
+        if printable_ascii(cp) {
+            let ch = cp.to_u8()
+            quads += emit_glyph(atlas, mut w, mut data, ch, cx, y, style)
+            cx += atlas.advance_em(ch) * style.size_px
+        }
+        i += step
     }
     quads
 }
@@ -277,11 +350,16 @@ pub fn emit_text_bytes_rot(
     let sa = gota.math.sinf(angle_rad)
     let quads: u32 = 0
     let n = if count < bytes.len { count } else { bytes.len }
-    for i in 0u64..n {
-        let ch = bytes[i]
-        if ch == 0 { break }
-        quads += emit_glyph_rot(atlas, mut w, mut data, ch, cx, cy, local_x, local_y, ca, sa, angle_rad, style)
-        local_x += atlas.advance_em(ch) * style.size_px
+    let i: u64 = 0
+    while i < n {
+        let (cp, step) = utf8_step_bytes(bytes, i, n)
+        if cp == 0u32 { break }
+        if printable_ascii(cp) {
+            let ch = cp.to_u8()
+            quads += emit_glyph_rot(atlas, mut w, mut data, ch, cx, cy, local_x, local_y, ca, sa, angle_rad, style)
+            local_x += atlas.advance_em(ch) * style.size_px
+        }
+        i += step
     }
     quads
 }
@@ -304,10 +382,16 @@ pub fn emit_text_rot(
     let sa = gota.math.sinf(angle_rad)
     let quads: u32 = 0
     let n = s.len()
-    for i in 0u64..n {
-        let ch = s.byte(i)
-        quads += emit_glyph_rot(atlas, mut w, mut data, ch, cx, cy, local_x, local_y, ca, sa, angle_rad, style)
-        local_x += atlas.advance_em(ch) * style.size_px
+    let i: u64 = 0
+    while i < n {
+        let (cp, step) = utf8_step_str(s, i, n)
+        if cp == 0u32 { break }
+        if printable_ascii(cp) {
+            let ch = cp.to_u8()
+            quads += emit_glyph_rot(atlas, mut w, mut data, ch, cx, cy, local_x, local_y, ca, sa, angle_rad, style)
+            local_x += atlas.advance_em(ch) * style.size_px
+        }
+        i += step
     }
     quads
 }

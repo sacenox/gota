@@ -114,8 +114,18 @@ pub fn apply_deadzone(v: f32, deadzone: f32) -> f32 {
 
 pub fn InputState.clear_all(mut s: InputState) {
     s.keys = 0
+    s.pad.lx = 0.0
+    s.pad.ly = 0.0
+    s.pad.rx = 0.0
+    s.pad.ry = 0.0
+    s.pad.lt = 0.0
+    s.pad.rt = 0.0
+    s.pad.buttons = 0
+    s.pad.prev_buttons = 0
     s.look_dx = 0.0
     s.look_dy = 0.0
+    s.last_look_dx = 0.0
+    s.last_look_dy = 0.0
     s.jump_queued = false
     s.use_queued = false
     s.restart_queued = false
@@ -162,12 +172,22 @@ pub fn InputState.on_look(mut s: InputState, dx: f32, dy: f32) {
     }
     let adx = std.f32.abs(dx)
     let ady = std.f32.abs(dy)
-    if !(adx <= s.spike_limit) || !(ady <= s.spike_limit) {
+    let limit = if s.spike_limit > 0.0 && s.spike_limit - s.spike_limit == 0.0 && s.spike_limit < 1.0e30 {
+        s.spike_limit
+    } else {
+        DEFAULT_SPIKE_LIMIT
+    }
+    if !(adx <= limit) || !(ady <= limit) {
         return
     }
+    let idle = s.last_look_dx == 0.0 && s.last_look_dy == 0.0
     let ref_x = std.f32.max(std.f32.abs(s.last_look_dx), 18.0)
     let ref_y = std.f32.max(std.f32.abs(s.last_look_dy), 18.0)
-    if (adx > 110.0 && adx > ref_x * 6.0) || (ady > 110.0 && ady > ref_y * 6.0) {
+    let spike_x = adx > 110.0 && adx > ref_x * 6.0
+    let spike_y = ady > 110.0 && ady > ref_y * 6.0
+    if (spike_x || spike_y) && !idle {
+        s.last_look_dx = dx
+        s.last_look_dy = dy
         return
     }
     s.look_dx += dx

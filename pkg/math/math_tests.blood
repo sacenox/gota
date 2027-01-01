@@ -136,3 +136,21 @@ test "clampf guards nan and infinities explicitly" {
     assert clampf(pos_inf, -1.0, 1.0) == 1.0
     assert clampf(0.4, 0.0, 1.0) == 0.4
 }
+
+test "quat_axis_angle zero axis returns identity and spring rejects bad omega or dt" {
+    let q = quat_axis_angle(0.0, 0.0, 0.0, 1.2)
+    assert near(q.x, 0.0) && near(q.y, 0.0) && near(q.z, 0.0) && near(q.w, 1.0)
+    let turned = quat_rotate(q, vec3(1.0, 0.0, 0.0))
+    assert near(turned.x, 1.0) && near(turned.y, 0.0) && near(turned.z, 0.0)
+    let z = 0.0f32
+    let nan = z / z
+    let neg = quat_axis_angle(nan, 0.0, 0.0, 0.5)
+    assert near(neg.w, 1.0)
+
+    let spring = Spring { value: 0.0, target: 1.0, vel: 0.0 }
+    assert !spring.step(0.0, 0.016)
+    assert !spring.step(nan, 0.016)
+    assert !spring.step(14.0, -0.016)
+    assert !spring.step(14.0, nan)
+    assert spring.value == 0.0 && spring.vel == 0.0
+}

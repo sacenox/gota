@@ -581,7 +581,6 @@ priv fn slide_move_slices(
     for _ in 0u64..CAPSULE_MAX_CLIP_PLANES {
         if time_left <= 1.0e-6 { break }
         let delta = vel.scale(time_left)
-        if delta.len_sq() < 1.0e-12 { break }
 
         let hit_opt = bvh_cast_capsule_slices(nodes, tris, pos, delta, radius, half_height)
         let .Some(hit) = hit_opt else {
@@ -740,6 +739,9 @@ pub fn step_capsule_slices(
             cfg.half_height,
         ) is .Some(gh) {
             if gh.normal.y >= cfg.slope_min_ny {
+                if gh.t == 0.0 && gh.depth > 0.0 {
+                    body.pos = body.pos.add(gh.normal.scale(gh.depth + 0.001))
+                }
                 body.grounded = 1
                 body.ground_normal = gh.normal
                 body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
@@ -905,7 +907,9 @@ pub fn step_capsule_slices(
                 cfg.half_height,
             ) is .Some(ph) {
                 if ph.normal.y >= cfg.slope_min_ny {
-                    if started_grounded && ph.t > 0.0 {
+                    if ph.t == 0.0 && ph.depth > 0.0 {
+                        body.pos = body.pos.add(ph.normal.scale(ph.depth + 0.001))
+                    } else if started_grounded && ph.t > 0.0 {
                         body.pos.y = body.pos.y - probe * ph.t + 0.0005
                     }
                     body.grounded = 1

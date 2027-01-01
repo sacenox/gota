@@ -484,3 +484,25 @@ test "cmd writer encodes CMD_SSAO, emit_ssao_default, and CMD_TONEMAP modes" {
     assert cmd[tm0 + 6] == CMD_TONEMAP && cmd[tm0 + 8] == 2
     assert cmd[tm0 + 9] == CMD_TONEMAP && cmd[tm0 + 11] == 0
 }
+
+test "skinned asset draw signals overflow on short bones and more than sixteen joints" {
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 256]
+    let w = CmdWriter.new()
+    let bones = [gota.math.IDENTITY_MAT4; 2]
+    w.emit_draw_skinned_asset(
+        mut cmd, mut data, 7, 0xffffffff, 0, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, SHADING_PBR, bones, 3,
+    )
+    assert w.overflowed
+    assert w.cmd_len == 0 && w.data_len == 0
+
+    let w2 = CmdWriter.new()
+    let many = [gota.math.IDENTITY_MAT4; 17]
+    w2.emit_draw_skinned_asset(
+        mut cmd, mut data, 7, 0xffffffff, 0, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, SHADING_PBR, many, 17,
+    )
+    assert w2.overflowed
+    assert w2.cmd_len == 0 && w2.data_len == 0
+}

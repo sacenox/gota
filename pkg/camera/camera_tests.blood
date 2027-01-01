@@ -429,3 +429,51 @@ test "viewmodel_muzzle_to_world and viewmodel_point_to_world_ray match screen ND
     assert gota.math.absf(arb_ndc_w.x - arb_ndc_vm.x) < 1.0e-4
     assert gota.math.absf(arb_ndc_w.y - arb_ndc_vm.y) < 1.0e-4
 }
+
+test "orbit iso and chase cameras reject non-finite and negative inputs and clamp chase pitch" {
+    let z = 0.0f32
+    let nan = z / z
+    let inf = 1.0f32 / z
+
+    let orbit = OrbitCamera.new(default_orbit_config(gota.math.vec3(0.0, 1.0, 0.0), 5.0))
+    orbit.drag(nan, inf, true)
+    assert orbit.yaw.target == 0.0 && orbit.pitch.target == 0.0
+    orbit.drag(10.0, 0.0, true)
+    let yaw_before = orbit.yaw.target
+    let moved_nan = orbit.step(nan, 0.0, 0.0, 0.0)
+    let moved_neg = orbit.step(-0.016, 0.0, 0.0, 0.0)
+    let moved_inf = orbit.step(inf, 0.0, 0.0, 0.0)
+    assert !moved_nan && !moved_neg && !moved_inf
+    assert orbit.yaw.value == 0.0 && orbit.yaw.target == yaw_before
+    let _ = orbit.step(1.0 / 60.0, nan, inf, nan)
+    assert orbit.yaw.target == yaw_before
+    assert orbit.yaw.value == orbit.yaw.value
+    assert orbit.zoom.value == orbit.zoom.value && orbit.pan_x.value == orbit.pan_x.value
+
+    let iso = IsoFollowCamera.new(DEFAULT_ISO_FOLLOW_CONFIG, 5.0, 6.0)
+    iso.set_target(5.0, 6.0)
+    assert !iso.step(nan)
+    assert !iso.step(-0.016)
+    assert iso.target_x.value == 5.0 && iso.target_z.value == 6.0
+    iso.set_target(nan, inf)
+    assert iso.target_x.target == 5.0 && iso.target_z.target == 6.0
+    assert !iso.wheel_zoom(nan)
+    assert !iso.wheel_zoom(inf)
+    assert iso.target_x.value == iso.target_x.value && iso.target_z.value == iso.target_z.value
+
+    let cfg = DEFAULT_CHASE_ORBIT_CONFIG
+    cfg.max_pitch = gota.math.PI * 0.5
+    let chase = ChaseOrbitCamera.new(cfg, 0.0)
+    chase.look(nan, 0.0)
+    assert chase.yaw == 0.0 && chase.pitch == chase.pitch
+    chase.look(0.0, 100000.0)
+    assert chase.pitch <= gota.math.PI * 0.5 - 0.01
+    assert gota.math.cosf(chase.pitch) > 0.01
+    let fov_before = chase.fov_rad
+    chase.step(nan, 20.0)
+    chase.step(-0.1, 20.0)
+    chase.step(0.016, nan)
+    assert chase.fov_rad == fov_before
+    chase.step(0.016, 20.0)
+    assert chase.fov_rad == chase.fov_rad && chase.grav_rot.w == chase.grav_rot.w
+}
