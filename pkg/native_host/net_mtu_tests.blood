@@ -1,0 +1,266 @@
+namespace gota.native_host
+
+priv fn wait_brief_mtu_ns(ns: u64) {
+    let start = std.perf.now_ns()
+    while std.perf.now_ns() - start < ns {
+    }
+}
+
+priv fn connect_local_pair(
+    mut host: NetTransport,
+    mut client: NetTransport,
+    mut h_in: gota.net.NetInbox,
+    mut h_out: gota.net.NetOutbox,
+    mut c_in: gota.net.NetInbox,
+    mut c_out: gota.net.NetOutbox,
+) -> bool needs { std.sys.Net } {
+    h_out.host_lobby(4u8, gota.net.FixedBytes32.from_str("HostMtu"), gota.net.FixedBytes128.from_str("mtu"))
+    host.flush(h_out)
+    h_out.clear()
+    host.poll(mut h_in)
+
+    let code = host.room_code()
+    c_out.join_lobby(gota.net.FixedBytes192.from_str(code), gota.net.FixedBytes32.from_str("ClientMtu"))
+    client.flush(c_out)
+    c_out.clear()
+
+    let connected = false
+    for _ in 0u32..50u32 {
+        host.poll(mut h_in)
+        client.poll(mut c_in)
+        if c_in.state() is .Connected && h_in.player_count == 2u8 {
+            connected = true
+            break
+        }
+        wait_brief_mtu_ns(2_000_000u64)
+    }
+    if !connected {
+        return false
+    }
+    for _ in 0u32..5u32 {
+        host.poll(mut h_in)
+        client.poll(mut c_in)
+        wait_brief_mtu_ns(1_000_000u64)
+    }
+    true
+}
+
+test "native_host udp mtu boundary enforces NET_MAX_UNRELIABLE_BYTES consistently" {
+    assert(MAX_UDP_PAYLOAD == gota.net.NET_MAX_UNRELIABLE_BYTES.to_u64())
+    assert(MAX_RELIABLE_PAYLOAD == gota.net.NET_MAX_RELIABLE_BYTES.to_u64())
+
+    provide { std.sys.Net.Live } {
+        let host = NetTransport.new_lan(LanConfig.localhost(0u16))
+        defer NetTransport.close(move host)
+        let client = NetTransport.new_lan(LanConfig.localhost(0u16))
+        defer NetTransport.close(move client)
+
+        let h_in = gota.net.NetInbox.new()
+        let h_out = gota.net.NetOutbox.new()
+        let c_in = gota.net.NetInbox.new()
+        let c_out = gota.net.NetOutbox.new()
+        assert(connect_local_pair(mut host, mut client, mut h_in, mut h_out, mut c_in, mut c_out))
+
+        let exact_len = gota.net.NET_MAX_UNRELIABLE_BYTES.to_u64()
+        let exact = [0u8; 1400]
+        for i in 0u64..exact_len {
+            exact[i] = ((i * 17u64 + 3u64) & 0xFFu64).to_u8()
+        }
+        h_out.send_packet(.Broadcast, .Unreliable, exact, exact_len)
+        host.flush(h_out)
+        h_out.clear()
+        assert(host.dropped_oversized() == 0u32)
+
+        let client_got_exact = false
+        for _ in 0u32..50u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            for p in 0u64..c_in.packet_count.to_u64() {
+                let pkt = c_in.packets[p]
+                if pkt.channel() is .Unreliable {
+                    let rx = [0u8; 1400]
+                    let n = c_in.read_packet(pkt, mut rx).to_u64()
+                    if n == exact_len && rx[0] == exact[0] && rx[700] == exact[700] && rx[exact_len - 1u64] == exact[exact_len - 1u64] {
+                        client_got_exact = true
+                    }
+                }
+            }
+            if client_got_exact { break }
+            wait_brief_mtu_ns(2_000_000u64)
+        }
+        assert(client_got_exact)
+
+        let over_len = exact_len + 1u64
+        let over = [0xC5u8; 1401]
+        h_out.send_packet(.Broadcast, .Unreliable, over, over_len)
+        host.flush(h_out)
+        h_out.clear()
+        assert(host.dropped_oversized() == 1u32)
+
+        host.poll(mut h_in)
+        let host_saw_413 = false
+        for i in 0u64..h_in.event_count.to_u64() {
+            match h_in.event(i) {
+                .ErrorRaised { code, .. } => {
+                    if code == gota.net.NET_ERR_PAYLOAD_TOO_LARGE { host_saw_413 = true }
+                }
+                _ => {}
+            }
+        }
+        assert(host_saw_413)
+
+        wait_brief_mtu_ns(5_000_000u64)
+        client.poll(mut c_in)
+        assert(c_in.packet_count == 0u32)
+
+        c_out.send_packet(.Host, .Unreliable, over, over_len)
+        client.flush(c_out)
+        c_out.clear()
+        assert(client.dropped_oversized() == 1u32)
+        client.poll(mut c_in)
+        let client_saw_413 = false
+        for i in 0u64..c_in.event_count.to_u64() {
+            match c_in.event(i) {
+                .ErrorRaised { code, .. } => {
+                    if code == gota.net.NET_ERR_PAYLOAD_TOO_LARGE { client_saw_413 = true }
+                }
+                _ => {}
+            }
+        }
+        assert(client_saw_413)
+    }
+}
+
+test "native_host udp chunked 3200B 80-enemy snapshot reassembles over localhost sockets" {
+    provide { std.sys.Net.Live } {
+        let host = NetTransport.new_lan(LanConfig.localhost(0u16))
+        defer NetTransport.close(move host)
+        let client = NetTransport.new_lan(LanConfig.localhost(0u16))
+        defer NetTransport.close(move client)
+
+        let h_in = gota.net.NetInbox.new()
+        let h_out = gota.net.NetOutbox.new()
+        let c_in = gota.net.NetInbox.new()
+        let c_out = gota.net.NetOutbox.new()
+        assert(connect_local_pair(mut host, mut client, mut h_in, mut h_out, mut c_in, mut c_out))
+
+        let world_len: u64 = 3200u64
+        let world_a = [0u8; 3200]
+        let world_b = [0u8; 3200]
+        for i in 0u64..world_len {
+            world_a[i] = ((i * 41u64 + 13u64) & 0xFFu64).to_u8()
+            world_b[i] = ((i * 59u64 + 71u64) & 0xFFu64).to_u8()
+        }
+
+        let snap_a = [0u8; 3400]
+        let (snap_a_len, snap_a_over) = gota.net.encode_resync_snapshot_256(
+            100u32,
+            1u16,
+            0u16,
+            0u32,
+            80u16,
+            world_a,
+            40u64,
+            mut snap_a,
+        )
+        assert(!snap_a_over)
+        assert(snap_a_len > gota.net.NET_MAX_UNRELIABLE_BYTES)
+
+        let chunk_count = h_out.send_chunked(.Broadcast, 1u16, snap_a, snap_a_len.to_u64())
+        assert(chunk_count == 3u32)
+        host.flush(h_out)
+        h_out.clear()
+        assert(host.dropped_oversized() == 0u32)
+
+        let c_asm = gota.net.NetChunkAssembler.new()
+        let reassembled = [0u8; 3400]
+        let got_a = false
+        for _ in 0u32..60u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            for p in 0u64..c_in.packet_count.to_u64() {
+                let pkt = c_in.packets[p]
+                assert(pkt.channel() is .Unreliable)
+                assert(pkt.payload_len <= gota.net.NET_MAX_UNRELIABLE_BYTES)
+                let dgram = [0u8; 1400]
+                let n = c_in.read_packet(pkt, mut dgram)
+                match c_asm.push_chunk(dgram, n.to_u64()) {
+                    .Some(mlen) => {
+                        assert(mlen == snap_a_len)
+                        assert(c_asm.read_message(mut reassembled) == snap_a_len)
+                        got_a = true
+                    }
+                    .None => {}
+                }
+            }
+            if got_a { break }
+            wait_brief_mtu_ns(2_000_000u64)
+        }
+        assert(got_a)
+        assert(host.dropped_oversized() == 0u32)
+        assert(client.dropped_oversized() == 0u32)
+
+        let client_world = [0u8; 3200]
+        let (hdr_a, mask_a, ok_a) = gota.net.apply_delta_snapshot_256(reassembled, snap_a_len.to_u64(), mut client_world)
+        assert(ok_a)
+        assert(hdr_a.tick == 100u32 && hdr_a.entity_count == 80u16)
+        assert(mask_a.count() == 80u32)
+        for i in 0u64..world_len {
+            assert(client_world[i] == world_a[i])
+        }
+
+        let partial = [0u8; 1400]
+        let partial_len = gota.net.encode_chunk(2u16, 0u32, world_a, world_len, gota.net.NET_MAX_UNRELIABLE_BYTES, mut partial)
+        assert(partial_len == gota.net.NET_MAX_UNRELIABLE_BYTES)
+        h_out.send_packet(.Broadcast, .Unreliable, partial, partial_len.to_u64())
+        host.flush(h_out)
+        h_out.clear()
+
+        let saw_partial = false
+        for _ in 0u32..40u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            for p in 0u64..c_in.packet_count.to_u64() {
+                let dgram = [0u8; 1400]
+                let n = c_in.read_packet(c_in.packets[p], mut dgram)
+                assert(c_asm.push_chunk(dgram, n.to_u64()) is .None)
+                saw_partial = true
+            }
+            if saw_partial { break }
+            wait_brief_mtu_ns(2_000_000u64)
+        }
+        assert(saw_partial)
+        assert(c_asm.active && c_asm.active_msg_id == 2u16)
+
+        let sent_b = h_out.send_chunked(.Broadcast, 3u16, world_b, world_len)
+        assert(sent_b == 3u32)
+        host.flush(h_out)
+        h_out.clear()
+
+        let reassembled_b = [0u8; 3200]
+        let got_b = false
+        for _ in 0u32..60u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            for p in 0u64..c_in.packet_count.to_u64() {
+                let dgram = [0u8; 1400]
+                let n = c_in.read_packet(c_in.packets[p], mut dgram)
+                match c_asm.push_chunk(dgram, n.to_u64()) {
+                    .Some(mlen) => {
+                        assert(mlen == 3200u32)
+                        assert(c_asm.read_message(mut reassembled_b) == 3200u32)
+                        got_b = true
+                    }
+                    .None => {}
+                }
+            }
+            if got_b { break }
+            wait_brief_mtu_ns(2_000_000u64)
+        }
+        assert(got_b)
+        assert(c_asm.dropped_incomplete == 1u32)
+        for i in 0u64..world_len {
+            assert(reassembled_b[i] == world_b[i])
+        }
+    }
+}

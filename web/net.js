@@ -1,4 +1,7 @@
 const NET_WIRE_VERSION = 1;
+export const NET_MAX_UNRELIABLE_BYTES = 1400;
+export const NET_MAX_RELIABLE_BYTES = 16384;
+const NET_ERR_PAYLOAD_TOO_LARGE = 413;
 
 const STATE_IDLE = 0;
 const STATE_CREATING = 1;
@@ -120,6 +123,9 @@ export function createNetShell(options = {}) {
   let nextPeerId = 2;
   let pingTimer = null;
   let clientSessionId = `p_${Math.random().toString(36).slice(2, 10)}`;
+  let droppedOversized = 0;
+  let warnedOversizedUnreliable = false;
+  let warnedOversizedReliable = false;
 
   function pushEvent(ev) {
     if (pendingEvents.length < 32) pendingEvents.push(ev);
@@ -588,6 +594,24 @@ export function createNetShell(options = {}) {
 
   function handleSendPacket(cmd) {
     if (state !== STATE_HOSTING && state !== STATE_CONNECTED) return;
+    const isUnreliable = cmd.channel === 1;
+    const maxBytes = isUnreliable ? NET_MAX_UNRELIABLE_BYTES : NET_MAX_RELIABLE_BYTES;
+    const byteLen = cmd.payload ? cmd.payload.byteLength : 0;
+    if (byteLen > maxBytes) {
+      droppedOversized += 1;
+      const detail = isUnreliable
+        ? 'Unreliable payload exceeds UDP datagram limit'
+        : 'Reliable payload exceeds max packet size';
+      if (isUnreliable && !warnedOversizedUnreliable) {
+        warnedOversizedUnreliable = true;
+        console.warn(`[gota.net] Dropping oversized unreliable packet (${byteLen} B > ${NET_MAX_UNRELIABLE_BYTES} B MTU limit). Split with NetChunkAssembler or send on Reliable.`);
+      } else if (!isUnreliable && !warnedOversizedReliable) {
+        warnedOversizedReliable = true;
+        console.warn(`[gota.net] Dropping oversized reliable packet (${byteLen} B > ${NET_MAX_RELIABLE_BYTES} B limit).`);
+      }
+      pushEvent({ tag: EV_ERROR_RAISED, code: NET_ERR_PAYLOAD_TOO_LARGE, detail });
+      return;
+    }
     const targetPeer = cmd.targetKind === 0 ? cmd.targetPeer : cmd.targetKind === 2 ? hostPeerId : 0;
     if (cmd.targetKind === 2 && isHost) return;
 
@@ -828,6 +852,7 @@ export function createNetShell(options = {}) {
     roomCode: () => roomCode,
     inviteUrl: () => inviteUrl,
     peers: () => Array.from(peers.values()),
+    droppedOversized: () => droppedOversized,
     close: () => handleLeaveLobby(),
   };
 }
