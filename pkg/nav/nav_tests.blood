@@ -388,3 +388,129 @@ test "nav_raycast distinguishes collinear portal and wall sub-edges on T-junctio
     assert through_portal.end_poly == 1
     assert gota.math.absf(through_portal.pos.x - 7.0) < 0.05
 }
+
+@repr(C)
+priv struct FlatNavState {
+    pub hdr: NavHeader
+    pub verts: [gota.math.Vec3; 32]
+    pub polys: [NavPoly; 16]
+    pub grid_offsets: [u32; 256]
+    pub grid_polys: [u32; 256]
+    pub g_cost: [f32; 16]
+    pub f_cost: [f32; 16]
+    pub parent: [i32; 16]
+    pub state_arr: [u8; 16]
+    pub poly_chain: [i32; 16]
+    pub flow_hdr: NavFlowHeader
+    pub flow_dist: [f32; 16]
+    pub flow_next: [i32; 16]
+    pub flow_heap: [i32; 16]
+}
+
+test "flat @repr(C) load_nav_bin_into and *_slices APIs match NavMesh queries with zero allocations" {
+    let nav = build_two_level_test_mesh()
+    let bin = encode_nav_bin(nav)
+
+    let s = FlatNavState {
+        hdr: EMPTY_NAV_HEADER
+        verts: [gota.math.ZERO; 32]
+        polys: [EMPTY_NAV_POLY; 16]
+        grid_offsets: [0u32; 256]
+        grid_polys: [0u32; 256]
+        g_cost: [0.0f32; 16]
+        f_cost: [0.0f32; 16]
+        parent: [-1; 16]
+        state_arr: [0u8; 16]
+        poly_chain: [0; 16]
+        flow_hdr: EMPTY_NAV_FLOW_HEADER
+        flow_dist: [0.0f32; 16]
+        flow_next: [-1; 16]
+        flow_heap: [0; 16]
+    }
+
+    let small_v = [gota.math.ZERO; 2]
+    match try load_nav_bin_into(bin.view_of(), mut small_v, mut s.polys, mut s.grid_offsets, mut s.grid_polys) {
+        .Err(e) => assert e == NavError.BufferTooSmall
+        .Ok(_) => assert false
+    }
+    let small_p = [EMPTY_NAV_POLY; 2]
+    match try load_nav_bin_into(bin.view_of(), mut s.verts, mut small_p, mut s.grid_offsets, mut s.grid_polys) {
+        .Err(e) => assert e == NavError.BufferTooSmall
+        .Ok(_) => assert false
+    }
+    let small_go = [0u32; 2]
+    match try load_nav_bin_into(bin.view_of(), mut s.verts, mut s.polys, mut small_go, mut s.grid_polys) {
+        .Err(e) => assert e == NavError.BufferTooSmall
+        .Ok(_) => assert false
+    }
+    let small_gp = [0u32; 2]
+    match try load_nav_bin_into(bin.view_of(), mut s.verts, mut s.polys, mut s.grid_offsets, mut small_gp) {
+        .Err(e) => assert e == NavError.BufferTooSmall
+        .Ok(_) => assert false
+    }
+
+    s.hdr = load_nav_bin_into(bin.view_of(), mut s.verts, mut s.polys, mut s.grid_offsets, mut s.grid_polys)?
+    assert s.hdr.vert_count.to_u64() == nav.verts.len()
+    assert s.hdr.poly_count.to_u64() == nav.polys.len()
+    assert s.hdr.layer_count == nav.layer_count
+    assert s.hdr.grid_cols == nav.grid.cols
+    assert s.hdr.grid_rows == nav.grid.rows
+    assert s.hdr.grid_ref_count.to_u64() == nav.grid.cell_polys.len()
+
+    let .Some(near_hi) = find_nearest_point_slices(s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys, gota.math.vec3(2.0, 3.1, 2.0), 4.0) else { assert false; return }
+    assert near_hi.poly == 8
+    assert gota.math.absf(near_hi.pos.y - 3.0) < 1.0e-3
+
+    let out = [gota.math.ZERO; 32]
+    let wp = find_path_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        gota.math.vec3(1.0, 0.0, 2.0), gota.math.vec3(1.0, 3.0, 2.0),
+        mut s.g_cost, mut s.f_cost, mut s.parent, mut s.state_arr, mut s.poly_chain, mut out,
+    )
+    assert wp >= 3
+    assert out[0u64].dist(gota.math.vec3(1.0, 0.0, 2.0)) < 0.05
+    assert out[(wp - 1).to_u64()].dist(gota.math.vec3(1.0, 3.0, 2.0)) < 0.05
+
+    let wp_part = find_path_partial_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        gota.math.vec3(1.0, 0.0, 2.0), gota.math.vec3(32.0, 0.0, 2.0),
+        mut s.g_cost, mut s.f_cost, mut s.parent, mut s.state_arr, mut s.poly_chain, mut out,
+    )
+    assert wp_part >= 2
+    assert out[(wp_part - 1).to_u64()].x > 11.5
+
+    let ray = nav_raycast_slices(s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys, gota.math.vec3(2.0, 3.0, 2.0), gota.math.vec3(2.0, 3.0, 10.0))
+    assert ray.hit
+    assert gota.math.absf(ray.pos.z - 4.0) < 0.05
+
+    let .Some(rp) = random_reachable_point_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        gota.math.vec3(2.0, 0.0, 2.0), 10.0, 777u64,
+        mut s.state_arr, mut s.poly_chain, mut s.g_cost,
+    ) else { assert false; return }
+    assert rp.poly != 9
+
+    let goals = [gota.math.vec3(1.0, 0.0, 2.0), gota.math.vec3(1.0, 3.0, 2.0)]
+    s.flow_hdr = build_flow_field_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        goals, mut s.flow_dist, mut s.flow_next, mut s.flow_heap,
+    )
+    assert s.flow_hdr.goal_count == 2u32
+    let fdir = sample_flow_direction_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        s.flow_hdr, s.flow_next, gota.math.vec3(6.0, 3.0, 2.0),
+    )
+    assert fdir.x < -0.5
+
+    let slide = constrain_to_nav_slices(s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys, gota.math.vec3(2.0, 3.0, 3.8), gota.math.vec3(4.0, 3.0, 5.0))
+    assert slide.pos.x > 3.5 && slide.pos.z <= 4.01
+
+    let cpos = [gota.math.vec3(2.0, 0.0, 2.0), gota.math.vec3(2.3, 0.0, 2.0)]
+    let cvel = [gota.math.ZERO; 2]
+    let crad = [0.45f32, 0.45f32]
+    let steer = steer_crowd_agent_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        gota.math.ZERO, 0, cpos, cvel, crad, 2.0, 4.0, 1.0, 0.05,
+    )
+    assert steer.next_pos.x < cpos[0u64].x - 0.01
+}

@@ -173,3 +173,133 @@ pub fn load_nav_bin(bytes: [u8]) -> NavMesh fails { NavError } {
 
     NavMesh.build(verts.view_of(), polys.view_of(), cell_size, agent_radius, agent_height)
 }
+
+pub fn load_nav_bin_into(
+    bytes: [u8],
+    mut verts: [gota.math.Vec3],
+    mut polys: [NavPoly],
+    mut grid_offsets: [u32],
+    mut grid_polys: [u32],
+) -> NavHeader fails { NavError } {
+    if bytes.len < GNAV_HEADER_BYTES {
+        fail NavError.TruncatedBuffer
+    }
+    let magic = gnav_read_u32_le(bytes, 0u64)
+    if magic != GNAV_MAGIC {
+        fail NavError.InvalidMagic
+    }
+    let version = gnav_read_u32_le(bytes, 4u64)
+    if version != GNAV_VERSION {
+        fail NavError.UnsupportedVersion
+    }
+    let vert_count = gnav_read_u32_le(bytes, 8u64).to_u64()
+    let poly_count = gnav_read_u32_le(bytes, 12u64).to_u64()
+    let _header_layers = gnav_read_u32_le(bytes, 16u64)
+    let cell_size = gnav_read_f32_le(bytes, 20u64)
+    let agent_radius = gnav_read_f32_le(bytes, 24u64)
+    let agent_height = gnav_read_f32_le(bytes, 28u64)
+
+    if !nav_is_finite(cell_size) || cell_size < 0.0
+        || !nav_is_finite(agent_radius) || agent_radius < 0.0
+        || !nav_is_finite(agent_height) || agent_height < 0.0 {
+        fail NavError.InvalidGridParam
+    }
+
+    let remaining = bytes.len - GNAV_HEADER_BYTES
+    if vert_count > remaining / 12u64 {
+        fail NavError.TruncatedBuffer
+    }
+    let vert_bytes = vert_count * 12u64
+    let after_verts = remaining - vert_bytes
+    if poly_count > after_verts / 30u64 {
+        fail NavError.TruncatedBuffer
+    }
+
+    if vert_count > verts.len || poly_count > polys.len {
+        fail NavError.BufferTooSmall
+    }
+
+    let off = GNAV_HEADER_BYTES
+    for vi in 0u64..vert_count {
+        let x = gnav_read_f32_le(bytes, off)
+        let y = gnav_read_f32_le(bytes, off + 4u64)
+        let z = gnav_read_f32_le(bytes, off + 8u64)
+        off += 12u64
+        if !nav_is_finite(x) || !nav_is_finite(y) || !nav_is_finite(z) {
+            fail NavError.InvalidFloat
+        }
+        verts[vi] = gota.math.vec3(x, y, z)
+    }
+
+    let max_layer: u32 = 0u32
+    for pi in 0u64..poly_count {
+        if off + 6u64 > bytes.len {
+            fail NavError.TruncatedBuffer
+        }
+        let vc_u8 = bytes[off]
+        let vc = vc_u8.to_u64()
+        if vc < 3u64 || vc > NAV_MAX_POLY_VERTS {
+            fail NavError.InvalidPolyVertCount
+        }
+        let layer_id = gnav_read_u16_le(bytes, off + 2u64)
+        let flags = gnav_read_u16_le(bytes, off + 4u64)
+        off += 6u64
+        if off + vc * 8u64 > bytes.len {
+            fail NavError.TruncatedBuffer
+        }
+        let poly = EMPTY_NAV_POLY
+        poly.vert_count = vc_u8
+        poly.layer_id = layer_id
+        poly.flags = flags
+        for k in 0u64..vc {
+            let vi = gnav_read_u32_le(bytes, off)
+            off += 4u64
+            if vi.to_u64() >= vert_count {
+                fail NavError.VertexIndexOutOfBounds
+            }
+            poly.verts[k] = vi
+        }
+        for k in 0u64..vc {
+            let nb = gnav_read_i32_le(bytes, off)
+            off += 4u64
+            if nb != NAV_NO_NEIGHBOR {
+                if nb < 0 || nb.to_u64() >= poly_count || nb.to_u64() == pi {
+                    fail NavError.NeighborIndexOutOfBounds
+                }
+            }
+            poly.neighbors[k] = nb
+        }
+        normalize_poly_winding(verts[0u64..vert_count], mut poly)
+        compute_poly_metrics(verts[0u64..vert_count], mut poly)
+        if poly.layer_id.to_u32() > max_layer {
+            max_layer = poly.layer_id.to_u32()
+        }
+        polys[pi] = poly
+    }
+
+    if off != bytes.len {
+        fail NavError.TrailingBytes
+    }
+
+    let (ox, oz, cs, cols, rows, refs) = build_nav_grid_into(
+        polys,
+        poly_count,
+        cell_size,
+        mut grid_offsets,
+        mut grid_polys,
+    )?
+
+    NavHeader {
+        vert_count: vert_count.to_u32()
+        poly_count: poly_count.to_u32()
+        layer_count: if poly_count > 0u64 { max_layer + 1u32 } else { 0u32 }
+        grid_cols: cols
+        grid_rows: rows
+        grid_origin_x: ox
+        grid_origin_z: oz
+        cell_size: cs
+        agent_radius
+        agent_height
+        grid_ref_count: refs
+    }
+}

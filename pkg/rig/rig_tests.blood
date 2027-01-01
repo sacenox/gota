@@ -555,3 +555,75 @@ test "malformed and truncated GRIG payloads return RigError without trapping" {
     trailing.push(0u8)
     assert_grig_err(trailing.view_of())
 }
+
+@repr(C)
+priv struct FlatRigState {
+    pub skel: Skeleton
+    pub clips: [RigClipMeta; 4]
+    pub keys: [TrsKey; 256]
+    pub clip_count: i32
+}
+
+test "flat @repr(C) load_rig_bin_into and eval_flat_clip_loop/blend_flat_clips_loop match LoadedRig" {
+    let glb_bytes = make_multi_clip_glb()
+    let skel = Skeleton.read_glb(glb_bytes, 0)?
+    let idle = skel.read_clip_auto(glb_bytes, "idle")?
+    let walk = skel.read_clip_auto(glb_bytes, "walk")?
+    let bin = encode_rig_bin(skel, [idle, walk], ["idle", "walk"])
+    let loaded = load_rig_bin(bin.view_of())?
+
+    let st = FlatRigState {
+        skel: EMPTY_SKELETON
+        clips: [EMPTY_RIG_CLIP_META; 4]
+        keys: [STILL_KEY; 256]
+        clip_count: 0
+    }
+
+    let tiny_clips = [EMPTY_RIG_CLIP_META; 1]
+    let failed_clips = try {
+        let _ = load_rig_bin_into(bin.view_of(), mut st.skel, mut tiny_clips, mut st.keys)?
+        false
+    } catch {
+        RigError { .. } => true
+    }
+    assert failed_clips
+
+    let tiny_keys = [STILL_KEY; 4]
+    let failed_keys = try {
+        let _ = load_rig_bin_into(bin.view_of(), mut st.skel, mut st.clips, mut tiny_keys)?
+        false
+    } catch {
+        RigError { .. } => true
+    }
+    assert failed_keys
+
+    st.clip_count = load_rig_bin_into(bin.view_of(), mut st.skel, mut st.clips, mut st.keys)?
+    assert st.clip_count == 2
+    assert st.skel.joint_count == loaded.skeleton.joint_count
+    assert gota.math.absf(st.clips[0u64].duration - loaded.clips[0u64].duration) < 1.0e-5f32
+    assert gota.math.absf(st.clips[1u64].duration - loaded.clips[1u64].duration) < 1.0e-5f32
+
+    let flat_joints = [gota.math.IDENTITY_AFFINE; 16]
+    st.skel.eval_flat_clip_loop(st.clips[1u64], st.keys, 1.35f32, gota.math.vec3(1.0, 2.0, 3.0), 1.5f32, mut flat_joints)
+    let ref_pose = loaded.skeleton.eval_pose_loop(loaded.clips[1u64], 1.35f32, gota.math.vec3(1.0, 2.0, 3.0), 1.5f32)
+    for j in 0u64..st.skel.joint_count {
+        assert flat_joints[j].origin.dist(ref_pose.joints[j].origin) < 1.0e-5f32
+        assert flat_joints[j].x.dist(ref_pose.joints[j].x) < 1.0e-5f32
+    }
+
+    let blend_joints = [gota.math.IDENTITY_AFFINE; 16]
+    st.skel.blend_flat_clips_loop(
+        st.clips[0u64], 0.25f32, gota.math.ZERO,
+        st.clips[1u64], 0.65f32, gota.math.ZERO,
+        0.4f32, 1.0f32, st.keys, mut blend_joints,
+    )
+    let ref_blend = loaded.skeleton.blend_pose_loop(
+        loaded.clips[0u64], 0.25f32, gota.math.ZERO,
+        loaded.clips[1u64], 0.65f32, gota.math.ZERO,
+        0.4f32, 1.0f32,
+    )
+    for j in 0u64..st.skel.joint_count {
+        assert blend_joints[j].origin.dist(ref_blend.joints[j].origin) < 1.0e-5f32
+        assert blend_joints[j].y.dist(ref_blend.joints[j].y) < 1.0e-5f32
+    }
+}

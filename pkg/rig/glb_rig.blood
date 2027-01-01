@@ -49,6 +49,11 @@ pub struct SkinJoint {
     pub unbind: gota.math.Affine
 }
 
+pub const EMPTY_SKIN_JOINT: SkinJoint = SkinJoint {
+    parent: NO_PARENT
+    unbind: gota.math.IDENTITY_AFFINE
+}
+
 @repr(C)
 @derive(Copy)
 pub struct TrsKey {
@@ -64,11 +69,37 @@ pub const STILL_KEY: TrsKey = TrsKey {
 }
 
 @repr(C)
+@derive(Copy)
 pub struct Skeleton {
     pub joints: [SkinJoint; 16]
     pub rest: [TrsKey; 16]
     pub joint_count: u64
     pub node_to_joint: [u64; 128]
+}
+
+pub const EMPTY_SKELETON: Skeleton = Skeleton {
+    joints: [EMPTY_SKIN_JOINT; 16]
+    rest: [STILL_KEY; 16]
+    joint_count: 0u64
+    node_to_joint: [NO_PARENT; 128]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct RigClipMeta {
+    pub key_offset: u32
+    pub key_count: u32
+    pub morph_offset: u32
+    pub morph_count: u32
+    pub duration: f32
+}
+
+pub const EMPTY_RIG_CLIP_META: RigClipMeta = RigClipMeta {
+    key_offset: 0u32
+    key_count: 0u32
+    morph_offset: 0u32
+    morph_count: 0u32
+    duration: 0.0f32
 }
 
 pub struct AnimClip {
@@ -87,6 +118,13 @@ pub struct RigPose {
     pub joint_count: u64
     pub morphs: [f32; 4]
     pub morph_count: u64
+}
+
+pub const EMPTY_RIG_POSE: RigPose = RigPose {
+    joints: [gota.math.IDENTITY_AFFINE; 16]
+    joint_count: 0u64
+    morphs: [0.0f32; 4]
+    morph_count: 0u64
 }
 
 @derive(Copy)
@@ -1060,4 +1098,151 @@ pub fn RigPose.to_mat4s(pose: RigPose) -> [gota.math.Mat4; 16] {
         out[j] = pose.joints[j].to_mat4()
     }
     out
+}
+
+pub fn Skeleton.eval_flat_clip_wrap(
+    skel: Skeleton,
+    clip: RigClipMeta,
+    keys: [TrsKey],
+    phase: f32,
+    wrap: SampleWrap,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+) {
+    let ko = clip.key_offset.to_u64()
+    let kc = clip.key_count.to_u64()
+    let need = kc * skel.joint_count
+    if kc < 2u64 || skel.joint_count == 0u64 || ko > keys.len || need > keys.len - ko {
+        return
+    }
+    let no_morphs: [f32; 0] = []
+    let out_morphs: [f32; 0] = []
+    skel.eval_pose_slices_wrap(
+        keys[ko..(ko + need)],
+        kc,
+        no_morphs,
+        0u64,
+        phase,
+        wrap,
+        place,
+        scale,
+        mut out_joints,
+        mut out_morphs,
+    )
+}
+
+pub fn Skeleton.eval_flat_clip(
+    skel: Skeleton,
+    clip: RigClipMeta,
+    keys: [TrsKey],
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+) {
+    skel.eval_flat_clip_wrap(clip, keys, phase, .Clamp, place, scale, mut out_joints)
+}
+
+pub fn Skeleton.eval_flat_clip_loop(
+    skel: Skeleton,
+    clip: RigClipMeta,
+    keys: [TrsKey],
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+) {
+    skel.eval_flat_clip_wrap(clip, keys, phase, .Loop, place, scale, mut out_joints)
+}
+
+pub fn Skeleton.blend_flat_clips_wrap(
+    skel: Skeleton,
+    from_clip: RigClipMeta,
+    from_phase: f32,
+    from_wrap: SampleWrap,
+    from_place: gota.math.Vec3,
+    to_clip: RigClipMeta,
+    to_phase: f32,
+    to_wrap: SampleWrap,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+    keys: [TrsKey],
+    mut out_joints: [gota.math.Affine],
+) {
+    let fko = from_clip.key_offset.to_u64()
+    let fkc = from_clip.key_count.to_u64()
+    let fneed = fkc * skel.joint_count
+    let tko = to_clip.key_offset.to_u64()
+    let tkc = to_clip.key_count.to_u64()
+    let tneed = tkc * skel.joint_count
+    if fkc < 2u64 || tkc < 2u64 || skel.joint_count == 0u64 {
+        return
+    }
+    if fko > keys.len || fneed > keys.len - fko || tko > keys.len || tneed > keys.len - tko {
+        return
+    }
+    let no_morphs: [f32; 0] = []
+    let out_morphs: [f32; 0] = []
+    skel.blend_pose_slices_wrap(
+        keys[fko..(fko + fneed)],
+        fkc,
+        no_morphs,
+        0u64,
+        from_phase,
+        from_wrap,
+        from_place,
+        keys[tko..(tko + tneed)],
+        tkc,
+        no_morphs,
+        0u64,
+        to_phase,
+        to_wrap,
+        to_place,
+        weight,
+        scale,
+        mut out_joints,
+        mut out_morphs,
+    )
+}
+
+pub fn Skeleton.blend_flat_clips(
+    skel: Skeleton,
+    from_clip: RigClipMeta,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to_clip: RigClipMeta,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+    keys: [TrsKey],
+    mut out_joints: [gota.math.Affine],
+) {
+    skel.blend_flat_clips_wrap(
+        from_clip, from_phase, .Clamp, from_place,
+        to_clip, to_phase, .Clamp, to_place,
+        weight, scale, keys, mut out_joints,
+    )
+}
+
+pub fn Skeleton.blend_flat_clips_loop(
+    skel: Skeleton,
+    from_clip: RigClipMeta,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to_clip: RigClipMeta,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+    keys: [TrsKey],
+    mut out_joints: [gota.math.Affine],
+) {
+    skel.blend_flat_clips_wrap(
+        from_clip, from_phase, .Loop, from_place,
+        to_clip, to_phase, .Loop, to_place,
+        weight, scale, keys, mut out_joints,
+    )
 }

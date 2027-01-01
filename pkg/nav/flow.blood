@@ -1,25 +1,13 @@
 namespace gota.nav
 
-priv fn flow_heap_push(mut f: NavFlowField, poly: i32, d: f32) {
-    let idx = f.heap_len
-    if idx >= f.heap_poly.len() {
-        f.heap_poly.push(poly)
-        f.heap_dist.push(d)
-    } else {
-        f.heap_poly[idx] = poly
-        f.heap_dist[idx] = d
-    }
-    f.heap_len += 1u64
-    let cur = idx
+priv fn flow_heap_sift_up(mut heap: [i32], dist: [f32], start_idx: u64) {
+    let cur = start_idx
     while cur > 0u64 {
         let par = (cur - 1u64) / 2u64
-        if f.heap_dist[cur] < f.heap_dist[par] {
-            let tp = f.heap_poly[cur]
-            let td = f.heap_dist[cur]
-            f.heap_poly[cur] = f.heap_poly[par]
-            f.heap_dist[cur] = f.heap_dist[par]
-            f.heap_poly[par] = tp
-            f.heap_dist[par] = td
+        if dist[heap[cur].to_u64()] < dist[heap[par].to_u64()] {
+            let tp = heap[cur]
+            heap[cur] = heap[par]
+            heap[par] = tp
             cur = par
         } else {
             break
@@ -27,117 +15,163 @@ priv fn flow_heap_push(mut f: NavFlowField, poly: i32, d: f32) {
     }
 }
 
-priv fn flow_heap_pop(mut f: NavFlowField) -> (i32, f32) {
-    let top_p = f.heap_poly[0u64]
-    let top_d = f.heap_dist[0u64]
-    f.heap_len -= 1u64
-    if f.heap_len == 0u64 {
-        return (top_p, top_d)
+priv fn flow_heap_push_or_update(mut heap: [i32], mut heap_len: u64, dist: [f32], poly: i32) {
+    for i in 0u64..heap_len {
+        if heap[i] == poly {
+            flow_heap_sift_up(mut heap, dist, i)
+            return
+        }
     }
-    f.heap_poly[0u64] = f.heap_poly[f.heap_len]
-    f.heap_dist[0u64] = f.heap_dist[f.heap_len]
+    if heap_len >= heap.len { return }
+    let idx = heap_len
+    heap[idx] = poly
+    heap_len += 1u64
+    flow_heap_sift_up(mut heap, dist, idx)
+}
+
+priv fn flow_heap_pop_slice(mut heap: [i32], mut heap_len: u64, dist: [f32]) -> i32 {
+    let top_p = heap[0u64]
+    heap_len -= 1u64
+    if heap_len == 0u64 {
+        return top_p
+    }
+    heap[0u64] = heap[heap_len]
     let cur: u64 = 0u64
     while true {
         let left = cur * 2u64 + 1u64
-        if left >= f.heap_len { break }
+        if left >= heap_len { break }
         let right = left + 1u64
-        let best = if right < f.heap_len && f.heap_dist[right] < f.heap_dist[left] { right } else { left }
-        if f.heap_dist[best] < f.heap_dist[cur] {
-            let tp = f.heap_poly[cur]
-            let td = f.heap_dist[cur]
-            f.heap_poly[cur] = f.heap_poly[best]
-            f.heap_dist[cur] = f.heap_dist[best]
-            f.heap_poly[best] = tp
-            f.heap_dist[best] = td
+        let best = if right < heap_len && dist[heap[right].to_u64()] < dist[heap[left].to_u64()] { right } else { left }
+        if dist[heap[best].to_u64()] < dist[heap[cur].to_u64()] {
+            let tp = heap[cur]
+            heap[cur] = heap[best]
+            heap[best] = tp
             cur = best
         } else {
             break
         }
     }
-    (top_p, top_d)
+    top_p
 }
 
-priv fn find_edge_to_neighbor(nav: NavMesh, from_poly: i32, to_poly: i32) -> i32 {
-    let p = nav.polys[from_poly.to_u64()]
-    let vc = p.vert_count.to_u64()
-    for e in 0u64..vc {
-        if p.neighbors[e] == to_poly {
-            return e.to_i32()
+priv fn flow_goal_pos_for_poly(flow_hdr: NavFlowHeader, poly: i32) -> Option<gota.math.Vec3> {
+    let gc = std.num.min(flow_hdr.goal_count.to_u64(), NAV_MAX_FLOW_GOALS)
+    for g in 0u64..gc {
+        if flow_hdr.goal_polys[g] == poly {
+            return .Some(flow_hdr.goal_positions[g])
         }
     }
-    -1
+    .None
 }
 
-pub fn build_flow_field(nav: NavMesh, goals: [gota.math.Vec3], mut field: NavFlowField) {
-    let pc = nav.polys.len()
-    flow_ensure_capacity(mut field, pc)
-    field.poly_count = pc
-    field.heap_len = 0u64
-    field.goal_count = 0u32
+pub fn build_flow_field_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    goals: [gota.math.Vec3],
+    mut dist: [f32],
+    mut next_poly: [i32],
+    mut heap: [i32],
+) -> NavFlowHeader {
+    let pc = std.num.min(hdr.poly_count.to_u64(), polys.len)
+    let flow_hdr = EMPTY_NAV_FLOW_HEADER
+    flow_hdr.poly_count = pc.to_u32()
+    if pc == 0u64 || dist.len < pc || next_poly.len < pc || heap.len < pc {
+        return flow_hdr
+    }
     for i in 0u64..pc {
-        field.dist[i] = 1.0e30
-        field.next_poly[i] = -1
-        field.next_edge[i] = -1
-        field.goal_idx[i] = -1
+        dist[i] = 1.0e30
+        next_poly[i] = -1
     }
-    for g in 0u64..NAV_MAX_FLOW_GOALS {
-        field.goal_positions[g] = gota.math.ZERO
-        field.goal_polys[g] = -1
+    if goals.len == 0u64 {
+        return flow_hdr
     }
-    if pc == 0u64 || goals.len == 0u64 {
-        return
-    }
+
+    let heap_len: u64 = 0u64
     let gc = std.num.min(goals.len, NAV_MAX_FLOW_GOALS)
     let valid_goals: u32 = 0u32
     for g in 0u64..gc {
-        if find_nearest_point(nav, goals[g], 1.0e9) is .Some(gp) {
+        if find_nearest_point_slices(hdr, verts, polys, grid_offsets, grid_polys, goals[g], 1.0e9) is .Some(gp) {
             let slot = valid_goals.to_u64()
-            field.goal_positions[slot] = gp.pos
-            field.goal_polys[slot] = gp.poly
+            flow_hdr.goal_positions[slot] = gp.pos
+            flow_hdr.goal_polys[slot] = gp.poly
             valid_goals += 1u32
             let pu = gp.poly.to_u64()
-            if 0.0 < field.dist[pu] {
-                field.dist[pu] = 0.0
-                field.next_poly[pu] = gp.poly
-                field.next_edge[pu] = -1
-                field.goal_idx[pu] = slot.to_i32()
-                flow_heap_push(mut field, gp.poly, 0.0)
+            if 0.0 < dist[pu] {
+                dist[pu] = 0.0
+                next_poly[pu] = gp.poly
+                flow_heap_push_or_update(mut heap, mut heap_len, dist, gp.poly)
             }
         }
     }
-    field.goal_count = valid_goals
+    flow_hdr.goal_count = valid_goals
 
-    while field.heap_len > 0u64 {
-        let (cur, cur_d) = flow_heap_pop(mut field)
+    while heap_len > 0u64 {
+        let cur = flow_heap_pop_slice(mut heap, mut heap_len, dist)
         let cu = cur.to_u64()
-        if cur_d > field.dist[cu] {
-            continue
-        }
-        let poly = nav.polys[cu]
+        let cur_d = dist[cu]
+        let poly = polys[cu]
         let vc = poly.vert_count.to_u64()
-        let cur_goal = field.goal_idx[cu]
-        let cur_ref = if field.next_edge[cu] < 0 && cur_goal >= 0 {
-            field.goal_positions[cur_goal.to_u64()]
+        let cur_ref = if next_poly[cu] == cur {
+            match flow_goal_pos_for_poly(flow_hdr, cur) {
+                .Some(gp) => gp
+                .None => poly.center
+            }
         } else {
             poly.center
         }
         for e in 0u64..vc {
             let nb = poly.neighbors[e]
-            if nb < 0 { continue }
+            if nb < 0 || nb.to_u64() >= pc { continue }
             let nu = nb.to_u64()
-            let (va, vb) = poly_edge_verts(nav, cur, e.to_i32())
+            let (va, vb) = poly_edge_verts_slices(verts, polys, cur, e.to_i32())
             let mid = va.add(vb).scale(0.5)
-            let step = nav.polys[nu].center.dist(mid) + mid.dist(cur_ref)
+            let step = polys[nu].center.dist(mid) + mid.dist(cur_ref)
             let nd = cur_d + step
-            if nd < field.dist[nu] {
-                let nb_edge = find_edge_to_neighbor(nav, nb, cur)
+            if nd < dist[nu] {
+                let nb_edge = find_edge_to_neighbor_slices(polys, nb, cur)
                 if nb_edge < 0 { continue }
-                field.dist[nu] = nd
-                field.next_poly[nu] = cur
-                field.next_edge[nu] = nb_edge
-                field.goal_idx[nu] = cur_goal
-                flow_heap_push(mut field, nb, nd)
+                dist[nu] = nd
+                next_poly[nu] = cur
+                flow_heap_push_or_update(mut heap, mut heap_len, dist, nb)
             }
+        }
+    }
+    flow_hdr
+}
+
+pub fn build_flow_field(nav: NavMesh, goals: [gota.math.Vec3], mut field: NavFlowField) {
+    let pc = nav.polys.len()
+    flow_ensure_capacity(mut field, pc)
+    let flow_hdr = build_flow_field_slices(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys,
+        goals, mut field.dist, mut field.next_poly, mut field.heap_poly,
+    )
+    field.poly_count = pc
+    field.goal_count = flow_hdr.goal_count
+    field.goal_positions = flow_hdr.goal_positions
+    field.goal_polys = flow_hdr.goal_polys
+    field.heap_len = 0u64
+    for i in 0u64..pc {
+        let np = field.next_poly[i]
+        if np < 0 {
+            field.next_edge[i] = -1
+            field.goal_idx[i] = -1
+        } else if np.to_u64() == i {
+            field.next_edge[i] = -1
+            let gi: i32 = -1
+            for g in 0u64..flow_hdr.goal_count.to_u64() {
+                if flow_hdr.goal_polys[g] == np {
+                    gi = g.to_i32()
+                    break
+                }
+            }
+            field.goal_idx[i] = gi
+        } else {
+            field.next_edge[i] = find_edge_to_neighbor_slices(nav.polys, i.to_i32(), np)
+            field.goal_idx[i] = 0
         }
     }
 }
@@ -183,32 +217,52 @@ priv fn best_portal_point(
     pa.lerp(pb, proj_t)
 }
 
-pub fn sample_flow_direction(nav: NavMesh, field: NavFlowField, pos: gota.math.Vec3) -> gota.math.Vec3 {
-    if nav.polys.len() == 0u64 || field.poly_count != nav.polys.len() || field.goal_count == 0u32 {
+pub fn sample_flow_direction_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    flow_hdr: NavFlowHeader,
+    next_poly: [i32],
+    pos: gota.math.Vec3,
+) -> gota.math.Vec3 {
+    let pc = std.num.min(hdr.poly_count.to_u64(), polys.len)
+    if pc == 0u64 || flow_hdr.poly_count.to_u64() != pc || flow_hdr.goal_count == 0u32 || next_poly.len < pc {
         return gota.math.ZERO
     }
-    let .Some(pt) = find_nearest_point(nav, pos, 4.0) else { return gota.math.ZERO }
+    let .Some(pt) = find_nearest_point_slices(hdr, verts, polys, grid_offsets, grid_polys, pos, 4.0) else { return gota.math.ZERO }
     let pu = pt.poly.to_u64()
-    let gi = field.goal_idx[pu]
-    if gi < 0 {
+    let np = next_poly[pu]
+    if np < 0 || np.to_u64() >= pc {
         return gota.math.ZERO
     }
-    let edge = field.next_edge[pu]
-    if edge < 0 {
-        let goal_pos = field.goal_positions[gi.to_u64()]
+    if np == pt.poly {
+        let goal_pos = match flow_goal_pos_for_poly(flow_hdr, pt.poly) {
+            .Some(gp) => gp
+            .None => polys[pu].center
+        }
         return goal_pos.sub(pt.pos).normalize_or(gota.math.ZERO)
     }
-    let (va, vb) = poly_edge_verts(nav, pt.poly, edge)
-    let np = field.next_poly[pu]
-    let look = if np >= 0 {
-        let npu = np.to_u64()
-        let ne = field.next_edge[npu]
-        if ne < 0 {
-            let ngi = field.goal_idx[npu]
-            if ngi >= 0 { field.goal_positions[ngi.to_u64()] } else { nav.polys[npu].center }
-        } else {
-            let (na, nb) = poly_edge_verts(nav, np, ne)
+    let edge = find_edge_to_neighbor_slices(polys, pt.poly, np)
+    if edge < 0 {
+        return polys[np.to_u64()].center.sub(pt.pos).normalize_or(gota.math.ZERO)
+    }
+    let (va, vb) = poly_edge_verts_slices(verts, polys, pt.poly, edge)
+    let npu = np.to_u64()
+    let nnp = next_poly[npu]
+    let look = if nnp == np {
+        match flow_goal_pos_for_poly(flow_hdr, np) {
+            .Some(gp) => gp
+            .None => polys[npu].center
+        }
+    } else if nnp >= 0 && nnp.to_u64() < pc {
+        let ne = find_edge_to_neighbor_slices(polys, np, nnp)
+        if ne >= 0 {
+            let (na, nb) = poly_edge_verts_slices(verts, polys, np, ne)
             na.add(nb).scale(0.5)
+        } else {
+            polys[npu].center
         }
     } else {
         va.add(vb).scale(0.5)
@@ -219,4 +273,17 @@ pub fn sample_flow_direction(nav: NavMesh, field: NavFlowField, pos: gota.math.V
         return look.sub(pt.pos).normalize_or(gota.math.ZERO)
     }
     dir.normalize_or(gota.math.ZERO)
+}
+
+pub fn sample_flow_direction(nav: NavMesh, field: NavFlowField, pos: gota.math.Vec3) -> gota.math.Vec3 {
+    let flow_hdr = NavFlowHeader {
+        poly_count: field.poly_count.to_u32()
+        goal_count: field.goal_count
+        goal_positions: field.goal_positions
+        goal_polys: field.goal_polys
+    }
+    sample_flow_direction_slices(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys,
+        flow_hdr, field.next_poly, pos,
+    )
 }

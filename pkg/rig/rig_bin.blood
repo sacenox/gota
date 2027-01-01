@@ -282,3 +282,203 @@ pub fn load_rig_bin(bytes: [u8]) -> LoadedRig fails { RigError } {
         clip_names: move clip_names
     }
 }
+
+priv fn grig_validate_utf8(bytes: [u8], clip_idx: u64) fails { RigError } {
+    let i: u64 = 0u64
+    while i < bytes.len {
+        let b0 = bytes[i]
+        if b0 < 0x80u8 {
+            i += 1u64
+        } else if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+            if i + 1u64 >= bytes.len || (bytes[i + 1u64] & 0xC0u8) != 0x80u8 {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            i += 2u64
+        } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+            if i + 2u64 >= bytes.len {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            let b1 = bytes[i + 1u64]
+            let b2 = bytes[i + 2u64]
+            if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            if (b0 == 0xE0u8 && b1 < 0xA0u8) || (b0 == 0xEDu8 && b1 >= 0xA0u8) {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            i += 3u64
+        } else if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+            if i + 3u64 >= bytes.len {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            let b1 = bytes[i + 1u64]
+            let b2 = bytes[i + 2u64]
+            let b3 = bytes[i + 3u64]
+            if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            if (b0 == 0xF0u8 && b1 < 0x90u8) || (b0 == 0xF4u8 && b1 >= 0x90u8) {
+                fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+            }
+            i += 4u64
+        } else {
+            fail RigError { message: "GRIG clip $clip_idx name holds invalid UTF-8." }
+        }
+    }
+}
+
+priv fn load_rig_bin_into_impl(
+    bytes: [u8],
+    mut skel: Skeleton,
+    mut clips: [RigClipMeta],
+    mut keys: [TrsKey],
+    store_morphs: bool,
+    mut morphs: [f32],
+) -> i32 fails { RigError } {
+    let off: u64 = 0u64
+    grig_need(bytes.len, off, GRIG_HEADER_BYTES)?
+    let magic = grig_read_u32(bytes, mut off)?
+    if magic != GRIG_MAGIC {
+        fail RigError { message: "GRIG buffer misses magic header." }
+    }
+    let version = grig_read_u32(bytes, mut off)?
+    if version != GRIG_VERSION {
+        fail RigError { message: "GRIG version $version exceeds supported version $GRIG_VERSION." }
+    }
+    let jcount = grig_read_u32(bytes, mut off)?.to_u64()
+    if jcount == 0u64 || jcount > MAX_SKIN_JOINTS {
+        fail RigError { message: "GRIG joint count $jcount lies outside 1..$MAX_SKIN_JOINTS." }
+    }
+    let clip_count = grig_read_u32(bytes, mut off)?.to_u64()
+    if clip_count > GRIG_MAX_CLIPS {
+        fail RigError { message: "GRIG clip count $clip_count exceeds limit $GRIG_MAX_CLIPS." }
+    }
+    if clip_count > clips.len {
+        fail RigError { message: "GRIG clip buffer capacity ${clips.len} is below clip count $clip_count." }
+    }
+
+    grig_need(bytes.len, off, jcount * GRIG_JOINT_BYTES)?
+    skel = EMPTY_SKELETON
+    skel.joint_count = jcount
+    for j in 0u64..jcount {
+        let parent = grig_read_u32(bytes, mut off)?.to_u64()
+        if parent != NO_PARENT && parent >= j {
+            fail RigError { message: "GRIG joint $j references invalid parent $parent." }
+        }
+        let ux = grig_read_vec3(bytes, mut off)?
+        let uy = grig_read_vec3(bytes, mut off)?
+        let uz = grig_read_vec3(bytes, mut off)?
+        let uo = grig_read_vec3(bytes, mut off)?
+        skel.joints[j] = SkinJoint {
+            parent
+            unbind: gota.math.Affine { x: ux, y: uy, z: uz, origin: uo }
+        }
+        skel.rest[j] = grig_read_trs(bytes, mut off)?
+        skel.node_to_joint[j] = j
+    }
+
+    let key_cursor: u64 = 0u64
+    let morph_cursor: u64 = 0u64
+    for c in 0u64..clip_count {
+        grig_need(bytes.len, off, GRIG_CLIP_HEADER_BYTES)?
+        let name_len = grig_read_u32(bytes, mut off)?.to_u64()
+        let key_count = grig_read_u32(bytes, mut off)?.to_u64()
+        let morph_count = grig_read_u32(bytes, mut off)?.to_u64()
+        let duration = grig_read_f32(bytes, mut off)?
+        let flags = grig_read_u32(bytes, mut off)?
+
+        if name_len > GRIG_MAX_NAME_BYTES {
+            fail RigError { message: "GRIG clip $c name length $name_len exceeds limit." }
+        }
+        if key_count < 2u64 {
+            fail RigError { message: "GRIG clip $c holds fewer than 2 keys." }
+        }
+        if morph_count > MAX_MORPH_TARGETS {
+            fail RigError { message: "GRIG clip $c morph count $morph_count exceeds $MAX_MORPH_TARGETS." }
+        }
+        if duration < 0.0f32 {
+            fail RigError { message: "GRIG clip $c holds negative duration." }
+        }
+        if flags != 0u32 {
+            fail RigError { message: "GRIG clip $c uses unsupported flags $flags." }
+        }
+
+        grig_need(bytes.len, off, name_len)?
+        grig_validate_utf8(bytes[off..(off + name_len)], c)?
+        off += name_len
+
+        let avail_keys = bytes.len - off
+        let row_bytes = jcount * GRIG_KEY_BYTES
+        if key_count > avail_keys / row_bytes {
+            fail RigError { message: "GRIG clip $c key payload exceeds buffer bounds." }
+        }
+        let key_entries = key_count * jcount
+        if key_entries > keys.len - key_cursor {
+            fail RigError { message: "GRIG key buffer capacity ${keys.len} is below required keys ${key_cursor + key_entries}." }
+        }
+        let clip_key_off = key_cursor
+        for _ in 0u64..key_entries {
+            keys[key_cursor] = grig_read_trs(bytes, mut off)?
+            key_cursor += 1u64
+        }
+
+        let clip_morph_off = morph_cursor
+        let stored_morph_count: u32 = 0u32
+        if morph_count > 0u64 {
+            let avail_morphs = bytes.len - off
+            let mrow_bytes = morph_count * 4u64
+            if key_count > avail_morphs / mrow_bytes {
+                fail RigError { message: "GRIG clip $c morph payload exceeds buffer bounds." }
+            }
+            let morph_entries = key_count * morph_count
+            if store_morphs {
+                if morph_entries > morphs.len - morph_cursor {
+                    fail RigError { message: "GRIG morph buffer capacity ${morphs.len} is below required weights ${morph_cursor + morph_entries}." }
+                }
+                for _ in 0u64..morph_entries {
+                    morphs[morph_cursor] = grig_read_f32(bytes, mut off)?
+                    morph_cursor += 1u64
+                }
+                stored_morph_count = morph_count.to_u32()
+            } else {
+                for _ in 0u64..morph_entries {
+                    let _ = grig_read_f32(bytes, mut off)?
+                }
+            }
+        }
+
+        clips[c] = RigClipMeta {
+            key_offset: clip_key_off.to_u32()
+            key_count: key_count.to_u32()
+            morph_offset: if stored_morph_count > 0u32 { clip_morph_off.to_u32() } else { 0u32 }
+            morph_count: stored_morph_count
+            duration
+        }
+    }
+
+    if off != bytes.len {
+        fail RigError { message: "GRIG buffer holds unexpected trailing bytes after offset $off." }
+    }
+
+    clip_count.to_i32()
+}
+
+pub fn load_rig_bin_into(
+    bytes: [u8],
+    mut skel: Skeleton,
+    mut clips: [RigClipMeta],
+    mut keys: [TrsKey],
+) -> i32 fails { RigError } {
+    let no_morphs: [f32; 0] = []
+    load_rig_bin_into_impl(bytes, mut skel, mut clips, mut keys, false, mut no_morphs)?
+}
+
+pub fn load_rig_bin_into_with_morphs(
+    bytes: [u8],
+    mut skel: Skeleton,
+    mut clips: [RigClipMeta],
+    mut keys: [TrsKey],
+    mut morphs: [f32],
+) -> i32 fails { RigError } {
+    load_rig_bin_into_impl(bytes, mut skel, mut clips, mut keys, true, mut morphs)?
+}

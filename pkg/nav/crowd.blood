@@ -1,12 +1,21 @@
 namespace gota.nav
 
-pub fn constrain_to_nav(nav: NavMesh, prev_pos: gota.math.Vec3, next_pos: gota.math.Vec3) -> NavPoint {
-    if nav.polys.len() == 0u64 {
+pub fn constrain_to_nav_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    prev_pos: gota.math.Vec3,
+    next_pos: gota.math.Vec3,
+) -> NavPoint {
+    let pc = std.num.min(hdr.poly_count.to_u64(), polys.len)
+    if pc == 0u64 {
         return NavPoint { poly: -1, pos: prev_pos, dist: 0.0 }
     }
-    let ray = nav_raycast(nav, prev_pos, next_pos)
+    let ray = nav_raycast_slices(hdr, verts, polys, grid_offsets, grid_polys, prev_pos, next_pos)
     if ray.end_poly < 0 {
-        if find_nearest_point(nav, next_pos, 1.0e9) is .Some(np) {
+        if find_nearest_point_slices(hdr, verts, polys, grid_offsets, grid_polys, next_pos, 1.0e9) is .Some(np) {
             return np
         }
         return NavPoint { poly: -1, pos: prev_pos, dist: 0.0 }
@@ -27,7 +36,7 @@ pub fn constrain_to_nav(nav: NavMesh, prev_pos: gota.math.Vec3, next_pos: gota.m
             ray.pos.y,
             ray.pos.z + nz * 1.0e-3,
         )
-        let cp = closest_point_on_poly(nav, ray.end_poly, nudged)
+        let cp = closest_point_on_poly_slices(verts, polys, ray.end_poly, nudged)
         return NavPoint { poly: ray.end_poly, pos: cp, dist: 0.0 }
     }
     let slide_start = gota.math.vec3(
@@ -40,15 +49,26 @@ pub fn constrain_to_nav(nav: NavMesh, prev_pos: gota.math.Vec3, next_pos: gota.m
         next_pos.y,
         slide_start.z + slide_z,
     )
-    let ray2 = nav_raycast(nav, slide_start, slide_target)
+    let ray2 = nav_raycast_slices(hdr, verts, polys, grid_offsets, grid_polys, slide_start, slide_target)
     if ray2.end_poly >= 0 {
         return NavPoint { poly: ray2.end_poly, pos: ray2.pos, dist: 0.0 }
     }
     NavPoint { poly: ray.end_poly, pos: ray.pos, dist: 0.0 }
 }
 
-pub fn steer_crowd_agent(
-    nav: NavMesh,
+pub fn constrain_to_nav(nav: NavMesh, prev_pos: gota.math.Vec3, next_pos: gota.math.Vec3) -> NavPoint {
+    constrain_to_nav_slices(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys,
+        prev_pos, next_pos,
+    )
+}
+
+pub fn steer_crowd_agent_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
     desired_dir: gota.math.Vec3,
     self_idx: i32,
     positions: [gota.math.Vec3],
@@ -69,8 +89,8 @@ pub fn steer_crowd_agent(
     }
     let su = self_idx.to_u64()
     let self_pos = positions[su]
-    let self_r = if su < radii.len && radii[su] > 0.0 { radii[su] } else { nav.agent_radius }
-    let height_lim = if nav_is_finite(agent_height) && agent_height > 0.0 { agent_height } else { nav.agent_height }
+    let self_r = if su < radii.len && radii[su] > 0.0 { radii[su] } else { hdr.agent_radius }
+    let height_lim = if nav_is_finite(agent_height) && agent_height > 0.0 { agent_height } else { hdr.agent_height }
     let speed = if max_speed > 0.0 { max_speed } else { 0.0 }
     let sw = if nav_is_finite(sep_weight) && sep_weight > 0.0 { sep_weight } else { 0.0 }
 
@@ -83,7 +103,7 @@ pub fn steer_crowd_agent(
             if gota.math.absf(self_pos.y - other.y) >= height_lim {
                 continue
             }
-            let other_r = if j < radii.len && radii[j] > 0.0 { radii[j] } else { nav.agent_radius }
+            let other_r = if j < radii.len && radii[j] > 0.0 { radii[j] } else { hdr.agent_radius }
             let min_sep = self_r + other_r
             let sep_range = min_sep * 1.5
             let dx = self_pos.x - other.x
@@ -129,8 +149,8 @@ pub fn steer_crowd_agent(
     }
 
     let raw_next = self_pos.add(vel.scale(dt))
-    let first_ray = nav_raycast(nav, self_pos, raw_next)
-    let constrained = constrain_to_nav(nav, self_pos, raw_next)
+    let first_ray = nav_raycast_slices(hdr, verts, polys, grid_offsets, grid_polys, self_pos, raw_next)
+    let constrained = constrain_to_nav_slices(hdr, verts, polys, grid_offsets, grid_polys, self_pos, raw_next)
     let actual_vel = if dt > 1.0e-6 {
         constrained.pos.sub(self_pos).scale(1.0 / dt)
     } else {
@@ -142,4 +162,22 @@ pub fn steer_crowd_agent(
         poly: constrained.poly
         hit_boundary: first_ray.hit
     }
+}
+
+pub fn steer_crowd_agent(
+    nav: NavMesh,
+    desired_dir: gota.math.Vec3,
+    self_idx: i32,
+    positions: [gota.math.Vec3],
+    velocities: [gota.math.Vec3],
+    radii: [f32],
+    agent_height: f32,
+    max_speed: f32,
+    sep_weight: f32,
+    dt: f32,
+) -> CrowdSteerResult {
+    steer_crowd_agent_slices(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys,
+        desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt,
+    )
 }
