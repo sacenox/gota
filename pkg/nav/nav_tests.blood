@@ -514,3 +514,160 @@ test "flat @repr(C) load_nav_bin_into and *_slices APIs match NavMesh queries wi
     )
     assert steer.next_pos.x < cpos[0u64].x - 0.01
 }
+
+test "NavMesh supports 0.5m spatial grid cells and caps safely to NAV_MAX_GRID_DIM" {
+    let verts = [
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 0.0, 2.0),
+        gota.math.vec3(1.0, 0.0, 2.0),
+        gota.math.vec3(1.0, 0.0, 0.0),
+        gota.math.vec3(2.0, 0.5, 2.0),
+        gota.math.vec3(2.0, 0.5, 0.0),
+        gota.math.vec3(3.0, 1.0, 2.0),
+        gota.math.vec3(3.0, 1.0, 0.0),
+    ]
+    let polys: Vec<NavPoly> = []
+    polys.push(NavPoly.new([0u32, 1u32, 2u32, 3u32], [-1, -1, 1, -1], 0u16, 1u16))
+    polys.push(NavPoly.new([3u32, 2u32, 4u32, 5u32], [0, -1, 2, -1], 0u16, 1u16))
+    polys.push(NavPoly.new([5u32, 4u32, 6u32, 7u32], [1, -1, -1, -1], 0u16, 1u16))
+
+    let fine = NavMesh.build(verts, polys.view_of(), 0.5, 0.45, 2.0)
+    assert gota.math.absf(fine.cell_size - 0.5) < 1.0e-5
+    assert gota.math.absf(fine.grid.cell_size - 0.5) < 1.0e-5
+    assert fine.grid.cols == 7u32
+    assert fine.grid.rows == 5u32
+
+    let bin = encode_nav_bin(fine)
+    let loaded = load_nav_bin(bin.view_of())?
+    assert gota.math.absf(loaded.cell_size - 0.5) < 1.0e-5
+    assert loaded.grid.cols == 7u32
+    assert loaded.grid.rows == 5u32
+
+    let .Some(mid) = find_nearest_point(loaded, gota.math.vec3(1.5, 0.25, 1.0), 1.0) else { assert false; return }
+    assert mid.poly == 1
+
+    let clamped = NavMesh.build(verts, polys.view_of(), 0.1, 0.45, 2.0)
+    assert gota.math.absf(clamped.cell_size - NAV_MIN_CELL_SIZE) < 1.0e-5
+
+    let huge_verts = [
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 0.0, 400.0),
+        gota.math.vec3(400.0, 0.0, 400.0),
+        gota.math.vec3(400.0, 0.0, 0.0),
+    ]
+    let huge_polys: Vec<NavPoly> = []
+    huge_polys.push(NavPoly.new([0u32, 1u32, 2u32, 3u32], [-1, -1, -1, -1], 0u16, 1u16))
+    let huge = NavMesh.build(huge_verts, huge_polys.view_of(), 0.5, 0.45, 2.0)
+    assert huge.grid.cols <= NAV_MAX_GRID_DIM
+    assert huge.grid.rows <= NAV_MAX_GRID_DIM
+    assert huge.cell_size >= 400.0 / (NAV_MAX_GRID_DIM - 1u32).to_f32() - 1.0e-4
+}
+
+test "dynamic circular obstacles steer ground agents without affecting upper-tier agents above" {
+    let nav = build_two_level_test_mesh()
+    let obstacles = [
+        NavObstacle { x: 4.0, y: 0.0, z: 2.0, radius: 0.8, half_height: 1.0 },
+    ]
+    let pos = [
+        gota.math.vec3(2.4, 0.0, 2.0),
+        gota.math.vec3(2.4, 3.0, 2.0),
+    ]
+    let vel = [gota.math.ZERO; 2]
+    let rad = [0.45f32, 0.45f32]
+    let desired = gota.math.vec3(1.0, 0.0, 0.0)
+    let min_clear = 0.45f32 + 0.8f32
+
+    let ground_deflected = false
+    for _ in 0u32..40u32 {
+        let rg = steer_crowd_agent_with_obstacles(nav, desired, 0, pos, vel, rad, obstacles, 2.0, 4.0, 1.0, 0.05)
+        let ru = steer_crowd_agent_with_obstacles(nav, desired, 1, pos, vel, rad, obstacles, 2.0, 4.0, 1.0, 0.05)
+        pos[0u64] = rg.next_pos
+        pos[1u64] = ru.next_pos
+        vel[0u64] = rg.velocity
+        vel[1u64] = ru.velocity
+
+        let dx = pos[0u64].x - 4.0
+        let dz = pos[0u64].z - 2.0
+        let dist = gota.math.sqrtf(dx * dx + dz * dz)
+        assert dist >= min_clear - 0.02
+        if gota.math.absf(pos[0u64].z - 2.0) > 0.35 {
+            ground_deflected = true
+        }
+        assert gota.math.absf(pos[1u64].z - 2.0) < 1.0e-3
+        assert gota.math.absf(pos[1u64].y - 3.0) < 0.05
+    }
+    assert ground_deflected
+    assert pos[0u64].x > 5.0
+    assert pos[1u64].x >= 7.95
+
+    let upper_obstacles = [
+        NavObstacle { x: 4.0, y: 3.0, z: 2.0, radius: 0.8, half_height: 1.0 },
+    ]
+    let pos2 = [
+        gota.math.vec3(2.4, 0.0, 2.0),
+        gota.math.vec3(2.4, 3.0, 2.0),
+    ]
+    let vel2 = [gota.math.ZERO; 2]
+    let upper_deflected = false
+    for _ in 0u32..30u32 {
+        let rg = steer_crowd_agent_with_obstacles(nav, desired, 0, pos2, vel2, rad, upper_obstacles, 2.0, 4.0, 1.0, 0.05)
+        let ru = steer_crowd_agent_with_obstacles(nav, desired, 1, pos2, vel2, rad, upper_obstacles, 2.0, 4.0, 1.0, 0.05)
+        pos2[0u64] = rg.next_pos
+        pos2[1u64] = ru.next_pos
+        assert gota.math.absf(pos2[0u64].z - 2.0) < 1.0e-3
+        if gota.math.absf(pos2[1u64].z - 2.0) > 0.35 {
+            upper_deflected = true
+        }
+    }
+    assert upper_deflected
+    assert pos2[0u64].x > 7.5
+}
+
+test "zero-alloc steer_crowd_agent_with_obstacles_slices runs on flat @repr(C) nav state" {
+    let nav = build_two_level_test_mesh()
+    let bin = encode_nav_bin(nav)
+
+    let s = FlatNavState {
+        hdr: EMPTY_NAV_HEADER
+        verts: [gota.math.ZERO; 32]
+        polys: [EMPTY_NAV_POLY; 16]
+        grid_offsets: [0u32; 256]
+        grid_polys: [0u32; 256]
+        g_cost: [0.0f32; 16]
+        f_cost: [0.0f32; 16]
+        parent: [-1; 16]
+        state_arr: [0u8; 16]
+        poly_chain: [0; 16]
+        flow_hdr: EMPTY_NAV_FLOW_HEADER
+        flow_dist: [0.0f32; 16]
+        flow_next: [-1; 16]
+        flow_heap: [0; 16]
+    }
+    s.hdr = load_nav_bin_into(bin.view_of(), mut s.verts, mut s.polys, mut s.grid_offsets, mut s.grid_polys)?
+
+    let obs: [NavObstacle; 2] = [
+        NavObstacle { x: 4.0, y: 0.0, z: 2.0, radius: 0.9, half_height: 1.0 },
+        EMPTY_NAV_OBSTACLE,
+    ]
+    let positions = [
+        gota.math.vec3(2.8, 0.0, 2.0),
+        gota.math.vec3(2.8, 3.0, 2.0),
+    ]
+    let velocities = [gota.math.ZERO; 2]
+    let radii = [0.45f32, 0.45f32]
+
+    let rg = steer_crowd_agent_with_obstacles_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        gota.math.vec3(1.0, 0.0, 0.0), 0, positions, velocities, radii, obs, 2.0, 4.0, 0.0, 0.05,
+    )
+    let ru = steer_crowd_agent_with_obstacles_slices(
+        s.hdr, s.verts, s.polys, s.grid_offsets, s.grid_polys,
+        gota.math.vec3(1.0, 0.0, 0.0), 1, positions, velocities, radii, obs, 2.0, 4.0, 0.0, 0.05,
+    )
+    let dx = rg.next_pos.x - 4.0
+    let dz = rg.next_pos.z - 2.0
+    assert gota.math.sqrtf(dx * dx + dz * dz) >= 1.34
+    assert gota.math.absf(rg.next_pos.z - 2.0) > 0.02
+    assert gota.math.absf(ru.next_pos.z - 2.0) < 1.0e-4
+    assert ru.next_pos.x > positions[1u64].x + 0.15
+}

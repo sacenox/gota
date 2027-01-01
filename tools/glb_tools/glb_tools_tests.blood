@@ -272,7 +272,7 @@ priv fn run_alias_scene(
     dir: str,
     scene_json: str,
     out_blood: str,
-) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
+) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
     let scene_path = "$dir/scene.json"
     std.sys.write_text(scene_path, scene_json)?
     let (tc, _nc) = run_collision(CollisionConfig {
@@ -459,4 +459,95 @@ test "gen-manifest discovers existing shader hooks under web/shaders, --shaders-
         }
         assert count3 == 2u64
     }
+}
+
+test "collision --out emits COL_BIN_TRIS and COL_BIN_NODES sizing constants matching BVH counts" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-col-consts-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let pillar_path = resolve_fps_asset("chrome_pillar.glb")?
+        let out_blood = "$dir/pillar_col.blood"
+        let out_bin = "$dir/pillar_col.gcol"
+
+        let (tc, nc) = run_collision(CollisionConfig {
+            input_path: pillar_path
+            out_blood: out_blood.clone()
+            out_bin: out_bin.clone()
+            namespace_name: "whiterun_col"
+            scale: 1.0f32
+            surface_id: 1u32
+        })?
+        assert tc > 0u64 && nc > 0u64
+
+        let blood_txt = std.sys.Fs.read_text(out_blood)?
+        assert blood_txt.contains("pub const COL_BIN_TRIS: u64 = ${tc}\n")
+        assert blood_txt.contains("pub const COL_BIN_NODES: u64 = ${nc}\n")
+        assert !blood_txt.contains("//")
+    }
+}
+
+test "GlbWriter skinned animated GLB round-trips cleanly through gota.rig Skeleton and AnimClip" {
+    let w = gota.gltf.GlbWriter.new()
+    let mat = w.add_material(gota.gltf.MaterialSpec {
+        name: "citizen"
+        base_color_factor: [0.8f32, 0.7f32, 0.6f32, 1.0f32]
+    })?
+    let mesh = w.add_mesh("npc")
+    let prim = gota.gltf.PrimitiveData.new(mat.to_i32())
+    let pos: [f32; 9] = [
+        -0.2f32, 0.0f32, 0.0f32,
+         0.2f32, 0.0f32, 0.0f32,
+         0.0f32, 1.5f32, 0.0f32,
+    ]
+    for i in 0u64..9u64 { prim.positions.push(pos[i]) }
+    let jts: [u16; 12] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 1u16, 0u16, 0u16, 0u16]
+    for i in 0u64..12u64 { prim.joints.push(jts[i]) }
+    let wts: [f32; 12] = [1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for i in 0u64..12u64 { prim.weights.push(wts[i]) }
+    prim.indices_u16.push(0u16)
+    prim.indices_u16.push(1u16)
+    prim.indices_u16.push(2u16)
+    w.add_primitive(mesh, prim)?
+
+    let j0 = w.add_node(gota.gltf.NodeSpec { name: "root", translation: [0.0f32, 0.5f32, 0.0f32] })?
+    let j1 = w.add_node(gota.gltf.NodeSpec { name: "torso", parent: j0.to_i32(), translation: [0.0f32, 0.6f32, 0.0f32] })?
+    let ibms: [f32; 32] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, -0.5f32, 0.0f32, 1.0f32,
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, -1.1f32, 0.0f32, 1.0f32,
+    ]
+    let skin = w.add_skin("npc_skin", [j0, j1], ibms)?
+    let _ = w.add_node(gota.gltf.NodeSpec { name: "npc_mesh", mesh: mesh.to_i32(), skin: skin.to_i32() })?
+
+    let idle = w.add_animation("idle")
+    w.add_anim_channel(idle, j0, .Translation, [0.0f32, 1.0f32], [0.0f32, 0.5f32, 0.0f32, 0.0f32, 0.55f32, 0.0f32], .Linear)?
+    let walk = w.add_animation("walk")
+    w.add_anim_channel(walk, j1, .Rotation, [0.0f32, 0.5f32, 1.0f32], [
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.25881904f32, 0.0f32, 0.9659258f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ], .Linear)?
+
+    let glb = w.finish_glb()
+    let skel = gota.rig.Skeleton.read_glb(glb.view_of(), 0u64)?
+    assert skel.joint_count == 2u64
+    assert skel.joints[0u64].parent == gota.rig.NO_PARENT
+    assert skel.joints[1u64].parent == 0u64
+
+    let clips = gota.rig.list_clips(glb.view_of())?
+    assert clips.len() == 2u64
+    assert clips[0u64].name == "idle"
+    assert clips[1u64].name == "walk"
+
+    let walk_clip = skel.read_clip_auto(glb.view_of(), "walk")?
+    let pose = skel.eval_pose(walk_clip, 0.5f32, gota.math.ZERO, 1.0f32)
+    assert pose.joint_count == 2u64
 }
