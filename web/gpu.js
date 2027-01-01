@@ -582,6 +582,7 @@ out vec4 vTangent;
 out vec2 vUv;
 out vec4 vColor;
 out vec3 vEmissive;
+out float vEmBoost;
 out float vMat;
 out vec4 vShadowPos;
 out float vIsSkinned;
@@ -602,6 +603,7 @@ void main() {
   vec3 tintLin = pow(max(uTint.rgb, vec3(0.0)), vec3(2.2));
   vColor = vec4(aColor.rgb * tintLin, aColor.a * uTint.a);
   vEmissive = uEmissiveMat.rgb;
+  vEmBoost = 0.0;
   vMat = uEmissiveMat.w;
   vShadowPos = uLightViewProj * wp;
   vIsSkinned = 0.0;
@@ -631,6 +633,7 @@ out vec4 vTangent;
 out vec2 vUv;
 out vec4 vColor;
 out vec3 vEmissive;
+out float vEmBoost;
 out float vMat;
 out vec4 vShadowPos;
 out float vIsSkinned;
@@ -668,7 +671,8 @@ void main() {
   vec3 tintLin = pow(max(iColorEmissive.rgb, vec3(0.0)), vec3(2.2));
   vec3 col = aColor.rgb * tintLin;
   vColor = vec4(col, aColor.a);
-  vEmissive = col * iColorEmissive.a;
+  vEmissive = vec3(0.0);
+  vEmBoost = iColorEmissive.a;
   vMat = iScaleMat.w;
   vShadowPos = uLightViewProj * vec4(wp, 1.0);
   vIsSkinned = 0.0;
@@ -701,6 +705,7 @@ out vec4 vTangent;
 out vec2 vUv;
 out vec4 vColor;
 out vec3 vEmissive;
+out float vEmBoost;
 out float vMat;
 out vec4 vShadowPos;
 out float vIsSkinned;
@@ -731,6 +736,7 @@ void main() {
   vec3 tintLin = pow(max(uTint.rgb, vec3(0.0)), vec3(2.2));
   vColor = vec4(aColor.rgb * tintLin, aColor.a * uTint.a);
   vEmissive = uEmissiveMat.rgb;
+  vEmBoost = 0.0;
   vMat = uEmissiveMat.w;
   vShadowPos = uLightViewProj * wp;
   vIsSkinned = 1.0;
@@ -768,6 +774,7 @@ out vec4 vTangent;
 out vec2 vUv;
 out vec4 vColor;
 out vec3 vEmissive;
+out float vEmBoost;
 out float vMat;
 out vec4 vShadowPos;
 out float vIsSkinned;
@@ -811,7 +818,8 @@ void main() {
   vec3 tintLin = pow(max(iTint.rgb, vec3(0.0)), vec3(2.2));
   vec3 col = aColor.rgb * tintLin;
   vColor = vec4(col, aColor.a * iTint.a);
-  vEmissive = col * iParams.y;
+  vEmissive = vec3(0.0);
+  vEmBoost = iParams.y;
   vMat = iParams.z;
   vShadowPos = uLightViewProj * wp;
   vIsSkinned = 1.0;
@@ -852,6 +860,7 @@ in vec4 vTangent;
 in vec2 vUv;
 in vec4 vColor;
 in vec3 vEmissive;
+in float vEmBoost;
 in float vMat;
 in vec4 vShadowPos;
 in float vIsSkinned;
@@ -1052,7 +1061,7 @@ void main() {
   float roughness = clamp(uMatPbr.y * orm.g, 0.08, 1.0);
 
   vec3 matEmissive = texture(uEmissiveMap, vUv).rgb * uEmissiveFactor;
-  vec3 totalEmissive = matEmissive + vEmissive;
+  vec3 totalEmissive = matEmissive + vEmissive + albedo * vEmBoost;
 
   if (uNormalInfo.x > 0.5 && uNormalInfo.y > 0.001) {
     vec4 T = gl_FrontFacing ? vTangent : vec4(-vTangent.xyz, vTangent.w);

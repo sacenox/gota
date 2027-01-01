@@ -520,3 +520,231 @@ test "Renderer3D skinned instancing applies bone palette pose_slot transforms an
         ctx.gl.delete_texture(out_tex)
     }
 }
+
+priv fn build_emissive_visor_test_glb() -> std.bytes.Bytes {
+    let pos: Vec<f32> = []
+    let nrm: Vec<f32> = []
+    let uv: Vec<f32> = []
+    let tan: Vec<f32> = []
+    let jnt: Vec<f32> = []
+    let wgt: Vec<f32> = []
+    let idx: Vec<u32> = []
+    push_skinned_box(mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx, 0.55f32, 0.0f32, 1.0f32, 0.40f32, 0.0f32)
+
+    let v_pos: Vec<f32> = []
+    let v_nrm: Vec<f32> = []
+    let v_uv: Vec<f32> = []
+    let v_tan: Vec<f32> = []
+    let v_jnt: Vec<f32> = []
+    let v_wgt: Vec<f32> = []
+    let v_idx: Vec<u32> = []
+    push_skinned_box(mut v_pos, mut v_nrm, mut v_uv, mut v_tan, mut v_jnt, mut v_wgt, mut v_idx, 0.45f32, 1.15f32, 1.85f32, 0.42f32, 1.0f32)
+
+    let bin = std.bytes.Bytes.with_capacity(16384u64)
+
+    let off_pos = bin.len()
+    for i in 0u64..pos.len() { push_f32_le(mut bin, pos[i]) }
+    let len_pos = bin.len() - off_pos
+
+    let off_nrm = bin.len()
+    for i in 0u64..nrm.len() { push_f32_le(mut bin, nrm[i]) }
+    let len_nrm = bin.len() - off_nrm
+
+    let off_uv = bin.len()
+    for i in 0u64..uv.len() { push_f32_le(mut bin, uv[i]) }
+    let len_uv = bin.len() - off_uv
+
+    let off_tan = bin.len()
+    for i in 0u64..tan.len() { push_f32_le(mut bin, tan[i]) }
+    let len_tan = bin.len() - off_tan
+
+    let off_jnt = bin.len()
+    for i in 0u64..jnt.len() { bin.push_byte(jnt[i].to_u32().to_u8()) }
+    let len_jnt = bin.len() - off_jnt
+
+    let off_wgt = bin.len()
+    for i in 0u64..wgt.len() { push_f32_le(mut bin, wgt[i]) }
+    let len_wgt = bin.len() - off_wgt
+
+    let off_idx = bin.len()
+    for i in 0u64..idx.len() { bin.push_u32_le(idx[i]) }
+    let len_idx = bin.len() - off_idx
+
+    let off_vpos = bin.len()
+    for i in 0u64..v_pos.len() { push_f32_le(mut bin, v_pos[i]) }
+    let len_vpos = bin.len() - off_vpos
+
+    let off_vnrm = bin.len()
+    for i in 0u64..v_nrm.len() { push_f32_le(mut bin, v_nrm[i]) }
+    let len_vnrm = bin.len() - off_vnrm
+
+    let off_vuv = bin.len()
+    for i in 0u64..v_uv.len() { push_f32_le(mut bin, v_uv[i]) }
+    let len_vuv = bin.len() - off_vuv
+
+    let off_vtan = bin.len()
+    for i in 0u64..v_tan.len() { push_f32_le(mut bin, v_tan[i]) }
+    let len_vtan = bin.len() - off_vtan
+
+    let off_vjnt = bin.len()
+    for i in 0u64..v_jnt.len() { bin.push_byte(v_jnt[i].to_u32().to_u8()) }
+    let len_vjnt = bin.len() - off_vjnt
+
+    let off_vwgt = bin.len()
+    for i in 0u64..v_wgt.len() { push_f32_le(mut bin, v_wgt[i]) }
+    let len_vwgt = bin.len() - off_vwgt
+
+    let off_vidx = bin.len()
+    for i in 0u64..v_idx.len() { bin.push_u32_le(v_idx[i]) }
+    let len_vidx = bin.len() - off_vidx
+
+    while (bin.len() & 3u64) != 0u64 {
+        bin.push_byte(0u8)
+    }
+
+    let vcount = pos.len() / 3u64
+    let icount = idx.len()
+    let vvcount = v_pos.len() / 3u64
+    let vicount = v_idx.len()
+    let bin_len = bin.len()
+
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"name\":\"Root\",\"children\":[2]},{\"name\":\"Body\",\"mesh\":0,\"skin\":0},{\"name\":\"Head\"}],\"skins\":[{\"joints\":[0,2]}],\"materials\":[{\"name\":\"Armor\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.92,0.92,0.92,1.0],\"metallicFactor\":0.1,\"roughnessFactor\":0.55}},{\"name\":\"CyanVisor\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.04,0.04,0.04,1.0],\"metallicFactor\":0.05,\"roughnessFactor\":0.25},\"emissiveFactor\":[0.0,1.0,1.0],\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":1.5}}}],\"meshes\":[{\"name\":\"SkinnedVisorEnemy\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"TANGENT\":3,\"JOINTS_0\":4,\"WEIGHTS_0\":5},\"indices\":6,\"material\":0},{\"attributes\":{\"POSITION\":7,\"NORMAL\":8,\"TEXCOORD_0\":9,\"TANGENT\":10,\"JOINTS_0\":11,\"WEIGHTS_0\":12},\"indices\":13,\"material\":1}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${off_pos},\"byteLength\":${len_pos}},{\"buffer\":0,\"byteOffset\":${off_nrm},\"byteLength\":${len_nrm}},{\"buffer\":0,\"byteOffset\":${off_uv},\"byteLength\":${len_uv}},{\"buffer\":0,\"byteOffset\":${off_tan},\"byteLength\":${len_tan}},{\"buffer\":0,\"byteOffset\":${off_jnt},\"byteLength\":${len_jnt}},{\"buffer\":0,\"byteOffset\":${off_wgt},\"byteLength\":${len_wgt}},{\"buffer\":0,\"byteOffset\":${off_idx},\"byteLength\":${len_idx}},{\"buffer\":0,\"byteOffset\":${off_vpos},\"byteLength\":${len_vpos}},{\"buffer\":0,\"byteOffset\":${off_vnrm},\"byteLength\":${len_vnrm}},{\"buffer\":0,\"byteOffset\":${off_vuv},\"byteLength\":${len_vuv}},{\"buffer\":0,\"byteOffset\":${off_vtan},\"byteLength\":${len_vtan}},{\"buffer\":0,\"byteOffset\":${off_vjnt},\"byteLength\":${len_vjnt}},{\"buffer\":0,\"byteOffset\":${off_vwgt},\"byteLength\":${len_vwgt}},{\"buffer\":0,\"byteOffset\":${off_vidx},\"byteLength\":${len_vidx}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC4\"},{\"bufferView\":4,\"componentType\":5121,\"count\":${vcount},\"type\":\"VEC4\"},{\"bufferView\":5,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC4\"},{\"bufferView\":6,\"componentType\":5125,\"count\":${icount},\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5126,\"count\":${vvcount},\"type\":\"VEC3\"},{\"bufferView\":8,\"componentType\":5126,\"count\":${vvcount},\"type\":\"VEC3\"},{\"bufferView\":9,\"componentType\":5126,\"count\":${vvcount},\"type\":\"VEC2\"},{\"bufferView\":10,\"componentType\":5126,\"count\":${vvcount},\"type\":\"VEC4\"},{\"bufferView\":11,\"componentType\":5121,\"count\":${vvcount},\"type\":\"VEC4\"},{\"bufferView\":12,\"componentType\":5126,\"count\":${vvcount},\"type\":\"VEC4\"},{\"bufferView\":13,\"componentType\":5125,\"count\":${vicount},\"type\":\"SCALAR\"}],\"buffers\":[{\"byteLength\":${bin_len}}]}"
+
+    let json_bytes = std.bytes.Bytes.with_capacity(json.len() + 8u64)
+    json_bytes.push_str(json)
+    while (json_bytes.len() & 3u64) != 0u64 {
+        json_bytes.push_byte(0x20u8)
+    }
+
+    let total_len = 12u64 + 8u64 + json_bytes.len() + 8u64 + bin.len()
+    let glb = std.bytes.Bytes.with_capacity(total_len)
+    glb.push_u32_le(0x46546C67u32)
+    glb.push_u32_le(2u32)
+    glb.push_u32_le(total_len.to_u32())
+    glb.push_u32_le(json_bytes.len().to_u32())
+    glb.push_u32_le(0x4E4F534Au32)
+    glb.push_bytes(json_bytes.view_of())
+    glb.push_u32_le(bin.len().to_u32())
+    glb.push_u32_le(0x004E4942u32)
+    glb.push_bytes(bin.view_of())
+    glb
+}
+
+test "Renderer3D CMD_DRAW_SKINNED_INSTANCED preserves GLB cyan emissiveFactor with em_boost=0 and adds boost on top" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 160u32
+        let h_px: u32 = 120u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+
+        let out_fbo = ctx.gl.create_framebuffer()
+        let out_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, out_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), w_px.to_i32(), h_px.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, out_tex, 0)
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let glb = build_emissive_visor_test_glb()
+        let asset = upload_glb_bytes(ctx.gl, glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        assert asset.parts.len() == 2u64
+        r3d.set_asset(ctx.gl, 1u32, move asset)
+
+        let cmd = Vec.filled<u32>(512u64, 0u32)
+        let data = Vec.filled<f32>(4096u64, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+
+        let palettes = Vec.filled<f32>(gota.render.SKINNED_POSE_STRIDE, 0.0f32)
+        let pose0 = [gota.math.IDENTITY_MAT4, gota.math.IDENTITY_MAT4]
+        assert gota.render.write_skinned_pose(mut palettes.slice_mut(0u64, 256u64), 0u32, pose0, 2u32)
+
+        let eye = gota.math.vec3(0.0f32, 1.0f32, 4.2f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.75f32, w_px.to_f32() / h_px.to_f32(), 0.1f32, 40.0f32),
+            gota.math.mat4_look_at(eye, gota.math.vec3(0.0f32, 0.95f32, 0.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let key_dir = gota.math.vec3(0.15f32, 0.7f32, 0.7f32).normalize()
+
+        let inst = [gota.render.SkinnedInstance.new(gota.math.IDENTITY_MAT4, 0u32)]
+        inst[0u64].tint_r = 1.0f32
+        inst[0u64].tint_g = 0.12f32
+        inst[0u64].tint_b = 0.12f32
+        inst[0u64].em_boost = 0.0f32
+
+        let w0 = gota.render.CmdWriter.new()
+        w0.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.02f32, 0.02f32, 0.04f32, 1.0f32)
+        w0.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, key_dir, 0.25f32, 0.0f32, 1.0f32)
+        w0.emit_draw_skinned_instanced_asset(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            1u32, 0xffffffffu32, 0u32, inst, 1u32, palettes.view_of(), 1u32,
+        )
+        w0.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w0.cmd_len, data.view_of(), w0.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("skinned_inst_emissive_zero_boost")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px0 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let cyan_px0: u32 = 0u32
+        let red_body_sum0: u64 = 0u64
+        let red_body_cnt0: u32 = 0u32
+        for y in 0u64..h_px.to_u64() {
+            for x in 0u64..w_px.to_u64() {
+                let o = (y * w_px.to_u64() + x) * 4u64
+                let r = px0[o].to_i32()
+                let g = px0[o + 1u64].to_i32()
+                let b = px0[o + 2u64].to_i32()
+                if g > r + 40 && b > r + 40 && g > 110 && b > 110 {
+                    cyan_px0 += 1u32
+                }
+                if r > g + 35 && r > b + 35 && r > 70 {
+                    red_body_sum0 += r.to_u64()
+                    red_body_cnt0 += 1u32
+                }
+            }
+        }
+        assert cyan_px0 > 120u32
+        assert red_body_cnt0 > 120u32
+
+        inst[0u64].em_boost = 0.85f32
+        let w1 = gota.render.CmdWriter.new()
+        w1.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.02f32, 0.02f32, 0.04f32, 1.0f32)
+        w1.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, key_dir, 0.25f32, 0.0f32, 1.0f32)
+        w1.emit_draw_skinned_instanced_asset(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            1u32, 0xffffffffu32, 0u32, inst, 1u32, palettes.view_of(), 1u32,
+        )
+        w1.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w1.cmd_len, data.view_of(), w1.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("skinned_inst_emissive_boosted")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px1 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let cyan_px1: u32 = 0u32
+        let red_body_sum1: u64 = 0u64
+        let red_body_cnt1: u32 = 0u32
+        for y in 0u64..h_px.to_u64() {
+            for x in 0u64..w_px.to_u64() {
+                let o = (y * w_px.to_u64() + x) * 4u64
+                let r = px1[o].to_i32()
+                let g = px1[o + 1u64].to_i32()
+                let b = px1[o + 2u64].to_i32()
+                if g > r + 40 && b > r + 40 && g > 110 && b > 110 {
+                    cyan_px1 += 1u32
+                }
+                if r > g + 35 && r > b + 35 && r > 70 {
+                    red_body_sum1 += r.to_u64()
+                    red_body_cnt1 += 1u32
+                }
+            }
+        }
+        assert cyan_px1 > 120u32
+        assert red_body_cnt1 > 120u32
+        assert red_body_sum1 / red_body_cnt1.to_u64() > red_body_sum0 / red_body_cnt0.to_u64() + 20u64
+
+        ctx.gl.delete_framebuffer(out_fbo)
+        ctx.gl.delete_texture(out_tex)
+    }
+}
