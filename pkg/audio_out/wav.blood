@@ -286,6 +286,10 @@ pub fn encode_wav_ima_adpcm(sample_rate: u32, stereo_samples: [f32], stereo: boo
     gota.audio.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)
 }
 
+pub fn encode_wav_ima_adpcm_mono(sample_rate: u32, mono_samples: [f32]) -> Vec<u8> {
+    gota.audio.encode_wav_ima_adpcm_mono(sample_rate, mono_samples)
+}
+
 priv fn sibling_wav_for_mp3(path: str) -> Option<str> {
     let b = std.bytes.of_str(path)
     if b.len() < 4u64 {

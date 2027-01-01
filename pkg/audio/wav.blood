@@ -150,6 +150,55 @@ pub fn encode_wav_ima_adpcm(sample_rate: u32, stereo_samples: [f32], stereo: boo
     std.bytes.Bytes.into_vec(move out)
 }
 
+pub fn encode_wav_ima_adpcm_mono(sample_rate: u32, mono_samples: [f32]) -> Vec<u8> {
+    let frames = mono_samples.len
+    let block_align: u16 = 256u16
+    let spb: u64 = 505u64
+    let num_blocks = if frames == 0u64 { 0u64 } else { (frames + spb - 1u64) / spb }
+    let data_bytes = (num_blocks * block_align.to_u64()).to_u32()
+    let byte_rate = if spb > 0u64 { ((sample_rate.to_u64() * block_align.to_u64()) / spb).to_u32() } else { 0u32 }
+    let riff_size = 52u32 + data_bytes
+
+    let out = std.bytes.Bytes.with_capacity((60u32 + data_bytes).to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(riff_size)
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(20u32)
+    out.push_u16_le(0x0011u16)
+    out.push_u16_le(1u16)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(byte_rate)
+    out.push_u16_le(block_align)
+    out.push_u16_le(4u16)
+    out.push_u16_le(2u16)
+    out.push_u16_le(spb.to_u16())
+    out.push_str("fact")
+    out.push_u32_le(4u32)
+    out.push_u32_le(frames.to_u32())
+    out.push_str("data")
+    out.push_u32_le(data_bytes)
+
+    let idx: i32 = 0
+    for b in 0u64..num_blocks {
+        let f0 = b * spb
+        let pred = if f0 < frames { f32_to_i16_sample(mono_samples[f0]) } else { 0 }
+        out.push_u16_le((pred & 0xFFFF).to_u16())
+        out.push_byte(idx.to_u8())
+        out.push_byte(0u8)
+        for k in 0u64..252u64 {
+            let fa = f0 + 1u64 + k * 2u64
+            let fb = fa + 1u64
+            let sa = if fa < frames { f32_to_i16_sample(mono_samples[fa]) } else { 0 }
+            let sb = if fb < frames { f32_to_i16_sample(mono_samples[fb]) } else { 0 }
+            let lo = ima_encode_nibble(sa, mut pred, mut idx)
+            let hi = ima_encode_nibble(sb, mut pred, mut idx)
+            out.push_byte(lo | (hi << 4))
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 pub fn encode_wav_pcm16(sample_rate: u32, stereo_samples: [f32]) -> Vec<u8> {
     let frames = stereo_samples.len / 2u64
     let data_bytes = (frames * 4u64).to_u32()

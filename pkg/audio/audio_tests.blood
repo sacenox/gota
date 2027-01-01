@@ -196,3 +196,76 @@ test "pure caps-empty encode_wav_ima_adpcm and encode_wav_pcm16 emit valid heade
     assert ima_s[22u64] == 2u8
     assert ima_m[22u64] == 1u8
 }
+
+priv fn decode_ima_mono_for_test(wav: [u8]) -> (u32, Vec<f32>) {
+    let rate = wav[24u64].to_u32()
+        | (wav[25u64].to_u32() << 8)
+        | (wav[26u64].to_u32() << 16)
+        | (wav[27u64].to_u32() << 24)
+    let fact_frames = (wav[48u64].to_u32()
+        | (wav[49u64].to_u32() << 8)
+        | (wav[50u64].to_u32() << 16)
+        | (wav[51u64].to_u32() << 24)).to_u64()
+    let data_bytes = (wav[56u64].to_u32()
+        | (wav[57u64].to_u32() << 8)
+        | (wav[58u64].to_u32() << 16)
+        | (wav[59u64].to_u32() << 24)).to_u64()
+    let out = Vec.with_capacity<f32>(fact_frames)
+    let off: u64 = 60u64
+    let end = 60u64 + data_bytes
+    while off + 4u64 <= end && out.len() < fact_frames {
+        let blk_end = std.num.min(off + 256u64, end)
+        let raw_pred = (wav[off].to_u32() | (wav[off + 1u64].to_u32() << 8)).to_i32()
+        let pred = if raw_pred >= 32768 { raw_pred - 65536 } else { raw_pred }
+        let idx = std.num.clamp(wav[off + 2u64].to_i32(), 0, 88)
+        out.push(pred.to_f32() / 32768.0f32)
+        let p = off + 4u64
+        while p < blk_end && out.len() < fact_frames {
+            let byte = wav[p]
+            p += 1u64
+            let nibs: [u8; 2] = [byte & 0x0Fu8, (byte >> 4) & 0x0Fu8]
+            for j in 0u64..2u64 {
+                if out.len() >= fact_frames { break }
+                let c = nibs[j].to_i32()
+                let step = IMA_STEP_TABLE[idx.to_u64()]
+                let diff = step >> 3
+                if (c & 1) != 0 { diff += step >> 2 }
+                if (c & 2) != 0 { diff += step >> 1 }
+                if (c & 4) != 0 { diff += step }
+                if (c & 8) != 0 { pred -= diff } else { pred += diff }
+                pred = std.num.clamp(pred, -32768, 32767)
+                idx = std.num.clamp(idx + IMA_INDEX_TABLE[c.to_u64()], 0, 88)
+                out.push(pred.to_f32() / 32768.0f32)
+            }
+        }
+        off += 256u64
+    }
+    (rate, move out)
+}
+
+test "encode_wav_ima_adpcm_mono preserves duration, sample accuracy, and matches stereo-downmix bytes" {
+    let frames: u64 = 1234u64
+    let mono = Vec.with_capacity<f32>(frames)
+    let stereo_dup = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let ph = i.to_f64() * 0.065
+        let s = (std.f64.sin(ph) * 0.55 + std.f64.sin(ph * 2.3) * 0.2).to_f32()
+        mono.push(s)
+        stereo_dup.push(s)
+        stereo_dup.push(s)
+    }
+    let wav_mono = encode_wav_ima_adpcm_mono(44100u32, mono.view_of())
+    let wav_ref = encode_wav_ima_adpcm(44100u32, stereo_dup.view_of(), false)
+    assert wav_mono.len() == wav_ref.len()
+    for i in 0u64..wav_mono.len() {
+        assert wav_mono[i] == wav_ref[i]
+    }
+    let (rate, decoded) = decode_ima_mono_for_test(wav_mono.view_of())
+    assert rate == 44100u32
+    assert decoded.len() == frames
+    let err_sum: f64 = 0.0
+    for i in 0u64..frames {
+        err_sum += std.f32.abs(decoded[i] - mono[i]).to_f64()
+    }
+    assert err_sum / frames.to_f64() < 0.025
+}
