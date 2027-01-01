@@ -205,3 +205,31 @@ test "pressed_mask latches sub-frame down+up taps on KEY_1..KEY_4 and consumes o
     assert s.pressed_mask == 0
     assert s.keys == 0
 }
+
+test "KEY_CTRL occupies distinct bit and tracks ctrl_down and ctrl_pressed latches" {
+    assert KEY_CTRL != 0
+    assert (KEY_CTRL & KEY_0) == 0
+    assert (KEY_CTRL & KEY_SHIFT) == 0
+
+    let s = InputState.new()
+    assert !s.ctrl_down()
+    assert !s.ctrl_pressed()
+
+    s.on_scancode(KEY_CTRL, true)
+    assert s.ctrl_down()
+    assert s.is_key_down(KEY_CTRL)
+    assert s.ctrl_pressed()
+    assert !s.ctrl_pressed()
+
+    s.on_scancode(KEY_CTRL, true)
+    assert !s.ctrl_pressed()
+
+    s.on_scancode(KEY_CTRL, false)
+    assert !s.ctrl_down()
+
+    s.on_scancode(KEY_CTRL, true)
+    s.on_scancode(KEY_CTRL, false)
+    assert !s.ctrl_down()
+    assert s.ctrl_pressed()
+    assert !s.ctrl_pressed()
+}

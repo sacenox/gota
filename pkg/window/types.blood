@@ -18,6 +18,37 @@ pub const KEY_LEFT: u32 = 0xff51
 pub const KEY_UP: u32 = 0xff52
 pub const KEY_RIGHT: u32 = 0xff53
 pub const KEY_DOWN: u32 = 0xff54
+pub const KEY_SHIFT_L: u32 = 0xffe1
+pub const KEY_SHIFT_R: u32 = 0xffe2
+pub const KEY_CONTROL_L: u32 = 0xffe3
+pub const KEY_CONTROL_R: u32 = 0xffe4
+
+pub fn evdev_scancode_to_keysym(scancode: u32) -> u32 {
+    if scancode == 1u32 { KEY_ESCAPE }
+    else if scancode >= 2u32 && scancode <= 10u32 { 0x0031u32 + (scancode - 2u32) }
+    else if scancode == 11u32 { 0x0030u32 }
+    else if scancode == 14u32 { KEY_BACKSPACE }
+    else if scancode == 15u32 { KEY_TAB }
+    else if scancode == 16u32 { 0x0071u32 }
+    else if scancode == 17u32 { 0x0077u32 }
+    else if scancode == 18u32 { 0x0065u32 }
+    else if scancode == 19u32 { 0x0072u32 }
+    else if scancode == 28u32 { KEY_RETURN }
+    else if scancode == 29u32 { KEY_CONTROL_L }
+    else if scancode == 30u32 { 0x0061u32 }
+    else if scancode == 31u32 { 0x0073u32 }
+    else if scancode == 32u32 { 0x0064u32 }
+    else if scancode == 42u32 { KEY_SHIFT_L }
+    else if scancode == 50u32 { 0x006du32 }
+    else if scancode == 54u32 { KEY_SHIFT_R }
+    else if scancode == 57u32 { KEY_SPACE }
+    else if scancode == 97u32 { KEY_CONTROL_R }
+    else if scancode == 103u32 { KEY_UP }
+    else if scancode == 105u32 { KEY_LEFT }
+    else if scancode == 106u32 { KEY_RIGHT }
+    else if scancode == 108u32 { KEY_DOWN }
+    else { scancode }
+}
 
 @derive(Show)
 pub enum WindowError {

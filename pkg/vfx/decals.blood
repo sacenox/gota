@@ -50,6 +50,10 @@ pub struct DecalPool {
     pub cursor: u32
     pub alive_count: u32
     pub surface_offset: f32
+    pub em_r: f32
+    pub em_g: f32
+    pub em_b: f32
+    pub additive: bool
 }
 
 pub const EMPTY_DECAL_POOL: DecalPool = DecalPool {
@@ -57,10 +61,24 @@ pub const EMPTY_DECAL_POOL: DecalPool = DecalPool {
     cursor: 0
     alive_count: 0
     surface_offset: DEFAULT_DECAL_OFFSET
+    em_r: 0.0
+    em_g: 0.0
+    em_b: 0.0
+    additive: false
 }
 
 pub fn DecalPool.new() -> DecalPool {
     EMPTY_DECAL_POOL
+}
+
+pub fn DecalPool.set_additive(mut pool: DecalPool, additive: bool) {
+    pool.additive = additive
+}
+
+pub fn DecalPool.set_emissive(mut pool: DecalPool, r: f32, g: f32, b: f32) {
+    pool.em_r = sanitize_em(r)
+    pool.em_g = sanitize_em(g)
+    pool.em_b = sanitize_em(b)
 }
 
 pub fn DecalPool.clear(mut pool: DecalPool) {
@@ -145,13 +163,17 @@ pub fn DecalPool.step(mut pool: DecalPool, dt: f32) -> u32 {
     alive
 }
 
-pub fn DecalPool.emit_mesh(
+priv fn DecalPool.emit_mesh_with(
     pool: DecalPool,
     mut w: gota.render.CmdWriter,
     mut cmd: [u32],
     mut data: [f32],
     mut idx: [u32],
     mesh_id: u32,
+    flags: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
 ) -> u32 {
     if pool.alive_count == 0 { return 0 }
     let mb = gota.render.MeshBuilder.begin(w)
@@ -178,10 +200,40 @@ pub fn DecalPool.emit_mesh(
     }
     if emitted == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
-    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
     w.emit_draw_mesh(
         mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
-        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_UNLIT,
+        1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
     )
     emitted
+}
+
+pub fn DecalPool.emit_mesh(
+    pool: DecalPool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    mesh_id: u32,
+) -> u32 {
+    pool.emit_mesh_with(
+        mut w, mut cmd, mut data, mut idx, mesh_id,
+        vfx_blend_flags(pool.additive), pool.em_r, pool.em_g, pool.em_b,
+    )
+}
+
+pub fn DecalPool.emit_additive(
+    pool: DecalPool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    mesh_id: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
+) -> u32 {
+    pool.emit_mesh_with(
+        mut w, mut cmd, mut data, mut idx, mesh_id,
+        vfx_blend_flags(true), em_r, em_g, em_b,
+    )
 }

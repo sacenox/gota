@@ -77,7 +77,19 @@ test "win32 utf16 roundtrip, vk mapping, and NativeSurface.Win32 equality" {
     assert win32_vk_to_keysym(0x57u32) == 0x0077u32
     assert win32_vk_to_keysym(0x35u32) == 0x0035u32
     assert win32_vk_to_keysym(0x65u32) == 0xffb5u32
-    assert win32_vk_to_keysym(0x10u32) == 0xffe1u32
+    assert win32_vk_to_keysym(0x10u32) == KEY_SHIFT_L
+    assert win32_vk_to_keysym(0xA0u32) == KEY_SHIFT_L
+    assert win32_vk_to_keysym(0xA1u32) == KEY_SHIFT_R
+    assert win32_vk_to_keysym(0x11u32) == KEY_CONTROL_L
+    assert win32_vk_to_keysym(0xA2u32) == KEY_CONTROL_L
+    assert win32_vk_to_keysym(0xA3u32) == KEY_CONTROL_R
+
+    assert evdev_scancode_to_keysym(29u32) == KEY_CONTROL_L
+    assert evdev_scancode_to_keysym(97u32) == KEY_CONTROL_R
+    assert evdev_scancode_to_keysym(42u32) == KEY_SHIFT_L
+    assert evdev_scancode_to_keysym(54u32) == KEY_SHIFT_R
+    assert evdev_scancode_to_keysym(17u32) == 0x0077u32
+    assert evdev_scancode_to_keysym(57u32) == KEY_SPACE
 
     let s1 = NativeSurface.Win32 { hwnd: 0x1000u64, hdc: 0x2000u64 }
     let s2 = NativeSurface.Win32 { hwnd: 0x1000u64, hdc: 0x2000u64 }

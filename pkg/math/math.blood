@@ -45,6 +45,14 @@ pub struct Ray3 {
 
 @repr(C)
 @derive(Copy)
+pub struct RayHit {
+    pub t: f32
+    pub point: Vec3
+    pub normal: Vec3
+}
+
+@repr(C)
+@derive(Copy)
 pub struct Spring {
     pub value: f32
     pub target: f32
@@ -682,4 +690,152 @@ pub fn ray_hit_local_box(ray: Ray3, model: Mat4, lo: Vec3, hi: Vec3, max_t: f32)
 pub fn project_screen(vp: Mat4, p: Vec3, width: f32, height: f32) -> (f32, f32) {
     let ndc = mat4_transform_point(vp, p)
     ((ndc.x + 1.0) * 0.5 * width, (1.0 - ndc.y) * 0.5 * height)
+}
+
+pub fn project_screen_checked(vp: Mat4, p: Vec3, width: f32, height: f32) -> Option<Vec3> {
+    if !vec3_finite(p) || width - width != 0.0 || height - height != 0.0 {
+        return .None
+    }
+    let m = vp.m
+    let cx = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
+    let cy = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]
+    let cz = m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]
+    let cw = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    if !(cw > 1.0e-5) || cw - cw != 0.0 {
+        return .None
+    }
+    let inv_w = 1.0 / cw
+    let ndc_x = cx * inv_w
+    let ndc_y = cy * inv_w
+    let ndc_z = cz * inv_w
+    if ndc_x - ndc_x != 0.0 || ndc_y - ndc_y != 0.0 || ndc_z - ndc_z != 0.0 {
+        return .None
+    }
+    let sx = (ndc_x + 1.0) * 0.5 * width
+    let sy = (1.0 - ndc_y) * 0.5 * height
+    .Some(vec3(sx, sy, ndc_z))
+}
+
+priv fn vec3_finite(v: Vec3) -> bool {
+    v.x - v.x == 0.0 && v.y - v.y == 0.0 && v.z - v.z == 0.0
+}
+
+pub fn ray_hit_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32, max_t: f32) -> Option<RayHit> {
+    if !vec3_finite(origin) || !vec3_finite(dir) || !vec3_finite(center) {
+        return .None
+    }
+    if !(radius > 0.0) || radius - radius != 0.0 || !(max_t >= 0.0) || max_t - max_t != 0.0 {
+        return .None
+    }
+    let d_len = dir.len()
+    if !(d_len > 1.0e-7) || d_len - d_len != 0.0 {
+        return .None
+    }
+    let d = dir.scale(1.0 / d_len)
+    let oc = origin.sub(center)
+    let c = oc.dot(oc) - radius * radius
+    if c <= 0.0 {
+        return .Some(RayHit {
+            t: 0.0
+            point: origin
+            normal: oc.normalize_or(d.neg())
+        })
+    }
+    let b = oc.dot(d)
+    if b > 0.0 {
+        return .None
+    }
+    let disc = b * b - c
+    if disc < 0.0 {
+        return .None
+    }
+    let t = maxf(-b - sqrtf(disc), 0.0)
+    if t > max_t {
+        return .None
+    }
+    let point = origin.add(d.scale(t))
+    let normal = point.sub(center).normalize_or(d.neg())
+    .Some(RayHit { t, point, normal })
+}
+
+pub fn ray_hit_capsule(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, radius: f32, max_t: f32) -> Option<RayHit> {
+    if !vec3_finite(origin) || !vec3_finite(dir) || !vec3_finite(a) || !vec3_finite(b) {
+        return .None
+    }
+    if !(radius > 0.0) || radius - radius != 0.0 || !(max_t >= 0.0) || max_t - max_t != 0.0 {
+        return .None
+    }
+    let d_len = dir.len()
+    if !(d_len > 1.0e-7) || d_len - d_len != 0.0 {
+        return .None
+    }
+    let d = dir.scale(1.0 / d_len)
+    let ab = b.sub(a)
+    let ab_len = ab.len()
+    if ab_len <= 1.0e-6 {
+        return ray_hit_sphere(origin, d, a, radius, max_t)
+    }
+    let axis = ab.scale(1.0 / ab_len)
+    let oa = origin.sub(a)
+    let h0 = clampf(oa.dot(axis), 0.0, ab_len)
+    let closest0 = a.add(axis.scale(h0))
+    let diff0 = origin.sub(closest0)
+    if diff0.len_sq() <= radius * radius {
+        return .Some(RayHit {
+            t: 0.0
+            point: origin
+            normal: diff0.normalize_or(d.neg())
+        })
+    }
+
+    let best_t = max_t
+    let best_hit: Option<RayHit> = .None
+
+    let d_dot = d.dot(axis)
+    let oa_dot = oa.dot(axis)
+    let d_perp = d.sub(axis.scale(d_dot))
+    let oa_perp = oa.sub(axis.scale(oa_dot))
+    let qa = d_perp.dot(d_perp)
+    let qb = oa_perp.dot(d_perp)
+    let qc = oa_perp.dot(oa_perp) - radius * radius
+    if qa > 1.0e-8 {
+        let disc = qb * qb - qa * qc
+        if disc >= 0.0 {
+            let t0 = (-qb - sqrtf(disc)) / qa
+            if t0 >= 0.0 && t0 <= best_t {
+                let h = oa_dot + t0 * d_dot
+                if h >= 0.0 && h <= ab_len {
+                    let point = origin.add(d.scale(t0))
+                    let axis_pt = a.add(axis.scale(h))
+                    best_t = t0
+                    best_hit = .Some(RayHit {
+                        t: t0
+                        point
+                        normal: point.sub(axis_pt).normalize_or(d.neg())
+                    })
+                }
+            }
+        }
+    }
+
+    match ray_hit_sphere(origin, d, a, radius, best_t) {
+        .Some(ha) => {
+            if best_hit is .None || ha.t < best_t {
+                best_t = ha.t
+                best_hit = .Some(ha)
+            }
+        }
+        .None => {}
+    }
+
+    match ray_hit_sphere(origin, d, b, radius, best_t) {
+        .Some(hb) => {
+            if best_hit is .None || hb.t < best_t {
+                best_hit = .Some(hb)
+            }
+        }
+        .None => {}
+    }
+
+    best_hit
 }

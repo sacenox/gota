@@ -48,7 +48,8 @@ pub fn map_keysym_to_mask(keycode: u32) -> u32 {
     else if keycode == gota.window.KEY_LEFT { gota.input.KEY_LEFT }
     else if keycode == gota.window.KEY_RIGHT { gota.input.KEY_RIGHT }
     else if keycode == gota.window.KEY_SPACE { gota.input.KEY_SPACE }
-    else if keycode == 0xffe1u32 || keycode == 0xffe2u32 { gota.input.KEY_SHIFT }
+    else if keycode == gota.window.KEY_SHIFT_L || keycode == gota.window.KEY_SHIFT_R { gota.input.KEY_SHIFT }
+    else if keycode == gota.window.KEY_CONTROL_L || keycode == gota.window.KEY_CONTROL_R { gota.input.KEY_CTRL }
     else if keycode == 0x0065u32 || keycode == 0x0045u32 { gota.input.KEY_E }
     else if keycode == 0x0072u32 || keycode == 0x0052u32 { gota.input.KEY_R }
     else if keycode == 0x0071u32 || keycode == 0x0051u32 { gota.input.KEY_Q }
@@ -131,7 +132,7 @@ pub fn InputBridge.begin_frame(mut b: InputBridge) {
 }
 
 pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event]) {
-    let blocked_mods = gota.window.MOD_CTRL | gota.window.MOD_ALT | gota.window.MOD_SUPER
+    let blocked_mods = gota.window.MOD_ALT | gota.window.MOD_SUPER
     for i in 0u64..events.len {
         match events[i] {
             .CloseRequested => {

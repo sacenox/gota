@@ -153,8 +153,10 @@ pub fn win32_vk_to_keysym(vk: u32) -> u32 {
     else if vk == 0x26u32 { KEY_UP }
     else if vk == 0x27u32 { KEY_RIGHT }
     else if vk == 0x28u32 { KEY_DOWN }
-    else if vk == 0x10u32 || vk == 0xA0u32 { 0xffe1u32 }
-    else if vk == 0xA1u32 { 0xffe2u32 }
+    else if vk == 0x10u32 || vk == 0xA0u32 { KEY_SHIFT_L }
+    else if vk == 0xA1u32 { KEY_SHIFT_R }
+    else if vk == 0x11u32 || vk == 0xA2u32 { KEY_CONTROL_L }
+    else if vk == 0xA3u32 { KEY_CONTROL_R }
     else if vk >= 0x41u32 && vk <= 0x5Au32 { vk + 32u32 }
     else if vk >= 0x30u32 && vk <= 0x39u32 { vk }
     else if vk >= 0x60u32 && vk <= 0x69u32 { 0xffb0u32 + (vk - 0x60u32) }
@@ -452,9 +454,10 @@ pub fn win32_wndproc(hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> i64 {
             return 0i64
         } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
             let vk = (wparam & 0xFFFFu64).to_u32()
-            let scancode = ((lparam.to_u64() >> 16) & 0xFFu64).to_u32()
+            let lp = lparam.to_u64()
+            let scancode = ((lp >> 16) & 0xFFu64).to_u32()
             let mods = win32_query_mods(inbox.get_key_state)
-            let sym = win32_vk_to_keysym(vk)
+            let sym = if vk == 0x11u32 && ((lp >> 24) & 1u64) != 0u64 { KEY_CONTROL_R } else { win32_vk_to_keysym(vk) }
             inbox.events.push(Event.KeyDown { scancode, keycode: sym, mods })
             let d_fp = inbox.def_window_proc_w
             let _ = std.hot.try_box_put<Win32Inbox>(box_id, move inbox)
@@ -464,9 +467,10 @@ pub fn win32_wndproc(hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> i64 {
             return 0i64
         } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
             let vk = (wparam & 0xFFFFu64).to_u32()
-            let scancode = ((lparam.to_u64() >> 16) & 0xFFu64).to_u32()
+            let lp = lparam.to_u64()
+            let scancode = ((lp >> 16) & 0xFFu64).to_u32()
             let mods = win32_query_mods(inbox.get_key_state)
-            let sym = win32_vk_to_keysym(vk)
+            let sym = if vk == 0x11u32 && ((lp >> 24) & 1u64) != 0u64 { KEY_CONTROL_R } else { win32_vk_to_keysym(vk) }
             inbox.events.push(Event.KeyUp { scancode, keycode: sym, mods })
             let _ = std.hot.try_box_put<Win32Inbox>(box_id, move inbox)
             return 0i64

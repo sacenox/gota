@@ -35,6 +35,10 @@ pub struct RibbonTrail {
     pub head: u32
     pub count: u32
     pub min_spacing: f32
+    pub em_r: f32
+    pub em_g: f32
+    pub em_b: f32
+    pub additive: bool
 }
 
 pub const EMPTY_RIBBON_TRAIL: RibbonTrail = RibbonTrail {
@@ -42,12 +46,26 @@ pub const EMPTY_RIBBON_TRAIL: RibbonTrail = RibbonTrail {
     head: 0
     count: 0
     min_spacing: 0.08
+    em_r: 0.0
+    em_g: 0.0
+    em_b: 0.0
+    additive: false
 }
 
 pub fn RibbonTrail.new(min_spacing: f32) -> RibbonTrail {
     let r = EMPTY_RIBBON_TRAIL
     r.min_spacing = gota.math.maxf(min_spacing, 0.005)
     r
+}
+
+pub fn RibbonTrail.set_additive(mut trail: RibbonTrail, additive: bool) {
+    trail.additive = additive
+}
+
+pub fn RibbonTrail.set_emissive(mut trail: RibbonTrail, r: f32, g: f32, b: f32) {
+    trail.em_r = sanitize_em(r)
+    trail.em_g = sanitize_em(g)
+    trail.em_b = sanitize_em(b)
 }
 
 pub fn RibbonTrail.clear(mut trail: RibbonTrail) {
@@ -133,7 +151,7 @@ priv fn ribbon_tangent(trail: RibbonTrail, i: u64, n: u64) -> gota.math.Vec3 {
     raw.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
 }
 
-pub fn RibbonTrail.emit_mesh(
+priv fn RibbonTrail.emit_mesh_with(
     trail: RibbonTrail,
     mut w: gota.render.CmdWriter,
     mut cmd: [u32],
@@ -141,6 +159,10 @@ pub fn RibbonTrail.emit_mesh(
     mut idx: [u32],
     cam_pos: gota.math.Vec3,
     mesh_id: u32,
+    flags: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
 ) -> u32 {
     let n = trail.count.to_u64()
     if n < 2 { return 0 }
@@ -182,12 +204,44 @@ pub fn RibbonTrail.emit_mesh(
     }
     if emitted_segs == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
-    let flags = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
     w.emit_draw_mesh(
         mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
-        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_UNLIT,
+        1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
     )
     emitted_segs
+}
+
+pub fn RibbonTrail.emit_mesh(
+    trail: RibbonTrail,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+) -> u32 {
+    trail.emit_mesh_with(
+        mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id,
+        vfx_blend_flags(trail.additive), trail.em_r, trail.em_g, trail.em_b,
+    )
+}
+
+pub fn RibbonTrail.emit_additive(
+    trail: RibbonTrail,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
+) -> u32 {
+    trail.emit_mesh_with(
+        mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id,
+        vfx_blend_flags(true), em_r, em_g, em_b,
+    )
 }
 
 pub fn RibbonTrail.emit_surface_mesh(
@@ -247,9 +301,14 @@ pub fn RibbonTrail.emit_surface_mesh(
     }
     if emitted_segs == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
+    let draw_flags = if trail.additive {
+        (flags & ~gota.render.FLAG_ALPHA_BLEND) | gota.render.FLAG_ADDITIVE
+    } else {
+        flags
+    }
     w.emit_draw_mesh(
-        mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
-        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, shading,
+        mut cmd, mut data, mesh_id, draw_flags, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, sanitize_em(trail.em_r), sanitize_em(trail.em_g), sanitize_em(trail.em_b), shading,
     )
     emitted_segs
 }

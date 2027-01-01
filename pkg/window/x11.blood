@@ -684,7 +684,8 @@ pub fn X11State.poll_events(mut s: X11State, mut out: Vec<Event>) needs { std.Un
             let state = x11_read_u32(s.ev_buf, 80u64)
             let raw_kc = x11_read_u32(s.ev_buf, 84u64)
             let scancode = if raw_kc >= 8u32 { raw_kc - 8u32 } else { raw_kc }
-            let keysym = WindowSys.x_lookup_keysym(s.procs.lookup_keysym, s.ev_buf, 0).to_u32()
+            let raw_sym = WindowSys.x_lookup_keysym(s.procs.lookup_keysym, s.ev_buf, 0).to_u32()
+            let keysym = if raw_sym != 0u32 { raw_sym } else { evdev_scancode_to_keysym(scancode) }
             let mods = x11_mods(state)
             if ev_type == X_KEY_PRESS {
                 out.push(Event.KeyDown { scancode, keycode: keysym, mods })
