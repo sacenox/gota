@@ -1,5 +1,56 @@
 namespace gota.sfx_qa
 
+priv fn build_pcm24_wav(sample_rate: u32, channels: u32, samples: [f32]) -> Vec<u8> {
+    let data_bytes = (samples.len() * 3u64).to_u32()
+    let block_align = channels * 3u32
+    let out = std.bytes.Bytes.with_capacity((44u32 + data_bytes).to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(36u32 + data_bytes)
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(channels.to_u16())
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(sample_rate * block_align)
+    out.push_u16_le(block_align.to_u16())
+    out.push_u16_le(24u16)
+    out.push_str("data")
+    out.push_u32_le(data_bytes)
+    for i in 0u64..samples.len() {
+        let s = std.f64.clamp(samples[i].to_f64(), -1.0, 1.0)
+        let q = std.f64.round(s * 8388607.0).to_i32()
+        let v = if q < 0 { 16777216 + q } else { q }
+        out.push_byte((v & 0xFF).to_u8())
+        out.push_byte(((v >> 8) & 0xFF).to_u8())
+        out.push_byte(((v >> 16) & 0xFF).to_u8())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn build_f32_wav(sample_rate: u32, channels: u32, samples: [f32]) -> Vec<u8> {
+    let data_bytes = (samples.len() * 4u64).to_u32()
+    let block_align = channels * 4u32
+    let out = std.bytes.Bytes.with_capacity((44u32 + data_bytes).to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(36u32 + data_bytes)
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(3u16)
+    out.push_u16_le(channels.to_u16())
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(sample_rate * block_align)
+    out.push_u16_le(block_align.to_u16())
+    out.push_u16_le(32u16)
+    out.push_str("data")
+    out.push_u32_le(data_bytes)
+    for i in 0u64..samples.len() {
+        out.push_u32_le(samples[i].to_bits())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
 test "synth_click passes QA and round-trips through PCM-16 WAV codec" {
     let buf = synth_click(44100)
     let qa = analyze_qa(buf, -0.5)
@@ -10,7 +61,7 @@ test "synth_click passes QA and round-trips through PCM-16 WAV codec" {
     assert qa.peak_dbfs < -3.0 && qa.peak_dbfs > -6.0
 
     let wav = encode_wav_i16(buf)?
-    let decoded = decode_wav_i16(wav)?
+    let decoded = decode_wav(wav)?
     assert decoded.sample_rate == 44100
     assert decoded.channels == 1
     assert decoded.samples.len() == buf.samples.len()
@@ -49,4 +100,141 @@ test "analyze_qa measures DC offset per channel on stereo buffers" {
     let qa = analyze_qa(AudioBuf { sample_rate: 44100, channels: 2, samples: move samples }, -0.5)
     assert !qa.passed
     assert qa.dc_offset > 0.029f32 && qa.dc_offset < 0.031f32
+}
+
+test "decode_wav decodes PCM24, IEEE float32, and IMA-ADPCM mono and stereo WAVs" {
+    let frames: u64 = 1600u64
+    let mono = Vec.with_capacity<f32>(frames)
+    let stereo = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let env = if i < 64u64 {
+            i.to_f64() / 64.0
+        } else if i + 64u64 >= frames {
+            (frames - 1u64 - i).to_f64() / 64.0
+        } else {
+            1.0
+        }
+        let t = i.to_f64() / 48000.0
+        let l = (std.f64.sin(6.283185307179586 * 440.0 * t) * 0.55 * env).to_f32()
+        let r = (std.f64.sin(6.283185307179586 * 660.0 * t) * 0.45 * env).to_f32()
+        mono.push(l)
+        stereo.push(l)
+        stereo.push(r)
+    }
+
+    let wav24_m = build_pcm24_wav(48000u32, 1u32, mono.view_of())
+    let dec24_m = decode_wav(wav24_m.view_of())?
+    assert dec24_m.sample_rate == 48000u32
+    assert dec24_m.channels == 1u32
+    assert dec24_m.samples.len() == frames
+    assert std.f32.abs(dec24_m.samples[400u64] - mono[400u64]) < 0.0001f32
+    assert analyze_qa(dec24_m, -0.2).passed
+
+    let wav24_s = build_pcm24_wav(48000u32, 2u32, stereo.view_of())
+    let dec24_s = decode_wav(wav24_s.view_of())?
+    assert dec24_s.channels == 2u32
+    assert dec24_s.samples.len() == frames * 2u64
+    assert analyze_qa(dec24_s, -0.2).passed
+
+    let wavf32 = build_f32_wav(48000u32, 2u32, stereo.view_of())
+    let decf32 = decode_wav(wavf32.view_of())?
+    assert decf32.sample_rate == 48000u32
+    assert decf32.channels == 2u32
+    assert decf32.samples.len() == frames * 2u64
+    assert std.f32.abs(decf32.samples[801u64] - stereo[801u64]) < 0.00001f32
+    assert analyze_qa(decf32, -0.2).passed
+
+    let bad_f32 = stereo.clone()
+    let z = 0.0f32
+    bad_f32[100u64] = z / z
+    let dec_bad_f32 = decode_wav(build_f32_wav(48000u32, 2u32, bad_f32.view_of()).view_of())?
+    let qa_bad = analyze_qa(dec_bad_f32, -0.2)
+    assert !qa_bad.passed
+    assert qa_bad.non_finite == 1u64
+
+    let ima_m = gota.audio.encode_wav_ima_adpcm(48000u32, stereo.view_of(), false)
+    let dec_ima_m = decode_wav(ima_m.view_of())?
+    assert dec_ima_m.sample_rate == 48000u32
+    assert dec_ima_m.channels == 1u32
+    assert dec_ima_m.samples.len() == frames
+    assert analyze_qa(dec_ima_m, -0.2).passed
+
+    let ima_s = gota.audio.encode_wav_ima_adpcm(48000u32, stereo.view_of(), true)
+    let dec_ima_s = decode_wav(ima_s.view_of())?
+    assert dec_ima_s.sample_rate == 48000u32
+    assert dec_ima_s.channels == 2u32
+    assert dec_ima_s.samples.len() == frames * 2u64
+    let err_sum: f64 = 0.0
+    for i in 0u64..(frames * 2u64) {
+        err_sum += std.f32.abs(dec_ima_s.samples[i] - stereo[i]).to_f64()
+    }
+    assert err_sum / (frames * 2u64).to_f64() < 0.03
+    assert analyze_qa(dec_ima_s, -0.2).passed
+}
+
+test "loop mode checks cyclic wrap seam instead of zeroed endpoints" {
+    let frames: u64 = 1200u64
+    let seamless = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let ph = 6.283185307179586 * 8.0 * i.to_f64() / frames.to_f64()
+        seamless.push((std.f64.cos(ph) * 0.5).to_f32())
+        seamless.push((std.f64.cos(ph + 0.4) * 0.45).to_f32())
+    }
+    let oneshot_qa = analyze_qa_mode(AudioBuf { sample_rate: 48000u32, channels: 2u32, samples: seamless.clone() }, -0.2, false)
+    assert !oneshot_qa.passed
+    assert oneshot_qa.click_count >= 2u64
+
+    let loop_qa = analyze_qa_mode(AudioBuf { sample_rate: 48000u32, channels: 2u32, samples: seamless.clone() }, -0.2, true)
+    assert loop_qa.passed
+    assert loop_qa.click_count == 0u64
+
+    let broken = seamless.clone()
+    broken[(frames - 1u64) * 2u64] = -0.3f32
+    let broken_qa = analyze_qa_mode(AudioBuf { sample_rate: 48000u32, channels: 2u32, samples: move broken }, -0.2, true)
+    assert !broken_qa.passed
+    assert broken_qa.click_count >= 1u64
+}
+
+test "click detection flags isolated spikes and splice steps without false positives on loud bright transients" {
+    let frames: u64 = 2048u64
+    let bright = Vec.with_capacity<f32>(frames)
+    for i in 0u64..frames {
+        let env = if i < 48u64 {
+            i.to_f64() / 48.0
+        } else if i + 128u64 >= frames {
+            (frames - 1u64 - i).to_f64() / 128.0
+        } else {
+            1.0
+        }
+        let t = i.to_f64() / 48000.0
+        let v = std.f64.sin(6.283185307179586 * 9600.0 * t) * 0.89 * env
+        bright.push(v.to_f32())
+    }
+    let bright_qa = analyze_qa(AudioBuf { sample_rate: 48000u32, channels: 1u32, samples: move bright }, -0.2)
+    assert bright_qa.passed
+    assert bright_qa.click_count == 0u64
+    assert bright_qa.peak_dbfs > -1.5f32
+
+    let spiked = Vec.filled<f32>(256u64, 0.0f32)
+    spiked[128u64] = 0.88f32
+    let spike_qa = analyze_qa(AudioBuf { sample_rate: 48000u32, channels: 1u32, samples: move spiked }, -0.2)
+    assert !spike_qa.passed
+    assert spike_qa.click_count == 1u64
+
+    let stepped = Vec.with_capacity<f32>(256u64)
+    for i in 0u64..256u64 {
+        let v = if i < 16u64 {
+            0.48f32 * (i.to_f32() / 16.0f32)
+        } else if i < 128u64 {
+            0.48f32
+        } else if i < 240u64 {
+            -0.50f32
+        } else {
+            -0.50f32 * ((255u64 - i).to_f32() / 16.0f32)
+        }
+        stepped.push(v)
+    }
+    let step_qa = analyze_qa(AudioBuf { sample_rate: 48000u32, channels: 1u32, samples: move stepped }, -0.2)
+    assert !step_qa.passed
+    assert step_qa.click_count == 1u64
 }

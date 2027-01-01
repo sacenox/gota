@@ -24,6 +24,23 @@ pub struct QaReport {
 
 priv const TAU: f64 = 6.283185307179586
 
+priv const IMA_INDEX_TABLE: [i32; 16] = [
+    -1, -1, -1, -1, 2, 4, 6, 8,
+    -1, -1, -1, -1, 2, 4, 6, 8,
+]
+
+priv const IMA_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+]
+
 pub fn db_to_lin(db: f32) -> f32 {
     std.f64.pow(10.0, db.to_f64() / 20.0).to_f32()
 }
@@ -60,11 +77,36 @@ priv fn read_u16_le(b: [u8], at: u64) -> u16 {
     b[at].to_u16() | (b[at + 1].to_u16() << 8)
 }
 
+priv fn read_i16_le(b: [u8], at: u64) -> i32 {
+    let raw = read_u16_le(b, at).to_i32()
+    if raw >= 32768 { raw - 65536 } else { raw }
+}
+
 priv fn read_u32_le(b: [u8], at: u64) -> u32 {
     b[at].to_u32()
         | (b[at + 1].to_u32() << 8)
         | (b[at + 2].to_u32() << 16)
         | (b[at + 3].to_u32() << 24)
+}
+
+priv fn tag4_eq(b: [u8], at: u64, t: str) -> bool {
+    b[at] == t.byte(0u64)
+        && b[at + 1u64] == t.byte(1u64)
+        && b[at + 2u64] == t.byte(2u64)
+        && b[at + 3u64] == t.byte(3u64)
+}
+
+priv fn ima_decode_nibble(code: u8, mut pred: i32, mut idx: i32) -> i32 {
+    let c = (code & 0x0Fu8).to_i32()
+    let step = IMA_STEP_TABLE[idx.to_u64()]
+    let diff = step >> 3
+    if (c & 1) != 0 { diff += step >> 2 }
+    if (c & 2) != 0 { diff += step >> 1 }
+    if (c & 4) != 0 { diff += step }
+    if (c & 8) != 0 { pred -= diff } else { pred += diff }
+    pred = std.num.clamp(pred, -32768, 32767)
+    idx = std.num.clamp(idx + IMA_INDEX_TABLE[c.to_u64()], 0, 88)
+    pred
 }
 
 pub fn finalize_oneshot(mut buf: AudioBuf, target_peak_db: f32) {
@@ -127,7 +169,7 @@ pub fn finalize_oneshot(mut buf: AudioBuf, target_peak_db: f32) {
     }
 }
 
-pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
+pub fn analyze_qa_mode(buf: AudioBuf, max_peak_db: f32, loop_mode: bool) -> QaReport {
     let ch = if buf.channels == 0 { 1u64 } else { buf.channels.to_u64() }
     let frames = buf.samples.len() / ch
     let sr = if buf.sample_rate > 0 { buf.sample_rate.to_u64() } else { 44100 }
@@ -154,15 +196,52 @@ pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
         for c in 0u64..ch {
             let first = buf.samples[c]
             let last = buf.samples[(frames - 1) * ch + c]
-            if is_finite_f32(first) && std.f32.abs(first) > 0.05 { clicks += 1 }
-            if is_finite_f32(last) && std.f32.abs(last) > 0.05 { clicks += 1 }
+            if loop_mode {
+                if is_finite_f32(first) && is_finite_f32(last) && std.f32.abs(last - first) > 0.05 {
+                    clicks += 1
+                }
+            } else {
+                if is_finite_f32(first) && std.f32.abs(first) > 0.05 { clicks += 1 }
+                if is_finite_f32(last) && std.f32.abs(last) > 0.05 { clicks += 1 }
+            }
         }
         for fi in 1u64..frames {
             for c in 0u64..ch {
                 let prev = buf.samples[(fi - 1) * ch + c]
                 let cur = buf.samples[fi * ch + c]
-                if is_finite_f32(prev) && is_finite_f32(cur) && std.f32.abs(cur - prev) > 0.92 {
+                if !is_finite_f32(prev) || !is_finite_f32(cur) { continue }
+                let step = std.f32.abs(cur - prev)
+                let prev_step = if fi >= 2u64 {
+                    let prev2 = buf.samples[(fi - 2) * ch + c]
+                    if is_finite_f32(prev2) { std.f32.abs(prev - prev2) } else { 0.0f32 }
+                } else {
+                    0.0f32
+                }
+                let has_next = fi + 1u64 < frames && is_finite_f32(buf.samples[(fi + 1) * ch + c])
+                let next = if has_next { buf.samples[(fi + 1) * ch + c] } else { cur }
+                let next_step = if has_next { std.f32.abs(next - cur) } else { 0.0f32 }
+                let next2_step = if has_next && fi + 2u64 < frames {
+                    let next2 = buf.samples[(fi + 2) * ch + c]
+                    if is_finite_f32(next2) { std.f32.abs(next2 - next) } else { 0.0f32 }
+                } else {
+                    0.0f32
+                }
+                if step > 0.92f32 && prev_step < step * 0.30f32 && next_step < step * 0.30f32 {
                     clicks += 1
+                } else if has_next {
+                    let d1 = cur - prev
+                    let d2 = next - cur
+                    let ad1 = std.f32.abs(d1)
+                    let ad2 = std.f32.abs(d2)
+                    let max_d = if ad1 > ad2 { ad1 } else { ad2 }
+                    if d1 * d2 < 0.0f32
+                        && ad1 > 0.65f32
+                        && ad2 > 0.65f32
+                        && std.f32.abs(next - prev) < max_d * 0.35f32
+                        && prev_step < ad1 * 0.35f32
+                        && next2_step < ad2 * 0.35f32 {
+                        clicks += 1
+                    }
                 }
             }
         }
@@ -187,6 +266,10 @@ pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
         non_finite
         passed
     }
+}
+
+pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
+    analyze_qa_mode(buf, max_peak_db, false)
 }
 
 pub fn encode_wav_i16(buf: AudioBuf) -> Vec<u8> fails { SfxError } {
@@ -224,57 +307,186 @@ pub fn encode_wav_i16(buf: AudioBuf) -> Vec<u8> fails { SfxError } {
     out
 }
 
-pub fn decode_wav_i16(bytes: [u8]) -> AudioBuf fails { SfxError } {
+priv fn decode_ima_adpcm_samples(
+    bytes: [u8],
+    data_off: u64,
+    data_len: u64,
+    channels: u32,
+    block_align: u16,
+    samples_per_block: u16,
+    fact_samples: u64,
+) -> Vec<f32> fails { SfxError } {
+    let ch = channels.to_u64()
+    let hdr_bytes = ch * 4u64
+    let ba = block_align.to_u64()
+    if ba < hdr_bytes {
+        fail SfxError { message: "IMA-ADPCM block_align $ba smaller than header $hdr_bytes." }
+    }
+    let derived_spb = ((ba - hdr_bytes) * 2u64) / ch + 1u64
+    let spb = if samples_per_block > 0u16 { samples_per_block.to_u64() } else { derived_spb }
+    let full_blocks = if ba > 0u64 { (data_len + ba - 1u64) / ba } else { 0u64 }
+    let out = Vec.with_capacity<f32>(full_blocks * spb * ch)
+    let data_end = data_off + data_len
+    let blk_off = data_off
+
+    while blk_off + hdr_bytes <= data_end {
+        let blk_end = std.num.min(blk_off + ba, data_end)
+        if channels == 1u32 {
+            let pred = read_i16_le(bytes, blk_off)
+            let sidx = std.num.clamp(bytes[blk_off + 2u64].to_i32(), 0, 88)
+            out.push(pred.to_f32() / 32768.0f32)
+            let emitted: u64 = 1u64
+            let p = blk_off + 4u64
+            while p < blk_end && emitted < spb {
+                let b = bytes[p]
+                p += 1u64
+                out.push(ima_decode_nibble(b & 0x0Fu8, mut pred, mut sidx).to_f32() / 32768.0f32)
+                emitted += 1u64
+                if emitted < spb {
+                    out.push(ima_decode_nibble((b >> 4) & 0x0Fu8, mut pred, mut sidx).to_f32() / 32768.0f32)
+                    emitted += 1u64
+                }
+            }
+        } else {
+            let pred_l = read_i16_le(bytes, blk_off)
+            let sidx_l = std.num.clamp(bytes[blk_off + 2u64].to_i32(), 0, 88)
+            let pred_r = read_i16_le(bytes, blk_off + 4u64)
+            let sidx_r = std.num.clamp(bytes[blk_off + 6u64].to_i32(), 0, 88)
+            out.push(pred_l.to_f32() / 32768.0f32)
+            out.push(pred_r.to_f32() / 32768.0f32)
+            let emitted: u64 = 1u64
+            let p = blk_off + 8u64
+            let left_blk: [f32; 8] = [0.0f32; 8]
+            let right_blk: [f32; 8] = [0.0f32; 8]
+            while p + 8u64 <= blk_end && emitted < spb {
+                for j in 0u64..4u64 {
+                    let bl = bytes[p + j]
+                    left_blk[j * 2u64] = ima_decode_nibble(bl & 0x0Fu8, mut pred_l, mut sidx_l).to_f32() / 32768.0f32
+                    left_blk[j * 2u64 + 1u64] = ima_decode_nibble((bl >> 4) & 0x0Fu8, mut pred_l, mut sidx_l).to_f32() / 32768.0f32
+                }
+                for j in 0u64..4u64 {
+                    let br = bytes[p + 4u64 + j]
+                    right_blk[j * 2u64] = ima_decode_nibble(br & 0x0Fu8, mut pred_r, mut sidx_r).to_f32() / 32768.0f32
+                    right_blk[j * 2u64 + 1u64] = ima_decode_nibble((br >> 4) & 0x0Fu8, mut pred_r, mut sidx_r).to_f32() / 32768.0f32
+                }
+                p += 8u64
+                for k in 0u64..8u64 {
+                    if emitted >= spb { break }
+                    out.push(left_blk[k])
+                    out.push(right_blk[k])
+                    emitted += 1u64
+                }
+            }
+        }
+        blk_off += ba
+    }
+
+    if fact_samples > 0u64 && fact_samples * ch < out.len() {
+        out.truncate(fact_samples * ch)
+    }
+    move out
+}
+
+pub fn decode_wav(bytes: [u8]) -> AudioBuf fails { SfxError } {
     if bytes.len < 44 {
         fail SfxError { message: "WAV buffer shorter than 44-byte header." }
     }
-    if bytes[0] != 82 || bytes[1] != 73 || bytes[2] != 70 || bytes[3] != 70 {
+    if !tag4_eq(bytes, 0u64, "RIFF") {
         fail SfxError { message: "Input misses RIFF signature." }
     }
-    if bytes[8] != 87 || bytes[9] != 65 || bytes[10] != 86 || bytes[11] != 69 {
+    if !tag4_eq(bytes, 8u64, "WAVE") {
         fail SfxError { message: "Input misses WAVE signature." }
     }
+
     let pos: u64 = 12
+    let audio_fmt: u16 = 0
     let channels: u32 = 0
     let sample_rate: u32 = 0
+    let block_align: u16 = 0
     let bits: u32 = 0
-    let samples: Vec<f32> = []
-    let found_data = false
+    let samples_per_block: u16 = 0
+    let fact_samples: u64 = 0
+    let data_off: u64 = 0
+    let data_len: u64 = 0
+    let has_fmt = false
+    let has_data = false
 
     while pos + 8 <= bytes.len {
-        let c0 = bytes[pos]
-        let c1 = bytes[pos + 1]
-        let c2 = bytes[pos + 2]
-        let c3 = bytes[pos + 3]
         let clen = read_u32_le(bytes, pos + 4).to_u64()
         let body = pos + 8
         if body + clen > bytes.len { break }
-        if c0 == 102 && c1 == 109 && c2 == 116 && c3 == 32 {
-            let audio_fmt = read_u16_le(bytes, body)
-            if audio_fmt != 1 {
-                fail SfxError { message: "Unsupported WAV format code $audio_fmt (expected PCM 1)." }
+        if tag4_eq(bytes, pos, "fmt ") {
+            if clen < 16 {
+                fail SfxError { message: "WAV fmt chunk shorter than 16 bytes." }
             }
+            audio_fmt = read_u16_le(bytes, body)
             channels = read_u16_le(bytes, body + 2).to_u32()
             sample_rate = read_u32_le(bytes, body + 4)
+            block_align = read_u16_le(bytes, body + 12)
             bits = read_u16_le(bytes, body + 14).to_u32()
-            if bits != 16 {
-                fail SfxError { message: "Unsupported WAV bit depth $bits (expected 16-bit PCM)." }
+            if audio_fmt == 0xFFFEu16 && clen >= 40 {
+                audio_fmt = read_u16_le(bytes, body + 24)
+            } else if clen >= 20 && read_u16_le(bytes, body + 16) >= 2 {
+                samples_per_block = read_u16_le(bytes, body + 18)
             }
-        } else if c0 == 100 && c1 == 97 && c2 == 116 && c3 == 97 {
-            let count = clen / 2
-            samples = Vec.with_capacity<f32>(count)
-            for i in 0u64..count {
-                let raw = read_u16_le(bytes, body + i * 2).to_i32()
-                let signed = if raw >= 32768 { raw - 65536 } else { raw }
-                samples.push((signed.to_f64() / 32767.0).to_f32())
+            has_fmt = true
+        } else if tag4_eq(bytes, pos, "fact") {
+            if clen >= 4 {
+                fact_samples = read_u32_le(bytes, body).to_u64()
             }
-            found_data = true
+        } else if tag4_eq(bytes, pos, "data") {
+            data_off = body
+            data_len = clen
+            has_data = true
         }
-        pos = body + clen + (clen % 2)
+        pos = body + clen + (clen & 1u64)
     }
-    if !found_data || sample_rate == 0 || channels == 0 {
+
+    if !has_fmt || !has_data {
         fail SfxError { message: "WAV input misses fmt or data chunk." }
     }
+    if channels != 1 && channels != 2 {
+        fail SfxError { message: "Unsupported WAV channel count $channels (expected 1 or 2)." }
+    }
+    if sample_rate == 0 {
+        fail SfxError { message: "WAV sample_rate cannot equal zero." }
+    }
+
+    let samples: Vec<f32> = if audio_fmt == 0x0011u16 {
+        if bits != 4 {
+            fail SfxError { message: "Unsupported IMA-ADPCM bit depth $bits (expected 4)." }
+        }
+        decode_ima_adpcm_samples(bytes, data_off, data_len, channels, block_align, samples_per_block, fact_samples)?
+    } else if audio_fmt == 1u16 && bits == 16 {
+        let count = data_len / 2
+        let out = Vec.with_capacity<f32>(count)
+        for i in 0u64..count {
+            out.push(read_i16_le(bytes, data_off + i * 2).to_f32() / 32768.0f32)
+        }
+        move out
+    } else if audio_fmt == 1u16 && bits == 24 {
+        let count = data_len / 3
+        let out = Vec.with_capacity<f32>(count)
+        for i in 0u64..count {
+            let p = data_off + i * 3
+            let raw = bytes[p].to_i32()
+                | (bytes[p + 1].to_i32() << 8)
+                | (bytes[p + 2].to_i32() << 16)
+            let signed = if raw >= 8388608 { raw - 16777216 } else { raw }
+            out.push(signed.to_f32() / 8388608.0f32)
+        }
+        move out
+    } else if audio_fmt == 3u16 && bits == 32 {
+        let count = data_len / 4
+        let out = Vec.with_capacity<f32>(count)
+        for i in 0u64..count {
+            out.push(std.f32.from_bits(read_u32_le(bytes, data_off + i * 4)))
+        }
+        move out
+    } else {
+        fail SfxError { message: "Unsupported WAV format $audio_fmt with $bits bits (expected PCM16, PCM24, IEEE float32, or IMA-ADPCM)." }
+    }
+
     AudioBuf { sample_rate, channels, samples: move samples }
 }
 
@@ -321,12 +533,12 @@ priv fn parent_dir(path: str) -> str {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, SfxError } {
     let args = std.os.args()
     if args.len() >= 1 && (args[0] == "-h" || args[0] == "--help") {
-        std.sys.Stdio.write_out("Usage: sfx_qa check <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]\n")?
+        std.sys.Stdio.write_out("Usage: sfx_qa check [--loop] <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]\n")?
         return 0
     }
     if args.len() < 2 {
         fail SfxError {
-            message: "Usage: sfx_qa check <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]"
+            message: "Usage: sfx_qa check [--loop] <file.wav>... | sfx_qa synth-click <out.wav> [--rate 44100]"
         }
     }
     let sub = args[0]
@@ -359,12 +571,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         return 0
     }
     if sub == "check" {
-        let failed: u64 = 0
+        let loop_mode = false
+        let paths: Vec<str> = []
         for i in 1u64..args.len() {
-            let path = args[i]
+            if args[i] == "--loop" {
+                loop_mode = true
+            } else if args[i].len() >= 1 && args[i].byte(0u64) == 45u8 {
+                fail SfxError { message: "Unknown option '${args[i]}'." }
+            } else {
+                paths.push(args[i].clone())
+            }
+        }
+        if paths.len() == 0 {
+            fail SfxError { message: "Usage: sfx_qa check [--loop] <file.wav>..." }
+        }
+        let failed: u64 = 0
+        for i in 0u64..paths.len() {
+            let path = paths[i]
             let bytes = std.sys.Fs.read(path)?
-            let buf = decode_wav_i16(bytes)?
-            let qa = analyze_qa(buf, -0.2)
+            let buf = decode_wav(bytes.view_of())?
+            let qa = analyze_qa_mode(buf, -0.2, loop_mode)
             let pk = ""
             std.text.push_f64(mut pk, qa.peak_dbfs.to_f64(), 1u8)
             let status = if qa.passed { "PASS" } else { "FAIL" }
