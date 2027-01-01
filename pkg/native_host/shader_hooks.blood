@@ -50,6 +50,8 @@ pub fn validate_shader_hooks_3d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.
     ctx.gl.delete_program(p_inst)
     let p_skin = ctx.gl.link_program(GLB_SKIN3D_VS, glb_fs)?
     ctx.gl.delete_program(p_skin)
+    let p_skin_inst = ctx.gl.link_program(GLB_SKIN_INST3D_VS, glb_fs)?
+    ctx.gl.delete_program(p_skin_inst)
     let p_post = ctx.gl.link_program(FULLSCREEN_VS, post_fs)?
     ctx.gl.delete_program(p_post)
 }
