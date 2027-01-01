@@ -22,6 +22,11 @@ pub struct HostCli {
     pub player_name: str = ""
 }
 
+pub struct HostCliExt {
+    pub cli: HostCli
+    pub extra_args: Vec<str>
+}
+
 pub fn HostCli.usage(bin_name: str) -> str {
     "Usage: $bin_name [--display auto|wayland|x11|win32|headless] [--windowed|--borderless|--fullscreen|--mode windowed|borderless|fullscreen] [--audio auto|pulse|alsa|wasapi|null] [--width N] [--height N] [--frames N] [--dump-png PATH] [--assets DIR] [--vsync|--no-vsync] [--host] [--join CODE] [--port N] [--name NAME]\n"
 }
@@ -30,7 +35,7 @@ pub fn HostCli.startup_invite(cli: HostCli) -> str {
     cli.join.clone()
 }
 
-pub fn HostCli.parse(args: [str]) -> HostCli fails {
+priv fn parse_host_cli_inner(args: [str], allow_extra: bool) -> HostCliExt fails {
     HostUtilError,
     std.Malformed,
     std.Overflow,
@@ -52,14 +57,23 @@ pub fn HostCli.parse(args: [str]) -> HostCli fails {
     let join = ""
     let bind_port: u16 = 0u16
     let player_name = ""
+    let extra_args: Vec<str> = []
 
     let i: u64 = 0u64
     while i < args.len {
         let a = args[i]
-        if a == "-h" || a == "--help" {
+        if allow_extra && a == "--" {
+            for j in (i + 1u64)..args.len {
+                extra_args.push(args[j].clone())
+            }
+            break
+        } else if a == "-h" || a == "--help" {
             show_help = true
             i += 1u64
-        } else if a == "--display" && i + 1u64 < args.len {
+        } else if a == "--display" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             display = gota.window.DisplayBackend.parse(args[i + 1u64])?
             i += 2u64
         } else if a == "--windowed" {
@@ -71,25 +85,46 @@ pub fn HostCli.parse(args: [str]) -> HostCli fails {
         } else if a == "--fullscreen" {
             display_mode = .Fullscreen
             i += 1u64
-        } else if a == "--mode" && i + 1u64 < args.len {
+        } else if a == "--mode" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             display_mode = gota.window.DisplayMode.parse(args[i + 1u64])?
             i += 2u64
-        } else if a == "--audio" && i + 1u64 < args.len {
+        } else if a == "--audio" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             audio = gota.audio_out.AudioBackend.parse(args[i + 1u64])?
             i += 2u64
-        } else if a == "--frames" && i + 1u64 < args.len {
+        } else if a == "--frames" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             frames = std.num.parse_u64(args[i + 1u64])?
             i += 2u64
-        } else if a == "--dump-png" && i + 1u64 < args.len {
+        } else if a == "--dump-png" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             dump_png = args[i + 1u64].clone()
             i += 2u64
-        } else if a == "--width" && i + 1u64 < args.len {
+        } else if a == "--width" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             width = std.num.parse_u32(args[i + 1u64])?
             i += 2u64
-        } else if a == "--height" && i + 1u64 < args.len {
+        } else if a == "--height" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             height = std.num.parse_u32(args[i + 1u64])?
             i += 2u64
-        } else if (a == "--assets" || a == "--asset-dir") && i + 1u64 < args.len {
+        } else if a == "--assets" || a == "--asset-dir" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             asset_dir = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--vsync" {
@@ -103,15 +138,27 @@ pub fn HostCli.parse(args: [str]) -> HostCli fails {
         } else if a == "--host" {
             host = true
             i += 1u64
-        } else if (a == "--join" || a == "+connect_lobby") && i + 1u64 < args.len {
+        } else if a == "--join" || a == "+connect_lobby" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             join = args[i + 1u64].clone()
             i += 2u64
-        } else if a == "--port" && i + 1u64 < args.len {
+        } else if a == "--port" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             bind_port = std.num.parse_u16(args[i + 1u64])?
             i += 2u64
-        } else if a == "--name" && i + 1u64 < args.len {
+        } else if a == "--name" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
             player_name = args[i + 1u64].clone()
             i += 2u64
+        } else if allow_extra {
+            extra_args.push(a.clone())
+            i += 1u64
         } else {
             fail HostUtilError { message: "Unknown or incomplete argument '$a'. Pass --help for usage." }
         }
@@ -121,22 +168,81 @@ pub fn HostCli.parse(args: [str]) -> HostCli fails {
         vsync = false
     }
 
-    HostCli {
-        display
-        display_mode
-        audio
-        frames
-        dump_png: move dump_png
-        width
-        height
-        vsync
-        show_help
-        asset_dir: move asset_dir
-        host
-        join: move join
-        bind_port
-        player_name: move player_name
+    HostCliExt {
+        cli: HostCli {
+            display
+            display_mode
+            audio
+            frames
+            dump_png: move dump_png
+            width
+            height
+            vsync
+            show_help
+            asset_dir: move asset_dir
+            host
+            join: move join
+            bind_port
+            player_name: move player_name
+        }
+        extra_args: move extra_args
     }
+}
+
+pub fn HostCli.parse(args: [str]) -> HostCli fails {
+    HostUtilError,
+    std.Malformed,
+    std.Overflow,
+    gota.window.WindowError,
+    gota.audio_out.AudioError,
+} {
+    let ext = parse_host_cli_inner(args, false)?
+    ext.cli
+}
+
+pub fn HostCli.parse_ext(args: [str]) -> HostCliExt fails {
+    HostUtilError,
+    std.Malformed,
+    std.Overflow,
+    gota.window.WindowError,
+    gota.audio_out.AudioError,
+} {
+    parse_host_cli_inner(args, true)?
+}
+
+pub fn extra_flag_value(extra_args: [str], flag: str) -> Option<str> {
+    if flag.len() == 0u64 {
+        return .None
+    }
+    let eq_prefix = "${flag}="
+    let found: Option<str> = .None
+    let i: u64 = 0u64
+    while i < extra_args.len {
+        let a = extra_args[i]
+        if a == flag {
+            if i + 1u64 < extra_args.len {
+                found = .Some(extra_args[i + 1u64].clone())
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+        } else if a.starts_with(eq_prefix) {
+            found = .Some(a[eq_prefix.len()..a.len()].clone())
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    found
+}
+
+pub fn has_extra_flag(extra_args: [str], flag: str) -> bool {
+    for i in 0u64..extra_args.len {
+        if extra_args[i] == flag {
+            return true
+        }
+    }
+    false
 }
 
 priv fn parent_dir_str(path: str) -> str {
@@ -232,9 +338,9 @@ pub fn format_host_error(e: HostError) -> str {
     }
 }
 
-pub fn parse_host_cli(args: [str]) -> HostCli fails { HostUtilError } {
+priv fn parse_host_cli_wrapped(args: [str], allow_extra: bool) -> HostCliExt fails { HostUtilError } {
     try {
-        HostCli.parse(args)?
+        parse_host_cli_inner(args, allow_extra)?
     } catch {
         HostUtilError { message } => fail HostUtilError { message }
         std.Malformed { .. } => fail HostUtilError { message: "Malformed numeric CLI argument. Pass --help for usage." }
@@ -252,6 +358,15 @@ pub fn parse_host_cli(args: [str]) -> HostCli fails { HostUtilError } {
         gota.audio_out.AudioError.MalformedWav { detail } => fail HostUtilError { message: format_audio_error(.MalformedWav { detail }) }
         gota.audio_out.AudioError.InvalidState { detail } => fail HostUtilError { message: format_audio_error(.InvalidState { detail }) }
     }
+}
+
+pub fn parse_host_cli(args: [str]) -> HostCli fails { HostUtilError } {
+    let ext = parse_host_cli_wrapped(args, false)?
+    ext.cli
+}
+
+pub fn parse_host_cli_ext(args: [str]) -> HostCliExt fails { HostUtilError } {
+    parse_host_cli_wrapped(args, true)?
 }
 
 pub struct PreloadedClip {
