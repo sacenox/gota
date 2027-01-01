@@ -70,6 +70,7 @@ pub const EMPTY_GAMEPAD: GamepadState = GamepadState {
 @derive(Copy)
 pub struct InputState {
     pub keys: u32
+    pub pressed_mask: u32
     pub pad: GamepadState
     pub look_dx: f32
     pub look_dy: f32
@@ -90,6 +91,7 @@ pub struct InputState {
 
 pub const EMPTY_INPUT_STATE: InputState = InputState {
     keys: 0
+    pressed_mask: 0
     pad: EMPTY_GAMEPAD
     look_dx: 0.0
     look_dy: 0.0
@@ -124,6 +126,7 @@ pub fn apply_deadzone(v: f32, deadzone: f32) -> f32 {
 
 pub fn InputState.clear_all(mut s: InputState) {
     s.keys = 0
+    s.pressed_mask = 0
     s.pad.lx = 0.0
     s.pad.ly = 0.0
     s.pad.rx = 0.0
@@ -152,7 +155,9 @@ pub fn InputState.is_key_down(s: InputState, mask: u32) -> bool {
 pub fn InputState.on_scancode(mut s: InputState, mask: u32, down: bool) {
     let was_down = (s.keys & mask) != 0
     if down {
+        let rising = mask & ~s.keys
         s.keys = s.keys | mask
+        s.pressed_mask = s.pressed_mask | rising
         if !was_down {
             if (mask & KEY_SPACE) != 0 {
                 s.jump_queued = true
@@ -312,6 +317,24 @@ pub fn InputState.consume_mute(mut s: InputState) -> bool {
     let v = s.mute_queued
     s.mute_queued = false
     v
+}
+
+pub fn InputState.consume_pressed(mut s: InputState, bit: u32) -> bool {
+    let hit = (s.pressed_mask & bit) != 0
+    if hit {
+        s.pressed_mask = s.pressed_mask & ~bit
+    }
+    hit
+}
+
+pub fn InputState.take_pressed(mut s: InputState) -> u32 {
+    let out = s.pressed_mask
+    s.pressed_mask = 0
+    out
+}
+
+pub fn InputState.clear_pressed(mut s: InputState) {
+    s.pressed_mask = 0
 }
 
 pub fn InputState.move_axes(s: InputState) -> (f32, f32) {

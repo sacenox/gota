@@ -167,3 +167,41 @@ test "digit scancode masks KEY_1..KEY_9 and KEY_0 occupy distinct bits and track
     assert !s.is_key_down(KEY_5)
     assert s.is_key_down(KEY_1) && s.is_key_down(KEY_0)
 }
+
+test "pressed_mask latches sub-frame down+up taps on KEY_1..KEY_4 and consumes once" {
+    let s = InputState.new()
+    s.on_scancode(KEY_1, true)
+    s.on_scancode(KEY_1, false)
+    s.on_scancode(KEY_2, true)
+    s.on_scancode(KEY_2, false)
+    s.on_scancode(KEY_3, true)
+    s.on_scancode(KEY_3, false)
+    s.on_scancode(KEY_4, true)
+    s.on_scancode(KEY_4, false)
+
+    assert s.keys == 0
+    assert s.consume_pressed(KEY_1)
+    assert !s.consume_pressed(KEY_1)
+    assert s.consume_pressed(KEY_2)
+    assert !s.consume_pressed(KEY_2)
+    assert s.take_pressed() == (KEY_3 | KEY_4)
+    assert s.take_pressed() == 0
+    assert !s.consume_pressed(KEY_3)
+    assert !s.consume_pressed(KEY_4)
+
+    s.on_scancode(KEY_1, true)
+    assert s.consume_pressed(KEY_1)
+    s.on_scancode(KEY_1, true)
+    assert !s.consume_pressed(KEY_1)
+    s.on_scancode(KEY_1, false)
+
+    s.on_scancode(KEY_2, true)
+    s.clear_pressed()
+    assert s.pressed_mask == 0
+    assert !s.consume_pressed(KEY_2)
+
+    s.on_scancode(KEY_3, true)
+    s.clear_all()
+    assert s.pressed_mask == 0
+    assert s.keys == 0
+}

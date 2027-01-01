@@ -1457,3 +1457,38 @@ test "preload_wav_cues, send_preloaded_cues, error formatters, parse_host_cli, a
         assert bridge.input.coyote_timer > 0.0f32
     }
 }
+
+test "InputBridge propagates sub-frame KEY_1..KEY_4 taps through sync_into and commit_from without double-fires" {
+    let bridge = InputBridge.new(1280u32, 720u32)
+    let game_input = gota.input.InputState.new()
+    bridge.apply_events([
+        gota.window.Event.KeyDown { scancode: 0u32, keycode: 0x0031u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 0u32, keycode: 0x0031u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 0u32, keycode: 0x0032u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 0u32, keycode: 0x0032u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 0u32, keycode: 0x0033u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 0u32, keycode: 0x0033u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 0u32, keycode: 0x0034u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 0u32, keycode: 0x0034u32, mods: 0u32 },
+    ])
+    bridge.sync_into(mut game_input)
+    assert game_input.keys == 0u32
+    assert game_input.consume_pressed(gota.input.KEY_1)
+    assert game_input.consume_pressed(gota.input.KEY_2)
+    assert !game_input.consume_pressed(gota.input.KEY_1)
+    bridge.commit_from(game_input)
+    assert bridge.input.pressed_mask == (gota.input.KEY_3 | gota.input.KEY_4)
+
+    bridge.begin_frame()
+    bridge.sync_into(mut game_input)
+    assert !game_input.consume_pressed(gota.input.KEY_1)
+    assert !game_input.consume_pressed(gota.input.KEY_2)
+    assert game_input.consume_pressed(gota.input.KEY_3)
+    assert game_input.consume_pressed(gota.input.KEY_4)
+    bridge.commit_from(game_input)
+    assert bridge.input.pressed_mask == 0u32
+
+    bridge.begin_frame()
+    bridge.sync_into(mut game_input)
+    assert game_input.take_pressed() == 0u32
+}

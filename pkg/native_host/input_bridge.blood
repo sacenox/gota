@@ -238,6 +238,10 @@ pub fn InputBridge.sync_into(mut b: InputBridge, mut dst: gota.input.InputState)
         dst.mute_queued = true
         b.input.mute_queued = false
     }
+    if b.input.pressed_mask != 0u32 {
+        dst.pressed_mask = dst.pressed_mask | b.input.pressed_mask
+        b.input.pressed_mask = 0u32
+    }
 }
 
 pub fn InputBridge.commit_from(mut b: InputBridge, src: gota.input.InputState) {
@@ -248,6 +252,7 @@ pub fn InputBridge.commit_from(mut b: InputBridge, src: gota.input.InputState) {
     b.input.restart_queued = src.restart_queued
     b.input.pause_queued = src.pause_queued
     b.input.mute_queued = src.mute_queued
+    b.input.pressed_mask = src.pressed_mask
     b.input.coyote_timer = src.coyote_timer
     b.input.jump_buffer_timer = src.jump_buffer_timer
 }
