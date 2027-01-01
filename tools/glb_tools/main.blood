@@ -3,7 +3,7 @@ namespace gota.glb_tools
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, ToolError } {
     let args = std.os.args()
     if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
-        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|collision> [args...]\n")?
+        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|collision|nav> [args...]\n")?
         return if args.len() < 1 { 1 } else { 0 }
     }
     let sub = args[0]
@@ -103,6 +103,62 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
         }
         let (tc, nc) = run_collision(cfg)?
         std.sys.Stdio.write_out("Exported collision ($tc tris, $nc BVH nodes)\n")?
+        return 0
+    }
+    if sub == "nav" {
+        let cfg = default_nav_bake_config()
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--out-bin" && i + 1u64 < args.len() {
+                cfg.out_bin = args[i + 1u64].clone()
+                i += 2u64
+            } else if (a == "--out-blood" || a == "--out") && i + 1u64 < args.len() {
+                cfg.out_blood = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--namespace" && i + 1u64 < args.len() {
+                cfg.namespace_name = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--radius" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.radius = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if a == "--height" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.height = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if a == "--max-slope" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.max_slope_deg = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if a == "--step-height" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.step_height = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if a == "--cell-size" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.cell_size = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if a == "--cell-height" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.cell_height = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if a == "--scale" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                cfg.scale = c.as_f64()?.to_f32()
+                i += 2u64
+            } else if cfg.input_path.len() == 0u64 {
+                cfg.input_path = a.clone()
+                i += 1u64
+            } else {
+                fail ToolError { message: "Unknown or duplicate nav argument '$a'." }
+            }
+        }
+        if cfg.input_path.len() == 0u64 || (cfg.out_bin.len() == 0u64 && cfg.out_blood.len() == 0u64) {
+            fail ToolError { message: "Usage: glb_tools nav <input.glb|scene.json|input.gcol> --out-bin <out.gnav> [--out-blood <out.blood>] [--namespace NS] [--radius 0.45] [--height 2.0] [--max-slope 45.0] [--step-height 0.45] [--cell-size 0.35] [--cell-height 0.15] [--scale 1.0]" }
+        }
+        let stats = run_nav(cfg)?
+        std.sys.Stdio.write_out("Exported navmesh (${stats.poly_count} polys, ${stats.vert_count} verts, ${stats.layer_count} layers, ${stats.byte_count} bytes)\n")?
         return 0
     }
     fail ToolError { message: "Unknown subcommand '$sub'." }

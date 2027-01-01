@@ -8,5 +8,6 @@ Package {
         Dep { name: "gota.math", caps: [] }
         Dep { name: "gota.gltf", caps: [] }
         Dep { name: "gota.physics", caps: [] }
+        Dep { name: "gota.nav", caps: [] }
     ]
 }
