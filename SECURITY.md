@@ -4,8 +4,8 @@
 
 | Version | Security Updates |
 | :--- | :--- |
-| `0.10.x` | Supported |
-| `< 0.10.0` | Unsupported |
+| `0.11.x` | Supported |
+| `< 0.11.0` | Unsupported |
 
 ## Reporting a Vulnerability
 

@@ -2,6 +2,21 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.11.0] - 2027-01-01
+
+### Added
+- `pkg/nav` (`gota.nav`, `caps: []`) and `tools/glb_tools` (`nav`, #47): added the 14th pure runtime package for multi-level 3D convex-polygon navigation meshes, including A* and funnel pathfinding, partial paths, raycasts, multi-target flow fields, 3D layered crowd steering, `.gnav` binary encoding/decoding, flat `@repr(C)` zero-alloc WASM slice APIs (`load_nav_bin_into`, `*_slices`), and the `glb_tools nav` voxel baker preserving flat-layer elevation across ramp seams while emitting `.gnav` and `.blood` sizing constants.
+- `pkg/render`, `web/gpu.js`, and `pkg/native_host` (#48): added instanced GPU skinning (`CMD_DRAW_SKINNED_INSTANCED`, `SkinnedInstance`, `write_skinned_pose`, `emit_draw_skinned_instanced_asset`) sampling a shared `RGBA32F` bone palette texture (`uBoneTex` on unit `7`) cached across shadow (`OPAQUE` and `MASK`) and main PBR passes on WebGL2, native Linux GLES 3.0+, and Windows 11 WGL 3.3+ Core, preserving baked GLB emissives while adding per-instance `em_boost` on instanced skinned and static draws.
+- `pkg/rig` (`caps: []`) and `tools/glb_tools` (`rig`, #49): added automatic glTF clip duration detection (`list_clips`, `Skeleton.read_clip_auto`, `read_clip_by_index`), cyclic `SampleWrap.Loop` evaluation across wrap seams, the compact `.grig` binary format (`encode_rig_bin`, `load_rig_bin`), flat `@repr(C)` zero-alloc WASM loading and evaluation (`load_rig_bin_into`, `eval_flat_clip*`, `blend_flat_clips*`), and the `glb_tools rig` CLI subcommand emitting `.grig` and `.blood` clip and sizing constants.
+- `scripts/shots.sh`: added `--query <qs>` matching `scripts/bench.sh --query` (stripping any leading `?` and appending to the served URL).
+
+### Fixed
+- `pkg/gl` and `pkg/native_host` (#46): saved and restored the active EGL or WGL context via `GlContext.save_current()`, `SavedGlContext.restore(...)`, and `GlContext.make_current()` so `validate_shader_hooks_2d` and `validate_shader_hooks_3d` (including `GLB_SKIN_INST3D_VS` validation) leave active host contexts intact.
+- `tools/glb_tools`: resolved web-root-relative `.glb` paths (`parent(parent(manifest.json))` and absolute Windows paths) and printed stderr warnings for missing assets in `gen-manifest`, and formatted `RigError`, `GltfError`, and `ToolError` diagnostics cleanly on CLI failure.
+
+### Changed
+- `docs/`, `.agents/skills/gota/`, `README.md`, `ROADMAP.md`, `SECURITY.md`, and `examples/fps_starter`: decoupled `anomalyco/baku` (`ba`) as an optional external companion (removing `scripts/baku.sh` and making `3d-assets.md` tool-agnostic), documented `gota.nav`, instanced GPU skinning, `.grig` and flat `@repr(C)` WASM APIs, `skins[0].joints` parent-before-child topological ordering, and `scripts/shots.sh --query`, and bumped release tag references and `examples/fps_starter` (`V0.11.0`).
+
 ## [0.10.4] - 2027-01-01
 
 ### Changed

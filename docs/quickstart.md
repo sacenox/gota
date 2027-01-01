@@ -10,9 +10,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.4", path: "pkg/math" } }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.4", path: "pkg/render" } }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.4", path: "pkg/camera" } }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.11.0", path: "pkg/math" } }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.11.0", path: "pkg/render" } }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.11.0", path: "pkg/camera" } }
     ]
 }
 ```
@@ -95,7 +95,7 @@ import { bootGame } from './shell.js';
 bootGame({ wasmUrl: 'my_game.wasm', ffiPrefix: 'game' });
 ```
 
-Add `web/index.html`, fetch the `v0.10.4` shell files, compile, and serve:
+Add `web/index.html`, fetch the `v0.11.0` shell files, compile, and serve:
 
 ```html
 <!doctype html>
@@ -114,10 +114,10 @@ Add `web/index.html`, fetch the `v0.10.4` shell files, compile, and serve:
 ```
 
 ```bash
-for f in audio.js glb.js gpu.js net.js shell.js; do curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.10.4/web/$f" -o "web/$f"; done
+for f in audio.js glb.js gpu.js net.js shell.js; do curl -fsSL "https://raw.githubusercontent.com/sacenox/gota/v0.11.0/web/$f" -o "web/$f"; done
 blood pkg lock && blood check
 blood build my_game --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o web/my_game.wasm
 python3 -m http.server 4190 --directory web
 ```
 
-For a full dual-target WebAssembly + native Linux and Windows 11 workspace, run `scripts/new-project.sh <dest> --3d --tag v0.10.4` and read [docs/native-host.md](native-host.md).
+For a full dual-target WebAssembly + native Linux and Windows 11 workspace, run `scripts/new-project.sh <dest> --3d --tag v0.11.0` and read [docs/native-host.md](native-host.md).
