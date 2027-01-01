@@ -51,6 +51,7 @@ void main() {
 
 pub const SHADOW_SKIN_INST_VS: str = "#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 layout(location = 0) in vec3 aPos;
 layout(location = 4) in vec4 aJoints;
@@ -156,6 +157,7 @@ void main() {
 
 pub const SHADOW_MASK_SKIN_INST_VS: str = "#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec2 aUv;
@@ -318,8 +320,59 @@ void main() {
 }
 "
 
+pub const WORLD_INST3D_VS: str = "#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aColor;
+layout(location = 3) in float aMat;
+layout(location = 4) in vec2 aUv;
+layout(location = 6) in vec4 iPosYaw;
+layout(location = 7) in vec4 iScaleMat;
+layout(location = 8) in vec4 iColorEmissive;
+uniform mat4 uViewProj;
+uniform mat4 uLightViewProj;
+uniform float uUseVertAlpha;
+out vec3 vWorldPos;
+out vec3 vLocalPos;
+out vec3 vNormal;
+out vec2 vUv;
+out vec4 vColor;
+out vec3 vEmissive;
+out float vMat;
+out vec4 vShadowPos;
+void main() {
+  vec3 sc = iScaleMat.xyz;
+  vec3 p = aPos * sc;
+  float cy = cos(iPosYaw.w);
+  float sy = sin(iPosYaw.w);
+  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+  gl_Position = uViewProj * vec4(wp, 1.0);
+  vWorldPos = wp;
+  vLocalPos = aPos;
+  vec3 safeSc = vec3(
+    abs(sc.x) > 1e-4 ? sc.x : 1.0,
+    abs(sc.y) > 1e-4 ? sc.y : 1.0,
+    abs(sc.z) > 1e-4 ? sc.z : 1.0
+  );
+  vec3 sn = aNormal / safeSc;
+  vec3 rotN = vec3(sn.x * cy + sn.z * sy, sn.y, -sn.x * sy + sn.z * cy);
+  vNormal = length(rotN) > 1e-6 ? normalize(rotN) : vec3(0.0, 1.0, 0.0);
+  vUv = aUv;
+  float vAlpha = uUseVertAlpha > 0.5 ? clamp(aMat, 0.0, 1.0) : 1.0;
+  vec3 baseCol = aColor * iColorEmissive.rgb;
+  vColor = vec4(baseCol, vAlpha);
+  vec3 baseLin = pow(max(baseCol, vec3(0.0)), vec3(2.2));
+  vEmissive = baseLin * max(iColorEmissive.a, 0.0);
+  vMat = iScaleMat.w >= 0.0 ? iScaleMat.w : (uUseVertAlpha > 0.5 ? 1.0 : aMat);
+  vShadowPos = uLightViewProj * vec4(wp, 1.0);
+}
+"
+
 pub const WORLD3D_FS_HEAD: str = "#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
 in vec3 vNormal;
@@ -334,17 +387,22 @@ uniform vec3 uKeyColor;
 uniform vec3 uSkyAmbientColor;
 uniform vec3 uGroundAmbientColor;
 uniform vec4 uFogColorDensity;
+uniform vec4 uFogHeightParams;
+uniform vec3 uFogHorizonColor;
 uniform vec4 uShadowParams;
+uniform mat4 uFarLightViewProj;
+uniform vec4 uShadowCascade;
 uniform int uLightCount;
-uniform vec4 uLightPosRad[16];
-uniform vec4 uLightColInt[16];
+uniform vec4 uLightPosRad[32];
+uniform vec4 uLightColInt[32];
 uniform int uDynLightCount;
-uniform vec4 uDynLightPosRad[16];
-uniform vec4 uDynLightColInt[16];
+uniform vec4 uDynLightPosRad[32];
+uniform vec4 uDynLightColInt[32];
 uniform sampler2D uWorldTex;
 uniform float uHasWorldTex;
 uniform float uWorldTexPremul;
 uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapFar;
 out vec4 fragColor;
 
 const float INV_PI = 0.31830988618;
@@ -371,27 +429,56 @@ vec3 shadeGgx(vec3 l, vec3 radiance, vec3 n, vec3 v, vec3 diffBase, vec3 f0, flo
   return ((1.0 - f) * diffBase + dVis * f) * (radiance * ndl);
 }
 
-float sampleShadowPcf(vec4 shadowPos, vec3 N, vec3 L) {
-  if (uShadowParams.y <= 0.001) return 1.0;
-  float ndl = max(dot(N, L), 0.0);
-  if (ndl <= 0.01) return 1.0 - uShadowParams.y;
+float sampleCascadePcf(sampler2D smap, vec4 shadowPos, float ndl, float baseBias, out float coverage) {
   vec3 proj = shadowPos.xyz / max(shadowPos.w, 1e-5);
   proj = proj * 0.5 + 0.5;
   float edgeX = smoothstep(0.0, 0.05, proj.x) * (1.0 - smoothstep(0.95, 1.0, proj.x));
   float edgeY = smoothstep(0.0, 0.05, proj.y) * (1.0 - smoothstep(0.95, 1.0, proj.y));
-  float edgeFade = edgeX * edgeY;
-  if (edgeFade <= 0.001 || proj.z > 0.999) return 1.0;
-  float bias = max(uShadowParams.x * (1.0 - ndl) * 1.35, uShadowParams.x * 0.36);
+  coverage = (proj.z > 0.999 || proj.z < 0.0) ? 0.0 : (edgeX * edgeY);
+  if (coverage <= 0.001) return 1.0;
+  float slope = clamp(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.08), 0.0, 6.0);
+  float bias = max(baseBias * (0.45 + slope * 0.65), baseBias * 0.36);
   vec2 texel = vec2(1.0 / 2048.0);
   float lit = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
-      float depth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel * 1.2).r;
+      float depth = texture(smap, proj.xy + vec2(float(x), float(y)) * texel * 1.2).r;
       lit += (proj.z - bias <= depth) ? 1.0 : 0.0;
     }
   }
-  lit /= 9.0;
-  return mix(1.0, lit, uShadowParams.y * edgeFade);
+  return lit / 9.0;
+}
+
+float sampleShadowPcf(vec4 shadowPos, vec3 worldPos, vec3 N, vec3 L) {
+  if (uShadowParams.y <= 0.001) return 1.0;
+  float ndl = max(dot(N, L), 0.0);
+  float ndlFade = smoothstep(0.01, 0.08, ndl);
+  if (ndlFade <= 0.001) return 1.0 - uShadowParams.y;
+  float covNear = 0.0;
+  float litNear = 1.0;
+  if (uShadowCascade.z <= 0.5) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+    if (covNear <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+    return mix(1.0 - uShadowParams.y, mix(1.0, litNear, uShadowParams.y * covNear), ndlFade);
+  }
+  float camDist = length(uCamPosTime.xyz - worldPos);
+  float splitDist = max(uShadowCascade.x, 1.0);
+  float blendW = max(uShadowCascade.y, 0.001);
+  float blendT = smoothstep(splitDist - blendW, splitDist, camDist);
+  if (blendT < 0.999) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+  }
+  float useFar = max(blendT, 1.0 - covNear);
+  float covFar = 0.0;
+  float litFar = 1.0;
+  if (useFar > 0.001) {
+    vec4 farPos = uFarLightViewProj * vec4(worldPos, 1.0);
+    litFar = sampleCascadePcf(uShadowMapFar, farPos, ndl, uShadowParams.x * 1.15, covFar);
+  }
+  float cov = mix(covNear, covFar, useFar);
+  float lit = mix(litNear, litFar, useFar);
+  if (cov <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+  return mix(1.0 - uShadowParams.y, mix(1.0, lit, uShadowParams.y * cov), ndlFade);
 }
 
 vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, float roughness, float metallic) {
@@ -407,7 +494,7 @@ vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, fl
   vec3 f0 = mix(vec3(0.04), albedo, m);
   vec3 diffBase = (1.0 - m) * albedo * INV_PI;
   vec3 acc = vec3(0.0);
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 32; i++) {
     if (i >= uDynLightCount) break;
     vec4 posRad = uDynLightPosRad[i];
     vec4 colInt = uDynLightColInt[i];
@@ -427,10 +514,37 @@ vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, fl
 }
 
 vec3 applyFog(vec3 color, vec3 worldPos) {
-  if (uFogColorDensity.w <= 0.00001) return color;
+  float density = uFogColorDensity.w;
+  if (density <= 0.00001) return color;
   float dist = length(uCamPosTime.xyz - worldPos);
-  float fogFactor = clamp(1.0 - exp(-uFogColorDensity.w * dist), 0.0, 1.0);
-  return mix(color, uFogColorDensity.rgb, fogFactor);
+  float heightFalloff = uFogHeightParams.y;
+  float maxOpacity = clamp(uFogHeightParams.z, 0.0, 1.0);
+  float aerialBlend = clamp(uFogHeightParams.w, 0.0, 1.0);
+  if (heightFalloff <= 0.00001 && aerialBlend <= 0.00001 && maxOpacity >= 0.999) {
+    float fogFactor = clamp(1.0 - exp(-density * dist), 0.0, 1.0);
+    return mix(color, uFogColorDensity.rgb, fogFactor);
+  }
+  float hFactor = 1.0;
+  if (heightFalloff > 0.00001) {
+    float baseY = uFogHeightParams.x;
+    float y0 = max(uCamPosTime.y - baseY, 0.0);
+    float y1 = max(worldPos.y - baseY, 0.0);
+    float dy = y1 - y0;
+    if (abs(dy) > 0.001) {
+      hFactor = (exp(-heightFalloff * y0) - exp(-heightFalloff * y1)) / (heightFalloff * dy);
+    } else {
+      hFactor = exp(-heightFalloff * y1);
+    }
+    hFactor = clamp(hFactor, 0.0, 1.0);
+  }
+  float heightFog = clamp(1.0 - exp(-density * dist * hFactor), 0.0, maxOpacity);
+  float aerialFactor = aerialBlend > 0.00001
+    ? clamp((1.0 - exp(-density * dist * 0.45)) * aerialBlend, 0.0, maxOpacity)
+    : 0.0;
+  float fogFactor = clamp(max(heightFog, aerialFactor), 0.0, maxOpacity);
+  float skyMix = fogFactor > 0.0001 ? clamp((aerialFactor / max(fogFactor, 0.0001)) * aerialBlend, 0.0, 1.0) : 0.0;
+  vec3 fogCol = mix(uFogColorDensity.rgb, uFogHorizonColor, skyMix);
+  return mix(color, fogCol, fogFactor);
 }
 "
 
@@ -475,7 +589,7 @@ void main() {
   float gvDenom = ndv * (1.0 - k) + k;
   vec3 f0 = vec3(0.045);
   vec3 diffBase = albedo * INV_PI;
-  float shadow = sampleShadowPcf(vShadowPos, N, keyDir);
+  float shadow = sampleShadowPcf(vShadowPos, vWorldPos, N, keyDir);
 
   vec3 keyCol = uKeyColor * 1.115;
   vec3 total = shadeGgx(keyDir, keyCol * shadow, N, V, diffBase, f0, a2, k, gvDenom);
@@ -483,7 +597,7 @@ void main() {
   vec3 bounceCol = uSkyAmbientColor * 2.9;
   total += shadeGgx(bounceDir, bounceCol * mix(0.45, 1.0, shadow), N, V, diffBase, f0, a2, k, gvDenom);
 
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 32; i++) {
     if (i >= uLightCount) break;
     vec4 posRad = uLightPosRad[i];
     vec4 colInt = uLightColInt[i];
@@ -677,6 +791,7 @@ void main() {
 
 pub const GLB_SKIN_INST3D_VS: str = "#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
@@ -755,6 +870,8 @@ void main() {
 
 pub const GLB3D_FS_HEAD: str = "#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
 in vec3 vNormal;
@@ -772,17 +889,21 @@ uniform vec3 uKeyColor;
 uniform vec3 uSkyAmbientColor;
 uniform vec3 uGroundAmbientColor;
 uniform vec4 uFogColorDensity;
+uniform vec4 uFogHeightParams;
+uniform vec3 uFogHorizonColor;
 uniform vec3 uEnvZenith;
 uniform vec3 uEnvHorizon;
 uniform vec3 uEnvNadir;
 uniform float uEnvSpecStrength;
 uniform vec4 uShadowParams;
+uniform mat4 uFarLightViewProj;
+uniform vec4 uShadowCascade;
 uniform int uLightCount;
-uniform vec4 uLightPosRad[16];
-uniform vec4 uLightColInt[16];
+uniform vec4 uLightPosRad[32];
+uniform vec4 uLightColInt[32];
 uniform int uDynLightCount;
-uniform vec4 uDynLightPosRad[16];
-uniform vec4 uDynLightColInt[16];
+uniform vec4 uDynLightPosRad[32];
+uniform vec4 uDynLightColInt[32];
 uniform vec4 uBaseColor;
 uniform vec3 uEmissiveFactor;
 uniform vec4 uMatPbr;
@@ -793,6 +914,7 @@ uniform sampler2D uMrMap;
 uniform sampler2D uEmissiveMap;
 uniform sampler2D uNormalMap;
 uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapFar;
 uniform samplerCube uEnvMap;
 uniform sampler2D uOcclusionMap;
 out vec4 fragColor;
@@ -859,27 +981,56 @@ vec3 perturbNormal(vec3 N, vec4 tangent, vec3 wp, vec2 uv, float scale) {
   return normalize(TBN * mapN);
 }
 
-float sampleShadowPcf(vec4 shadowPos, vec3 N, vec3 L) {
-  if (uShadowParams.y <= 0.001) return 1.0;
-  float ndl = max(dot(N, L), 0.0);
-  if (ndl <= 0.01) return 1.0 - uShadowParams.y;
+float sampleCascadePcf(sampler2D smap, vec4 shadowPos, float ndl, float baseBias, out float coverage) {
   vec3 proj = shadowPos.xyz / max(shadowPos.w, 1e-5);
   proj = proj * 0.5 + 0.5;
   float edgeX = smoothstep(0.0, 0.06, proj.x) * (1.0 - smoothstep(0.94, 1.0, proj.x));
   float edgeY = smoothstep(0.0, 0.06, proj.y) * (1.0 - smoothstep(0.94, 1.0, proj.y));
-  float edgeFade = edgeX * edgeY;
-  if (edgeFade <= 0.001 || proj.z > 0.999) return 1.0;
-  float bias = max(uShadowParams.x * (1.0 - ndl) * 1.35, uShadowParams.x * 0.36);
+  coverage = (proj.z > 0.999 || proj.z < 0.0) ? 0.0 : (edgeX * edgeY);
+  if (coverage <= 0.001) return 1.0;
+  float slope = clamp(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.08), 0.0, 6.0);
+  float bias = max(baseBias * (0.45 + slope * 0.65), baseBias * 0.36);
   vec2 texel = vec2(1.0 / 2048.0);
   float lit = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
-      float depth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel * 1.20).r;
+      float depth = texture(smap, proj.xy + vec2(float(x), float(y)) * texel * 1.20).r;
       lit += (proj.z - bias <= depth) ? 1.0 : 0.0;
     }
   }
-  lit /= 9.0;
-  return mix(1.0, lit, uShadowParams.y * edgeFade);
+  return lit / 9.0;
+}
+
+float sampleShadowPcf(vec4 shadowPos, vec3 worldPos, vec3 N, vec3 L) {
+  if (uShadowParams.y <= 0.001) return 1.0;
+  float ndl = max(dot(N, L), 0.0);
+  float ndlFade = smoothstep(0.01, 0.08, ndl);
+  if (ndlFade <= 0.001) return 1.0 - uShadowParams.y;
+  float covNear = 0.0;
+  float litNear = 1.0;
+  if (uShadowCascade.z <= 0.5) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+    if (covNear <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+    return mix(1.0 - uShadowParams.y, mix(1.0, litNear, uShadowParams.y * covNear), ndlFade);
+  }
+  float camDist = length(uCamPosTime.xyz - worldPos);
+  float splitDist = max(uShadowCascade.x, 1.0);
+  float blendW = max(uShadowCascade.y, 0.001);
+  float blendT = smoothstep(splitDist - blendW, splitDist, camDist);
+  if (blendT < 0.999) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+  }
+  float useFar = max(blendT, 1.0 - covNear);
+  float covFar = 0.0;
+  float litFar = 1.0;
+  if (useFar > 0.001) {
+    vec4 farPos = uFarLightViewProj * vec4(worldPos, 1.0);
+    litFar = sampleCascadePcf(uShadowMapFar, farPos, ndl, uShadowParams.x * 1.15, covFar);
+  }
+  float cov = mix(covNear, covFar, useFar);
+  float lit = mix(litNear, litFar, useFar);
+  if (cov <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+  return mix(1.0 - uShadowParams.y, mix(1.0, lit, uShadowParams.y * cov), ndlFade);
 }
 
 vec3 envRadiance(vec3 d, float rough, vec3 keyDir, vec3 keyTint) {
@@ -892,10 +1043,37 @@ vec3 envRadiance(vec3 d, float rough, vec3 keyDir, vec3 keyTint) {
 }
 
 vec3 applyFog(vec3 color, vec3 worldPos) {
-  if (uFogColorDensity.w <= 0.00001) return color;
+  float density = uFogColorDensity.w;
+  if (density <= 0.00001) return color;
   float dist = length(uCamPosTime.xyz - worldPos);
-  float fogFactor = clamp(1.0 - exp(-uFogColorDensity.w * dist), 0.0, 1.0);
-  return mix(color, uFogColorDensity.rgb, fogFactor);
+  float heightFalloff = uFogHeightParams.y;
+  float maxOpacity = clamp(uFogHeightParams.z, 0.0, 1.0);
+  float aerialBlend = clamp(uFogHeightParams.w, 0.0, 1.0);
+  if (heightFalloff <= 0.00001 && aerialBlend <= 0.00001 && maxOpacity >= 0.999) {
+    float fogFactor = clamp(1.0 - exp(-density * dist), 0.0, 1.0);
+    return mix(color, uFogColorDensity.rgb, fogFactor);
+  }
+  float hFactor = 1.0;
+  if (heightFalloff > 0.00001) {
+    float baseY = uFogHeightParams.x;
+    float y0 = max(uCamPosTime.y - baseY, 0.0);
+    float y1 = max(worldPos.y - baseY, 0.0);
+    float dy = y1 - y0;
+    if (abs(dy) > 0.001) {
+      hFactor = (exp(-heightFalloff * y0) - exp(-heightFalloff * y1)) / (heightFalloff * dy);
+    } else {
+      hFactor = exp(-heightFalloff * y1);
+    }
+    hFactor = clamp(hFactor, 0.0, 1.0);
+  }
+  float heightFog = clamp(1.0 - exp(-density * dist * hFactor), 0.0, maxOpacity);
+  float aerialFactor = aerialBlend > 0.00001
+    ? clamp((1.0 - exp(-density * dist * 0.45)) * aerialBlend, 0.0, maxOpacity)
+    : 0.0;
+  float fogFactor = clamp(max(heightFog, aerialFactor), 0.0, maxOpacity);
+  float skyMix = fogFactor > 0.0001 ? clamp((aerialFactor / max(fogFactor, 0.0001)) * aerialBlend, 0.0, 1.0) : 0.0;
+  vec3 fogCol = mix(uFogColorDensity.rgb, uFogHorizonColor, skyMix);
+  return mix(color, fogCol, fogFactor);
 }
 
 vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, float roughness, float metallic) {
@@ -911,7 +1089,7 @@ vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, fl
   vec3 f0 = mix(vec3(0.04), albedo, m);
   vec3 diffBase = (1.0 - m) * albedo * INV_PI;
   vec3 acc = vec3(0.0);
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 32; i++) {
     if (i >= uDynLightCount) break;
     vec4 posRad = uDynLightPosRad[i];
     vec4 colInt = uDynLightColInt[i];
@@ -937,6 +1115,7 @@ void main() {
   float time = uCamPosTime.w;
   vec3 N = normalize(vNormal);
   if (!gl_FrontFacing) N = -N;
+  vec3 geoN = N;
   vec4 preOut;
   if (evalGlbPreSample(shadingId, vWorldPos, vLocalPos, N, vUv, vColor, vEmissive, time, vIsSkinned, preOut)) {
     fragColor = preOut;
@@ -1002,7 +1181,7 @@ void main() {
   vec3 f0 = mix(vec3(0.04), albedo, metallic);
   vec3 diffBase = (1.0 - metallic) * albedo * INV_PI;
   float ambStrength = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
-  float shadow = sampleShadowPcf(vShadowPos, N, keyDir);
+  float shadow = sampleShadowPcf(vShadowPos, vWorldPos, geoN, keyDir);
 
   vec3 keyCol = uKeyColor;
   vec3 total = shadeGgx(keyDir, keyCol * shadow, N, V, diffBase, f0, a2, k, gvDenom);
@@ -1010,7 +1189,7 @@ void main() {
   vec3 bounceCol = uSkyAmbientColor * 2.5;
   total += shadeGgx(bounceDir, bounceCol * mix(0.42, 1.0, shadow), N, V, diffBase, f0, a2, k, gvDenom);
 
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 32; i++) {
     if (i >= uLightCount) break;
     vec4 posRad = uLightPosRad[i];
     vec4 colInt = uLightColInt[i];
@@ -1203,6 +1382,7 @@ void main() {
 
 pub const SSAO_FS: str = "#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 in vec2 vUv;
 uniform sampler2D uDepthTex;
@@ -1324,6 +1504,7 @@ void main() {
 
 pub const SSAO_BLUR_FS: str = "#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 in vec2 vUv;
 uniform sampler2D uSsaoTex;
@@ -1460,6 +1641,7 @@ void main() {
 
 pub const POST_3D_COMPOSITE_FS_HEAD: str = "#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 in vec2 vUv;
 uniform sampler2D uSceneTex;

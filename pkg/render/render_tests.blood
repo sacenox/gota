@@ -173,15 +173,16 @@ test "cmd writer encodes ui sprites, rotation, nine-slice, and world tex bind" {
 @repr(C)
 @derive(Copy)
 priv struct EmbeddedLightArray {
-    pub lights: [PointLight; 16]
+    pub lights: [PointLight; 32]
 }
 
-test "cmd writer encodes dynamic point lights with clamp and cel outline config" {
-    let _holder = EmbeddedLightArray { lights: [EMPTY_POINT_LIGHT; 16] }
-    assert std.mem.size_of<EmbeddedLightArray>() == 16 * 8 * 4
+test "cmd writer encodes dynamic point lights with 32-light cap, overflow flag, and cel outline config" {
+    let _holder = EmbeddedLightArray { lights: [EMPTY_POINT_LIGHT; 32] }
+    assert std.mem.size_of<EmbeddedLightArray>() == 32 * 8 * 4
+    assert MAX_POINT_LIGHTS == 32
 
-    let lights = [EMPTY_POINT_LIGHT; 20]
-    for i in 0u64..20u64 {
+    let lights = [EMPTY_POINT_LIGHT; 40]
+    for i in 0u64..40u64 {
         lights[i] = PointLight {
             pos: gota.math.vec3(i.to_f32(), 2.0, -3.0)
             radius: 8.0
@@ -192,10 +193,20 @@ test "cmd writer encodes dynamic point lights with clamp and cel outline config"
         }
     }
 
+    let cmd_ok = [0u32; 32]
+    let data_ok = [0.0f32; 512]
+    let w_ok = CmdWriter.new()
+    w_ok.emit_point_lights(mut cmd_ok, mut data_ok, lights, 32)
+    assert !w_ok.overflowed
+    assert cmd_ok[0] == CMD_POINT_LIGHTS
+    assert cmd_ok[2] == 32
+    assert data_ok[31 * 8] == 31.0
+
     let cmd = [0u32; 32]
-    let data = [0.0f32; 256]
+    let data = [0.0f32; 512]
     let w = CmdWriter.new()
-    w.emit_point_lights(mut cmd, mut data, lights, 20)
+    w.emit_point_lights(mut cmd, mut data, lights, 40)
+    assert w.overflowed
     assert cmd[0] == CMD_POINT_LIGHTS
     assert cmd[1] == 2
     assert cmd[2] == MAX_POINT_LIGHTS
@@ -203,7 +214,7 @@ test "cmd writer encodes dynamic point lights with clamp and cel outline config"
     assert w.data_len == MAX_POINT_LIGHTS.to_u64() * POINT_LIGHT_STRIDE
     assert data[0] == 0.0 && data[1] == 2.0 && data[2] == -3.0 && data[3] == 8.0
     assert data[4] == 1.0 && data[5] == 0.5 && data[6] == 0.2 && data[7] == 2.5
-    assert data[15 * 8] == 15.0
+    assert data[31 * 8] == 31.0
 
     let out_cmd_at = w.cmd_len
     let out_data_at = w.data_len
@@ -657,4 +668,106 @@ test "cmd writer supports shared skinned pose slots and detects skinned instance
     assert w_bones.overflowed
     assert !write_skinned_pose(mut one_pal, 0, many_bones, 17)
     assert !write_skinned_pose(mut one_pal, 1, [gota.math.IDENTITY_MAT4; 1], 1)
+}
+
+test "select_nearest_point_lights sorts nearest lights and applies smooth distance fade" {
+    let all = [EMPTY_POINT_LIGHT; 48]
+    for i in 0u64..48u64 {
+        let dist = (48u64 - i).to_f32() * 1.5
+        all[i] = PointLight {
+            pos: gota.math.vec3(dist, 1.0, 0.0)
+            radius: 10.0
+            r: 1.0
+            g: 0.65
+            b: 0.25
+            intensity: 2.0
+        }
+    }
+    all[0].intensity = 0.0
+
+    let cam = gota.math.vec3(0.0, 1.0, 0.0)
+    let picked = [EMPTY_POINT_LIGHT; 32]
+    let n = select_nearest_point_lights(cam, all, 48, 30.0, 50.0, mut picked)
+    assert n == 32
+    assert gota.math.absf(picked[0].pos.x - 1.5) < 0.001
+    assert gota.math.absf(picked[0].intensity - 2.0) < 0.001
+    for i in 1u64..n.to_u64() {
+        assert picked[i].pos.x >= picked[i - 1].pos.x
+    }
+    assert gota.math.absf(picked[19].pos.x - 30.0) < 0.001
+    assert gota.math.absf(picked[19].intensity - 2.0) < 0.001
+    assert picked[25].intensity < 2.0 && picked[25].intensity > 0.0
+    assert picked[31].intensity < picked[25].intensity
+
+    let small_out = [EMPTY_POINT_LIGHT; 6]
+    let n_small = select_nearest_point_lights(cam, all, 48, 0.0, 0.0, mut small_out)
+    assert n_small == 6
+    assert gota.math.absf(small_out[0].pos.x - 1.5) < 0.001
+    assert gota.math.absf(small_out[5].pos.x - 9.0) < 0.001
+    assert gota.math.absf(small_out[5].intensity - 2.0) < 0.001
+}
+
+test "cmd writer encodes dual shadow cascade, height fog, and instanced procedural meshes" {
+    let cam_pos = gota.math.vec3(12.3, 4.0, -7.8)
+    let sun_dir = gota.math.vec3(-0.4, 0.8, -0.45).normalize()
+    let (near_vp, far_vp) = make_shadow_cascade_views(cam_pos, sun_dir, 18.0, 80.0, 180.0)
+    let near_p = gota.math.mat4_transform_point(near_vp, cam_pos)
+    let far_p = gota.math.mat4_transform_point(far_vp, cam_pos)
+    assert gota.math.absf(near_p.x) < 0.05 && gota.math.absf(near_p.y) < 0.05
+    assert gota.math.absf(far_p.x) < 0.05 && gota.math.absf(far_p.y) < 0.05
+    let far_probe = gota.math.mat4_transform_point(far_vp, cam_pos.add(gota.math.vec3(50.0, 0.0, 0.0)))
+    assert gota.math.absf(far_probe.x) < 1.0 && gota.math.absf(far_probe.y) < 1.0
+
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 1024]
+    let w = CmdWriter.new()
+
+    w.emit_shadow_pass(mut cmd, mut data, near_vp, 0.0014, 0.85)
+    let far_cmd = w.cmd_len
+    let far_off = w.data_len
+    w.emit_shadow_cascade_far(mut cmd, mut data, far_vp, 18.0, 4.0)
+    assert cmd[far_cmd] == CMD_SHADOW_CASCADE_FAR
+    assert cmd[far_cmd + 1] == 1
+    assert cmd[far_cmd + 2] == far_off.to_u32()
+    assert gota.math.absf(data[far_off + 16] - 18.0) < 0.0001
+    assert gota.math.absf(data[far_off + 17] - 4.0) < 0.0001
+
+    let fog_cmd = w.cmd_len
+    let fog_off = w.data_len
+    w.emit_fog_height(mut cmd, mut data, 2.5, 0.08, 0.82, 0.65)
+    assert cmd[fog_cmd] == CMD_FOG_HEIGHT
+    assert cmd[fog_cmd + 1] == 1
+    assert cmd[fog_cmd + 2] == fog_off.to_u32()
+    assert gota.math.absf(data[fog_off] - 2.5) < 0.0001
+    assert gota.math.absf(data[fog_off + 1] - 0.08) < 0.0001
+    assert gota.math.absf(data[fog_off + 2] - 0.82) < 0.0001
+    assert gota.math.absf(data[fog_off + 3] - 0.65) < 0.0001
+
+    assert std.mem.size_of<MeshInstance>() == MESH_INSTANCE_STRIDE * 4
+    let insts = [EMPTY_MESH_INSTANCE; 27]
+    for i in 0u64..27u64 {
+        let mi = MeshInstance.new(gota.math.vec3(i.to_f32() * 2.0, 1.5, -3.0), 0.25, gota.math.vec3(0.5, 1.2, 0.5))
+        mi.r = 1.0
+        mi.g = 0.55
+        mi.b = 0.12
+        mi.em_boost = 2.4
+        mi.shading = SHADING_UNLIT
+        insts[i] = mi
+    }
+    let mi_cmd = w.cmd_len
+    let mi_off = w.data_len
+    w.emit_draw_mesh_instances(mut cmd, mut data, 4, FLAG_ADDITIVE | FLAG_DOUBLE_SIDED, insts, 27)
+    assert !w.overflowed
+    assert cmd[mi_cmd] == CMD_DRAW_MESH_INSTANCED
+    assert cmd[mi_cmd + 1] == 4
+    assert cmd[mi_cmd + 2] == 4
+    assert cmd[mi_cmd + 3] == 27
+    assert cmd[mi_cmd + 4] == (FLAG_ADDITIVE | FLAG_DOUBLE_SIDED)
+    assert cmd[mi_cmd + 5] == mi_off.to_u32()
+    assert gota.math.absf(data[mi_off + 26 * MESH_INSTANCE_STRIDE] - 52.0) < 0.001
+    assert gota.math.absf(data[mi_off + 26 * MESH_INSTANCE_STRIDE + 11] - 2.4) < 0.001
+
+    let w_short = CmdWriter.new()
+    w_short.emit_draw_mesh_instances(mut cmd, mut data, 4, 0, insts, 28)
+    assert w_short.overflowed
 }
