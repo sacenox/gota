@@ -2,9 +2,9 @@
 
 Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` and native Linux and Windows 11). Runtime packages under `pkg/*` declare `caps: []` with zero frame-loop heap allocation, while `web/*.js` stays a thin zero-dependency WebGL2, Web Audio, and networking shell.
 
-## Shipped (`v0.1.0` through `v0.10.3`)
+## Shipped (`v0.1.0` through `v0.10.4`)
 
-`v0.10.3` targets Blood `0.0.30` and ships:
+`v0.10.4` targets Blood `0.0.30` and ships:
 
 - 13 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`, `net`), including pure-Blood PCM16 and mono/stereo IMA-ADPCM (`0x0011`) WAV encoders, physical digit scancodes `KEY_0..KEY_9`, and sub-frame `InputState.pressed_mask` tap latching.
 - 4 standalone runtime-loaded native desktop packages (`window`, `gl`, `audio_out`, `native_host`) covering Linux (Wayland HiDPI, X11, EGL 1.5, GLES 3.0, PipeWire/PulseAudio, ALSA) and Windows 11 (Win32, WGL OpenGL 3.3 Core with automatic GLSL ES 3.00 to 330 Core translation, WASAPI, Winsock2 TCP/UDP, `scripts/build-windows.ps1`), with zero third-party link-time dependencies.
@@ -13,7 +13,7 @@ Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` a
 - Native CLI tools (`font_gen --strict`, `glb_tools` pivots/manifests/part-bitmasks/textures/collision, `sfx_qa` multi-codec + `--loop`), browser IMA-ADPCM decoding (`web/audio.js`), dual-target workspace scaffolding (`scripts/new-project.sh`), vendor sync (`sync-web.sh`, `sync-native.sh`), and screenshot/profiling scripts (`shots.sh --dir/--port`, `bench.sh`).
 - Runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `native_triangle`, `native_2d`, `native_3d`) and five live showcase games shipping across Web, Linux, and Windows 11: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
 
-See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.10.3`.
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.10.4`.
 
 ## Upcoming Rendering & Scale Milestones
 

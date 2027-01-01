@@ -2,6 +2,16 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.10.4] - 2027-01-01
+
+### Changed
+- `pkg/audio_out`, `pkg/native_host`, and `examples/`: dropped the `gota.audio` dependency and re-export shims from `pkg/audio_out` (restoring zero `gota.*` runtime dependencies while `pkg/audio` owns pure WAV encoding), moved `examples/sandbox`'s droplet hook into a shared `examples/sandbox/web/shaders/world_custom.glsl` loaded by both browser and native hosts, and migrated `examples/native_3d` and `examples/sandbox/native` onto shared `parse_host_cli` and `format_*_error` helpers from `pkg/native_host`.
+- `scripts/sync-web.sh`, `scripts/sync-native.sh`, `scripts/new-project.sh`, and `examples/*/web/index.html`: deduplicated git archive and GitHub tarball fetch helpers in `sync-web.sh` and `sync-native.sh` and added standard `<meta name="description">`, `<noscript>`, and SVG favicon tags to all example and scaffold HTML entry pages.
+- `README.md`, `docs/quickstart.md`, `assets/showcase-sandbox.png`, `docs/`, `pkg/*/README.md`, `examples/*/README.md`, `.github/ISSUE_TEMPLATE/`, and `.agents/skills/gota/`: tightened `README.md` to 98 lines by moving the cube walkthrough into `docs/quickstart.md`, refreshed `assets/showcase-sandbox.png` on Blood `0.0.30`, updated package/example docs and templates, and bumped `v0.10.4` tags and `examples/fps_starter` (`V0.10.4`).
+
+### Removed
+- `pkg/camera`, `pkg/native_host`, `pkg/window`, and `assets/`: removed 4 unused private symbols (`camctl_vec3_finite`, `fixed32_to_str`, `WL_POINTER_RELEASE`, `WL_KEYBOARD_RELEASE`) and 782 KB of unreferenced showcase PNGs (`assets/showcase-shudama-desk.png`, `assets/showcase-yendor-rip.png`).
+
 ## [0.10.3] - 2027-01-01
 
 ### Added

@@ -33,11 +33,11 @@ my_game/
   workspace.blood          # game, native/vendor/gota/{window,gl,audio_out,native_host}, native
   game/                    # pure caps: [] simulation + WASM @export FFI
   native/                  # Linux & Windows 11 launcher
-    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.3
+    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.4
   web/                     # index.html, main.js, synced {audio,glb,gpu,net,shell}.js, assets/, shaders/
 ```
 
-Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.3 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
+Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.4 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
 
 ### `State.new()` and `State.init()` Contract
 
@@ -66,9 +66,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.3", path: "pkg/math" }, caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.3", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.3", path: "pkg/camera" }, caps: [] }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.4", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.4", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.4", path: "pkg/camera" }, caps: [] }
     ]
 }
 ```
@@ -179,9 +179,9 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 
 ```bash
 ./scripts/test-all.sh && ./scripts/build.sh
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.3
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.3
-./scripts/sync-native.sh /path/to/my_game --tag v0.10.3
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.4
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.4
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.4
 ./scripts/baku.sh run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb && chmod 0644 web/assets/asset.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
