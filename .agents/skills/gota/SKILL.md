@@ -19,6 +19,7 @@ Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm3
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
 | Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shaders })`, `shaderFiles`, or `gen-manifest` + `shadersDir`, and native `ShaderHooks.load_dir` |
 | Python or Node scripts for glTF manifests/collision/pivots/textures, fonts, or WAV QA | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
+| Hand-rolling binary GLB 2.0 JSON/chunk serialization in Blood | Pure `caps: []` `gota.gltf.GlbWriter` (`COLOR_0`, PBR/emissive, `MASK`/`BLEND`, PNG textures, skins + TRS clips) |
 | Python (`bpy`, `scipy`, `numpy`) scripts for procedural 3D or audio pipelines | Optional `anomalyco/baku` (`ba`, [references/3d-assets.md](references/3d-assets.md)) or `anomalyco/blood-sound` ([references/audio-and-qa.md](references/audio-and-qa.md)) |
 | `#00FF00` chroma-green sprite backgrounds or binary alpha erosion | Pure `#FFFFFF` white background, smooth analytical AA, `2048x2048` atlases, and `fix_alpha_edges` |
 | `//` or `/* */` comments in `.blood`, `.js`, or `.sh` | Zero comments in code and scripts (required shebangs only) |
@@ -104,10 +105,10 @@ Export these symbols with your `ffiPrefix` (default `"game"` in `bootGame({ wasm
 Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.to_u32()` from `step`:
 
 1. Procedural mesh uploads (`MeshBuilder.finish` / `finish_uv`, once when `s.uploaded == 0` or per frame for dynamic VFX; reset `s.uploaded = 0` inside `_reset_gpu_uploads`).
-2. Optional `emit_shadow_pass` followed by shadow-casting mesh/asset draws.
+2. Optional `emit_shadow_pass` (plus optional `emit_shadow_cascade_far` with `make_shadow_cascade_views` for a 2nd far cascade) followed by shadow-casting mesh/asset draws.
 3. `emit_clear` (ends any shadow pass and binds the HDR scene FBO).
-4. Camera and lighting: `emit_camera` (or `emit_camera_2d`), `emit_skybox`, `emit_environment` (automatically drives the 5-mip prefiltered IBL cubemap + Lagarde AO specular occlusion on GLBs), `emit_lights`, `emit_point_lights` (or `emit_light2d_ambient`, `emit_point_lights_2d`).
-5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_skinned_instanced_asset`), then alpha-blended VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically (falling back to `dFdx`/`dFdy` when absent) and sample with up to 8x anisotropic filtering on WebGL2 and native GLES/WGL.
+4. Camera and lighting: `emit_camera` (or `emit_camera_2d`), `emit_skybox`, `emit_environment` (automatically drives the 5-mip prefiltered IBL cubemap + Lagarde AO specular occlusion on GLBs), optional `emit_fog_height` (height falloff + aerial sky-horizon blend), `emit_lights`, `emit_point_lights` (up to `32`; use `select_nearest_point_lights` for larger pools; or `emit_light2d_ambient`, `emit_point_lights_2d`).
+5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_mesh_instances`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_skinned_instanced_asset`), then alpha-blended VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically (falling back to `dFdx`/`dFdy` when absent) and sample with up to 8x anisotropic filtering on WebGL2 and native GLES/WGL.
 6. Optional SSAO and world-lit FPS viewmodel pass: emit `emit_ssao_default()` (or `emit_ssao(strength, radius, bias)`) before `emit_clear_depth` so ground contact shadows capture world depth and skip viewmodel pixels; then emit `emit_clear_depth`, `emit_camera(make_viewmodel_camera_world(...))`, `emit_draw_asset(viewmodel_local_to_world(...))`.
 7. `emit_outline_config`, `emit_post_grade`, and optional `emit_tonemap(TONEMAP_ACES | TONEMAP_AGX | TONEMAP_PBR_NEUTRAL)` strictly before `emit_post_process` (5-mip Jimenez bloom pyramid; first `emit_ui_quads` / `emit_ui_sprites` auto-triggers 2D/3D post-composite if `emit_post_process` did not run).
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`) after post-processing.
@@ -120,7 +121,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | Package | Role |
 | :--- | :--- |
 | `gota.math` | `Vec2`/`Vec3`/`Mat4`/`Quat`, rays, AABB intersections, easing, springs |
-| `gota.render` | `CmdWriter`, `MeshBuilder`, 2D/3D/UI/audio opcodes, `CMD_DRAW_SKINNED_INSTANCED` |
+| `gota.render` | `CmdWriter`, `MeshBuilder`, 2D/3D/UI/audio opcodes, 2-cascade shadows, height fog, `MeshInstance`, `SkinnedInstance`, `select_nearest_point_lights` |
 | `gota.sprite` | `SpriteBatch`, `Tilemap2D` autotiling, `Anim2D`, `DecalRing2D` |
 | `gota.font` | SDF font measurement, optical `text_y_centered`, straight and rotated text |
 | `gota.ui` | `UiRect` layout combinators, buttons, sliders, toggles, `TextInputState`, minimaps |
@@ -130,9 +131,9 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, sphere and FPS capsule |
 | `gota.vfx` | Fixed-capacity `ParticlePool`, `RibbonTrail`, `DecalPool` |
 | `gota.input` | Physical scancode bitmask, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
-| `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials) and world-triangle extractor |
+| `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (`.glb` 2.0 serializer with PBR, PNG, skins, TRS clips), world-triangle extractor |
 | `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, bit/byte/quantized codecs, `SnapshotRing`, `LoopbackNet` |
-| `gota.nav` | Multi-level 3D convex-polygon NavMesh, `.gnav` loader, funnel pathfinding, raycast, flow fields, crowd steering |
+| `gota.nav` | Multi-level 3D convex-polygon NavMesh (`0.5 m` min cell), `.gnav` loader, funnel pathfinding, raycast, flow fields, `NavObstacle` crowd steering |
 
 ### 4 Vendored Native Host Packages & 3 CLI Tools
 
@@ -151,9 +152,9 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | Subsystem | Hard limits |
 | :--- | :--- |
 | Render buffers | `CMD_CAPACITY = 16384`, `DATA_CAPACITY = 262144`, `IDX_CAPACITY = 131072` |
-| 3D slots & shadows | `64` procedural meshes, `128` GLB assets (`0..127`; ID `0` works independently of texture slot `0`), `32` texture slots (`0` font/solid, `1..31` user), `16` 3D point lights, `16` skin/FK bones per pose (single or instanced `RGBA32F` palette on unit `7`), `4` morph targets, single `2048px` shadow map |
+| 3D slots & shadows | `64` procedural meshes (static or instanced via `MeshInstance`), `128` GLB assets (`0..127`; ID `0` works independently of texture slot `0`), `32` texture slots (`0` font/solid, `1..31` user), `32` 3D point lights (`select_nearest_point_lights` for larger pools), `16` skin/FK bones per pose (single or instanced `RGBA32F` palette on unit `7`), `4` morph targets, `2048px` near shadow map + opt-in `2048px` far cascade (`emit_shadow_cascade_far`) |
 | 2D slots | `32` 2D point lights, `2048` sprites per `SpriteBatch`, `4096` tilemap cells, `256` 2D decals |
-| Nav, Audio, VFX & Net | `6` verts/nav poly, `8` flow-field goals, `256` nav grid dim; `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `24576` B wire buffers |
+| Nav, Audio, VFX & Net | `6` verts/nav poly, `8` flow-field goals, `0.5 m` min nav cell size (`256` max grid dim); `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `24576` B wire buffers |
 
 ## Exact Commands
 

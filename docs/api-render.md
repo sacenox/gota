@@ -5,9 +5,10 @@
 ## Buffer Capacities & Constants
 
 - `CMD_CAPACITY: u32 = 16384`, `DATA_CAPACITY: u32 = 262144`, `IDX_CAPACITY: u32 = 131072`
-- `MAX_POINT_LIGHTS: u32 = 16`, `POINT_LIGHT_STRIDE: u64 = 8`
+- `MAX_POINT_LIGHTS: u32 = 32`, `POINT_LIGHT_STRIDE: u64 = 8`
 - `MAX_POINT_LIGHTS_2D: u32 = 32`, `POINT_LIGHT_2D_STRIDE: u64 = 8`, `SPRITE_2D_STRIDE: u64 = 20`
 - `VERT_STRIDE: u64 = 10` (`pos3, norm3, col3, mat1`), `VERT_UV_STRIDE: u64 = 12` (`+ uv2`), `UI_SPRITE_STRIDE: u64 = 16`
+- `MESH_INSTANCE_STRIDE: u64 = 12` (`tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost`)
 - `SKINNED_BONES_PER_POSE: u64 = 16`, `SKINNED_INSTANCE_STRIDE: u64 = 24`, `SKINNED_POSE_STRIDE: u64 = 256` (`16 * 16` floats per pose row)
 
 ### Draw & Blend Flags
@@ -37,10 +38,10 @@
 `web/gpu.js` executes commands strictly in emitted order within each `step(...)` call:
 
 1. Optional mesh uploads (`MeshBuilder.finish` / `finish_uv`): upload static meshes once (`s.uploaded == 0`), or dynamic VFX meshes each frame. Re-upload after `reset_gpu_uploads` on `webglcontextrestored`.
-2. Optional shadow pass (`emit_shadow_pass`): binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_asset` / `emit_draw_skinned_asset` / `emit_draw_asset_instanced` / `emit_draw_skinned_instanced*` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
+2. Optional shadow pass (`emit_shadow_pass`, plus optional `emit_shadow_cascade_far` for a second far cascade): binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_mesh_instances` / `emit_draw_asset` / `emit_draw_skinned_asset` / `emit_draw_asset_instanced` / `emit_draw_skinned_instanced*` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
 3. Main scene clear (`emit_clear`): ends any active shadow pass, binds the HDR `sceneFbo`, and clears color + depth.
-4. Camera and environment (`emit_camera`, `emit_skybox`, `emit_environment`, `emit_lights`, `emit_point_lights`): emit `emit_camera` before `emit_skybox` and 3D draws so `uViewProj` and `uInvViewProj` match the active view. `emit_skybox` and `emit_environment` compose independently of order and automatically drive the 5-mip prefiltered IBL cubemap plus Lagarde/de Rousiers AO specular occlusion.
-5. Opaque and alpha-blended 3D draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_skinned_instanced_asset`): draw opaque geometry before transparent/VFX meshes.
+4. Camera and environment (`emit_camera`, `emit_skybox`, `emit_environment`, `emit_fog_height`, `emit_lights`, `emit_point_lights`): emit `emit_camera` before `emit_skybox` and 3D draws so `uViewProj` and `uInvViewProj` match the active view. `emit_skybox` and `emit_environment` compose independently of order and automatically drive the 5-mip prefiltered IBL cubemap plus Lagarde/de Rousiers AO specular occlusion.
+5. Opaque and alpha-blended 3D draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_mesh_instances`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_skinned_instanced_asset`): draw opaque geometry before transparent/VFX meshes.
 6. Optional SSAO and world-lit viewmodel pass: emit `emit_ssao_default` or `emit_ssao` before `emit_clear_depth` so ground contact shadows capture world depth before depth clear; then emit `emit_clear_depth`, `emit_camera` with `make_viewmodel_camera_world(...)`, and `emit_draw_asset` with `viewmodel_local_to_world(...)`.
 7. Post-process configuration and composite (`emit_outline_config`, `emit_post_grade`, `emit_tonemap`, `emit_post_process`): emit `emit_outline_config`, `emit_post_grade`, and `emit_tonemap` before `emit_post_process` (or before the first `emit_ui_quads`/`emit_ui_sprites`, which auto-triggers `postComposite` if `emit_post_process` did not run yet).
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`): executes directly on the swapchain after 3D/2D post-processing in exact emitted order.
@@ -54,19 +55,23 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 
 - `emit_clear(mut cmd, mut data, r, g, b, a)`: linear/sRGB clear color `[0..1]`; clears color + depth and begins the scene FBO pass.
 - `emit_clear_depth(mut cmd)`: clears depth buffer only (preserves color; ideal before viewmodel draws).
-- `emit_shadow_pass(mut cmd, mut data, light_vp: Mat4, bias: f32, strength: f32)`: enters 2048px directional shadow pass (`bias ~ 0.0010..0.0016`, `strength` in `[0..1]`).
+- `emit_shadow_pass(mut cmd, mut data, light_vp: Mat4, bias: f32, strength: f32)`: enters the near 2048px directional shadow pass (`bias ~ 0.0010..0.0016`, `strength` in `[0..1]`). Both backends enable slope-scaled depth offset (`polygonOffset(1.8, 2.0)`) and sample GLB shadows against the geometric normal to prevent wall striping on wide outdoor frustums.
+- `make_shadow_cascade_views(camera_pos: Vec3, light_dir: Vec3, near_half: f32, far_half: f32, depth_range: f32) -> (Mat4, Mat4)`: builds texel-snapped near and far orthographic light view-projection matrices centered on `camera_pos` for jitter-free outdoor 2-cascade shadows.
+- `emit_shadow_cascade_far(mut cmd, mut data, far_vp: Mat4, split_dist: f32, blend_width: f32)`: opt-in `CMD_SHADOW_CASCADE_FAR` (`30`) entering a second 2048px shadow cascade (allocated lazily on first use, auto-reset off each frame). Emit after the near shadow pass and re-submit distant shadow casters before `emit_clear`; fragments transition smoothly from near to far across `[split_dist - blend_width, split_dist]`.
 - `emit_camera(mut cmd, mut data, vp: Mat4, cam: Vec3, time_sec: f32, key_dir: Vec3, ambient: f32, fog_density: f32, exposure: f32)`:
-  - `key_dir`: unit vector pointing **toward** the directional key light.
+  - `key_dir`: unit vector pointing toward the directional key light.
   - `ambient`: scalar ambient multiplier (`~0.1..0.35`).
   - `fog_density`: `0.0` disables distance fog; `0.015..0.15` applies smooth exponential fog (`1 - exp(-fog_density * dist)`).
   - `exposure`: multiplies with `emit_post_process` `exposure` (`<= 0.0` keeps `1.0` / previous camera exposure).
+- `emit_fog_height(mut cmd, mut data, base_y: f32, height_falloff: f32, max_opacity: f32, aerial_sky_blend: f32)`: opt-in `CMD_FOG_HEIGHT` (`31`, auto-reset each frame) configuring exponential height fog above `base_y`, clamping total fog at `max_opacity` (`[0..1]`), and blending distant haze toward the skybox horizon color by `aerial_sky_blend` (`[0..1]`). Requires `fog_density > 0.0` in `emit_camera`.
 - `emit_skybox(mut cmd, mut data, zenith_rgb: Vec3, horizon_rgb: Vec3, nadir_rgb: Vec3, sun_dir: Vec3, sun_rgb: Vec3, mist_strength: f32)`: colors in sRGB `[0..1]`; `mist_strength` in `[0..1]`.
 - `emit_environment(mut cmd, mut data, key_rgb: Vec3, sky_ambient_rgb: Vec3, ground_ambient_rgb: Vec3, fog_rgb: Vec3, env_spec_strength: f32)`: configures directional key RGB (linear, `(1,1,1)` = standard sunlight), sky/ground hemisphere ambient RGB (linear), fog RGB (sRGB `[0..1]` matching `emit_skybox`), and metallic reflection multiplier (`1.0` default).
 
 ### 3D Lights & Post-Processing
 
-- `push_light(mut data, x, y, z, radius, r, g, b, intensity) -> bool` + `emit_lights(mut cmd, count, data_off)`: persistent scene point lights (up to `16`).
-- `emit_point_lights(mut cmd, mut data, lights: [PointLight], count: u32)`: per-frame transient dynamic point lights (up to `16`, auto-reset each frame). `PointLight` holds `{ pos: Vec3, radius, r, g, b, intensity }`.
+- `push_light(mut data, x, y, z, radius, r, g, b, intensity) -> bool` + `emit_lights(mut cmd, count, data_off)`: persistent scene point lights (up to `MAX_POINT_LIGHTS = 32`). Passing `count > 32` sets `w.overflowed = true` and clamps to `32`.
+- `emit_point_lights(mut cmd, mut data, lights: [PointLight], count: u32)`: per-frame transient dynamic point lights (up to `MAX_POINT_LIGHTS = 32`, auto-reset each frame). `PointLight` holds `{ pos: Vec3, radius, r, g, b, intensity }`. Passing `count > 32` or `count > lights.len` sets `w.overflowed = true` and clamps to the available capacity.
+- `select_nearest_point_lights(camera_pos: Vec3, lights: [PointLight], count: u32, fade_start: f32, fade_end: f32, mut out: [PointLight]) -> u32`: selects the closest active lights from a larger world pool into `out` (capped at `min(out.len, 32)`), sorted nearest-first with optional smooth distance fade between `fade_start` and `fade_end` (pass `fade_end <= fade_start` to disable fading).
 - `emit_outline_config(mut cmd, mut data, strength: f32, depth_thresh: f32, r, g, b)`: screen-space depth-discontinuity ink outline (`strength = 0.0` disables).
 - `emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)`: full-screen grade and grain in `postComposite` (`0, 0, 1, 1, 1, 1, 1` = identity; auto-reset each frame). Applies on 3D frames and on 2D frames when `emit_post_process` runs; 2D frames that omit `emit_post_process` use `CMD_LIGHT2D_AMBIENT` vignette, grain, and chromatic split via `POST_2D_FS`.
 - `emit_ssao(mut cmd, mut data, strength: f32, radius: f32, bias: f32)`: opt-in half-res depth SSAO and short-range ground contact shadows with separable bilateral blur (`strength = 0.0` default off per frame; protects HDR emissives and skips viewmodels drawn after `emit_clear_depth`).
@@ -78,6 +83,10 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 
 - `emit_world_bind_tex(mut cmd, tex_id: u32)`: binds `tex_id` (`1..31`) or unbinds (`0`) for subsequent `emit_draw_mesh` calls.
 - `emit_draw_mesh(mut cmd, mut data, mesh_id, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)`: draws uploaded procedural mesh `0..63`.
+- Instanced procedural meshes (`CMD_DRAW_MESH_INSTANCED`, opcode `32`): draws repeated procedural meshes (`0..63`) in one instanced draw call across both PBR and directional shadow passes:
+  - `MeshInstance`: `@repr(C)` 12-float record `{ tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost }` (`MeshInstance.new(pos, yaw, scale)` and `EMPTY_MESH_INSTANCE`). Sets per-instance linear emissive glow to `pow(baseCol, 2.2) * max(em_boost, 0.0)`.
+  - `emit_draw_mesh_instances(mut cmd, mut data, mesh_id, flags, instances: [MeshInstance], instance_count)`: copies `instance_count` records into `data` and emits `CMD_DRAW_MESH_INSTANCED` (sets `w.overflowed = true` on buffer or slice overflow).
+  - Low-level streaming helpers `push_mesh_instance(mut data, inst: MeshInstance) -> bool` and `emit_draw_mesh_instanced(mut cmd, mesh_id, instance_count, flags, data_off)` allow sharing one uploaded instance slice across shadow and main passes.
 - `emit_draw_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)`: draws static GLB asset `0..127` (`0` works as a valid asset ID, independent of texture slot `0`; `part_mask = 0xffffffff` draws all parts, or combine `ASSET_<NAME>_PART_<NODE>` bitmasks emitted by `gota.glb_tools gen-manifest`).
 - `emit_draw_skinned_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading, bones: [Mat4], bone_count: u32)`: draws up to `16`-bone GPU-skinned GLB asset.
 - `push_instance(mut data, tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost) -> bool` + `emit_draw_asset_instanced(mut cmd, asset_id, instance_count, flags, data_off)`: draws instanced GLB meshes.

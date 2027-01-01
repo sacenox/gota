@@ -16,6 +16,24 @@
 | `extract_world_triangle_coords(doc, root_xform) -> Vec<f32>` | Flattens extracted world triangles into `9 * N` floats (`v0.xyz, v1.xyz, v2.xyz`) ready for `gota.physics.push_flat_triangles` |
 | `transform_point_mat4(m, p) -> [f32; 3]` | Transforms a 3D point by a column-major 4x4 matrix |
 
+## `gota.gltf.GlbWriter` Binary glTF 2.0 Writer (`pkg/gltf`, `caps: []`)
+
+`pkg/gltf/writer.blood` (`caps: []`) serializes valid glTF 2.0 `.glb` binaries directly in pure Blood for procedural 3D asset generators and build tools without hand-rolling JSON or binary buffer chunks.
+
+| Type / Method | Role / Behavior |
+| :--- | :--- |
+| `GlbWriter.new() -> GlbWriter` | Creates an empty glTF 2.0 writer with 4-byte aligned binary buffer packing |
+| `MaterialSpec` | PBR material fields with defaults: `name`, `base_color_factor` (`[1,1,1,1]`), `metallic_factor` (`0.0`), `roughness_factor` (`0.8`), `emissive_factor` (`[0,0,0]`), `emissive_strength` (`1.0`, writes `KHR_materials_emissive_strength` when `!= 1.0`), `alpha_mode` (`.Opaque`, `.Mask`, `.Blend`), `alpha_cutoff` (`0.5`), `double_sided` (`false`), and `base_color_texture` (`-1` default) |
+| `PrimitiveData.new(material: i32) -> PrimitiveData` | Mesh primitive container holding `positions` (`3*N`), optional `normals` (`3*N`), `uvs` (`2*N`), `colors` (`COLOR_0` with `color_components: 3` or `4`), `joints` (`4*N` `u16`), `weights` (`4*N` `f32`), and `indices_u16` or `indices_u32` |
+| `NodeSpec` | Scene node descriptor: `name`, `mesh` (`-1`), `skin` (`-1`), `parent` (`-1`), `translation`, `rotation` (XYZW quaternion), and `scale` |
+| `w.add_png_texture(png_bytes: [u8]) -> u32 fails { GltfError }` | Embeds PNG bytes (`image/png`) into the GLB binary chunk and creates image + texture entries (`add_image_texture(mime_type, bytes)` accepts any MIME type) |
+| `w.add_material(spec: MaterialSpec) -> u32 fails { GltfError }` | Validates texture index and finite parameters, then appends a PBR material |
+| `w.add_mesh(name: str) -> u32` / `w.add_primitive(mesh_idx, prim) fails { GltfError }` | Appends meshes and validates vertex counts, index bounds, finite floats, and `POSITION` min/max bounds |
+| `w.add_node(spec: NodeSpec) -> u32` / `w.add_child(parent, child)` / `w.set_node_skin(node_idx, skin_idx)` | Builds the scene hierarchy and attaches meshes or skins to nodes |
+| `w.add_skin(name, joints: [u32], inverse_bind_matrices: [f32]) -> u32 fails { GltfError }` | Validates parent-before-child topological joint order and optional `16 * joints.len` inverse bind matrices |
+| `w.add_animation(name: str) -> u32` / `w.add_anim_channel(anim_idx, target_node, path: AnimPath, times, values, interpolation: AnimInterpolation)` | Writes TRS animation clips (`AnimPath.Translation` / `.Rotation` / `.Scale`, `AnimInterpolation.Linear` / `.Step`) with keyframe min/max time bounds |
+| `w.finish_glb() -> Vec<u8>` | Emits a spec-compliant 12-byte GLB header + padded JSON and BIN chunks that round-trip cleanly through `gota.gltf.parse_glb`, `gota.rig`, `web/glb.js`, and `Renderer3D` |
+
 ## `.gcol` Binary Collision Format (`pkg/physics`)
 
 `pkg/physics/collision_io.blood` (`caps: []`) loads pre-extracted collision triangles into `gota.physics.Tri` vectors or directly into flat `@repr(C)` BVH buffers:
@@ -42,7 +60,7 @@ Exports a single `.glb` or a JSON scene instance list into a zero-comment `caps:
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
 ```
 
-Generated Blood modules export `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)`.
+Generated Blood modules export `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, `COL_BIN_TRIS: u64`, `COL_BIN_NODES: u64`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)`. The CLI also prints `collision: COL_BIN_TRIS=<N>, COL_BIN_NODES=<M>` to stderr so external games can size fixed `@repr(C)` arrays passed to `gota.physics.load_col_bin_into` accurately.
 
 Scene JSON files accept an array (or an object with `instances: [...]`) of entries with `glb`, optional `pos` (`[x, y, z]`), `rot_y` (radians around Y), `scale` (number or `[sx, sy, sz]`), and `surface`. The tool also accepts legacy aliases `path`, `position`, `yaw`, Y-axis `rotation`, and `surface_id`; unknown instance keys fail with an error.
 

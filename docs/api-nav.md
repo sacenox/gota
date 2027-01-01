@@ -22,9 +22,10 @@
 | `NavPoint` | `{ poly: i32, pos: Vec3, dist: f32 }` snapped surface point (`poly = -1` when invalid) |
 | `NavRayHit` | `{ hit: bool, t: f32, pos: Vec3, hit_normal: Vec3, end_poly: i32 }` boundary hit result |
 | `CrowdSteerResult` | `{ velocity: Vec3, next_pos: Vec3, poly: i32, hit_boundary: bool }` constrained agent step |
+| `NavObstacle` / `EMPTY_NAV_OBSTACLE` | `@repr(C) @derive(Copy)` dynamic cylindrical obstacle `{ x, y, z, radius, half_height }` avoided during crowd steering |
 | `NavQueryScratch` | Reusable A*, corridor, funnel, and BFS scratch buffers; allocate once via `NavQueryScratch.for_mesh(nav)` for zero-alloc frame queries |
 | `NavFlowField` | Reusable Dijkstra flow field supporting up to `NAV_MAX_FLOW_GOALS = 8` simultaneous goals; allocate once via `NavFlowField.for_mesh(nav)` |
-| Grid ceiling | `NAV_MAX_GRID_DIM = 256` cells per XZ axis |
+| Spatial grid bounds | `NAV_MIN_CELL_SIZE = 0.5` m (`NAV_DEFAULT_CELL_SIZE = 2.0` m), `NAV_MAX_GRID_DIM = 256` cells per XZ axis (auto-clamps cell size upward when map span exceeds `255 * cell_size`) |
 
 ## Pathfinding, Raycast, Flow Fields & Crowd Steering
 
@@ -38,6 +39,7 @@
 | `build_flow_field(nav, goals, mut field)` | Runs reverse multi-source Dijkstra across the polygon graph from up to `8` goal points, storing distances and next-portal edges in `field` |
 | `sample_flow_direction(nav, field, pos) -> Vec3` | Returns a unit horizontal steering vector from `pos` toward the next portal or goal in `field` (zero vector when off-mesh or at goal) |
 | `steer_crowd_agent(nav, desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult` | Combines `desired_dir` with 3D-layered neighbor separation (filtering agents on other floors via `agent_height`), integrates velocity over `dt`, and constrains motion onto the navmesh |
+| `steer_crowd_agent_with_obstacles(nav, desired_dir, self_idx, positions, velocities, radii, obstacles: [NavObstacle], agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult` | Same crowd steering plus dynamic cylindrical obstacle avoidance (filtering obstacles by vertical `half_height` overlap) |
 | `constrain_to_nav(nav, prev_pos, next_pos) -> NavPoint` | Slides or clamps an agent move from `prev_pos` to `next_pos` along mesh portals and boundaries, keeping stacked vertical layer continuity |
 
 ## Flat `@repr(C)` Slice-Backed WASM APIs
@@ -52,6 +54,7 @@ WASM `@export` functions require flat `@repr(C)` `State` structs with zero `Vec`
 - `sample_flow_direction_slices(hdr, verts, polys, grid_offsets, grid_polys, flow_hdr, next_poly, pos) -> Vec3`
 - `constrain_to_nav_slices(hdr, verts, polys, grid_offsets, grid_polys, prev_pos, next_pos) -> NavPoint`
 - `steer_crowd_agent_slices(hdr, verts, polys, grid_offsets, grid_polys, desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult`
+- `steer_crowd_agent_with_obstacles_slices(hdr, verts, polys, grid_offsets, grid_polys, desired_dir, self_idx, positions, velocities, radii, obstacles: [NavObstacle], agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult`
 
 Size fixed-capacity arrays in `@repr(C) State` using literal bounds >= the sizing constants emitted by `glb_tools nav --out-blood` (`NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`):
 

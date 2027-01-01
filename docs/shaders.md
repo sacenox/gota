@@ -8,7 +8,7 @@ Pass any subset of these keys inside `shaders` (inline GLSL or `.glsl` file URLs
 
 | Key (`shaders` / `web/gpu.js`) | Canonical Key | Shared File | Target Program | Runs When |
 | :--- | :--- | :--- | :--- | :--- |
-| `worldCustomFs` | `world_custom` | `world_custom.glsl` | `world3d` (procedural meshes) | `shadingId >= 16` (`gota.render.SHADING_CUSTOM_0..N`) |
+| `worldCustomFs` | `world_custom` | `world_custom.glsl` | `world3d`, `worldInst3d` (static and instanced procedural meshes) | `shadingId >= 16` (`gota.render.SHADING_CUSTOM_0..N`) |
 | `glbPreSampleFs` | `glb_pre_sample` | `glb_pre_sample.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | Start of `main()`, before texture sampling |
 | `glbCustomFs` | `glb_custom` | `glb_custom.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | After texture/normal sampling when `shadingId >= 16` |
 | `postPbrHook` | `post_pbr` | `post_pbr.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | End of built-in `SHADING_PBR` before atmospheric fog and `fragColor` output |
@@ -146,7 +146,7 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 
 - `vec3 fresnelSchlick(float cosTheta, vec3 f0)`
 - `vec3 shadeGgx(vec3 l, vec3 radiance, vec3 n, vec3 v, vec3 diffBase, vec3 f0, float a2, float k, float gvDenom)`
-- `float sampleShadowPcf(vec4 shadowPos, vec3 N, vec3 L)`
+- `float sampleShadowPcf(vec4 shadowPos, vec3 worldPos, vec3 N, vec3 L)` (evaluates 1 or 2 shadow cascades with slope-scaled bias; GLB passes feed geometric normal `geoN`)
 - `vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, float roughness, float metallic)`
 - `vec3 applyFog(vec3 color, vec3 worldPos)`
 
@@ -167,14 +167,19 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform vec3 uSkyAmbientColor`: upper hemisphere ambient linear RGB (`CMD_ENVIRONMENT` scales `sky_ambient_rgb * 0.22`).
 - `uniform vec3 uGroundAmbientColor`: lower hemisphere ambient linear RGB (`CMD_ENVIRONMENT` scales `ground_ambient_rgb * 0.22`).
 - `uniform vec4 uFogColorDensity`: `rgb` linear fog color, `w` exponential fog density (`emit_camera` `fog_density`).
+- `uniform vec4 uFogHeightParams`: `x` `base_y`, `y` `height_falloff`, `z` `max_opacity`, `w` `aerial_sky_blend` (`CMD_FOG_HEIGHT = 31`).
+- `uniform vec3 uFogHorizonColor`: linear skybox horizon RGB blended into distant fog when `aerial_sky_blend > 0.0`.
 - `uniform vec4 uShadowParams`: `x` depth bias, `y` shadow strength (`<= 0.001` disables shadow sampling).
-- `uniform int uLightCount`: active scene point light count (`0..16`, `CMD_LIGHTS`).
-- `uniform vec4 uLightPosRad[16]`: `xyz` world position, `w` attenuation radius.
-- `uniform vec4 uLightColInt[16]`: `rgb` linear color, `w` intensity.
-- `uniform int uDynLightCount`: active transient dynamic point light count (`0..16`, `CMD_POINT_LIGHTS`).
-- `uniform vec4 uDynLightPosRad[16]`: `xyz` dynamic light world position, `w` attenuation radius.
-- `uniform vec4 uDynLightColInt[16]`: `rgb` dynamic light linear color, `w` intensity.
-- `uniform sampler2D uShadowMap`: 2048px directional depth map.
+- `uniform mat4 uFarLightViewProj`: far cascade light view-projection matrix (`CMD_SHADOW_CASCADE_FAR = 30`).
+- `uniform vec4 uShadowCascade`: `x` `split_dist`, `y` `blend_width`, `z` active flag (`1.0` when `CMD_SHADOW_CASCADE_FAR` ran this frame).
+- `uniform int uLightCount`: active scene point light count (`0..32`, `CMD_LIGHTS`).
+- `uniform vec4 uLightPosRad[32]`: `xyz` world position, `w` attenuation radius.
+- `uniform vec4 uLightColInt[32]`: `rgb` linear color, `w` intensity.
+- `uniform int uDynLightCount`: active transient dynamic point light count (`0..32`, `CMD_POINT_LIGHTS`).
+- `uniform vec4 uDynLightPosRad[32]`: `xyz` dynamic light world position, `w` attenuation radius.
+- `uniform vec4 uDynLightColInt[32]`: `rgb` dynamic light linear color, `w` intensity.
+- `uniform sampler2D uShadowMap`: near 2048px directional depth map (texture unit `4`).
+- `uniform sampler2D uShadowMapFar`: far 2048px directional depth map (texture unit `8`, bound to a white dummy texture when single-cascade).
 
 ### GLB-Only Uniforms
 
@@ -212,7 +217,8 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 
 - `CmdWriter.emit_camera(..., fog_density, exposure)` drives both `uFogColorDensity.w` and camera exposure:
   - When `fog_density <= 0.0`, `applyFog` leaves linear color untouched.
-  - When `fog_density > 0.0`, `world3d` and `glb*` apply smooth exponential distance fog `1.0 - exp(-fog_density * dist)` across `5m..80m` (values around `0.015..0.15` produce clear atmospheric depth).
+  - When `fog_density > 0.0`, `world3d`, `worldInst3d`, and `glb*` apply smooth exponential distance fog `1.0 - exp(-fog_density * dist)` across `5m..80m` (values around `0.015..0.15` produce clear atmospheric depth).
+  - Emitting `CmdWriter.emit_fog_height(mut cmd, mut data, base_y, height_falloff, max_opacity, aerial_sky_blend)` (`CMD_FOG_HEIGHT = 31`, auto-reset each frame) modulates exponential fog by analytic ray height falloff above `base_y`, caps opacity at `max_opacity`, and mixes distant aerial haze toward `uFogHorizonColor`.
   - Effective post-tonemap exposure equals `camExposure * postExposure`. When `emit_camera` passes `exposure <= 0.0`, `camExposure` defaults to `1.0`; when `emit_post_process` passes `exposure <= 0.001`, `postExposure` defaults to `1.0`.
 
 ### Environment Lighting Precedence (`CMD_ENVIRONMENT` & `CMD_SKYBOX`)
@@ -267,7 +273,7 @@ Every frame resets lighting uniforms to neutral defaults. Commands override them
 
 ### Dynamic Point Lights & Stylized Cel-Outline Post
 
-- `CmdWriter.emit_point_lights(mut cmd, mut data, lights, count)` (`CMD_POINT_LIGHTS = 18`) uploads up to `16` transient `@repr(C)` `PointLight` entries (reset to `0` at the start of every frame) evaluated by `evalDynamicLights` in `world3d` and `glb*`.
+- `CmdWriter.emit_point_lights(mut cmd, mut data, lights, count)` (`CMD_POINT_LIGHTS = 18`) uploads up to `32` transient `@repr(C)` `PointLight` entries (reset to `0` at the start of every frame) evaluated by `evalDynamicLights` in `world3d`, `worldInst3d`, and `glb*`. Use `gota.render.select_nearest_point_lights` to select the closest `32` lights from a larger scene pool with optional smooth distance fade.
 - `CmdWriter.emit_outline_config(mut cmd, mut data, strength, depth_thresh, r, g, b)` (`CMD_OUTLINE_CONFIG = 19`) draws screen-space depth-discontinuity ink outlines from `sceneDepthTex` (`strength = 0.0` default off per frame).
 
 ## Native Host `ShaderHooks` Parity (`pkg/native_host`)
@@ -276,7 +282,7 @@ Every frame resets lighting uniforms to neutral defaults. Commands override them
 
 | `ShaderHooks` Field | Web Key (`web/gpu.js`) | Shared File (`shaders/`) | Target Programs |
 | :--- | :--- | :--- | :--- |
-| `world_custom_fs` | `worldCustomFs` | `world_custom.glsl` | `world3d` (`Renderer3D`) |
+| `world_custom_fs` | `worldCustomFs` | `world_custom.glsl` | `world3d`, `worldInst3d` (`Renderer3D`) |
 | `glb_pre_sample_fs` | `glbPreSampleFs` | `glb_pre_sample.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
 | `glb_custom_fs` | `glbCustomFs` | `glb_custom.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
 | `post_pbr_hook` | `postPbrHook` | `post_pbr.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |

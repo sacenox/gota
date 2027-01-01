@@ -1,6 +1,28 @@
 # 3D GLB Assets, `gota.glb_tools`, Materials, `gota.rig`, Instanced Skinning, and `gota.nav`
 
-Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, including Blender, Blockbench, Baku (`ba`), procedural Blood generators, or existing `.glb` libraries. Process manifests, collision meshes, pivots, and embedded textures with `gota.glb_tools` so browser WebGL2 and native hosts consume identical assets.
+Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, including Blender, Blockbench, Baku (`ba`), pure-Blood `gota.gltf.GlbWriter` generators, or existing `.glb` libraries. Process manifests, collision meshes, pivots, and embedded textures with `gota.glb_tools` so browser WebGL2 and native hosts consume identical assets.
+
+## Pure-Blood GLB 2.0 Authoring (`gota.gltf.GlbWriter`, `caps: []`)
+
+Never hand-roll glTF JSON or binary GLB chunk serialization in Blood. Use `gota.gltf.GlbWriter` (`pkg/gltf/writer.blood`, `caps: []`), which writes spec-compliant `.glb` files supporting `COLOR_0` vertex colors (`color_components: 3` or `4`), PBR metallic/roughness, `emissive_factor` + `emissive_strength` (`KHR_materials_emissive_strength`), `AlphaMode.Opaque` / `.Mask` / `.Blend`, `double_sided`, embedded PNG textures (`add_png_texture`), hierarchical nodes, skeletal skins (`add_skin`, validating parent-before-child topological joint order), and TRS animation clips (`add_animation` + `add_anim_channel` with `AnimPath.Translation` / `.Rotation` / `.Scale` and `AnimInterpolation.Linear` / `.Step`):
+
+```blood
+let w = gota.gltf.GlbWriter.new()
+let tex_idx = w.add_png_texture(png_bytes)?
+let mat_idx = w.add_material(gota.gltf.MaterialSpec {
+    name: "stone"
+    base_color_factor: [1.0, 1.0, 1.0, 1.0]
+    roughness_factor: 0.85
+    base_color_texture: tex_idx.to_i32()
+})?
+let prim = gota.gltf.PrimitiveData.new(mat_idx.to_i32())
+let mesh_idx = w.add_mesh("wall")
+w.add_primitive(mesh_idx, prim)?
+let _ = w.add_node(gota.gltf.NodeSpec { name: "wall", mesh: mesh_idx.to_i32() })?
+let glb_bytes = w.finish_glb()
+```
+
+Output bytes round-trip cleanly through `gota.gltf.parse_glb`, `gota.rig`, `gota.glb_tools`, `web/glb.js`, and `Renderer3D`.
 
 ## `gota.glb_tools` CLI Recipes
 
@@ -14,7 +36,7 @@ Extract world-space triangles from a single `.glb` or a JSON scene instance list
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
 ```
 
-The generated `.blood` file contains zero comments (`caps: []`) and exports `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)` for direct compilation into both WASM and native `game/`. For runtime binary loading, read `.gcol` (`GCOL_MAGIC`, 16-byte header + 40 bytes/triangle) via `std.sys.Fs.read` on native (or fetch inside `bootGame({ onInit })` into a WASM export on web), and load directly into fixed `@repr(C)` buffers with fail-loud `gota.physics.load_col_bin_into(bytes, mut nodes, mut tris)` (or decode with `load_collision_bin`, build with `Bvh.build`, and export via `Bvh.export_into_exact`). Undersized slices fail with `ColError.BufferTooSmall { needed_tris, needed_nodes }` instead of silently truncating collision geometry.
+The generated `.blood` file contains zero comments (`caps: []`) and exports `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, `COL_BIN_TRIS: u64`, `COL_BIN_NODES: u64`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)` for direct compilation into both WASM and native `game/` (stderr also logs `collision: COL_BIN_TRIS=..., COL_BIN_NODES=...`). For runtime binary loading, read `.gcol` (`GCOL_MAGIC`, 16-byte header + 40 bytes/triangle) via `std.sys.Fs.read` on native (or fetch inside `bootGame({ onInit })` into a WASM export on web), size fixed `@repr(C)` arrays using `COL_BIN_TRIS` and `COL_BIN_NODES`, and load directly with fail-loud `gota.physics.load_col_bin_into(bytes, mut nodes, mut tris)` (or decode with `load_collision_bin`, build with `Bvh.build`, and export via `Bvh.export_into_exact`). Undersized slices fail with `ColError.BufferTooSmall { needed_tris, needed_nodes }` instead of silently truncating collision geometry.
 
 ### 2. Asset Manifest & Blood Bindings (`gen-manifest`)
 
@@ -86,8 +108,9 @@ Export MikkTSpace `TANGENT` attributes whenever a model carries a `normalTexture
 
 ## Multi-Level 3D Navigation (`gota.nav`, `caps: []`)
 
-- Flat `@repr(C)` WASM pattern: size fixed arrays in `State` with literal bounds >= `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, and `NAV_BIN_GRID_REFS`, decode `.gnav` once in `State.init()` with `load_nav_bin_into(NAV_BIN_BYTES, mut s.verts, mut s.polys, mut s.grid_offsets, mut s.grid_polys) -> NavHeader`, and run zero-alloc `find_nearest_point_slices`, `find_path_slices`, `find_path_partial_slices`, `nav_raycast_slices`, `random_reachable_point_slices`, `build_flow_field_slices` (writing `dist`, `next_poly`, `heap` and returning `NavFlowHeader`), `sample_flow_direction_slices`, `constrain_to_nav_slices`, and `steer_crowd_agent_slices`.
-- Native `Vec` convenience: load `.gnav` with `gota.nav.load_nav_bin(bytes)` (or generated `load_nav()`), allocate `NavQueryScratch.for_mesh(nav)` and `NavFlowField.for_mesh(nav)` once, and call `find_nearest_point`, `find_path`, `find_path_partial`, `nav_raycast`, `random_reachable_point`, `build_flow_field`, `sample_flow_direction`, `steer_crowd_agent`, and `constrain_to_nav`.
+- Spatial grid resolution: `NAV_MIN_CELL_SIZE = 0.5` m (`NAV_DEFAULT_CELL_SIZE = 2.0` m, `NAV_MAX_GRID_DIM = 256` per XZ axis) keeps dense village and town lookups fast without leaking across nearby rooms or ledges.
+- Flat `@repr(C)` WASM pattern: size fixed arrays in `State` with literal bounds >= `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, and `NAV_BIN_GRID_REFS`, decode `.gnav` once in `State.init()` with `load_nav_bin_into(NAV_BIN_BYTES, mut s.verts, mut s.polys, mut s.grid_offsets, mut s.grid_polys) -> NavHeader`, and run zero-alloc `find_nearest_point_slices`, `find_path_slices`, `find_path_partial_slices`, `nav_raycast_slices`, `random_reachable_point_slices`, `build_flow_field_slices` (writing `dist`, `next_poly`, `heap` and returning `NavFlowHeader`), `sample_flow_direction_slices`, `constrain_to_nav_slices`, `steer_crowd_agent_slices`, and `steer_crowd_agent_with_obstacles_slices` (passing `[NavObstacle]` cylindrical obstacles `{ x, y, z, radius, half_height }` to steer crowds around dynamic props, doors, or carts with 3D vertical filtering).
+- Native `Vec` convenience: load `.gnav` with `gota.nav.load_nav_bin(bytes)` (or generated `load_nav()`), allocate `NavQueryScratch.for_mesh(nav)` and `NavFlowField.for_mesh(nav)` once, and call `find_nearest_point`, `find_path`, `find_path_partial`, `nav_raycast`, `random_reachable_point`, `build_flow_field`, `sample_flow_direction`, `steer_crowd_agent`, `steer_crowd_agent_with_obstacles`, and `constrain_to_nav`.
 
 ## Optional Procedural 3D Authoring: `anomalyco/baku` (`ba`)
 
