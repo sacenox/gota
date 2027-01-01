@@ -11,17 +11,19 @@ WIDTH="${WIDTH:-1280}"
 HEIGHT="${HEIGHT:-720}"
 SERVE_DIR=""
 OUT_FILE=""
+QUERY=""
 POSITIONAL=()
 
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/shots.sh [url-path] [out-png]
-  scripts/shots.sh --dir <web-dir> [--port <port>] [--out <out-png>] [out-png]
+  scripts/shots.sh [--query <qs>] [--port <port>] [--out <out-png>] [url-path] [out-png]
+  scripts/shots.sh --dir <web-dir> [--query <qs>] [--port <port>] [--out <out-png>] [out-png]
 
 Options:
   --dir <web-dir>   Serve <web-dir> directly as web root and open /
   --port <port>     Listen on 127.0.0.1:<port> (default: 4190 or $PORT)
+  --query <qs>      Append optional query string to the served URL (leading ? stripped)
   --out <out-png>   Output PNG path
   -h, --help        Show this help message
 EOF
@@ -38,6 +40,15 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "error: --port requires a port argument" >&2; exit 2; }
       PORT="$2"
       shift 2
+      ;;
+    --query)
+      [ "$#" -ge 2 ] || { echo "error: --query requires a query string argument" >&2; exit 2; }
+      QUERY="$2"
+      shift 2
+      ;;
+    --query=*)
+      QUERY="${1#--query=}"
+      shift
       ;;
     --out)
       [ "$#" -ge 2 ] || { echo "error: --out requires an output file path" >&2; exit 2; }
@@ -111,6 +122,16 @@ else
     SERVE_ROOT="$REPO_ROOT"
     URL_PATH="${URL_PATH#/}"
     TARGET_URL="http://127.0.0.1:${PORT}/${URL_PATH}"
+  fi
+fi
+
+if [ -n "$QUERY" ]; then
+  QUERY="${QUERY#\?}"
+  if [ -n "$QUERY" ]; then
+    case "$TARGET_URL" in
+      *\?*) TARGET_URL="${TARGET_URL}&${QUERY}" ;;
+      *) TARGET_URL="${TARGET_URL}?${QUERY}" ;;
+    esac
   fi
 fi
 

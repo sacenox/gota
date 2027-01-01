@@ -96,11 +96,11 @@ Never declare a rendering or gameplay task done without inspecting real rendered
 
 ```bash
 ./scripts/shots.sh examples/sandbox/web/ build/shot.png
-./scripts/shots.sh --dir /path/to/my_game/web --port 4195 build/shot.png
+./scripts/shots.sh --dir /path/to/my_game/web --port 4195 --query "shot=0" build/shot.png
 WIDTH=1920 HEIGHT=1080 ./scripts/shots.sh web/ build/shot-1080p.png
 ```
 
-`shots.sh` serves the workspace, waits for `window.__gota.ready`, saves a PNG, and prints `problem`, `webgl_error`, console errors, and `live_fps`. Open every output PNG directly at high resolution and inspect it for:
+`shots.sh` serves the workspace (appending optional `--query <qs>` with any leading `?` stripped), waits for `window.__gota.ready`, saves a PNG, and prints `problem`, `webgl_error`, console errors, and `live_fps`. Open every output PNG directly at high resolution and inspect it for:
 
 - Zero WebGL errors (`webgl_error: 0`) and zero console errors.
 - Clean alpha cutouts (no dark/green halos around sprites, foliage, or UI).

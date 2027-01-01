@@ -79,6 +79,8 @@ blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --o
 
 Generated Blood modules export `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT` (total `TrsKey` slots across all clips), per-clip index and duration constants (`<NAME>_CLIP_<CLIP>`, `<NAME>_CLIP_<CLIP>_DURATION`, `<NAME>_CLIP_DURATIONS`), and embedded `RIG_GRIG: [u8; N]` (or `<NAME>: [u8; N]` with `--const`) bytes loadable with `gota.rig.load_rig_bin` or zero-alloc `gota.rig.load_rig_bin_into`.
 
+Both `Skeleton.read_glb` and `glb_tools rig` require `skins[0].joints` to list parent joints before child joints in topological order.
+
 ### `nav` (`.gnav` + `.blood`)
 
 Bakes a multi-level convex-polygon `gota.nav` navigation mesh from a `.glb`, scene `.json`, or `.gcol` file into `.gnav` and/or zero-comment `caps: []` `.blood`:
