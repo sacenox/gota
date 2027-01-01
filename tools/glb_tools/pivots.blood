@@ -12,6 +12,105 @@ priv struct PivotRow {
 
 priv const ZERO_PIVOT: PivotRow = PivotRow { x: 0.0, y: 0.0, z: 0.0, rx: 0.0, ry: 0.0, rz: 0.0 }
 
+priv struct NodeTrs {
+    pub tx: f64
+    pub ty: f64
+    pub tz: f64
+    pub qx: f64
+    pub qy: f64
+    pub qz: f64
+    pub qw: f64
+    pub sx: f64
+    pub sy: f64
+    pub sz: f64
+}
+
+priv fn read_matrix16(c: std.json.Cursor) -> [f64; 16] fails { std.json.Bad } {
+    let out: [f64; 16] = [0.0; 16]
+    for i in 0u64..16u64 {
+        out[i] = c.index(i)?.as_f64()?
+    }
+    out
+}
+
+priv fn decompose_matrix(m: [f64; 16]) -> NodeTrs {
+    let tx = m[12u64]
+    let ty = m[13u64]
+    let tz = m[14u64]
+    let sx = std.f64.sqrt(m[0u64] * m[0u64] + m[1u64] * m[1u64] + m[2u64] * m[2u64])
+    let sy = std.f64.sqrt(m[4u64] * m[4u64] + m[5u64] * m[5u64] + m[6u64] * m[6u64])
+    let sz = std.f64.sqrt(m[8u64] * m[8u64] + m[9u64] * m[9u64] + m[10u64] * m[10u64])
+    let isx = if sx > 1.0e-12 { 1.0 / sx } else { 1.0 }
+    let isy = if sy > 1.0e-12 { 1.0 / sy } else { 1.0 }
+    let isz = if sz > 1.0e-12 { 1.0 / sz } else { 1.0 }
+    let r00 = m[0u64] * isx
+    let r10 = m[1u64] * isx
+    let r20 = m[2u64] * isx
+    let r01 = m[4u64] * isy
+    let r11 = m[5u64] * isy
+    let r21 = m[6u64] * isy
+    let r02 = m[8u64] * isz
+    let r12 = m[9u64] * isz
+    let r22 = m[10u64] * isz
+    let det = r00 * (r11 * r22 - r12 * r21)
+        - r01 * (r10 * r22 - r12 * r20)
+        + r02 * (r10 * r21 - r11 * r20)
+    let sx_out = sx
+    let r00q = r00
+    let r10q = r10
+    let r20q = r20
+    if det < 0.0 {
+        sx_out = -sx
+        r00q = -r00
+        r10q = -r10
+        r20q = -r20
+    }
+    let qx: f64 = 0.0
+    let qy: f64 = 0.0
+    let qz: f64 = 0.0
+    let qw: f64 = 1.0
+    let trace = r00q + r11 + r22
+    if trace > 0.0 {
+        let s = std.f64.sqrt(trace + 1.0) * 2.0
+        qw = 0.25 * s
+        qx = (r21 - r12) / s
+        qy = (r02 - r20q) / s
+        qz = (r10q - r01) / s
+    } else if r00q > r11 && r00q > r22 {
+        let s = std.f64.sqrt(1.0 + r00q - r11 - r22) * 2.0
+        qw = (r21 - r12) / s
+        qx = 0.25 * s
+        qy = (r01 + r10q) / s
+        qz = (r02 + r20q) / s
+    } else if r11 > r22 {
+        let s = std.f64.sqrt(1.0 + r11 - r00q - r22) * 2.0
+        qw = (r02 - r20q) / s
+        qx = (r01 + r10q) / s
+        qy = 0.25 * s
+        qz = (r12 + r21) / s
+    } else {
+        let s = std.f64.sqrt(1.0 + r22 - r00q - r11) * 2.0
+        qw = (r10q - r01) / s
+        qx = (r02 + r20q) / s
+        qy = (r12 + r21) / s
+        qz = 0.25 * s
+    }
+    NodeTrs { tx, ty, tz, qx, qy, qz, qw, sx: sx_out, sy, sz }
+}
+
+priv fn push_f64_vec_field(mut out: std.bytes.Bytes, first: bool, key: str, values: [f64]) -> bool {
+    if !first { out.push_byte(44u8) }
+    out.push_byte(34u8)
+    out.push_str(key)
+    out.push_str("\":[")
+    for i in 0u64..values.len {
+        if i > 0u64 { out.push_byte(44u8) }
+        push_f64_json(mut out, values[i])
+    }
+    out.push_byte(93u8)
+    false
+}
+
 priv struct ViewEntry {
     pub data: Vec<u8>
     pub target: Option<u64>
@@ -80,30 +179,21 @@ priv fn rewrite_nodes(
         let write_t = always_write_zero || (has_row && (row.x != 0.0 || row.y != 0.0 || row.z != 0.0))
         let write_r = has_rot
 
-        out.push_byte(123u8)
-        let first_f = true
-        let fcur = node
-        while fcur.next_field()? is .Some(f) {
-            if write_t && field_key_is(f, "translation") { continue }
-            if write_r && field_key_is(f, "rotation") { continue }
-            if !first_f { out.push_byte(44u8) }
-            first_f = false
-            push_json_key_raw(mut out, f.key_raw)
-            out.push_bytes(f.value.raw()?)
+        let has_matrix = false
+        let mat_vals: [f64; 16] = [0.0; 16]
+        let probe = node
+        while probe.next_field()? is .Some(pf) {
+            if field_key_is(pf, "matrix") {
+                has_matrix = true
+                mat_vals = read_matrix16(pf.value)?
+            }
         }
-        if write_t {
-            if !first_f { out.push_byte(44u8) }
-            first_f = false
-            out.push_str("\"translation\":[")
-            push_f64_json(mut out, row.x)
-            out.push_byte(44u8)
-            push_f64_json(mut out, row.z)
-            out.push_byte(44u8)
-            push_f64_json(mut out, -row.y)
-            out.push_byte(93u8)
-        }
-        if write_r {
-            if !first_f { out.push_byte(44u8) }
+        let base = if has_matrix { decompose_matrix(mat_vals) } else { decompose_matrix([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]) }
+        let pivot_qx = 0.0
+        let pivot_qy = 0.0
+        let pivot_qz = 0.0
+        let pivot_qw = 1.0
+        if has_rot {
             let hx = row.rx * 0.5
             let hy = row.ry * 0.5
             let hz = row.rz * 0.5
@@ -113,23 +203,77 @@ priv fn rewrite_nodes(
             let cy = std.f64.cos(hy)
             let sz = std.f64.sin(hz)
             let cz = std.f64.cos(hz)
-            let bx = sx * cy * cz - cx * sy * sz
-            let by = cx * sy * cz + sx * cy * sz
-            let bz = cx * cy * sz - sx * sy * cz
-            let bw = cx * cy * cz + sx * sy * sz
-            out.push_str("\"rotation\":[")
-            push_f64_json(mut out, bx)
-            out.push_byte(44u8)
-            push_f64_json(mut out, bz)
-            out.push_byte(44u8)
-            push_f64_json(mut out, -by)
-            out.push_byte(44u8)
-            push_f64_json(mut out, bw)
-            out.push_byte(93u8)
+            pivot_qx = sx * cy * cz - cx * sy * sz
+            pivot_qy = cx * sy * cz + sx * cy * sz
+            pivot_qz = cx * cy * sz - sx * sy * cz
+            pivot_qw = cx * cy * cz + sx * sy * sz
+        }
+
+        out.push_byte(123u8)
+        let first_f = true
+        let fcur = node
+        while fcur.next_field()? is .Some(f) {
+            if has_matrix {
+                if field_key_is(f, "matrix") || field_key_is(f, "translation") || field_key_is(f, "rotation") || field_key_is(f, "scale") {
+                    continue
+                }
+            } else {
+                if write_t && field_key_is(f, "translation") { continue }
+                if write_r && field_key_is(f, "rotation") { continue }
+            }
+            if !first_f { out.push_byte(44u8) }
+            first_f = false
+            push_json_key_raw(mut out, f.key_raw)
+            out.push_bytes(f.value.raw()?)
+        }
+        if has_matrix {
+            let tr = if write_t {
+                [row.x, row.z, -row.y]
+            } else {
+                [base.tx, base.ty, base.tz]
+            }
+            first_f = push_f64_vec_field(mut out, first_f, "translation", tr)
+            let rot = if has_rot {
+                [pivot_qx, pivot_qy, pivot_qz, pivot_qw]
+            } else {
+                [base.qx, base.qy, base.qz, base.qw]
+            }
+            first_f = push_f64_vec_field(mut out, first_f, "rotation", rot)
+            let sc = [base.sx, base.sy, base.sz]
+            first_f = push_f64_vec_field(mut out, first_f, "scale", sc)
+        } else {
+            if write_t {
+                let tr = [row.x, row.z, -row.y]
+                first_f = push_f64_vec_field(mut out, first_f, "translation", tr)
+            }
+            if write_r {
+                let rot = [pivot_qx, pivot_qy, pivot_qz, pivot_qw]
+                first_f = push_f64_vec_field(mut out, first_f, "rotation", rot)
+            }
         }
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
+}
+
+priv fn rewrite_sparse_object(obj: std.json.Cursor, order: [u64], mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    out.push_byte(123u8)
+    let first = true
+    let cur = obj
+    while cur.next_field()? is .Some(f) {
+        if !first { out.push_byte(44u8) }
+        first = false
+        push_json_key_raw(mut out, f.key_raw)
+        if field_key_is(f, "bufferView") {
+            let old_idx = f.value.as_u64()?
+            out.push_u64(order[old_idx])
+        } else if field_key_is(f, "indices") || field_key_is(f, "values") {
+            rewrite_sparse_object(f.value, order, mut out)?
+        } else {
+            out.push_bytes(f.value.raw()?)
+        }
+    }
+    out.push_byte(125u8)
 }
 
 priv fn rewrite_bv_ref_array(arr_cur: std.json.Cursor, order: [u64], mut out: std.bytes.Bytes) fails { std.json.Bad } {
@@ -149,6 +293,8 @@ priv fn rewrite_bv_ref_array(arr_cur: std.json.Cursor, order: [u64], mut out: st
             if field_key_is(f, "bufferView") {
                 let old_idx = f.value.as_u64()?
                 out.push_u64(order[old_idx])
+            } else if field_key_is(f, "sparse") {
+                rewrite_sparse_object(f.value, order, mut out)?
             } else {
                 out.push_bytes(f.value.raw()?)
             }

@@ -8,6 +8,28 @@ priv struct BufferViewInfo {
 }
 
 @derive(Copy)
+priv struct SparseInfo {
+    pub active: bool
+    pub count: u64
+    pub indices_buffer_view: i32
+    pub indices_byte_offset: u64
+    pub indices_component_type: u32
+    pub values_buffer_view: i32
+    pub values_byte_offset: u64
+}
+
+priv fn empty_sparse() -> SparseInfo {
+    SparseInfo {
+        active: false
+        count: 0u64
+        indices_buffer_view: -1
+        indices_byte_offset: 0u64
+        indices_component_type: 0u32
+        values_buffer_view: -1
+        values_byte_offset: 0u64
+    }
+}
+
 priv struct AccessorInfo {
     pub buffer_view: i32
     pub byte_offset: u64
@@ -15,6 +37,7 @@ priv struct AccessorInfo {
     pub count: u64
     pub components: u64
     pub normalized: bool
+    pub sparse: SparseInfo
 }
 
 @derive(Copy)
@@ -107,26 +130,70 @@ priv fn read_accessor_f32(
         fail GltfError.MalformedGlb { detail: "accessor index out of range" }
     }
     let acc = accs[acc_idx.to_u64()]
-    if acc.buffer_view < 0 || acc.buffer_view.to_u64() >= views.len {
+    if acc.buffer_view >= 0 && acc.buffer_view.to_u64() >= views.len {
         fail GltfError.MalformedGlb { detail: "accessor bufferView out of range" }
     }
-    let bv = views[acc.buffer_view.to_u64()]
     let csz = comp_byte_size(acc.component_type)
     if csz == 0u64 || acc.components == 0u64 {
         fail GltfError.UnsupportedFeature { detail: "unsupported accessor component type" }
     }
     let elem_bytes = csz * acc.components
-    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_bytes }
-    let base = bv.byte_offset + acc.byte_offset
-    if acc.count > 0u64 && base + (acc.count - 1u64) * stride + elem_bytes > bin.len {
-        fail GltfError.MalformedGlb { detail: "accessor exceeds BIN chunk bounds" }
-    }
     let norm = acc.normalized || (force_norm && acc.component_type != COMP_F32)
     let out = Vec.with_capacity<f32>(acc.count * acc.components)
-    for i in 0u64..acc.count {
-        let row = base + i * stride
-        for c in 0u64..acc.components {
-            out.push(read_component_f32(bin, row + c * csz, acc.component_type, norm))
+    if acc.buffer_view >= 0 {
+        let bv = views[acc.buffer_view.to_u64()]
+        let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { elem_bytes }
+        let base = bv.byte_offset + acc.byte_offset
+        if acc.count > 0u64 && base + (acc.count - 1u64) * stride + elem_bytes > bin.len {
+            fail GltfError.MalformedGlb { detail: "accessor exceeds BIN chunk bounds" }
+        }
+        for i in 0u64..acc.count {
+            let row = base + i * stride
+            for c in 0u64..acc.components {
+                out.push(read_component_f32(bin, row + c * csz, acc.component_type, norm))
+            }
+        }
+    } else {
+        for _ in 0u64..(acc.count * acc.components) {
+            out.push(0.0f32)
+        }
+    }
+    if acc.sparse.active {
+        let s = acc.sparse
+        if s.count > acc.count {
+            fail GltfError.MalformedGlb { detail: "sparse accessor count exceeds accessor count" }
+        }
+        if s.indices_buffer_view < 0 || s.indices_buffer_view.to_u64() >= views.len {
+            fail GltfError.MalformedGlb { detail: "sparse indices bufferView out of range" }
+        }
+        if s.indices_component_type != COMP_U8 && s.indices_component_type != COMP_U16 && s.indices_component_type != COMP_U32 {
+            fail GltfError.MalformedGlb { detail: "sparse indices componentType unsupported" }
+        }
+        if s.values_buffer_view < 0 || s.values_buffer_view.to_u64() >= views.len {
+            fail GltfError.MalformedGlb { detail: "sparse values bufferView out of range" }
+        }
+        let ibv = views[s.indices_buffer_view.to_u64()]
+        let icsz = comp_byte_size(s.indices_component_type)
+        let istride = if ibv.byte_stride > 0u64 { ibv.byte_stride } else { icsz }
+        let ibase = ibv.byte_offset + s.indices_byte_offset
+        if s.count > 0u64 && ibase + (s.count - 1u64) * istride + icsz > bin.len {
+            fail GltfError.MalformedGlb { detail: "sparse indices exceed BIN chunk bounds" }
+        }
+        let vbv = views[s.values_buffer_view.to_u64()]
+        let vstride = if vbv.byte_stride > 0u64 { vbv.byte_stride } else { elem_bytes }
+        let vbase = vbv.byte_offset + s.values_byte_offset
+        if s.count > 0u64 && vbase + (s.count - 1u64) * vstride + elem_bytes > bin.len {
+            fail GltfError.MalformedGlb { detail: "sparse values exceed BIN chunk bounds" }
+        }
+        for k in 0u64..s.count {
+            let target = read_component_u32(bin, ibase + k * istride, s.indices_component_type).to_u64()
+            if target >= acc.count {
+                fail GltfError.MalformedGlb { detail: "sparse accessor index out of range" }
+            }
+            let vrow = vbase + k * vstride
+            for c in 0u64..acc.components {
+                out[target * acc.components + c] = read_component_f32(bin, vrow + c * csz, acc.component_type, norm)
+            }
         }
     }
     out
@@ -142,24 +209,94 @@ priv fn read_accessor_u32(
         fail GltfError.MalformedGlb { detail: "index accessor out of range" }
     }
     let acc = accs[acc_idx.to_u64()]
-    if acc.buffer_view < 0 || acc.buffer_view.to_u64() >= views.len {
+    if acc.buffer_view >= 0 && acc.buffer_view.to_u64() >= views.len {
         fail GltfError.MalformedGlb { detail: "index accessor bufferView out of range" }
     }
-    let bv = views[acc.buffer_view.to_u64()]
     let csz = comp_byte_size(acc.component_type)
-    if csz == 0u64 {
+    if csz == 0u64 || acc.components == 0u64 {
         fail GltfError.UnsupportedFeature { detail: "unsupported index component type" }
     }
-    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { csz }
-    let base = bv.byte_offset + acc.byte_offset
-    if acc.count > 0u64 && base + (acc.count - 1u64) * stride + csz > bin.len {
-        fail GltfError.MalformedGlb { detail: "index accessor exceeds BIN chunk bounds" }
-    }
     let out = Vec.with_capacity<u32>(acc.count)
-    for i in 0u64..acc.count {
-        out.push(read_component_u32(bin, base + i * stride, acc.component_type))
+    if acc.buffer_view >= 0 {
+        let bv = views[acc.buffer_view.to_u64()]
+        let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { csz * acc.components }
+        let base = bv.byte_offset + acc.byte_offset
+        if acc.count > 0u64 && base + (acc.count - 1u64) * stride + csz > bin.len {
+            fail GltfError.MalformedGlb { detail: "index accessor exceeds BIN chunk bounds" }
+        }
+        for i in 0u64..acc.count {
+            out.push(read_component_u32(bin, base + i * stride, acc.component_type))
+        }
+    } else {
+        for _ in 0u64..acc.count {
+            out.push(0u32)
+        }
+    }
+    if acc.sparse.active {
+        let s = acc.sparse
+        if s.count > acc.count {
+            fail GltfError.MalformedGlb { detail: "sparse accessor count exceeds accessor count" }
+        }
+        if s.indices_buffer_view < 0 || s.indices_buffer_view.to_u64() >= views.len {
+            fail GltfError.MalformedGlb { detail: "sparse indices bufferView out of range" }
+        }
+        if s.indices_component_type != COMP_U8 && s.indices_component_type != COMP_U16 && s.indices_component_type != COMP_U32 {
+            fail GltfError.MalformedGlb { detail: "sparse indices componentType unsupported" }
+        }
+        if s.values_buffer_view < 0 || s.values_buffer_view.to_u64() >= views.len {
+            fail GltfError.MalformedGlb { detail: "sparse values bufferView out of range" }
+        }
+        let ibv = views[s.indices_buffer_view.to_u64()]
+        let icsz = comp_byte_size(s.indices_component_type)
+        let istride = if ibv.byte_stride > 0u64 { ibv.byte_stride } else { icsz }
+        let ibase = ibv.byte_offset + s.indices_byte_offset
+        if s.count > 0u64 && ibase + (s.count - 1u64) * istride + icsz > bin.len {
+            fail GltfError.MalformedGlb { detail: "sparse indices exceed BIN chunk bounds" }
+        }
+        let vbv = views[s.values_buffer_view.to_u64()]
+        let vstride = if vbv.byte_stride > 0u64 { vbv.byte_stride } else { csz }
+        let vbase = vbv.byte_offset + s.values_byte_offset
+        if s.count > 0u64 && vbase + (s.count - 1u64) * vstride + csz > bin.len {
+            fail GltfError.MalformedGlb { detail: "sparse values exceed BIN chunk bounds" }
+        }
+        for k in 0u64..s.count {
+            let target = read_component_u32(bin, ibase + k * istride, s.indices_component_type).to_u64()
+            if target >= acc.count {
+                fail GltfError.MalformedGlb { detail: "sparse accessor index out of range" }
+            }
+            out[target] = read_component_u32(bin, vbase + k * vstride, acc.component_type)
+        }
     }
     out
+}
+
+priv fn read_attr_f32(
+    accs: [AccessorInfo],
+    views: [BufferViewInfo],
+    bin: [u8],
+    acc_idx: i32,
+    expected_count: Option<u64>,
+    min_components: u64,
+    max_components: u64,
+    force_norm: bool,
+    label: str,
+) -> Vec<f32> fails { GltfError } {
+    if acc_idx < 0 || acc_idx.to_u64() >= accs.len {
+        fail GltfError.MalformedGlb { detail: "${label} accessor index out of range" }
+    }
+    let acc = accs[acc_idx.to_u64()]
+    if acc.components < min_components || acc.components > max_components {
+        fail GltfError.MalformedGlb { detail: "${label} accessor has invalid component count ${acc.components}" }
+    }
+    match expected_count {
+        .Some(expected) => {
+            if acc.count != expected {
+                fail GltfError.MalformedGlb { detail: "${label} accessor count ${acc.count} does not match POSITION count ${expected}" }
+            }
+        }
+        .None => {}
+    }
+    read_accessor_f32(accs, views, bin, acc_idx, force_norm)?
 }
 
 priv fn read_f32_array(c: std.json.Cursor, mut out: [f32]) fails { std.json.Bad } {
@@ -226,6 +363,23 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                     .Some(el) => {
                         let bv_i = match el.opt_i64("bufferView")? { .Some(v) => v.to_i32(), .None => -1 }
                         let ty = el.str_or("type", "SCALAR")?
+                        let sparse = empty_sparse()
+                        match el.opt_field("sparse")? {
+                            .Some(sp) => {
+                                let idx_obj = sp.field("indices")?
+                                let val_obj = sp.field("values")?
+                                sparse = SparseInfo {
+                                    active: true
+                                    count: sp.u64_or("count", 0u64)?
+                                    indices_buffer_view: idx_obj.i64_or("bufferView", -1)?.to_i32()
+                                    indices_byte_offset: idx_obj.u64_or("byteOffset", 0u64)?
+                                    indices_component_type: idx_obj.u64_or("componentType", 0u64)?.to_u32()
+                                    values_buffer_view: val_obj.i64_or("bufferView", -1)?.to_i32()
+                                    values_byte_offset: val_obj.u64_or("byteOffset", 0u64)?
+                                }
+                            }
+                            .None => {}
+                        }
                         let bmin: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
                         let bmax: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
                         let min_n: u64 = match el.opt_field("min")? {
@@ -243,6 +397,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                             count: el.u64_or("count", 0u64)?
                             components: type_components(ty)
                             normalized: el.bool_or("normalized", false)?
+                            sparse
                         })
                         acc_bounds.push(AccessorBounds {
                             min: bmin
@@ -407,8 +562,9 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                                 .Some(v) => v.to_i32()
                                                 .None => continue
                                             }
-                                            let positions = read_accessor_f32(accs.view_of(), views.view_of(), bin, pos_idx, false)?
+                                            let positions = read_attr_f32(accs.view_of(), views.view_of(), bin, pos_idx, .None, 3u64, 3u64, false, "POSITION")?
                                             let vcount = (positions.len() / 3u64).to_u32()
+                                            let vcount64 = vcount.to_u64()
 
                                             let pmin: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
                                             let pmax: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
@@ -440,7 +596,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             let normals: Vec<f32> = match attrs.opt_i64("NORMAL")? {
                                                 .Some(ni) => {
                                                     has_normals = true
-                                                    read_accessor_f32(accs.view_of(), views.view_of(), bin, ni.to_i32(), false)?
+                                                    read_attr_f32(accs.view_of(), views.view_of(), bin, ni.to_i32(), .Some(vcount64), 3u64, 3u64, false, "NORMAL")?
                                                 }
                                                 .None => {
                                                     let n = Vec.with_capacity<f32>(vcount.to_u64() * 3u64)
@@ -457,7 +613,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             let tangents: Vec<f32> = match attrs.opt_i64("TANGENT")? {
                                                 .Some(ti) => {
                                                     has_tangents = true
-                                                    read_accessor_f32(accs.view_of(), views.view_of(), bin, ti.to_i32(), false)?
+                                                    read_attr_f32(accs.view_of(), views.view_of(), bin, ti.to_i32(), .Some(vcount64), 4u64, 4u64, false, "TANGENT")?
                                                 }
                                                 .None => []
                                             }
@@ -466,7 +622,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             let uvs: Vec<f32> = match attrs.opt_i64("TEXCOORD_0")? {
                                                 .Some(ui) => {
                                                     has_uvs = true
-                                                    read_accessor_f32(accs.view_of(), views.view_of(), bin, ui.to_i32(), true)?
+                                                    read_attr_f32(accs.view_of(), views.view_of(), bin, ui.to_i32(), .Some(vcount64), 2u64, 2u64, true, "TEXCOORD_0")?
                                                 }
                                                 .None => Vec.filled<f32>(vcount.to_u64() * 2u64, 0.0f32)
                                             }
@@ -475,7 +631,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             let colors: Vec<f32> = match attrs.opt_i64("COLOR_0")? {
                                                 .Some(ci) => {
                                                     has_colors = true
-                                                    let raw_c = read_accessor_f32(accs.view_of(), views.view_of(), bin, ci.to_i32(), true)?
+                                                    let raw_c = read_attr_f32(accs.view_of(), views.view_of(), bin, ci.to_i32(), .Some(vcount64), 3u64, 4u64, true, "COLOR_0")?
                                                     let c_acc = accs[ci.to_u64()]
                                                     if c_acc.components == 3u64 {
                                                         let exp = Vec.with_capacity<f32>(vcount.to_u64() * 4u64)
@@ -497,12 +653,12 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             let joints: Vec<f32> = match attrs.opt_i64("JOINTS_0")? {
                                                 .Some(ji) => {
                                                     has_skin = true
-                                                    read_accessor_f32(accs.view_of(), views.view_of(), bin, ji.to_i32(), false)?
+                                                    read_attr_f32(accs.view_of(), views.view_of(), bin, ji.to_i32(), .Some(vcount64), 4u64, 4u64, false, "JOINTS_0")?
                                                 }
                                                 .None => []
                                             }
                                             let weights: Vec<f32> = match attrs.opt_i64("WEIGHTS_0")? {
-                                                .Some(wi) => read_accessor_f32(accs.view_of(), views.view_of(), bin, wi.to_i32(), true)?
+                                                .Some(wi) => read_attr_f32(accs.view_of(), views.view_of(), bin, wi.to_i32(), .Some(vcount64), 4u64, 4u64, true, "WEIGHTS_0")?
                                                 .None => []
                                             }
 
@@ -693,10 +849,15 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
 
     let stack_idx: Vec<u64> = []
     let stack_mat: Vec<[f32; 16]> = []
+    let visited = Vec.filled<bool>(nodes.len(), false)
     let id_mat = identity_mat4()
     for ri in 0u64..scene_roots.len() {
         let r_idx = scene_roots[ri].to_u64()
         if r_idx < nodes.len() {
+            if visited[r_idx] {
+                fail GltfError.MalformedGlb { detail: "node graph contains a cycle or shared node" }
+            }
+            visited[r_idx] = true
             stack_idx.push(r_idx)
             stack_mat.push(id_mat)
         }
@@ -712,6 +873,10 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
         for ci in 0u64..nodes[ni].children.len() {
             let child = nodes[ni].children[ci].to_u64()
             if child < nodes.len() {
+                if visited[child] {
+                    fail GltfError.MalformedGlb { detail: "node graph contains a cycle or shared node" }
+                }
+                visited[child] = true
                 stack_idx.push(child)
                 stack_mat.push(wm)
             }

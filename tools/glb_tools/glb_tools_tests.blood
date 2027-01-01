@@ -148,3 +148,172 @@ test "collision pipeline extracts chrome_pillar and grate GLBs into BVH for rayc
         assert body.pos.z > 0.25
     }
 }
+
+test "pivots decomposes matrix nodes to TRS without emitting matrix" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-pivots-matrix-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/matrix.glb"
+        let inspect_path = "$dir/inspect.json"
+        let json_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Cube\",\"matrix\":[2,0,0,0,0,2,0,0,0,0,2,0,5,6,7,1]}],\"bufferViews\":[],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+        let packed = pack_glb(std.bytes.of_str(json_str), [])
+        std.sys.Fs.write(glb_path, packed)?
+        std.sys.write_text(inspect_path, "{\"objects\":[{\"name\":\"Cube\",\"location\":[1.0,2.0,3.0],\"rotation_euler\":[0.0,0.0,0.0]}]}")?
+
+        run_pivots(glb_path, [inspect_path], true)?
+        let reread = read_glb(glb_path)?
+        let doc = std.json.Cursor.new(reread.json)
+        let node0 = doc.field("nodes")?.index(0)?
+        assert node0.opt_field("matrix")? is .None
+        let tr = node0.field("translation")?
+        assert std.f64.abs(tr.index(0)?.as_f64()? - 1.0) < 1e-6
+        assert std.f64.abs(tr.index(1)?.as_f64()? - 3.0) < 1e-6
+        assert std.f64.abs(tr.index(2)?.as_f64()? - (-2.0)) < 1e-6
+        let sc = node0.field("scale")?
+        assert std.f64.abs(sc.index(0)?.as_f64()? - 2.0) < 1e-6
+        assert std.f64.abs(sc.index(1)?.as_f64()? - 2.0) < 1e-6
+        assert std.f64.abs(sc.index(2)?.as_f64()? - 2.0) < 1e-6
+
+        let glb_path2 = "$dir/matrix_zero.glb"
+        let inspect_zero = "$dir/inspect_zero.json"
+        std.sys.Fs.write(glb_path2, pack_glb(std.bytes.of_str(json_str), []))?
+        std.sys.write_text(inspect_zero, "{\"objects\":[{\"name\":\"Cube\",\"location\":[0.0,0.0,0.0],\"rotation_euler\":[0.0,0.0,0.0]}]}")?
+        run_pivots(glb_path2, [inspect_zero], false)?
+        let reread2 = read_glb(glb_path2)?
+        let doc2 = std.json.Cursor.new(reread2.json)
+        let node1 = doc2.field("nodes")?.index(0)?
+        assert node1.opt_field("matrix")? is .None
+        let tr2 = node1.field("translation")?
+        assert std.f64.abs(tr2.index(0)?.as_f64()? - 5.0) < 1e-6
+        assert std.f64.abs(tr2.index(1)?.as_f64()? - 6.0) < 1e-6
+        assert std.f64.abs(tr2.index(2)?.as_f64()? - 7.0) < 1e-6
+        let sc2 = node1.field("scale")?
+        assert std.f64.abs(sc2.index(0)?.as_f64()? - 2.0) < 1e-6
+    }
+}
+
+test "pivots-pack remaps nested sparse accessor bufferViews" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-pivots-sparse-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/sparse.glb"
+        let inspect_path = "$dir/inspect.json"
+        let json_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Cube\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":4}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":1,\"componentType\":5121},\"values\":{\"bufferView\":1}}}],\"buffers\":[{\"byteLength\":8}]}"
+        let bin = [1u8, 2u8, 3u8, 4u8, 1u8, 2u8, 3u8, 4u8]
+        std.sys.Fs.write(glb_path, pack_glb(std.bytes.of_str(json_str), bin))?
+        std.sys.write_text(inspect_path, "{\"objects\":[{\"name\":\"Cube\",\"location\":[0.0,0.0,0.0],\"rotation_euler\":[0.0,0.0,0.0]}]}")?
+
+        run_pivots(glb_path, [inspect_path], true)?
+        let reread = read_glb(glb_path)?
+        let doc = std.json.Cursor.new(reread.json)
+        let bv_cur = doc.field("bufferViews")?
+        let bv_count: u64 = 0u64
+        while bv_cur.next_elem()? is .Some(_) {
+            bv_count += 1u64
+        }
+        assert bv_count == 1u64
+        let acc0 = doc.field("accessors")?.index(0)?
+        let sparse = acc0.field("sparse")?
+        let indices = sparse.field("indices")?
+        assert indices.field("bufferView")?.as_u64()? == 0u64
+        let values = sparse.field("values")?
+        assert values.field("bufferView")?.as_u64()? == 0u64
+    }
+}
+
+test "gen-manifest escapes quotes, backslashes, control characters, and non-ASCII" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-escape-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let spec_path = "$dir/assets.json"
+        let out_manifest = "$dir/manifest.json"
+        let out_blood = "$dir/bindings.blood"
+        let expected_name = "a\"b\\c\ncafé"
+        let expected_path = "models\\hero.glb"
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"A\",\"name\":\"a\\\"b\\\\c\\ncaf\\u00e9\",\"path\":\"models\\\\hero.glb\",\"double_sided\":false}],\"rigs\":[]}")?
+
+        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        assert ac == 1 && rc == 0
+        let mtxt = std.sys.Fs.read_text(out_manifest)?
+        let mbytes = std.bytes.of_str(mtxt)
+        let root = std.json.Cursor.new(mbytes)
+        let .Some(elem) = root.next_elem()? else { assert false; return }
+        let name_val = elem.field("name")?.as_str()?
+        assert name_val == expected_name
+        let path_val = elem.field("path")?.as_str()?
+        assert path_val == expected_path
+    }
+}
+
+priv fn run_alias_scene(
+    dir: str,
+    scene_json: str,
+    out_blood: str,
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
+    let scene_path = "$dir/scene.json"
+    std.sys.write_text(scene_path, scene_json)?
+    let (tc, _nc) = run_collision(CollisionConfig {
+        input_path: scene_path
+        out_blood: out_blood.clone()
+        out_bin: ""
+        namespace_name: "alias_col"
+        scale: 1.0f32
+        surface_id: 0u32
+    })?
+    tc
+}
+
+test "collision accepts documented schema aliases and rejects unknown keys" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-collision-alias-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let pillar_path = resolve_fps_asset("chrome_pillar.glb")?
+        let alias_json = "[{\"path\":\"$pillar_path\",\"position\":[2.0,0.0,3.0],\"yaw\":0.75,\"scale\":[1.0,1.0,1.0],\"surface_id\":4}]"
+        let canonical_json = "[{\"glb\":\"$pillar_path\",\"pos\":[2.0,0.0,3.0],\"rot_y\":0.75,\"scale\":[1.0,1.0,1.0],\"surface\":4}]"
+        let alias_out = "$dir/alias.blood"
+        let canonical_out = "$dir/canonical.blood"
+        let tc_alias = run_alias_scene(dir, alias_json, alias_out)?
+        let tc_canonical = run_alias_scene(dir, canonical_json, canonical_out)?
+        assert tc_alias == tc_canonical
+        assert tc_alias > 10u64
+        let alias_txt = std.sys.Fs.read_text(alias_out)?
+        let canonical_txt = std.sys.Fs.read_text(canonical_out)?
+        assert alias_txt == canonical_txt
+
+        let rotation_json = "[{\"path\":\"$pillar_path\",\"position\":[2.0,0.0,3.0],\"rotation\":[0.0,0.75,0.0],\"scale\":[1.0,1.0,1.0],\"surface_id\":4}]"
+        let rotation_out = "$dir/rotation.blood"
+        let tc_rotation = run_alias_scene(dir, rotation_json, rotation_out)?
+        assert tc_rotation == tc_canonical
+
+        let bad_json = "[{\"glb\":\"$pillar_path\",\"translation\":[1.0,2.0,3.0]}]"
+        let bad_path = "$dir/bad.json"
+        std.sys.write_text(bad_path, bad_json)?
+        let bad_res = try {
+            let _ = run_collision(CollisionConfig {
+                input_path: bad_path
+                out_blood: "$dir/bad.blood"
+                out_bin: ""
+                namespace_name: "bad_col"
+                scale: 1.0f32
+                surface_id: 0u32
+            })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert bad_res
+    }
+}

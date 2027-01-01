@@ -29,34 +29,34 @@
 
 ## `tools/glb_tools` CLI
 
-Build or run `tools/glb_tools` (`blood run gota.glb_tools -- <subcommand> ...`):
+Build or run `tools/glb_tools` (`blood run gota.glb_tools.main -- <subcommand> ...`):
 
 ### `collision`
 
 Exports a single `.glb` or a JSON scene instance list into a zero-comment `caps: []` Blood source file and an optional `.gcol` binary:
 
 ```bash
-blood run gota.glb_tools -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
+blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
 ```
 
 Generated Blood modules export `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)`.
 
-Scene JSON files accept an array (or `{"instances": [...]}`) of entries with `path`, optional `position` (`[x, y, z]`), `rotation` (`[rx, ry, rz]` radians) or `yaw`, `scale` (number or `[sx, sy, sz]`), and `surface_id`.
+Scene JSON files accept an array (or an object with `instances: [...]`) of entries with `glb`, optional `pos` (`[x, y, z]`), `rot_y` (radians around Y), `scale` (number or `[sx, sy, sz]`), and `surface`. The tool also accepts legacy aliases `path`, `position`, `yaw`, Y-axis `rotation`, and `surface_id`; unknown instance keys fail with an error.
 
 ### `gen-manifest`
 
 Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset/rig constants from a declarative `assets.json` specification:
 
 ```bash
-blood run gota.glb_tools -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
+blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
 ### `pivots` and `pivots-pack`
 
-Re-centers mesh pivots in a `.glb` from one or more inspect JSON files (`pivots-pack` also deduplicates buffer views):
+Re-centers mesh pivots in a `.glb` from one or more inspect JSON files. Nodes carrying `matrix` decompose to TRS before pivot updates, and `pivots-pack` deduplicates buffer views while remapping sparse accessor buffer view references:
 
 ```bash
-blood run gota.glb_tools -- pivots-pack model.glb inspect.json
+blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
 ```
 
 ### `optimize-textures`
@@ -64,5 +64,5 @@ blood run gota.glb_tools -- pivots-pack model.glb inspect.json
 Resizes and re-encodes embedded GLB textures to power-of-two bounds to shrink download size and GPU memory:
 
 ```bash
-blood run gota.glb_tools -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
+blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
 ```

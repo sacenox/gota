@@ -27,7 +27,7 @@ All five games below run live in WebGL2 on `gota` `v0.7.0`.
 
 ## Quick Start
 
-Requires Blood `0.0.29` ([releases](https://github.com/anomalyco/blood/releases/tag/v0.0.29)), `wasm-ld` (`lld`), and a static HTTP server (`python3 -m http.server` or `caddy`). `scripts/bench.sh` also uses Node.js 20+ and Chromium or Firefox. Open `examples/sandbox/web/` or `examples/fps_starter/web/` after starting the server:
+Requires Blood `0.0.29` ([releases](https://github.com/anomalyco/blood/releases/tag/v0.0.29)), `wasm-ld` (`lld`), and a static HTTP server (`python3 -m http.server` or `caddy`). `scripts/bench.sh` also uses Node.js 22+ and Chromium or Firefox. Open `examples/sandbox/web/` or `examples/fps_starter/web/` after starting the server:
 
 ```bash
 git clone https://github.com/sacenox/gota.git && cd gota

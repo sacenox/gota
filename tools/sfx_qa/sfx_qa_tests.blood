@@ -39,3 +39,14 @@ test "QA catches clipped and clicking buffers" {
     assert qa.clipped_samples == 100
     assert qa.click_count >= 2
 }
+
+test "analyze_qa measures DC offset per channel on stereo buffers" {
+    let samples = Vec.with_capacity<f32>(200u64)
+    for _ in 0u64..100u64 {
+        samples.push(0.03f32)
+        samples.push(-0.03f32)
+    }
+    let qa = analyze_qa(AudioBuf { sample_rate: 44100, channels: 2, samples: move samples }, -0.5)
+    assert !qa.passed
+    assert qa.dc_offset > 0.029f32 && qa.dc_offset < 0.031f32
+}
