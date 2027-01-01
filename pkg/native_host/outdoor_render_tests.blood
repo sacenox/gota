@@ -1,0 +1,412 @@
+namespace gota.native_host
+
+priv fn create_test_target(gl: gota.gl.Gl, w: u32, h: u32) -> (u32, u32) needs { std.Unsafe, gota.gl.GlSys } {
+    let fbo = gl.create_framebuffer()
+    let tex = gl.create_texture()
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
+    gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), w.to_i32(), h.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, fbo)
+    gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, tex, 0)
+    (fbo, tex)
+}
+
+priv fn push_box_mesh(
+    mut mb: gota.render.MeshBuilder,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    mut idx: [u32],
+    x0: f32, y0: f32, z0: f32,
+    x1: f32, y1: f32, z1: f32,
+    r: f32, g: f32, b: f32,
+    shading: f32,
+) {
+    mb.quad(mut w, mut data, mut idx,
+        gota.math.vec3(x0, y0, z1), gota.math.vec3(x1, y0, z1), gota.math.vec3(x1, y1, z1), gota.math.vec3(x0, y1, z1),
+        gota.math.vec3(0.0f32, 0.0f32, 1.0f32), r, g, b, shading)
+    mb.quad(mut w, mut data, mut idx,
+        gota.math.vec3(x1, y0, z0), gota.math.vec3(x0, y0, z0), gota.math.vec3(x0, y1, z0), gota.math.vec3(x1, y1, z0),
+        gota.math.vec3(0.0f32, 0.0f32, -1.0f32), r, g, b, shading)
+    mb.quad(mut w, mut data, mut idx,
+        gota.math.vec3(x1, y0, z1), gota.math.vec3(x1, y0, z0), gota.math.vec3(x1, y1, z0), gota.math.vec3(x1, y1, z1),
+        gota.math.vec3(1.0f32, 0.0f32, 0.0f32), r, g, b, shading)
+    mb.quad(mut w, mut data, mut idx,
+        gota.math.vec3(x0, y0, z0), gota.math.vec3(x0, y0, z1), gota.math.vec3(x0, y1, z1), gota.math.vec3(x0, y1, z0),
+        gota.math.vec3(-1.0f32, 0.0f32, 0.0f32), r, g, b, shading)
+    mb.quad(mut w, mut data, mut idx,
+        gota.math.vec3(x0, y1, z1), gota.math.vec3(x1, y1, z1), gota.math.vec3(x1, y1, z0), gota.math.vec3(x0, y1, z0),
+        gota.math.vec3(0.0f32, 1.0f32, 0.0f32), r, g, b, shading)
+    mb.quad(mut w, mut data, mut idx,
+        gota.math.vec3(x0, y0, z0), gota.math.vec3(x1, y0, z0), gota.math.vec3(x1, y0, z1), gota.math.vec3(x0, y0, z1),
+        gota.math.vec3(0.0f32, -1.0f32, 0.0f32), r, g, b, shading)
+}
+
+test "translate_glsl_es300_to_330_core strips highp int and sampler qualifiers cleanly for Track A shaders" {
+    let hooks = default_shader_hooks()
+    let world_fs = build_world3d_fs(hooks.world_custom_fs)
+    let glb_fs = build_glb3d_fs(hooks.glb_pre_sample_fs, hooks.glb_custom_fs, hooks.post_pbr_hook)
+    let post_fs = build_post3d_fs(hooks.post_process_fs)
+    let shaders: [str; 6] = [
+        WORLD_INST3D_VS,
+        world_fs,
+        glb_fs,
+        SSAO_FS,
+        SSAO_BLUR_FS,
+        post_fs,
+    ]
+    for i in 0u64..shaders.len {
+        let src = shaders[i]
+        let dst = gota.gl.translate_glsl_es300_to_330_core(src)
+        assert dst.starts_with("#version 330 core\n")
+        assert !dst.contains("#version 300 es")
+        assert !dst.contains("precision highp float;")
+        assert !dst.contains("precision highp int;")
+        assert !dst.contains("precision highp sampler2D;")
+        assert dst.split("\n").len() == src.split("\n").len()
+    }
+}
+
+test "Renderer3D renders grazing vertical stone wall under +-62m shadows and SSAO with zero banding" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 1280u32
+        let h_px: u32 = 720u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+
+        let (out_fbo, out_tex) = create_test_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let cmd_cap: u64 = 2048u64
+        let data_cap: u64 = 16384u64
+        let idx_cap: u64 = 2048u64
+        let cmd = Vec.filled<u32>(cmd_cap, 0u32)
+        let data = Vec.filled<f32>(data_cap, 0.0f32)
+        let idx = Vec.filled<u32>(idx_cap, 0u32)
+
+        let w = gota.render.CmdWriter.new()
+        let mb = gota.render.MeshBuilder.begin(w)
+        mb.quad(
+            mut w, mut data.slice_mut(0u64, data_cap), mut idx.slice_mut(0u64, idx_cap),
+            gota.math.vec3(-60.0f32, 0.0f32, -60.0f32),
+            gota.math.vec3(-60.0f32, 0.0f32, 60.0f32),
+            gota.math.vec3(60.0f32, 0.0f32, 60.0f32),
+            gota.math.vec3(60.0f32, 0.0f32, -60.0f32),
+            gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+            0.55f32, 0.54f32, 0.50f32, gota.render.SHADING_PBR,
+        )
+        mb.quad(
+            mut w, mut data.slice_mut(0u64, data_cap), mut idx.slice_mut(0u64, idx_cap),
+            gota.math.vec3(3.0f32, 0.0f32, -40.0f32),
+            gota.math.vec3(3.0f32, 0.0f32, 20.0f32),
+            gota.math.vec3(3.0f32, 16.0f32, 20.0f32),
+            gota.math.vec3(3.0f32, 16.0f32, -40.0f32),
+            gota.math.vec3(-1.0f32, 0.0f32, 0.0f32),
+            0.68f32, 0.66f32, 0.62f32, gota.render.SHADING_PBR,
+        )
+        mb.finish(mut w, mut cmd.slice_mut(0u64, cmd_cap), 1u32)
+
+        let sun_dir = gota.math.vec3(-0.18f32, 0.68f32, -0.71f32).normalize()
+        let light_vp = gota.math.mat4_mul(
+            gota.math.mat4_ortho(-62.0f32, 62.0f32, -62.0f32, 62.0f32, 1.0f32, 160.0f32),
+            gota.math.mat4_look_at(sun_dir.scale(75.0f32), gota.math.vec3(0.0f32, 2.0f32, 0.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let eye = gota.math.vec3(-4.0f32, 5.0f32, 24.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.95f32, w_px.to_f32() / h_px.to_f32(), 0.1f32, 600.0f32),
+            gota.math.mat4_look_at(eye, gota.math.vec3(2.0f32, 5.0f32, -10.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+
+        w.emit_shadow_pass(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), light_vp, 0.0014f32, 0.85f32)
+        w.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1u32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.25f32, 0.35f32, 0.50f32, 1.0f32)
+        w.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.0f32, sun_dir, 0.24f32, 0.0f32, 1.0f32)
+        w.emit_environment(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            gota.math.vec3(1.1f32, 1.05f32, 0.95f32),
+            gota.math.vec3(0.35f32, 0.40f32, 0.50f32),
+            gota.math.vec3(0.18f32, 0.17f32, 0.16f32),
+            gota.math.vec3(0.50f32, 0.55f32, 0.62f32),
+            1.0f32,
+        )
+        w.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1u32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w.emit_ssao_default(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap))
+        w.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1.2f32, 0.0f32, 0.0f32, 1.0f32)
+        assert !w.overflowed
+
+        r3d.execute(ctx.gl, cmd.view_of(), w.cmd_len, data.view_of(), w.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("grazing_wall_shadow_ssao")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let max_dx: i32 = 0
+        let max_dy: i32 = 0
+        let min_r: i32 = 255
+        let max_r: i32 = 0
+        for y in 280u64..460u64 {
+            for x in 900u64..1240u64 {
+                let o = (y * w_px.to_u64() + x) * 4u64
+                let ox = (y * w_px.to_u64() + x + 1u64) * 4u64
+                let oy = ((y + 1u64) * w_px.to_u64() + x) * 4u64
+                let r = px[o].to_i32()
+                let rx = px[ox].to_i32()
+                let ry = px[oy].to_i32()
+                let dx = if r > rx { r - rx } else { rx - r }
+                let dy = if r > ry { r - ry } else { ry - r }
+                if dx > max_dx { max_dx = dx }
+                if dy > max_dy { max_dy = dy }
+                if r < min_r { min_r = r }
+                if r > max_r { max_r = r }
+            }
+        }
+        assert min_r > 40
+        assert max_dx <= 2
+        assert max_dy <= 2
+        assert (max_r - min_r) <= 6
+    }
+}
+
+test "Renderer3D renders dual-cascade shadows, 32 point lights, height fog, and instanced procedural meshes" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 320u32
+        let h_px: u32 = 240u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+
+        let (out_fbo, out_tex) = create_test_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let cmd_cap: u64 = 4096u64
+        let data_cap: u64 = 65536u64
+        let idx_cap: u64 = 4096u64
+        let cmd = Vec.filled<u32>(cmd_cap, 0u32)
+        let data = Vec.filled<f32>(data_cap, 0.0f32)
+        let idx = Vec.filled<u32>(idx_cap, 0u32)
+
+        let wu = gota.render.CmdWriter.new()
+        let mb_floor = gota.render.MeshBuilder.begin(wu)
+        mb_floor.quad(
+            mut wu, mut data.slice_mut(0u64, data_cap), mut idx.slice_mut(0u64, idx_cap),
+            gota.math.vec3(-80.0f32, 0.0f32, -80.0f32),
+            gota.math.vec3(-80.0f32, 0.0f32, 80.0f32),
+            gota.math.vec3(80.0f32, 0.0f32, 80.0f32),
+            gota.math.vec3(80.0f32, 0.0f32, -80.0f32),
+            gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+            0.78f32, 0.78f32, 0.78f32, gota.render.SHADING_PBR,
+        )
+        mb_floor.finish(mut wu, mut cmd.slice_mut(0u64, cmd_cap), 1u32)
+
+        let mb_pillar = gota.render.MeshBuilder.begin(wu)
+        push_box_mesh(
+            mut mb_pillar, mut wu, mut data.slice_mut(0u64, data_cap), mut idx.slice_mut(0u64, idx_cap),
+            -1.0f32, 0.0f32, -1.0f32, 1.0f32, 8.0f32, 1.0f32,
+            0.85f32, 0.85f32, 0.85f32, gota.render.SHADING_PBR,
+        )
+        mb_pillar.finish(mut wu, mut cmd.slice_mut(0u64, cmd_cap), 2u32)
+        r3d.execute(ctx.gl, cmd.view_of(), wu.cmd_len, data.view_of(), wu.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("outdoor_upload")?
+
+        let sun_dir = gota.math.vec3(-0.65f32, 0.65f32, -0.38f32).normalize()
+        let eye = gota.math.vec3(0.0f32, 22.0f32, 14.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.95f32, w_px.to_f32() / h_px.to_f32(), 0.2f32, 240.0f32),
+            gota.math.mat4_look_at(eye, gota.math.vec3(0.0f32, 0.0f32, -26.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let (near_vp, far_vp) = gota.render.make_shadow_cascade_views(eye, sun_dir, 14.0f32, 75.0f32, 160.0f32)
+
+        let far_pillar = gota.math.mat4_translation(-4.0f32, 0.0f32, -32.0f32)
+        let w_single = gota.render.CmdWriter.new()
+        w_single.emit_shadow_pass(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), near_vp, 0.0014f32, 0.9f32)
+        w_single.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, far_pillar, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_single.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.1f32, 0.12f32, 0.18f32, 1.0f32)
+        w_single.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.0f32, sun_dir, 0.18f32, 0.0f32, 1.0f32)
+        w_single.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1u32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_single.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, far_pillar, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_single.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1.5f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w_single.cmd_len, data.view_of(), w_single.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("single_cascade")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px_single = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let w_dual = gota.render.CmdWriter.new()
+        w_dual.emit_shadow_pass(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), near_vp, 0.0014f32, 0.9f32)
+        w_dual.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, far_pillar, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_dual.emit_shadow_cascade_far(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), far_vp, 20.0f32, 5.0f32)
+        w_dual.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, far_pillar, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_dual.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.1f32, 0.12f32, 0.18f32, 1.0f32)
+        w_dual.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.0f32, sun_dir, 0.18f32, 0.0f32, 1.0f32)
+        w_dual.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1u32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_dual.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, far_pillar, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_dual.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1.5f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w_dual.cmd_len, data.view_of(), w_dual.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("dual_cascade")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px_dual = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let far_shadowed: u32 = 0u32
+        for k in 0u64..(w_px.to_u64() * h_px.to_u64()) {
+            let o = k * 4u64
+            let l0 = px_single[o].to_i32() + px_single[o + 1u64].to_i32() + px_single[o + 2u64].to_i32()
+            let l1 = px_dual[o].to_i32() + px_dual[o + 1u64].to_i32() + px_dual[o + 2u64].to_i32()
+            if l0 - l1 > 40 {
+                far_shadowed += 1u32
+            }
+        }
+        assert far_shadowed > 120u32
+
+        let lights = [gota.render.EMPTY_POINT_LIGHT; 32]
+        for i in 0u64..16u64 {
+            lights[i] = gota.render.PointLight {
+                pos: gota.math.vec3(-100.0f32, 2.0f32, -100.0f32)
+                radius: 4.0f32
+                r: 0.2f32
+                g: 0.2f32
+                b: 1.0f32
+                intensity: 1.0f32
+            }
+        }
+        for i in 16u64..32u64 {
+            let ox = ((i - 16u64).to_f32() - 7.5f32) * 2.2f32
+            lights[i] = gota.render.PointLight {
+                pos: gota.math.vec3(ox, 2.5f32, -20.0f32)
+                radius: 9.0f32
+                r: 1.0f32
+                g: 0.35f32
+                b: 0.05f32
+                intensity: 4.0f32
+            }
+        }
+
+        let w_pl = gota.render.CmdWriter.new()
+        w_pl.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.02f32, 0.02f32, 0.04f32, 1.0f32)
+        w_pl.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.0f32, sun_dir, 0.01f32, 0.0f32, 1.0f32)
+        w_pl.emit_environment(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            gota.math.vec3(0.01f32, 0.01f32, 0.02f32),
+            gota.math.vec3(0.01f32, 0.01f32, 0.02f32),
+            gota.math.vec3(0.02f32, 0.02f32, 0.04f32),
+            0.0f32,
+        )
+        w_pl.emit_point_lights(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), lights, 32u32)
+        w_pl.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1u32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_pl.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        assert !w_pl.overflowed
+        r3d.execute(ctx.gl, cmd.view_of(), w_pl.cmd_len, data.view_of(), w_pl.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("point_lights_32")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px_pl = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let warm_lit: u32 = 0u32
+        for k in 0u64..(w_px.to_u64() * h_px.to_u64()) {
+            let o = k * 4u64
+            let r = px_pl[o].to_i32()
+            let b = px_pl[o + 2u64].to_i32()
+            if r > 90 && r > b + 45 {
+                warm_lit += 1u32
+            }
+        }
+        assert warm_lit > 400u32
+
+        let insts = [gota.render.EMPTY_MESH_INSTANCE; 27]
+        for i in 0u64..27u64 {
+            let col_i = (i % 9u64).to_f32() - 4.0f32
+            let row_i = (i / 9u64).to_f32()
+            let mi = gota.render.MeshInstance.new(
+                gota.math.vec3(col_i * 3.5f32, 0.0f32, -10.0f32 - row_i * 6.0f32),
+                row_i * 0.4f32,
+                gota.math.vec3(0.45f32, 0.65f32, 0.45f32),
+            )
+            mi.r = 1.0f32
+            mi.g = 0.45f32
+            mi.b = 0.08f32
+            mi.em_boost = 2.0f32
+            mi.shading = gota.render.SHADING_PBR
+            insts[i] = mi
+        }
+
+        let w_inst = gota.render.CmdWriter.new()
+        w_inst.emit_shadow_pass(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), near_vp, 0.0014f32, 0.85f32)
+        w_inst.emit_draw_mesh_instances(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, insts, 27u32)
+        w_inst.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.12f32, 0.18f32, 0.28f32, 1.0f32)
+        w_inst.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.0f32, sun_dir, 0.18f32, 0.025f32, 1.0f32)
+        w_inst.emit_environment(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            gota.math.vec3(1.0f32, 0.98f32, 0.92f32),
+            gota.math.vec3(0.32f32, 0.38f32, 0.48f32),
+            gota.math.vec3(0.14f32, 0.14f32, 0.16f32),
+            gota.math.vec3(0.75f32, 0.82f32, 0.92f32),
+            1.0f32,
+        )
+        w_inst.emit_fog_height(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.0f32, 0.16f32, 0.88f32, 0.45f32)
+        w_inst.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1u32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w_inst.emit_draw_mesh_instances(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, insts, 27u32)
+        w_inst.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1.0f32, 0.25f32, 0.0f32, 1.0f32)
+        assert !w_inst.overflowed
+        r3d.execute(ctx.gl, cmd.view_of(), w_inst.cmd_len, data.view_of(), w_inst.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("instanced_meshes_and_height_fog")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px_inst = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let left_flames: u32 = 0u32
+        let right_flames: u32 = 0u32
+        for y in 0u64..h_px.to_u64() {
+            for x in 0u64..w_px.to_u64() {
+                let o = (y * w_px.to_u64() + x) * 4u64
+                let r = px_inst[o].to_i32()
+                let b = px_inst[o + 2u64].to_i32()
+                if r > 180 && r > b + 60 {
+                    if x < (w_px / 2u32).to_u64() { left_flames += 1u32 } else { right_flames += 1u32 }
+                }
+            }
+        }
+        assert left_flames > 80u32
+        assert right_flames > 80u32
+
+        let cam_fog = gota.math.vec3(0.0f32, 12.0f32, 35.0f32)
+        let vp_fog = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.85f32, w_px.to_f32() / h_px.to_f32(), 0.2f32, 240.0f32),
+            gota.math.mat4_look_at(cam_fog, gota.math.vec3(0.0f32, 10.0f32, -25.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let tall_wall = gota.math.mat4_mul(
+            gota.math.mat4_translation(0.0f32, 0.0f32, -25.0f32),
+            gota.math.mat4_scale(14.0f32, 3.0f32, 1.0f32),
+        )
+        let w_fog = gota.render.CmdWriter.new()
+        w_fog.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.1f32, 0.15f32, 0.25f32, 1.0f32)
+        w_fog.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp_fog, cam_fog, 0.0f32, sun_dir, 0.2f32, 0.045f32, 1.0f32)
+        w_fog.emit_environment(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            gota.math.vec3(0.2f32, 0.2f32, 0.2f32),
+            gota.math.vec3(0.1f32, 0.1f32, 0.1f32),
+            gota.math.vec3(0.1f32, 0.1f32, 0.1f32),
+            gota.math.vec3(0.92f32, 0.94f32, 0.98f32),
+            0.0f32,
+        )
+        w_fog.emit_fog_height(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.0f32, 0.22f32, 0.95f32, 0.0f32)
+        w_fog.emit_draw_mesh(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2u32, 0u32, tall_wall, 0.15f32, 0.12f32, 0.10f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_UNLIT)
+        w_fog.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w_fog.cmd_len, data.view_of(), w_fog.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("height_fog_gradient")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px_fog = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let o_low = (60u64 * w_px.to_u64() + 160u64) * 4u64
+        let o_high = (180u64 * w_px.to_u64() + 160u64) * 4u64
+        let lum_low = px_fog[o_low].to_i32() + px_fog[o_low + 1u64].to_i32() + px_fog[o_low + 2u64].to_i32()
+        let lum_high = px_fog[o_high].to_i32() + px_fog[o_high + 1u64].to_i32() + px_fog[o_high + 2u64].to_i32()
+        assert lum_low > lum_high + 50
+    }
+}

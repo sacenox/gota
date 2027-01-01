@@ -2,7 +2,7 @@ namespace gota.native_host
 
 pub const MAX_MESHES: u64 = 64
 pub const MAX_ASSETS: u64 = 128
-pub const MAX_LIGHTS_3D: u64 = 16
+pub const MAX_LIGHTS_3D: u64 = 32
 pub const SHADOW_MAP_SIZE: u32 = 2048
 pub const BLOOM_MIPS: u64 = 5
 pub const ENV_CUBE_SIZE: u32 = 128
@@ -12,6 +12,7 @@ pub const BONE_TEX_WIDTH: i32 = 64
 @derive(Copy)
 priv struct MeshSlot {
     pub vao: u32
+    pub inst_vao: u32
     pub vbo: u32
     pub ibo: u32
     pub vbo_cap_floats: u64
@@ -22,6 +23,7 @@ priv struct MeshSlot {
 
 priv const EMPTY_MESH_SLOT: MeshSlot = MeshSlot {
     vao: 0u32
+    inst_vao: 0u32
     vbo: 0u32
     ibo: 0u32
     vbo_cap_floats: 0u64
@@ -48,6 +50,7 @@ priv struct LitProgLocs {
     pub u_model: i32
     pub u_part_model: i32
     pub u_light_vp: i32
+    pub u_far_light_vp: i32
     pub u_tint: i32
     pub u_emissive_mat: i32
     pub u_use_vert_alpha: i32
@@ -59,11 +62,14 @@ priv struct LitProgLocs {
     pub u_sky_amb: i32
     pub u_ground_amb: i32
     pub u_fog_col_dens: i32
+    pub u_fog_height: i32
+    pub u_fog_horizon: i32
     pub u_env_zenith: i32
     pub u_env_horizon: i32
     pub u_env_nadir: i32
     pub u_env_spec: i32
     pub u_shadow_params: i32
+    pub u_shadow_cascade: i32
     pub u_light_count: i32
     pub u_light_pos_rad: i32
     pub u_light_col_int: i32
@@ -186,6 +192,7 @@ pub struct Renderer3D {
     priv shadow_mask_skin: ShadowProgLocs
     priv shadow_mask_skin_inst: ShadowProgLocs
     priv world_3d: LitProgLocs
+    priv world_inst_3d: LitProgLocs
     priv glb_3d: LitProgLocs
     priv glb_inst_3d: LitProgLocs
     priv glb_skin_3d: LitProgLocs
@@ -223,6 +230,9 @@ pub struct Renderer3D {
     priv scene_depth_tex: u32
     priv shadow_fbo: u32
     priv shadow_tex: u32
+    priv shadow_far_dummy_tex: u32
+    priv shadow_far_fbo: u32
+    priv shadow_far_tex: u32
     priv env_fbo: u32
     priv env_src_cube: u32
     priv env_prefilter_cube: u32
@@ -252,17 +262,22 @@ pub struct Renderer3D {
     priv cam_key_dir_amb: [f32; 4]
     priv cam_exposure: f32
     priv light_vp: [f32; 16]
+    priv far_light_vp: [f32; 16]
+    priv active_shadow_vp: [f32; 16]
     priv shadow_params: [f32; 4]
+    priv shadow_cascade: [f32; 4]
     priv light_count: i32
-    priv light_pos_rad: [f32; 64]
-    priv light_col_int: [f32; 64]
+    priv light_pos_rad: [f32; 128]
+    priv light_col_int: [f32; 128]
     priv dyn_count: i32
-    priv dyn_pos_rad: [f32; 64]
-    priv dyn_col_int: [f32; 64]
+    priv dyn_pos_rad: [f32; 128]
+    priv dyn_col_int: [f32; 128]
     priv env_key_color: [f32; 3]
     priv env_sky_amb: [f32; 3]
     priv env_ground_amb: [f32; 3]
     priv env_fog: [f32; 4]
+    priv fog_height: [f32; 4]
+    priv fog_horizon: [f32; 3]
     priv env_zenith: [f32; 3]
     priv env_horizon: [f32; 3]
     priv env_nadir: [f32; 3]
@@ -308,6 +323,7 @@ priv fn query_lit_locs(gl: gota.gl.Gl, prog: u32) -> LitProgLocs needs { std.Uns
     let em = gl.get_uniform_location(prog, "uEmissiveMap")
     let nm = gl.get_uniform_location(prog, "uNormalMap")
     let sm = gl.get_uniform_location(prog, "uShadowMap")
+    let sm_far = gl.get_uniform_location(prog, "uShadowMapFar")
     let envm = gl.get_uniform_location(prog, "uEnvMap")
     let occm = gl.get_uniform_location(prog, "uOcclusionMap")
     let btex = gl.get_uniform_location(prog, "uBoneTex")
@@ -320,12 +336,14 @@ priv fn query_lit_locs(gl: gota.gl.Gl, prog: u32) -> LitProgLocs needs { std.Uns
     if envm >= 0 { gl.uniform1i(envm, 5) }
     if occm >= 0 { gl.uniform1i(occm, 6) }
     if btex >= 0 { gl.uniform1i(btex, 7) }
+    if sm_far >= 0 { gl.uniform1i(sm_far, 8) }
     LitProgLocs {
         prog
         u_view_proj: gl.get_uniform_location(prog, "uViewProj")
         u_model: gl.get_uniform_location(prog, "uModel")
         u_part_model: gl.get_uniform_location(prog, "uPartModel")
         u_light_vp: gl.get_uniform_location(prog, "uLightViewProj")
+        u_far_light_vp: gl.get_uniform_location(prog, "uFarLightViewProj")
         u_tint: gl.get_uniform_location(prog, "uTint")
         u_emissive_mat: gl.get_uniform_location(prog, "uEmissiveMat")
         u_use_vert_alpha: gl.get_uniform_location(prog, "uUseVertAlpha")
@@ -337,11 +355,14 @@ priv fn query_lit_locs(gl: gota.gl.Gl, prog: u32) -> LitProgLocs needs { std.Uns
         u_sky_amb: gl.get_uniform_location(prog, "uSkyAmbientColor")
         u_ground_amb: gl.get_uniform_location(prog, "uGroundAmbientColor")
         u_fog_col_dens: gl.get_uniform_location(prog, "uFogColorDensity")
+        u_fog_height: gl.get_uniform_location(prog, "uFogHeightParams")
+        u_fog_horizon: gl.get_uniform_location(prog, "uFogHorizonColor")
         u_env_zenith: gl.get_uniform_location(prog, "uEnvZenith")
         u_env_horizon: gl.get_uniform_location(prog, "uEnvHorizon")
         u_env_nadir: gl.get_uniform_location(prog, "uEnvNadir")
         u_env_spec: gl.get_uniform_location(prog, "uEnvSpecStrength")
         u_shadow_params: gl.get_uniform_location(prog, "uShadowParams")
+        u_shadow_cascade: gl.get_uniform_location(prog, "uShadowCascade")
         u_light_count: gl.get_uniform_location(prog, "uLightCount")
         u_light_pos_rad: gl.get_uniform_location(prog, "uLightPosRad[0]")
         u_light_col_int: gl.get_uniform_location(prog, "uLightColInt[0]")
@@ -465,6 +486,17 @@ priv fn create_shadow_fbo(gl: gota.gl.Gl) -> (u32, u32) needs { std.Unsafe, gota
     (fbo, tex)
 }
 
+priv fn create_shadow_dummy_tex(gl: gota.gl.Gl) -> u32 needs { std.Unsafe, gota.gl.GlSys } {
+    let tex = gl.create_texture()
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
+    gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_DEPTH_COMPONENT24.to_i32(), 1, 1, 0, gota.gl.GL_DEPTH_COMPONENT, gota.gl.GL_UNSIGNED_INT, .None)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_NEAREST)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_NEAREST)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_CLAMP_TO_EDGE)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_CLAMP_TO_EDGE)
+    tex
+}
+
 priv fn invert_mat4(m: [f32; 16]) -> [f32; 16] {
     let a00 = m[0u64]
     let a01 = m[1u64]
@@ -553,6 +585,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
     let post_fs = build_post3d_fs(shaders.post_process_fs)
 
     let world_3d = query_lit_locs(gl, gl.link_program(WORLD3D_VS, world_fs)?)
+    let world_inst_3d = query_lit_locs(gl, gl.link_program(WORLD_INST3D_VS, world_fs)?)
     let glb_3d = query_lit_locs(gl, gl.link_program(GLB3D_VS, glb_fs)?)
     let glb_inst_3d = query_lit_locs(gl, gl.link_program(GLB_INST3D_VS, glb_fs)?)
     let glb_skin_3d = query_lit_locs(gl, gl.link_program(GLB_SKIN3D_VS, glb_fs)?)
@@ -724,6 +757,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
 
     let (scene_fbo, scene_color_tex, scene_depth_tex) = create_scene_fbo_3d(gl, w, h)
     let (shadow_fbo, shadow_tex) = create_shadow_fbo(gl)
+    let shadow_far_dummy_tex = create_shadow_dummy_tex(gl)
     let env_fbo = gl.create_framebuffer()
     let env_src_cube = create_env_cubemap(gl, env_fbo, 8)
     let env_prefilter_cube = create_env_cubemap(gl, env_fbo, ENV_CUBE_MIPS)
@@ -754,6 +788,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         shadow_mask_skin
         shadow_mask_skin_inst
         world_3d
+        world_inst_3d
         glb_3d
         glb_inst_3d
         glb_skin_3d
@@ -789,6 +824,9 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         scene_depth_tex
         shadow_fbo
         shadow_tex
+        shadow_far_dummy_tex
+        shadow_far_fbo: 0u32
+        shadow_far_tex: 0u32
         env_fbo
         env_src_cube
         env_prefilter_cube
@@ -816,17 +854,22 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         cam_key_dir_amb: [-0.48f32, 0.78f32, -0.38f32, 0.08f32]
         cam_exposure: 1.0f32
         light_vp: id4
+        far_light_vp: id4
+        active_shadow_vp: id4
         shadow_params: [0.0012f32, 0.0f32, 0.0f32, 0.0f32]
+        shadow_cascade: [20.0f32, 4.0f32, 0.0f32, 0.0f32]
         light_count: 0
-        light_pos_rad: [0.0f32; 64]
-        light_col_int: [0.0f32; 64]
+        light_pos_rad: [0.0f32; 128]
+        light_col_int: [0.0f32; 128]
         dyn_count: 0
-        dyn_pos_rad: [0.0f32; 64]
-        dyn_col_int: [0.0f32; 64]
+        dyn_pos_rad: [0.0f32; 128]
+        dyn_col_int: [0.0f32; 128]
         env_key_color: [1.38f32, 1.42f32, 1.50f32]
         env_sky_amb: [0.072f32, 0.090f32, 0.128f32]
         env_ground_amb: [0.016f32, 0.019f32, 0.028f32]
         env_fog: [0.30f32, 0.39f32, 0.52f32, 0.0f32]
+        fog_height: [0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        fog_horizon: [0.30f32, 0.39f32, 0.52f32]
         env_zenith: [0.11f32, 0.13f32, 0.18f32]
         env_horizon: [0.055f32, 0.068f32, 0.095f32]
         env_nadir: [0.014f32, 0.016f32, 0.022f32]
@@ -993,25 +1036,39 @@ pub fn Renderer3D.upload_texture_png(
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_CLAMP_TO_EDGE)
 }
 
-priv fn configure_mesh_vao(gl: gota.gl.Gl, mesh: MeshSlot, has_uv: bool) needs { std.Unsafe, gota.gl.GlSys } {
+priv fn configure_mesh_vao(gl: gota.gl.Gl, mesh: MeshSlot, instance_vbo: u32, has_uv: bool) needs { std.Unsafe, gota.gl.GlSys } {
     let stride = if has_uv { 48 } else { 40 }
-    gl.bind_vertex_array(mesh.vao)
-    gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, mesh.vbo)
-    gl.bind_buffer(gota.gl.GL_ELEMENT_ARRAY_BUFFER, mesh.ibo)
-    gl.enable_vertex_attrib_array(0u32)
-    gl.vertex_attrib_pointer(0u32, 3, gota.gl.GL_FLOAT, false, stride, 0u64)
-    gl.enable_vertex_attrib_array(1u32)
-    gl.vertex_attrib_pointer(1u32, 3, gota.gl.GL_FLOAT, false, stride, 12u64)
-    gl.enable_vertex_attrib_array(2u32)
-    gl.vertex_attrib_pointer(2u32, 3, gota.gl.GL_FLOAT, false, stride, 24u64)
-    gl.enable_vertex_attrib_array(3u32)
-    gl.vertex_attrib_pointer(3u32, 1, gota.gl.GL_FLOAT, false, stride, 36u64)
-    if has_uv {
-        gl.enable_vertex_attrib_array(4u32)
-        gl.vertex_attrib_pointer(4u32, 2, gota.gl.GL_FLOAT, false, stride, 40u64)
-    } else {
-        gl.disable_vertex_attrib_array(4u32)
+    let vaos: [u32; 2] = [mesh.vao, mesh.inst_vao]
+    for vi in 0u64..2u64 {
+        gl.bind_vertex_array(vaos[vi])
+        gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, mesh.vbo)
+        gl.bind_buffer(gota.gl.GL_ELEMENT_ARRAY_BUFFER, mesh.ibo)
+        gl.enable_vertex_attrib_array(0u32)
+        gl.vertex_attrib_pointer(0u32, 3, gota.gl.GL_FLOAT, false, stride, 0u64)
+        gl.enable_vertex_attrib_array(1u32)
+        gl.vertex_attrib_pointer(1u32, 3, gota.gl.GL_FLOAT, false, stride, 12u64)
+        gl.enable_vertex_attrib_array(2u32)
+        gl.vertex_attrib_pointer(2u32, 3, gota.gl.GL_FLOAT, false, stride, 24u64)
+        gl.enable_vertex_attrib_array(3u32)
+        gl.vertex_attrib_pointer(3u32, 1, gota.gl.GL_FLOAT, false, stride, 36u64)
+        if has_uv {
+            gl.enable_vertex_attrib_array(4u32)
+            gl.vertex_attrib_pointer(4u32, 2, gota.gl.GL_FLOAT, false, stride, 40u64)
+        } else {
+            gl.disable_vertex_attrib_array(4u32)
+        }
     }
+    gl.bind_vertex_array(mesh.inst_vao)
+    gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, instance_vbo)
+    gl.enable_vertex_attrib_array(6u32)
+    gl.vertex_attrib_pointer(6u32, 4, gota.gl.GL_FLOAT, false, 48, 0u64)
+    gl.vertex_attrib_divisor(6u32, 1u32)
+    gl.enable_vertex_attrib_array(7u32)
+    gl.vertex_attrib_pointer(7u32, 4, gota.gl.GL_FLOAT, false, 48, 16u64)
+    gl.vertex_attrib_divisor(7u32, 1u32)
+    gl.enable_vertex_attrib_array(8u32)
+    gl.vertex_attrib_pointer(8u32, 4, gota.gl.GL_FLOAT, false, 48, 32u64)
+    gl.vertex_attrib_divisor(8u32, 1u32)
     gl.bind_vertex_array(0u32)
 }
 
@@ -1035,13 +1092,14 @@ priv fn upload_mesh_3d(
 
     if r.meshes[mid].vao == 0u32 {
         let vao = gl.create_vertex_array()
+        let inst_vao = gl.create_vertex_array()
         let vbo = gl.create_buffer()
         let ibo = gl.create_buffer()
-        let slot = MeshSlot { vao, vbo, ibo, vbo_cap_floats: 0u64, ibo_cap_indices: 0u64, idx_count: 0, has_uv }
-        configure_mesh_vao(gl, slot, has_uv)
+        let slot = MeshSlot { vao, inst_vao, vbo, ibo, vbo_cap_floats: 0u64, ibo_cap_indices: 0u64, idx_count: 0, has_uv }
+        configure_mesh_vao(gl, slot, r.instance_vbo, has_uv)
         r.meshes[mid] = slot
     } else if r.meshes[mid].has_uv != has_uv {
-        configure_mesh_vao(gl, r.meshes[mid], has_uv)
+        configure_mesh_vao(gl, r.meshes[mid], r.instance_vbo, has_uv)
         r.meshes[mid].has_uv = has_uv
     }
 
@@ -1074,12 +1132,16 @@ priv fn sync_lit_uniforms(r: Renderer3D, gl: gota.gl.Gl, p: LitProgLocs) needs {
     if p.u_sky_amb >= 0 { gl.uniform3fv(p.u_sky_amb, 1, r.env_sky_amb) }
     if p.u_ground_amb >= 0 { gl.uniform3fv(p.u_ground_amb, 1, r.env_ground_amb) }
     if p.u_fog_col_dens >= 0 { gl.uniform4fv(p.u_fog_col_dens, 1, r.env_fog) }
+    if p.u_fog_height >= 0 { gl.uniform4fv(p.u_fog_height, 1, r.fog_height) }
+    if p.u_fog_horizon >= 0 { gl.uniform3fv(p.u_fog_horizon, 1, r.fog_horizon) }
     if p.u_env_zenith >= 0 { gl.uniform3fv(p.u_env_zenith, 1, r.env_zenith) }
     if p.u_env_horizon >= 0 { gl.uniform3fv(p.u_env_horizon, 1, r.env_horizon) }
     if p.u_env_nadir >= 0 { gl.uniform3fv(p.u_env_nadir, 1, r.env_nadir) }
     if p.u_env_spec >= 0 { gl.uniform1f(p.u_env_spec, r.env_spec_strength) }
     if p.u_light_vp >= 0 { gl.uniform_matrix4fv(p.u_light_vp, 1, false, r.light_vp) }
+    if p.u_far_light_vp >= 0 { gl.uniform_matrix4fv(p.u_far_light_vp, 1, false, r.far_light_vp) }
     if p.u_shadow_params >= 0 { gl.uniform4fv(p.u_shadow_params, 1, r.shadow_params) }
+    if p.u_shadow_cascade >= 0 { gl.uniform4fv(p.u_shadow_cascade, 1, r.shadow_cascade) }
     if p.u_light_count >= 0 {
         gl.uniform1i(p.u_light_count, r.light_count)
         if r.light_count > 0 {
@@ -1225,7 +1287,7 @@ priv fn draw_glb_shadow_parts(
         let is_mask = mat.alpha_mode is .Mask
         let p = if is_mask { mask_p } else { opaque_p }
         gl.use_program(p.prog)
-        gl.uniform_matrix4fv(p.u_light_vp, 1, false, r.light_vp)
+        gl.uniform_matrix4fv(p.u_light_vp, 1, false, r.active_shadow_vp)
         if p.u_model >= 0 && model.len >= 16u64 {
             gl.uniform_matrix4fv(p.u_model, 1, false, model)
         }
@@ -1536,6 +1598,8 @@ priv fn execute_3d_graphics(
     r.has_bone_pal = false
     r.world_tex_id = 0u32
     r.shadow_params[1u64] = 0.0f32
+    r.shadow_cascade = [20.0f32, 4.0f32, 0.0f32, 0.0f32]
+    r.active_shadow_vp = r.light_vp
     r.dyn_count = 0
     r.outline_params[0u64] = 0.0f32
     r.cam_exposure = 1.0f32
@@ -1545,6 +1609,8 @@ priv fn execute_3d_graphics(
     r.env_sky_amb = [0.072f32, 0.090f32, 0.128f32]
     r.env_ground_amb = [0.016f32, 0.019f32, 0.028f32]
     r.env_fog = [0.30f32, 0.39f32, 0.52f32, 0.0f32]
+    r.fog_height = [0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    r.fog_horizon = [0.30f32, 0.39f32, 0.52f32]
     r.env_zenith = [0.11f32, 0.13f32, 0.18f32]
     r.env_horizon = [0.055f32, 0.068f32, 0.095f32]
     r.env_nadir = [0.014f32, 0.016f32, 0.022f32]
@@ -1573,6 +1639,7 @@ priv fn execute_3d_graphics(
             if off + 20u64 <= n_data {
                 for k in 0u64..16u64 { r.light_vp[k] = data[off + k] }
                 for k in 0u64..4u64 { r.shadow_params[k] = data[off + 16u64 + k] }
+                r.active_shadow_vp = r.light_vp
                 r.in_shadow_pass = true
                 gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, r.shadow_fbo)
                 gl.viewport(0, 0, SHADOW_MAP_SIZE.to_i32(), SHADOW_MAP_SIZE.to_i32())
@@ -1583,8 +1650,47 @@ priv fn execute_3d_graphics(
                 gl.enable(gota.gl.GL_CULL_FACE)
                 gl.cull_face(gota.gl.GL_BACK)
                 gl.enable(gota.gl.GL_POLYGON_OFFSET_FILL)
-                gl.polygon_offset(0.85f32, 1.15f32)
+                gl.polygon_offset(1.8f32, 2.0f32)
                 gl.clear(gota.gl.GL_DEPTH_BUFFER_BIT)
+            }
+        } else if op == gota.render.CMD_SHADOW_CASCADE_FAR && arg_count >= 1u64 {
+            let off = cmd[args].to_u64()
+            if off + 20u64 <= n_data {
+                if r.shadow_far_fbo == 0u32 {
+                    let (sfbo, stex) = create_shadow_fbo(gl)
+                    r.shadow_far_fbo = sfbo
+                    r.shadow_far_tex = stex
+                }
+                for k in 0u64..16u64 { r.far_light_vp[k] = data[off + k] }
+                r.shadow_cascade = [
+                    std.f32.max(1.0f32, data[off + 16u64]),
+                    std.f32.max(0.001f32, data[off + 17u64]),
+                    1.0f32,
+                    0.0f32,
+                ]
+                r.active_shadow_vp = r.far_light_vp
+                r.in_shadow_pass = true
+                gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, r.shadow_far_fbo)
+                gl.viewport(0, 0, SHADOW_MAP_SIZE.to_i32(), SHADOW_MAP_SIZE.to_i32())
+                gl.enable(gota.gl.GL_DEPTH_TEST)
+                gl.depth_func(gota.gl.GL_LEQUAL)
+                gl.depth_mask(true)
+                gl.disable(gota.gl.GL_BLEND)
+                gl.enable(gota.gl.GL_CULL_FACE)
+                gl.cull_face(gota.gl.GL_BACK)
+                gl.enable(gota.gl.GL_POLYGON_OFFSET_FILL)
+                gl.polygon_offset(1.8f32, 2.0f32)
+                gl.clear(gota.gl.GL_DEPTH_BUFFER_BIT)
+            }
+        } else if op == gota.render.CMD_FOG_HEIGHT && arg_count >= 1u64 {
+            let off = cmd[args].to_u64()
+            if off + 4u64 <= n_data {
+                r.fog_height = [
+                    data[off],
+                    std.f32.max(0.0f32, data[off + 1u64]),
+                    std.f32.min(1.0f32, std.f32.max(0.0f32, data[off + 2u64])),
+                    std.f32.min(1.0f32, std.f32.max(0.0f32, data[off + 3u64])),
+                ]
             }
         } else if op == gota.render.CMD_CLEAR && arg_count >= 1u64 {
             let off = cmd[args].to_u64()
@@ -1600,6 +1706,13 @@ priv fn execute_3d_graphics(
                 gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.shadow_tex)
                 gl.active_texture(gota.gl.GL_TEXTURE5)
                 gl.bind_texture(gota.gl.GL_TEXTURE_CUBE_MAP, r.env_prefilter_cube)
+                gl.active_texture(gota.gl.GL_TEXTURE8)
+                let far_tex = if r.shadow_cascade[2u64] > 0.5f32 && r.shadow_far_tex != 0u32 {
+                    r.shadow_far_tex
+                } else {
+                    r.shadow_far_dummy_tex
+                }
+                gl.bind_texture(gota.gl.GL_TEXTURE_2D, far_tex)
                 gl.active_texture(gota.gl.GL_TEXTURE0)
             } else if (cf & gota.render.CLEAR_DEPTH) != 0u32 && r.using_scene_fbo && r.ssao_params[0u64] > 0.001f32 && !r.ssao_captured_before_clear && r.has_world_cam {
                 run_ssao_pass(r, gl)
@@ -1672,6 +1785,7 @@ priv fn execute_3d_graphics(
                 r.env_horizon = [hr * 0.32f32, hg * 0.32f32, hb * 0.32f32]
                 r.env_nadir = [nr * 0.20f32, ng * 0.20f32, nb * 0.20f32]
                 r.has_skybox_env = true
+                r.fog_horizon = [hr, hg, hb]
                 if !r.has_env_override {
                     r.env_fog[0u64] = hr
                     r.env_fog[1u64] = hg
@@ -1700,6 +1814,7 @@ priv fn execute_3d_graphics(
                 r.env_fog[1u64] = pow22(data[off + 13u64])
                 r.env_fog[2u64] = pow22(data[off + 14u64])
                 if !r.has_skybox_env {
+                    r.fog_horizon = [r.env_fog[0u64], r.env_fog[1u64], r.env_fog[2u64]]
                     r.env_zenith = [sar * 0.28f32, sag * 0.28f32, sab * 0.28f32]
                     r.env_horizon = [(sar + gar) * 0.12f32, (sag + gag) * 0.12f32, (sab + gab) * 0.12f32]
                     r.env_nadir = [gar * 0.15f32, gag * 0.15f32, gab * 0.15f32]
@@ -1793,7 +1908,7 @@ priv fn execute_3d_graphics(
                         gl.disable(gota.gl.GL_BLEND)
                         if (flags & gota.render.FLAG_DOUBLE_SIDED) != 0u32 { gl.disable(gota.gl.GL_CULL_FACE) } else { gl.enable(gota.gl.GL_CULL_FACE) }
                         gl.use_program(r.shadow_static.prog)
-                        gl.uniform_matrix4fv(r.shadow_static.u_light_vp, 1, false, r.light_vp)
+                        gl.uniform_matrix4fv(r.shadow_static.u_light_vp, 1, false, r.active_shadow_vp)
                         gl.uniform_matrix4fv(r.shadow_static.u_model, 1, false, data[off..(off + 16u64)])
                         gl.uniform_matrix4fv(r.shadow_static.u_part_model, 1, false, id4)
                         gl.bind_vertex_array(mesh.vao)
@@ -1814,6 +1929,46 @@ priv fn execute_3d_graphics(
                     gl.uniform1f(r.world_3d.u_world_tex_premul, if has_wt && r.textures[r.world_tex_id.to_u64()].premultiplied { 1.0f32 } else { 0.0f32 })
                     gl.bind_vertex_array(mesh.vao)
                     gl.draw_elements(gota.gl.GL_TRIANGLES, mesh.idx_count, gota.gl.GL_UNSIGNED_INT, 0u64)
+                }
+            }
+        } else if op == gota.render.CMD_DRAW_MESH_INSTANCED && arg_count >= 4u64 {
+            let mid = cmd[args].to_u64()
+            let count = cmd[args + 1u64].to_u64()
+            let flags = cmd[args + 2u64]
+            let off = cmd[args + 3u64].to_u64()
+            let needed = count * gota.render.MESH_INSTANCE_STRIDE
+            if mid < MAX_MESHES && r.meshes[mid].idx_count > 0 && count > 0u64 && off + needed <= n_data {
+                let mesh = r.meshes[mid]
+                gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, r.instance_vbo)
+                if needed > r.instance_cap_floats {
+                    r.instance_cap_floats = std.num.max(needed, r.instance_cap_floats * 2u64)
+                    gl.buffer_data_empty(gota.gl.GL_ARRAY_BUFFER, (r.instance_cap_floats * 4u64).to_i64(), gota.gl.GL_DYNAMIC_DRAW)
+                }
+                gl.buffer_sub_data_f32(gota.gl.GL_ARRAY_BUFFER, 0i64, data[off..(off + needed)])
+                if r.in_shadow_pass {
+                    if (flags & gota.render.FLAG_ALPHA_BLEND) == 0u32 && (flags & gota.render.FLAG_ADDITIVE) == 0u32 {
+                        gl.enable(gota.gl.GL_DEPTH_TEST)
+                        gl.depth_mask(true)
+                        gl.disable(gota.gl.GL_BLEND)
+                        if (flags & gota.render.FLAG_DOUBLE_SIDED) != 0u32 { gl.disable(gota.gl.GL_CULL_FACE) } else { gl.enable(gota.gl.GL_CULL_FACE) }
+                        gl.use_program(r.shadow_inst.prog)
+                        gl.uniform_matrix4fv(r.shadow_inst.u_light_vp, 1, false, r.active_shadow_vp)
+                        gl.uniform_matrix4fv(r.shadow_inst.u_part_model, 1, false, id4)
+                        gl.bind_vertex_array(mesh.inst_vao)
+                        gl.draw_elements_instanced(gota.gl.GL_TRIANGLES, mesh.idx_count, gota.gl.GL_UNSIGNED_INT, 0u64, count.to_i32())
+                    }
+                } else {
+                    apply_draw_flags(gl, flags, false, false)
+                    gl.use_program(r.world_inst_3d.prog)
+                    sync_lit_uniforms(r, gl, r.world_inst_3d)
+                    gl.uniform1f(r.world_inst_3d.u_use_vert_alpha, if (flags & gota.render.FLAG_VERTEX_ALPHA) != 0u32 { 1.0f32 } else { 0.0f32 })
+                    let has_wt = r.world_tex_id > 0u32 && r.world_tex_id.to_u64() < MAX_TEXTURES && r.textures[r.world_tex_id.to_u64()].gl_tex != 0u32
+                    gl.active_texture(gota.gl.GL_TEXTURE0)
+                    gl.bind_texture(gota.gl.GL_TEXTURE_2D, if has_wt { r.textures[r.world_tex_id.to_u64()].gl_tex } else { r.fallbacks.white_srgb })
+                    gl.uniform1f(r.world_inst_3d.u_has_world_tex, if has_wt { 1.0f32 } else { 0.0f32 })
+                    gl.uniform1f(r.world_inst_3d.u_world_tex_premul, if has_wt && r.textures[r.world_tex_id.to_u64()].premultiplied { 1.0f32 } else { 0.0f32 })
+                    gl.bind_vertex_array(mesh.inst_vao)
+                    gl.draw_elements_instanced(gota.gl.GL_TRIANGLES, mesh.idx_count, gota.gl.GL_UNSIGNED_INT, 0u64, count.to_i32())
                 }
             }
         } else if op == gota.render.CMD_DRAW_ASSET && arg_count >= 6u64 {
@@ -2085,6 +2240,7 @@ pub fn Renderer3D.destroy(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
     gl.delete_program(r.shadow_mask_skin.prog)
     gl.delete_program(r.shadow_mask_skin_inst.prog)
     gl.delete_program(r.world_3d.prog)
+    gl.delete_program(r.world_inst_3d.prog)
     gl.delete_program(r.glb_3d.prog)
     gl.delete_program(r.glb_inst_3d.prog)
     gl.delete_program(r.glb_skin_3d.prog)
@@ -2112,6 +2268,11 @@ pub fn Renderer3D.destroy(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
     gl.delete_texture(r.scene_depth_tex)
     gl.delete_framebuffer(r.shadow_fbo)
     gl.delete_texture(r.shadow_tex)
+    gl.delete_texture(r.shadow_far_dummy_tex)
+    if r.shadow_far_fbo != 0u32 {
+        gl.delete_framebuffer(r.shadow_far_fbo)
+        gl.delete_texture(r.shadow_far_tex)
+    }
     gl.delete_framebuffer(r.env_fbo)
     gl.delete_texture(r.env_src_cube)
     gl.delete_texture(r.env_prefilter_cube)
@@ -2133,6 +2294,7 @@ pub fn Renderer3D.destroy(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
     for i in 0u64..MAX_MESHES {
         if r.meshes[i].vao != 0u32 {
             gl.delete_vertex_array(r.meshes[i].vao)
+            gl.delete_vertex_array(r.meshes[i].inst_vao)
             gl.delete_buffer(r.meshes[i].vbo)
             gl.delete_buffer(r.meshes[i].ibo)
             r.meshes[i] = EMPTY_MESH_SLOT

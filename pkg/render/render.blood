@@ -31,16 +31,20 @@ pub const CMD_POST_GRADE: u32 = 26
 pub const CMD_SSAO: u32 = 27
 pub const CMD_TONEMAP: u32 = 28
 pub const CMD_DRAW_SKINNED_INSTANCED: u32 = 29
+pub const CMD_SHADOW_CASCADE_FAR: u32 = 30
+pub const CMD_FOG_HEIGHT: u32 = 31
+pub const CMD_DRAW_MESH_INSTANCED: u32 = 32
 
 pub const SKINNED_BONES_PER_POSE: u64 = 16
 pub const SKINNED_POSE_STRIDE: u64 = 256
 pub const SKINNED_INSTANCE_STRIDE: u64 = 24
+pub const MESH_INSTANCE_STRIDE: u64 = 12
 
 pub const TONEMAP_ACES: i32 = 0
 pub const TONEMAP_AGX: i32 = 1
 pub const TONEMAP_PBR_NEUTRAL: i32 = 2
 
-pub const MAX_POINT_LIGHTS: u32 = 16
+pub const MAX_POINT_LIGHTS: u32 = 32
 pub const POINT_LIGHT_STRIDE: u64 = 8
 pub const MAX_POINT_LIGHTS_2D: u32 = 32
 pub const POINT_LIGHT_2D_STRIDE: u64 = 8
@@ -170,6 +174,158 @@ pub fn SkinnedInstance.new(model: gota.math.Mat4, pose_slot: u32) -> SkinnedInst
         shading: SHADING_PBR
         pad: 0.0
     }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct MeshInstance {
+    pub tx: f32
+    pub ty: f32
+    pub tz: f32
+    pub yaw: f32
+    pub sx: f32
+    pub sy: f32
+    pub sz: f32
+    pub shading: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub em_boost: f32
+}
+
+pub const EMPTY_MESH_INSTANCE: MeshInstance = MeshInstance {
+    tx: 0.0
+    ty: 0.0
+    tz: 0.0
+    yaw: 0.0
+    sx: 1.0
+    sy: 1.0
+    sz: 1.0
+    shading: SHADING_PBR
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    em_boost: 0.0
+}
+
+pub fn MeshInstance.new(pos: gota.math.Vec3, yaw: f32, scale: gota.math.Vec3) -> MeshInstance {
+    MeshInstance {
+        tx: pos.x
+        ty: pos.y
+        tz: pos.z
+        yaw
+        sx: scale.x
+        sy: scale.y
+        sz: scale.z
+        shading: SHADING_PBR
+        r: 1.0
+        g: 1.0
+        b: 1.0
+        em_boost: 0.0
+    }
+}
+
+pub fn select_nearest_point_lights(
+    camera_pos: gota.math.Vec3,
+    lights: [PointLight],
+    count: u32,
+    fade_start: f32,
+    fade_end: f32,
+    mut out: [PointLight],
+) -> u32 {
+    let n = std.num.min(count.to_u64(), lights.len)
+    let cap = std.num.min(out.len, MAX_POINT_LIGHTS.to_u64())
+    if n == 0 || cap == 0 {
+        return 0u32
+    }
+    let use_fade = fade_end > fade_start && fade_end > 0.0
+    let fade_span = if use_fade { fade_end - fade_start } else { 1.0 }
+    let fade_end_sq = if use_fade { fade_end * fade_end } else { 0.0 }
+    let out_dist_sq = [0.0f32; 32]
+    let out_len: u64 = 0
+    for i in 0u64..n {
+        let l = lights[i]
+        if !(l.intensity > 0.0) || !(l.radius > 0.0) {
+            continue
+        }
+        let d2 = gota.math.Vec3.dist_sq(camera_pos, l.pos)
+        if use_fade && d2 >= fade_end_sq {
+            continue
+        }
+        if out_len == cap && d2 >= out_dist_sq[cap - 1] {
+            continue
+        }
+        if use_fade {
+            let dist = gota.math.sqrtf(d2)
+            if dist > fade_start {
+                let t = gota.math.clampf((dist - fade_start) / fade_span, 0.0, 1.0)
+                let fade = 1.0 - gota.math.smoothstepf(t)
+                l.intensity = l.intensity * fade
+                if l.intensity <= 0.0001 {
+                    continue
+                }
+            }
+        }
+        let insert_at = out_len
+        if out_len < cap {
+            out_len += 1
+        } else {
+            insert_at = cap - 1
+        }
+        while insert_at > 0 && d2 < out_dist_sq[insert_at - 1] {
+            out[insert_at] = out[insert_at - 1]
+            out_dist_sq[insert_at] = out_dist_sq[insert_at - 1]
+            insert_at -= 1
+        }
+        out[insert_at] = l
+        out_dist_sq[insert_at] = d2
+    }
+    out_len.to_u32()
+}
+
+priv fn build_snapped_cascade_vp(
+    camera_pos: gota.math.Vec3,
+    dir: gota.math.Vec3,
+    up: gota.math.Vec3,
+    right: gota.math.Vec3,
+    cam_up: gota.math.Vec3,
+    half_extent: f32,
+    depth_range: f32,
+) -> gota.math.Mat4 {
+    let h = gota.math.maxf(half_extent, 0.5)
+    let dr = gota.math.maxf(depth_range, 1.0)
+    let texel_world = (2.0 * h) / 2048.0
+    let rx = camera_pos.dot(right)
+    let ry = camera_pos.dot(cam_up)
+    let rz = camera_pos.dot(dir)
+    let sx = gota.math.floorf(rx / texel_world) * texel_world
+    let sy = gota.math.floorf(ry / texel_world) * texel_world
+    let center = right.scale(sx).add(cam_up.scale(sy)).add(dir.scale(rz))
+    let eye = center.add(dir.scale(dr * 0.5))
+    let view = gota.math.mat4_look_at(eye, center, up)
+    let proj = gota.math.mat4_ortho(-h, h, -h, h, 0.5, dr + 0.5)
+    gota.math.mat4_mul(proj, view)
+}
+
+pub fn make_shadow_cascade_views(
+    camera_pos: gota.math.Vec3,
+    light_dir: gota.math.Vec3,
+    near_half: f32,
+    far_half: f32,
+    depth_range: f32,
+) -> (gota.math.Mat4, gota.math.Mat4) {
+    let fallback_dir = gota.math.vec3(-0.48, 0.78, -0.38).normalize()
+    let dir = light_dir.normalize_or(fallback_dir)
+    let up = if gota.math.absf(dir.y) > 0.96 {
+        gota.math.vec3(0.0, 0.0, 1.0)
+    } else {
+        gota.math.vec3(0.0, 1.0, 0.0)
+    }
+    let right = up.cross(dir).normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let cam_up = dir.cross(right).normalize_or(up)
+    let near_vp = build_snapped_cascade_vp(camera_pos, dir, up, right, cam_up, near_half, depth_range)
+    let far_vp = build_snapped_cascade_vp(camera_pos, dir, up, right, cam_up, far_half, depth_range)
+    (near_vp, far_vp)
 }
 
 pub fn write_skinned_pose(
@@ -360,6 +516,46 @@ pub fn CmdWriter.emit_shadow_pass(
     data[w.data_len + 19] = 0.0
     w.data_len += 20
     w.push_cmd1(mut cmd, CMD_SHADOW_PASS, off)
+}
+
+pub fn CmdWriter.emit_shadow_cascade_far(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    far_vp: gota.math.Mat4,
+    split_dist: f32,
+    blend_width: f32,
+) {
+    if w.data_len + 20 > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    for i in 0u64..16u64 {
+        data[w.data_len + i] = far_vp.m[i]
+    }
+    data[w.data_len + 16] = split_dist
+    data[w.data_len + 17] = blend_width
+    data[w.data_len + 18] = 0.0
+    data[w.data_len + 19] = 0.0
+    w.data_len += 20
+    w.push_cmd1(mut cmd, CMD_SHADOW_CASCADE_FAR, off)
+}
+
+pub fn CmdWriter.emit_fog_height(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    base_y: f32,
+    height_falloff: f32,
+    max_opacity: f32,
+    aerial_sky_blend: f32,
+) {
+    if w.data_len + 4 > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = base_y
+    data[w.data_len + 1] = height_falloff
+    data[w.data_len + 2] = max_opacity
+    data[w.data_len + 3] = aerial_sky_blend
+    w.data_len += 4
+    w.push_cmd1(mut cmd, CMD_FOG_HEIGHT, off)
 }
 
 pub fn CmdWriter.emit_post_process(
@@ -568,7 +764,11 @@ pub fn CmdWriter.push_light(
 }
 
 pub fn CmdWriter.emit_lights(mut w: CmdWriter, mut cmd: [u32], count: u32, data_off: u32) {
-    w.push_cmd2(mut cmd, CMD_LIGHTS, count, data_off)
+    if count > MAX_POINT_LIGHTS {
+        w.overflowed = true
+    }
+    let c = std.num.min(count, MAX_POINT_LIGHTS)
+    w.push_cmd2(mut cmd, CMD_LIGHTS, c, data_off)
 }
 
 pub fn CmdWriter.emit_point_lights(
@@ -578,8 +778,13 @@ pub fn CmdWriter.emit_point_lights(
     lights: [PointLight],
     count: u32,
 ) {
-    let lim = std.num.min(lights.len, MAX_POINT_LIGHTS.to_u64())
-    let c = std.num.min(count.to_u64(), lim)
+    let req = count.to_u64()
+    let max_u64 = MAX_POINT_LIGHTS.to_u64()
+    if req > max_u64 || req > lights.len {
+        w.overflowed = true
+    }
+    let lim = std.num.min(lights.len, max_u64)
+    let c = std.num.min(req, lim)
     if w.data_len + c * POINT_LIGHT_STRIDE > data.len { w.overflowed = true; return }
     let off = w.data_len.to_u32()
     for i in 0u64..c {
@@ -890,6 +1095,61 @@ pub fn CmdWriter.emit_draw_asset_instanced(
 ) {
     if instance_count == 0 { return }
     w.push_cmd4(mut cmd, CMD_DRAW_ASSET_INSTANCED, asset_id, instance_count, flags, data_off)
+}
+
+pub fn CmdWriter.push_mesh_instance(
+    mut w: CmdWriter,
+    mut data: [f32],
+    inst: MeshInstance,
+) -> bool {
+    w.push_instance(
+        mut data,
+        inst.tx, inst.ty, inst.tz,
+        inst.yaw,
+        inst.sx, inst.sy, inst.sz,
+        inst.shading,
+        inst.r, inst.g, inst.b,
+        inst.em_boost,
+    )
+}
+
+pub fn CmdWriter.emit_draw_mesh_instanced(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mesh_id: u32,
+    instance_count: u32,
+    flags: u32,
+    data_off: u32,
+) {
+    if instance_count == 0 { return }
+    w.push_cmd4(mut cmd, CMD_DRAW_MESH_INSTANCED, mesh_id, instance_count, flags, data_off)
+}
+
+pub fn CmdWriter.emit_draw_mesh_instances(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mesh_id: u32,
+    flags: u32,
+    instances: [MeshInstance],
+    instance_count: u32,
+) {
+    if instance_count == 0 { return }
+    let ic = instance_count.to_u64()
+    if ic > instances.len {
+        w.overflowed = true
+        return
+    }
+    let needed = ic * MESH_INSTANCE_STRIDE
+    if w.data_len + needed > data.len || w.cmd_len + 6 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    for i in 0u64..ic {
+        let _ = w.push_mesh_instance(mut data, instances[i])
+    }
+    w.emit_draw_mesh_instanced(mut cmd, mesh_id, instance_count, flags, off)
 }
 
 pub fn CmdWriter.push_skinned_instance(
