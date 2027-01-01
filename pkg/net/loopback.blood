@@ -2,7 +2,8 @@ namespace gota.net
 
 pub const LOOPBACK_MAX_PEERS: u64 = 8
 pub const LOOPBACK_QUEUE_CAP: u64 = 128
-pub const LOOPBACK_PAYLOAD_CAP: u64 = 512
+pub const LOOPBACK_PAYLOAD_CAP: u64 = 16384
+pub const LOOPBACK_QUEUE_DATA_CAP: u64 = 65536
 
 @repr(C)
 @derive(Copy)
@@ -31,8 +32,8 @@ priv struct LoopbackPacket {
     pub channel_raw: u8
     pub deliver_at_ms: u64
     pub seq_order: u64
+    pub data_offset: u32
     pub payload_len: u32
-    pub payload: [u8; 512]
 }
 
 priv const EMPTY_LOOPBACK_PKT: LoopbackPacket = LoopbackPacket {
@@ -42,8 +43,8 @@ priv const EMPTY_LOOPBACK_PKT: LoopbackPacket = LoopbackPacket {
     channel_raw: 0
     deliver_at_ms: 0
     seq_order: 0
+    data_offset: 0
     payload_len: 0
-    payload: [0u8; 512]
 }
 
 @repr(C)
@@ -72,11 +73,14 @@ pub struct LoopbackNet {
     pub room_meta: FixedBytes128
     pub clipboard: FixedBytes192
     pub dropped_packets: u32
+    pub dropped_oversized: u32
     pub reordered_packets: u32
     pub delivered_packets: u32
     pub invite_overlay_opens: u32
     pub peers: [LoopbackPeer; 8]
     priv queue: [LoopbackPacket; 128]
+    priv queue_data: [u8; 65536]
+    priv queue_data_len: u32
     priv last_reliable_ms: [u64; 64]
 }
 
@@ -108,6 +112,7 @@ pub fn LoopbackNet.new(cfg: LoopbackConfig) -> LoopbackNet {
         room_meta: EMPTY_BYTES128
         clipboard: EMPTY_BYTES192
         dropped_packets: 0
+        dropped_oversized: 0
         reordered_packets: 0
         delivered_packets: 0
         invite_overlay_opens: 0
@@ -122,6 +127,8 @@ pub fn LoopbackNet.new(cfg: LoopbackConfig) -> LoopbackNet {
             new_loopback_peer(),
         ]
         queue: [EMPTY_LOOPBACK_PKT; 128]
+        queue_data: [0u8; 65536]
+        queue_data_len: 0
         last_reliable_ms: [0u64; 64]
     }
 }
@@ -264,18 +271,55 @@ priv fn LoopbackNet.sync_room_headers(mut net: LoopbackNet) {
     }
 }
 
-priv fn LoopbackNet.enqueue_packet(
+priv fn LoopbackNet.compact_queue_data(mut net: LoopbackNet) {
+    let moved = [false; 128]
+    let write_pos: u64 = 0u64
+    let running = true
+    while running {
+        let best_idx: i32 = -1
+        let best_off: u64 = 0xffff_ffff_ffff_ffffu64
+        for i in 0u64..LOOPBACK_QUEUE_CAP {
+            if !net.queue[i].active || moved[i] { continue }
+            let off = net.queue[i].data_offset.to_u64()
+            if off < best_off {
+                best_off = off
+                best_idx = i.to_i32()
+            }
+        }
+        if best_idx < 0 {
+            running = false
+            break
+        }
+        let bi = best_idx.to_u64()
+        moved[bi] = true
+        let src_off = net.queue[bi].data_offset.to_u64()
+        let plen = net.queue[bi].payload_len.to_u64()
+        if write_pos != src_off {
+            for j in 0u64..plen {
+                net.queue_data[write_pos + j] = net.queue_data[src_off + j]
+            }
+        }
+        net.queue[bi].data_offset = write_pos.to_u32()
+        write_pos += plen
+    }
+    net.queue_data_len = write_pos.to_u32()
+}
+
+priv fn LoopbackNet.enqueue_from_outbox(
     mut net: LoopbackNet,
     from_slot: u32,
     to_slot: u32,
     channel: Channel,
-    payload: [u8],
-    payload_len: u64,
+    payload_offset: u32,
+    payload_len: u32,
 ) {
-    if payload_len > LOOPBACK_PAYLOAD_CAP {
+    let plen = payload_len.to_u64()
+    let src_off = payload_offset.to_u64()
+    if plen > LOOPBACK_PAYLOAD_CAP || src_off + plen > PACKET_BUF_CAP {
         return
     }
-    let from_pid = net.peers[from_slot.to_u64()].peer_id
+    let from_idx = from_slot.to_u64()
+    let from_pid = net.peers[from_idx].peer_id
     if channel is .Unreliable {
         if net.cfg.drop_pct_x10 > 0u16 {
             let roll = (net.next_rand() % 1000u64).to_u16()
@@ -298,14 +342,26 @@ priv fn LoopbackNet.enqueue_packet(
     }
     let deliver_at = net.now_ms + delay
     if channel is .Reliable {
-        let pair_idx = from_slot.to_u64() * LOOPBACK_MAX_PEERS + to_slot.to_u64()
+        let pair_idx = from_idx * LOOPBACK_MAX_PEERS + to_slot.to_u64()
         if deliver_at < net.last_reliable_ms[pair_idx] {
             deliver_at = net.last_reliable_ms[pair_idx]
         }
         net.last_reliable_ms[pair_idx] = deliver_at
     }
+    if net.queue_data_len.to_u64() + plen > LOOPBACK_QUEUE_DATA_CAP {
+        net.compact_queue_data()
+        if net.queue_data_len.to_u64() + plen > LOOPBACK_QUEUE_DATA_CAP {
+            net.dropped_packets += 1u32
+            return
+        }
+    }
     for i in 0u64..LOOPBACK_QUEUE_CAP {
         if !net.queue[i].active {
+            let dst_off = net.queue_data_len.to_u64()
+            for j in 0u64..plen {
+                net.queue_data[dst_off + j] = net.peers[from_idx].outbox.packet_data[src_off + j]
+            }
+            net.queue_data_len = (dst_off + plen).to_u32()
             net.queue[i].active = true
             net.queue[i].from_peer = from_pid
             net.queue[i].to_slot = to_slot
@@ -313,13 +369,12 @@ priv fn LoopbackNet.enqueue_packet(
             net.queue[i].deliver_at_ms = deliver_at
             net.queue[i].seq_order = net.next_pkt_order
             net.next_pkt_order += 1u64
-            net.queue[i].payload_len = payload_len.to_u32()
-            for j in 0u64..payload_len {
-                net.queue[i].payload[j] = payload[j]
-            }
+            net.queue[i].data_offset = dst_off.to_u32()
+            net.queue[i].payload_len = payload_len
             return
         }
     }
+    net.dropped_packets += 1u32
 }
 
 pub fn LoopbackNet.disconnect_peer(mut net: LoopbackNet, slot: u32, reason: LeaveReason) {
@@ -345,6 +400,7 @@ pub fn LoopbackNet.disconnect_peer(mut net: LoopbackNet, slot: u32, reason: Leav
         for q in 0u64..LOOPBACK_QUEUE_CAP {
             net.queue[q].active = false
         }
+        net.queue_data_len = 0u32
         for i in 0u64..LOOPBACK_MAX_PEERS {
             if net.peers[i].active && net.peers[i].in_room {
                 net.peers[i].in_room = false
@@ -469,25 +525,43 @@ priv fn LoopbackNet.handle_peer_outbox(mut net: LoopbackNet, slot: u32) {
             }
             .SendPacket { target, channel, payload_offset, payload_len } => {
                 if !net.peers[idx].in_room { continue }
-                let tmp = [0u8; 512]
-                let n = net.peers[idx].outbox.read_payload(payload_offset, payload_len, mut tmp).to_u64()
-                if n == 0u64 && payload_len > 0u32 { continue }
+                let plen = payload_len.to_u64()
+                let max_len = max_payload_for_channel(channel).to_u64()
+                if plen > max_len {
+                    net.dropped_oversized += 1u32
+                    let msg = match channel {
+                        .Reliable => "Reliable payload exceeds max packet size"
+                        .Unreliable => "Unreliable payload exceeds UDP datagram limit"
+                    }
+                    net.peers[idx].inbox.push_event(.ErrorRaised {
+                        code: NET_ERR_PAYLOAD_TOO_LARGE
+                        detail: FixedBytes64.from_str(msg)
+                    })
+                    continue
+                }
+                if payload_offset.to_u64() + plen > PACKET_BUF_CAP {
+                    net.peers[idx].inbox.push_event(.ErrorRaised {
+                        code: 400u16
+                        detail: FixedBytes64.from_str("Outbox payload range invalid or truncated")
+                    })
+                    continue
+                }
                 match target {
                     .Host => {
                         if net.host_slot >= 0 && net.host_slot != slot.to_i32() {
-                            net.enqueue_packet(slot, net.host_slot.to_u32(), channel, tmp, n)
+                            net.enqueue_from_outbox(slot, net.host_slot.to_u32(), channel, payload_offset, payload_len)
                         }
                     }
                     .Broadcast => {
                         for j in 0u64..LOOPBACK_MAX_PEERS {
                             if j == idx || !net.peers[j].active || !net.peers[j].in_room { continue }
-                            net.enqueue_packet(slot, j.to_u32(), channel, tmp, n)
+                            net.enqueue_from_outbox(slot, j.to_u32(), channel, payload_offset, payload_len)
                         }
                     }
                     .Peer { id } => {
                         for j in 0u64..LOOPBACK_MAX_PEERS {
                             if net.peers[j].active && net.peers[j].in_room && net.peers[j].peer_id == id {
-                                net.enqueue_packet(slot, j.to_u32(), channel, tmp, n)
+                                net.enqueue_from_outbox(slot, j.to_u32(), channel, payload_offset, payload_len)
                                 break
                             }
                         }
@@ -541,14 +615,24 @@ pub fn LoopbackNet.step(mut net: LoopbackNet, dt_ms: u32) {
         let qi = best_idx.to_u64()
         let dst = net.queue[qi].to_slot.to_u64()
         if dst < LOOPBACK_MAX_PEERS && net.peers[dst].active && net.peers[dst].in_room {
+            let off = net.queue[qi].data_offset.to_u64()
+            let plen = net.queue[qi].payload_len.to_u64()
             net.peers[dst].inbox.push_packet(
                 net.queue[qi].from_peer,
                 Channel.from_u8(net.queue[qi].channel_raw),
-                net.queue[qi].payload,
-                net.queue[qi].payload_len.to_u64(),
+                net.queue_data[off..(off + plen)],
+                plen,
             )
             net.delivered_packets += 1u32
         }
         net.queue[qi].active = false
+    }
+    let any_active = for q in 0u64..LOOPBACK_QUEUE_CAP {
+        if net.queue[q].active { break true }
+    } else {
+        false
+    }
+    if !any_active {
+        net.queue_data_len = 0u32
     }
 }

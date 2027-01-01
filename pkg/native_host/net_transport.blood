@@ -14,7 +14,7 @@ priv const UDP_MAGIC: u8 = 0x47u8
 priv const UDP_KIND_PKT: u8 = 1u8
 priv const UDP_KIND_HELLO: u8 = 2u8
 
-pub const MAX_RELIABLE_PAYLOAD: u64 = gota.net.PACKET_BUF_CAP
+pub const MAX_RELIABLE_PAYLOAD: u64 = gota.net.NET_MAX_RELIABLE_BYTES.to_u64()
 priv const RELIABLE_HEADER_BYTES: u64 = 9u64
 priv const MAX_TCP_FRAME_BODY: u64 = MAX_RELIABLE_PAYLOAD + RELIABLE_HEADER_BYTES
 priv const MAX_TCP_RX_BUF: u64 = (MAX_TCP_FRAME_BODY + 3u64) * 4u64
@@ -22,7 +22,7 @@ priv const MAX_TCP_HELLO_BODY: u64 = 128u64
 priv const UDP_HELLO_BYTES: u64 = 14u64
 priv const UDP_PKT_HEADER_BYTES: u64 = 19u64
 priv const MAX_UDP_DATAGRAM: u64 = 1500u64
-pub const MAX_UDP_PAYLOAD: u64 = MAX_UDP_DATAGRAM - UDP_PKT_HEADER_BYTES
+pub const MAX_UDP_PAYLOAD: u64 = gota.net.NET_MAX_UNRELIABLE_BYTES.to_u64()
 priv const MAX_UDP_DGRAMS_PER_POLL: u32 = 256u32
 
 priv const CODE_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -260,6 +260,7 @@ pub struct NetTransport {
     priv pending_packets_from: Vec<u32>
     priv pending_packets_ch: Vec<u8>
     priv pending_packets_data: Vec<Vec<u8>>
+    priv dropped_oversized_count: u32
 }
 
 pub fn NetTransport.new_lan(cfg: LanConfig) -> NetTransport {
@@ -283,7 +284,12 @@ pub fn NetTransport.new_lan(cfg: LanConfig) -> NetTransport {
         pending_packets_from: []
         pending_packets_ch: []
         pending_packets_data: []
+        dropped_oversized_count: 0u32
     }
+}
+
+pub fn NetTransport.dropped_oversized(t: NetTransport) -> u32 {
+    t.dropped_oversized_count
 }
 
 pub fn NetTransport.set_startup_invite(mut t: NetTransport, invite: str) {
@@ -696,6 +702,8 @@ priv fn NetTransport.drain_host_udp(
                                 }
                             }
                         }
+                    } else {
+                        t.dropped_oversized_count += 1u32
                     }
                 }
             }
@@ -1254,6 +1262,8 @@ priv fn NetTransport.poll_client(mut t: NetTransport) needs { std.sys.Net } {
                             if pl <= MAX_UDP_PAYLOAD {
                                 lseen = now_ns
                                 t.queue_packet(from_pid, .Unreliable, v[UDP_PKT_HEADER_BYTES..info.len], pl)
+                            } else {
+                                t.dropped_oversized_count += 1u32
                             }
                         }
                         .Err(_) => {
@@ -1439,7 +1449,9 @@ priv fn NetTransport.send_outbox_packet(
                     for i in 0u64..cs.len() {
                         if !cs[i].welcomed || !cs[i].has_udp_addr { continue }
                         if tk == 1u8 || (tk == 0u8 && cs[i].peer_id == tp) {
-                            let _ = send_udp_datagram(udp_fd, cs[i].udp_addr, t.local_peer_id, cs[i].udp_token, tk, tp, payload, payload_len)
+                            if !send_udp_datagram(udp_fd, cs[i].udp_addr, t.local_peer_id, cs[i].udp_token, tk, tp, payload, payload_len) {
+                                t.dropped_oversized_count += 1u32
+                            }
                         }
                     }
                 }
@@ -1463,7 +1475,9 @@ priv fn NetTransport.send_outbox_packet(
                     let frame = build_reliable_frame_body(t.local_peer_id, tk, tp, payload, payload_len)
                     let _ = tcp_send_frame(tcp_fd, TCP_MSG_RELIABLE_PKT, frame.view_of(), frame.len())
                 } else if has_host_udp && udp_token != 0u64 {
-                    let _ = send_udp_datagram(udp_fd, host_udp_addr, t.local_peer_id, udp_token, tk, tp, payload, payload_len)
+                    if !send_udp_datagram(udp_fd, host_udp_addr, t.local_peer_id, udp_token, tk, tp, payload, payload_len) {
+                        t.dropped_oversized_count += 1u32
+                    }
                 }
             }
             t.replace_role(.Client {
@@ -1501,12 +1515,13 @@ priv fn NetTransport.flush_send_packet(
         .Unreliable => MAX_UDP_PAYLOAD
     }
     if plen > max_len {
+        t.dropped_oversized_count += 1u32
         let msg = match channel {
             .Reliable => "Reliable payload exceeds max packet size"
             .Unreliable => "Unreliable payload exceeds UDP datagram limit"
         }
         t.pending_events.push(.ErrorRaised {
-            code: 413u16
+            code: gota.net.NET_ERR_PAYLOAD_TOO_LARGE
             detail: gota.net.FixedBytes64.from_str(msg)
         })
         return

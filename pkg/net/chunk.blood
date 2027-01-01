@@ -1,0 +1,325 @@
+namespace gota.net
+
+pub const NET_CHUNK_MAGIC: u8 = 0xC7
+pub const NET_CHUNK_HEADER_BYTES: u32 = 9
+pub const NET_CHUNK_MAX_PAYLOAD_BYTES: u32 = NET_MAX_UNRELIABLE_BYTES - NET_CHUNK_HEADER_BYTES
+pub const NET_CHUNK_MAX_TOTAL_BYTES: u32 = 16384
+pub const NET_CHUNK_MAX_COUNT: u32 = 32
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct NetChunkHeader {
+    pub msg_id: u16
+    pub chunk_idx: u8
+    pub chunk_count: u8
+    pub total_len: u16
+    pub offset: u16
+}
+
+@repr(C)
+pub struct NetChunkAssembler {
+    pub active: bool
+    pub completed: bool
+    pub has_completed: bool
+    pub active_msg_id: u16
+    pub last_completed_msg_id: u16
+    pub chunk_count: u8
+    pub pad0: u8
+    pub total_len: u16
+    pub received_bytes: u16
+    pub received_mask: u32
+    pub completed_messages: u32
+    pub dropped_incomplete: u32
+    pub stale_chunks: u32
+    pub invalid_chunks: u32
+    pub data: [u8; 16384]
+}
+
+pub fn write_chunk_header(hdr: NetChunkHeader, mut w: ByteWriter, mut buf: [u8]) -> bool {
+    if w.overflowed {
+        return false
+    }
+    w.write_u8(mut buf, NET_CHUNK_MAGIC)
+    w.write_u16(mut buf, hdr.msg_id)
+    w.write_u8(mut buf, hdr.chunk_idx)
+    w.write_u8(mut buf, hdr.chunk_count)
+    w.write_u16(mut buf, hdr.total_len)
+    w.write_u16(mut buf, hdr.offset)
+    !w.overflowed
+}
+
+pub fn read_chunk_header(mut r: ByteReader, buf: [u8]) -> Option<NetChunkHeader> {
+    let magic = r.read_u8(buf)
+    if r.overflowed || magic != NET_CHUNK_MAGIC {
+        return .None
+    }
+    let msg_id = r.read_u16(buf)
+    let chunk_idx = r.read_u8(buf)
+    let chunk_count = r.read_u8(buf)
+    let total_len = r.read_u16(buf)
+    let offset = r.read_u16(buf)
+    if r.overflowed {
+        return .None
+    }
+    if chunk_count == 0u8 || chunk_count.to_u32() > NET_CHUNK_MAX_COUNT {
+        return .None
+    }
+    if chunk_idx >= chunk_count {
+        return .None
+    }
+    if total_len.to_u32() > NET_CHUNK_MAX_TOTAL_BYTES || offset > total_len {
+        return .None
+    }
+    .Some(NetChunkHeader {
+        msg_id
+        chunk_idx
+        chunk_count
+        total_len
+        offset
+    })
+}
+
+priv fn effective_chunk_payload_cap(max_datagram_bytes: u32) -> u32 {
+    let cap = if max_datagram_bytes > NET_MAX_UNRELIABLE_BYTES {
+        NET_MAX_UNRELIABLE_BYTES
+    } else {
+        max_datagram_bytes
+    }
+    if cap <= NET_CHUNK_HEADER_BYTES {
+        0u32
+    } else {
+        cap - NET_CHUNK_HEADER_BYTES
+    }
+}
+
+pub fn chunk_count_for(total_len: u64, max_datagram_bytes: u32) -> u32 {
+    if total_len > NET_CHUNK_MAX_TOTAL_BYTES.to_u64() {
+        return 0u32
+    }
+    let per_chunk = effective_chunk_payload_cap(max_datagram_bytes).to_u64()
+    if per_chunk == 0u64 {
+        return 0u32
+    }
+    if total_len == 0u64 {
+        return 1u32
+    }
+    let count = (total_len + per_chunk - 1u64) / per_chunk
+    if count > NET_CHUNK_MAX_COUNT.to_u64() {
+        0u32
+    } else {
+        count.to_u32()
+    }
+}
+
+pub fn encode_chunk(
+    msg_id: u16,
+    chunk_idx: u32,
+    payload: [u8],
+    payload_len: u64,
+    max_datagram_bytes: u32,
+    mut out_datagram: [u8],
+) -> u32 {
+    let total = if payload_len < payload.len { payload_len } else { payload.len }
+    let count = chunk_count_for(total, max_datagram_bytes)
+    if count == 0u32 || chunk_idx >= count {
+        return 0u32
+    }
+    let per_chunk = effective_chunk_payload_cap(max_datagram_bytes).to_u64()
+    let offset = chunk_idx.to_u64() * per_chunk
+    if offset > total {
+        return 0u32
+    }
+    let remaining = total - offset
+    let slice_len = if remaining < per_chunk { remaining } else { per_chunk }
+    let dgram_len = NET_CHUNK_HEADER_BYTES.to_u64() + slice_len
+    if dgram_len > out_datagram.len || dgram_len > NET_MAX_UNRELIABLE_BYTES.to_u64() {
+        return 0u32
+    }
+    let hdr = NetChunkHeader {
+        msg_id
+        chunk_idx: chunk_idx.to_u8()
+        chunk_count: count.to_u8()
+        total_len: total.to_u16()
+        offset: offset.to_u16()
+    }
+    let w = ByteWriter.new()
+    if !write_chunk_header(hdr, mut w, mut out_datagram) {
+        return 0u32
+    }
+    for i in 0u64..slice_len {
+        out_datagram[w.pos + i] = payload[offset + i]
+    }
+    w.pos += slice_len
+    w.pos.to_u32()
+}
+
+pub fn NetOutbox.send_chunked(
+    mut outbox: NetOutbox,
+    target: PeerTarget,
+    msg_id: u16,
+    payload: [u8],
+    payload_len: u64,
+) -> u32 {
+    let total = if payload_len < payload.len { payload_len } else { payload.len }
+    let count = chunk_count_for(total, NET_MAX_UNRELIABLE_BYTES)
+    if count == 0u32 {
+        outbox.overflowed = true
+        return 0u32
+    }
+    let total_wire = total + count.to_u64() * NET_CHUNK_HEADER_BYTES.to_u64()
+    if outbox.cmd_count.to_u64() + count.to_u64() > MAX_COMMANDS_OUT
+        || outbox.packet_data_len.to_u64() + total_wire > PACKET_BUF_CAP
+    {
+        outbox.overflowed = true
+        return 0u32
+    }
+    let dgram = [0u8; 1400]
+    for ci in 0u32..count {
+        let n = encode_chunk(msg_id, ci, payload, total, NET_MAX_UNRELIABLE_BYTES, mut dgram)
+        if n == 0u32 {
+            outbox.overflowed = true
+            return 0u32
+        }
+        outbox.send_packet(target, .Unreliable, dgram, n.to_u64())
+    }
+    count
+}
+
+pub fn NetChunkAssembler.new() -> NetChunkAssembler {
+    NetChunkAssembler {
+        active: false
+        completed: false
+        has_completed: false
+        active_msg_id: 0u16
+        last_completed_msg_id: 0u16
+        chunk_count: 0u8
+        pad0: 0u8
+        total_len: 0u16
+        received_bytes: 0u16
+        received_mask: 0u32
+        completed_messages: 0u32
+        dropped_incomplete: 0u32
+        stale_chunks: 0u32
+        invalid_chunks: 0u32
+        data: [0u8; 16384]
+    }
+}
+
+pub fn NetChunkAssembler.reset(mut a: NetChunkAssembler) {
+    a.active = false
+    a.completed = false
+    a.chunk_count = 0u8
+    a.total_len = 0u16
+    a.received_bytes = 0u16
+    a.received_mask = 0u32
+}
+
+pub fn NetChunkAssembler.clear(mut a: NetChunkAssembler) {
+    a.reset()
+    a.has_completed = false
+    a.active_msg_id = 0u16
+    a.last_completed_msg_id = 0u16
+    a.completed_messages = 0u32
+    a.dropped_incomplete = 0u32
+    a.stale_chunks = 0u32
+    a.invalid_chunks = 0u32
+}
+
+pub fn NetChunkAssembler.push_chunk(
+    mut a: NetChunkAssembler,
+    datagram: [u8],
+    datagram_len: u64,
+) -> Option<u32> {
+    let n = if datagram_len < datagram.len { datagram_len } else { datagram.len }
+    let r = ByteReader.new(n)
+    let hdr = match read_chunk_header(mut r, datagram) {
+        .Some(h) => h
+        .None => {
+            a.invalid_chunks += 1u32
+            return .None
+        }
+    }
+    let slice_len = n - r.pos
+    let off = hdr.offset.to_u64()
+    let tot = hdr.total_len.to_u64()
+    if off + slice_len > tot || tot > NET_CHUNK_MAX_TOTAL_BYTES.to_u64() {
+        a.invalid_chunks += 1u32
+        return .None
+    }
+    if a.has_completed {
+        if hdr.msg_id == a.last_completed_msg_id || !seq_newer(hdr.msg_id, a.last_completed_msg_id) {
+            a.stale_chunks += 1u32
+            return .None
+        }
+    }
+    if a.active {
+        if hdr.msg_id != a.active_msg_id {
+            if seq_newer(hdr.msg_id, a.active_msg_id) {
+                a.dropped_incomplete += 1u32
+                a.active_msg_id = hdr.msg_id
+                a.chunk_count = hdr.chunk_count
+                a.total_len = hdr.total_len
+                a.received_bytes = 0u16
+                a.received_mask = 0u32
+                a.completed = false
+            } else {
+                a.stale_chunks += 1u32
+                return .None
+            }
+        } else if hdr.chunk_count != a.chunk_count || hdr.total_len != a.total_len {
+            a.invalid_chunks += 1u32
+            return .None
+        }
+    } else {
+        a.active = true
+        a.completed = false
+        a.active_msg_id = hdr.msg_id
+        a.chunk_count = hdr.chunk_count
+        a.total_len = hdr.total_len
+        a.received_bytes = 0u16
+        a.received_mask = 0u32
+    }
+    let bit = 1u32 << hdr.chunk_idx.to_u32()
+    if (a.received_mask & bit) != 0u32 {
+        return .None
+    }
+    for i in 0u64..slice_len {
+        a.data[off + i] = datagram[r.pos + i]
+    }
+    a.received_mask = a.received_mask | bit
+    a.received_bytes = (a.received_bytes.to_u64() + slice_len).to_u16()
+    let full_mask = if a.chunk_count == 32u8 {
+        0xffff_ffffu32
+    } else {
+        (1u32 << a.chunk_count.to_u32()) - 1u32
+    }
+    if a.received_mask == full_mask {
+        if a.received_bytes == a.total_len {
+            a.active = false
+            a.completed = true
+            a.has_completed = true
+            a.last_completed_msg_id = a.active_msg_id
+            a.completed_messages += 1u32
+            return .Some(a.total_len.to_u32())
+        }
+        a.invalid_chunks += 1u32
+        a.dropped_incomplete += 1u32
+        a.reset()
+        return .None
+    }
+    .None
+}
+
+pub fn NetChunkAssembler.read_message(a: NetChunkAssembler, mut dst: [u8]) -> u32 {
+    if !a.completed {
+        return 0u32
+    }
+    let n = a.total_len.to_u64()
+    if n > dst.len || n > NET_CHUNK_MAX_TOTAL_BYTES.to_u64() {
+        return 0u32
+    }
+    for i in 0u64..n {
+        dst[i] = a.data[i]
+    }
+    n.to_u32()
+}

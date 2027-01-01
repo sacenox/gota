@@ -13,6 +13,9 @@ pub const MAX_COMMANDS_OUT: u64 = 64
 pub const PACKET_BUF_CAP: u64 = 16384
 pub const NET_WIRE_IN_CAP: u32 = 24576
 pub const NET_WIRE_OUT_CAP: u32 = 24576
+pub const NET_MAX_UNRELIABLE_BYTES: u32 = 1400
+pub const NET_MAX_RELIABLE_BYTES: u32 = 16384
+pub const NET_ERR_PAYLOAD_TOO_LARGE: u16 = 413
 
 pub const EV_TAG_PEER_JOINED: u8 = 1
 pub const EV_TAG_PEER_LEFT: u8 = 2
@@ -91,6 +94,13 @@ pub fn Channel.to_u8(c: Channel) -> u8 {
 
 pub fn Channel.from_u8(v: u8) -> Channel {
     if v == 1u8 { .Unreliable } else { .Reliable }
+}
+
+pub fn max_payload_for_channel(channel: Channel) -> u32 {
+    match channel {
+        .Reliable => NET_MAX_RELIABLE_BYTES
+        .Unreliable => NET_MAX_UNRELIABLE_BYTES
+    }
 }
 
 pub fn LeaveReason.to_u8(r: LeaveReason) -> u8 {
@@ -956,6 +966,38 @@ pub fn NetOutbox.send_packet(
     })
     outbox.cmd_count += 1
     outbox.packet_data_len = (off + n).to_u32()
+}
+
+pub fn NetOutbox.send_packet_checked(
+    mut outbox: NetOutbox,
+    target: PeerTarget,
+    channel: Channel,
+    payload: [u8],
+    payload_len: u64,
+) -> bool {
+    let n = if payload_len < payload.len { payload_len } else { payload.len }
+    if n > max_payload_for_channel(channel).to_u64() {
+        outbox.overflowed = true
+        return false
+    }
+    let idx = outbox.cmd_count.to_u64()
+    let off = outbox.packet_data_len.to_u64()
+    if idx >= MAX_COMMANDS_OUT || off + n > PACKET_BUF_CAP {
+        outbox.overflowed = true
+        return false
+    }
+    for i in 0u64..n {
+        outbox.packet_data[off + i] = payload[i]
+    }
+    outbox.cmds[idx] = pack_cmd_slot(.SendPacket {
+        target
+        channel
+        payload_offset: off.to_u32()
+        payload_len: n.to_u32()
+    })
+    outbox.cmd_count += 1
+    outbox.packet_data_len = (off + n).to_u32()
+    true
 }
 
 pub fn NetOutbox.copy_to_clipboard(mut outbox: NetOutbox, text: FixedBytes192) {

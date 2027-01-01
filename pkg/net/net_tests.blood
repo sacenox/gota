@@ -362,3 +362,345 @@ test "net loopback four player coop lifecycle" {
     assert(c3_saw_host_drop)
     assert(sim.peers[c3_slot.to_u64()].inbox.state() is .Idle)
 }
+
+test "net delta mask checked and delta mask 256" {
+    let m64 = DeltaMask.empty()
+    assert(m64.is_empty())
+    assert(m64.set_checked(0u32))
+    assert(m64.set_checked(63u32))
+    assert(!m64.set_checked(64u32))
+    assert(!m64.set_checked(255u32))
+    assert(!m64.is_empty())
+    assert(m64.count() == 2u32)
+    assert(m64.is_set(0u32) && m64.is_set(63u32))
+
+    let m = DeltaMask256.new()
+    assert(m.is_empty())
+    assert(m.count() == 0u32)
+    assert(m.set(0u32))
+    assert(m.set(63u32))
+    assert(m.set(64u32))
+    assert(m.set(127u32))
+    assert(m.set(191u32))
+    assert(m.set(255u32))
+    assert(!m.set(256u32))
+    assert(!m.set(1000u32))
+    assert(!m.is_empty())
+    assert(m.count() == 6u32)
+    assert(m.get(0u32))
+    assert(m.get(63u32))
+    assert(m.get(64u32))
+    assert(m.get(127u32))
+    assert(m.get(191u32))
+    assert(m.get(255u32))
+    assert(!m.get(1u32))
+    assert(!m.get(62u32))
+    assert(!m.get(65u32))
+    assert(!m.get(128u32))
+    assert(!m.get(190u32))
+    assert(!m.get(254u32))
+    assert(!m.get(256u32))
+
+    m.clear(64u32)
+    assert(!m.get(64u32))
+    assert(m.count() == 5u32)
+    assert(m.set(64u32))
+    assert(m.count() == 6u32)
+
+    let buf = [0u8; 64]
+    let w_empty = ByteWriter.new()
+    assert(DeltaMask256.new().write(mut w_empty, mut buf))
+    assert(w_empty.pos == 1u64)
+    let r_empty = ByteReader.new(w_empty.pos)
+    match DeltaMask256.read(mut r_empty, buf) {
+        .Some(dec) => assert(dec.is_empty() && dec.count() == 0u32)
+        .None => assert(false)
+    }
+
+    let low_only = DeltaMask256.new()
+    assert(low_only.set(0u32))
+    assert(low_only.set(63u32))
+    let w_low = ByteWriter.new()
+    assert(low_only.write(mut w_low, mut buf))
+    assert(w_low.pos == 9u64)
+    let r_low = ByteReader.new(w_low.pos)
+    match DeltaMask256.read(mut r_low, buf) {
+        .Some(dec) => assert(dec == low_only && dec.count() == 2u32)
+        .None => assert(false)
+    }
+
+    let w_full = ByteWriter.new()
+    assert(m.write(mut w_full, mut buf))
+    assert(w_full.pos == 33u64)
+    let r_full = ByteReader.new(w_full.pos)
+    match DeltaMask256.read(mut r_full, buf) {
+        .Some(dec) => {
+            assert(dec == m)
+            assert(dec.count() == 6u32)
+            assert(dec.get(0u32) && dec.get(63u32) && dec.get(64u32) && dec.get(127u32) && dec.get(191u32) && dec.get(255u32))
+        }
+        .None => assert(false)
+    }
+
+    let bad_active = [0x10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let r_bad = ByteReader.new(9u64)
+    assert(DeltaMask256.read(mut r_bad, bad_active) is .None)
+
+    let all80 = DeltaMask256.all(80u32)
+    assert(all80.count() == 80u32)
+    assert(all80.get(0u32) && all80.get(63u32) && all80.get(64u32) && all80.get(79u32) && !all80.get(80u32))
+
+    let stride: u64 = 40u64
+    let base_world = [0u8; 3200]
+    let cur_world = [0u8; 3200]
+    for i in 0u64..3200u64 {
+        let v = ((i * 13u64 + 5u64) & 0xFFu64).to_u8()
+        base_world[i] = v
+        cur_world[i] = v
+    }
+    cur_world[0u64] = 0xAAu8
+    cur_world[63u64 * stride + 3u64] = 0xBBu8
+    cur_world[64u64 * stride + 7u64] = 0xCCu8
+    cur_world[79u64 * stride + 39u64] = 0xDDu8
+
+    let hdr = SnapshotHeader {
+        tick: 42u32
+        seq: 7u16
+        ack: 6u16
+        ack_bits: 0u32
+        baseline_tick: 41u32
+        flags: 0u8
+        entity_count: 80u16
+    }
+    let snap = [0u8; 512]
+    let (slen, sover) = encode_delta_snapshot_256(hdr, cur_world, base_world, stride, mut snap)
+    assert(!sover)
+    let client_world = [0u8; 3200]
+    for i in 0u64..3200u64 { client_world[i] = base_world[i] }
+    let (got_hdr, got_mask, ok) = apply_delta_snapshot_256(snap, slen.to_u64(), mut client_world)
+    assert(ok)
+    assert(got_hdr.entity_count == 80u16)
+    assert(got_mask.count() == 4u32)
+    assert(got_mask.get(0u32) && got_mask.get(63u32) && got_mask.get(64u32) && got_mask.get(79u32))
+    for i in 0u64..3200u64 {
+        assert(client_world[i] == cur_world[i])
+    }
+}
+
+test "net loopback enforces mtu parity and rejects oversized unreliable" {
+    assert(NET_MAX_UNRELIABLE_BYTES == 1400u32)
+    assert(NET_MAX_RELIABLE_BYTES == 16384u32)
+
+    let checked_out = NetOutbox.new()
+    let exact_buf = [0u8; 1400]
+    for i in 0u64..1400u64 { exact_buf[i] = ((i * 7u64 + 3u64) & 0xFFu64).to_u8() }
+    let over_buf = [0xEEu8; 1401]
+    assert(checked_out.send_packet_checked(.Broadcast, .Unreliable, exact_buf, 1400u64))
+    assert(!checked_out.overflowed)
+    assert(!checked_out.send_packet_checked(.Broadcast, .Unreliable, over_buf, 1401u64))
+    assert(checked_out.overflowed)
+
+    let cfg = LoopbackConfig {
+        latency_ms: 10u32
+        jitter_ms: 0u32
+        drop_pct_x10: 0u16
+        reorder_pct_x10: 0u16
+        seed: 777u64
+    }
+    let sim = LoopbackNet.new(cfg)
+    let h = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+    let c = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+
+    sim.peers[h.to_u64()].outbox.host_lobby(4u8, FixedBytes32.from_str("Host"), FixedBytes128.from_str("mtu"))
+    sim.step(16u32)
+    let inv = sim.peers[h.to_u64()].inbox.invite_url
+    sim.peers[c.to_u64()].outbox.join_lobby(inv, FixedBytes32.from_str("Client"))
+    sim.step(16u32)
+
+    sim.peers[h.to_u64()].outbox.send_packet(.Broadcast, .Unreliable, exact_buf, 1400u64)
+    sim.step(16u32)
+    sim.step(16u32)
+    assert(sim.dropped_oversized == 0u32)
+    assert(sim.peers[c.to_u64()].inbox.packet_count == 1u32)
+    let rx_exact = [0u8; 1400]
+    let got_exact = sim.peers[c.to_u64()].inbox.read_packet(sim.peers[c.to_u64()].inbox.packets[0], mut rx_exact)
+    assert(got_exact == 1400u32)
+    assert(rx_exact[0] == exact_buf[0] && rx_exact[1399] == exact_buf[1399])
+
+    sim.peers[h.to_u64()].outbox.send_packet(.Broadcast, .Unreliable, over_buf, 1401u64)
+    sim.step(16u32)
+    assert(sim.dropped_oversized == 1u32)
+    assert(sim.peers[c.to_u64()].inbox.packet_count == 0u32)
+    let saw_413 = false
+    for i in 0u64..sim.peers[h.to_u64()].inbox.event_count.to_u64() {
+        match sim.peers[h.to_u64()].inbox.event(i) {
+            .ErrorRaised { code, .. } => {
+                if code == NET_ERR_PAYLOAD_TOO_LARGE { saw_413 = true }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_413)
+    sim.step(16u32)
+    assert(sim.peers[c.to_u64()].inbox.packet_count == 0u32)
+
+    let big_rel = [0u8; 5000]
+    for i in 0u64..5000u64 { big_rel[i] = ((i * 29u64 + 11u64) & 0xFFu64).to_u8() }
+    sim.peers[c.to_u64()].outbox.send_packet(.Host, .Reliable, big_rel, 5000u64)
+    sim.step(16u32)
+    sim.step(16u32)
+    assert(sim.peers[h.to_u64()].inbox.packet_count == 1u32)
+    let rx_rel = [0u8; 5000]
+    let got_rel = sim.peers[h.to_u64()].inbox.read_packet(sim.peers[h.to_u64()].inbox.packets[0], mut rx_rel)
+    assert(got_rel == 5000u32)
+    assert(rx_rel[0] == big_rel[0] && rx_rel[2500] == big_rel[2500] && rx_rel[4999] == big_rel[4999])
+}
+
+test "net chunk assembler splits 3200B snapshot with reorder and drop recovery" {
+    let snap_len: u64 = 3200u64
+    let snap_a = [0u8; 3200]
+    let snap_b = [0u8; 3200]
+    for i in 0u64..snap_len {
+        snap_a[i] = ((i * 37u64 + 19u64) & 0xFFu64).to_u8()
+        snap_b[i] = ((i * 53u64 + 97u64) & 0xFFu64).to_u8()
+    }
+
+    let ccount = chunk_count_for(snap_len, NET_MAX_UNRELIABLE_BYTES)
+    assert(ccount == 3u32)
+
+    let c0 = [0u8; 1400]
+    let c1 = [0u8; 1400]
+    let c2 = [0u8; 1400]
+    let l0 = encode_chunk(1u16, 0u32, snap_a, snap_len, NET_MAX_UNRELIABLE_BYTES, mut c0)
+    let l1 = encode_chunk(1u16, 1u32, snap_a, snap_len, NET_MAX_UNRELIABLE_BYTES, mut c1)
+    let l2 = encode_chunk(1u16, 2u32, snap_a, snap_len, NET_MAX_UNRELIABLE_BYTES, mut c2)
+    assert(l0 == 1400u32 && l1 == 1400u32 && l2 == 427u32)
+    assert(l0 <= NET_MAX_UNRELIABLE_BYTES && l1 <= NET_MAX_UNRELIABLE_BYTES && l2 <= NET_MAX_UNRELIABLE_BYTES)
+
+    let asm = NetChunkAssembler.new()
+    assert(asm.push_chunk(c2, l2.to_u64()) is .None)
+    assert(asm.push_chunk(c0, l0.to_u64()) is .None)
+    assert(asm.push_chunk(c2, l2.to_u64()) is .None)
+    match asm.push_chunk(c1, l1.to_u64()) {
+        .Some(n) => assert(n == 3200u32)
+        .None => assert(false)
+    }
+    let out_a = [0u8; 3200]
+    assert(asm.read_message(mut out_a) == 3200u32)
+    for i in 0u64..snap_len {
+        assert(out_a[i] == snap_a[i])
+    }
+    assert(asm.push_chunk(c0, l0.to_u64()) is .None)
+    assert(asm.stale_chunks == 1u32)
+
+    let d0 = [0u8; 1400]
+    let d1 = [0u8; 1400]
+    let d2 = [0u8; 1400]
+    let dl0 = encode_chunk(2u16, 0u32, snap_a, snap_len, NET_MAX_UNRELIABLE_BYTES, mut d0)
+    let dl1 = encode_chunk(2u16, 1u32, snap_a, snap_len, NET_MAX_UNRELIABLE_BYTES, mut d1)
+    let dl2 = encode_chunk(2u16, 2u32, snap_a, snap_len, NET_MAX_UNRELIABLE_BYTES, mut d2)
+    assert(asm.push_chunk(d0, dl0.to_u64()) is .None)
+    assert(asm.push_chunk(d2, dl2.to_u64()) is .None)
+
+    let e0 = [0u8; 1400]
+    let e1 = [0u8; 1400]
+    let e2 = [0u8; 1400]
+    let el0 = encode_chunk(3u16, 0u32, snap_b, snap_len, NET_MAX_UNRELIABLE_BYTES, mut e0)
+    let el1 = encode_chunk(3u16, 1u32, snap_b, snap_len, NET_MAX_UNRELIABLE_BYTES, mut e1)
+    let el2 = encode_chunk(3u16, 2u32, snap_b, snap_len, NET_MAX_UNRELIABLE_BYTES, mut e2)
+    assert(asm.push_chunk(e2, el2.to_u64()) is .None)
+    assert(asm.dropped_incomplete == 1u32)
+    assert(asm.push_chunk(d1, dl1.to_u64()) is .None)
+    assert(asm.stale_chunks == 2u32)
+    assert(asm.push_chunk(e1, el1.to_u64()) is .None)
+    match asm.push_chunk(e0, el0.to_u64()) {
+        .Some(n) => assert(n == 3200u32)
+        .None => assert(false)
+    }
+    let out_b = [0u8; 3200]
+    assert(asm.read_message(mut out_b) == 3200u32)
+    for i in 0u64..snap_len {
+        assert(out_b[i] == snap_b[i])
+    }
+
+    let wrap_asm = NetChunkAssembler.new()
+    let w0 = [0u8; 64]
+    let small = [1u8, 2u8, 3u8, 4u8]
+    let wl0 = encode_chunk(65535u16, 0u32, small, 4u64, NET_MAX_UNRELIABLE_BYTES, mut w0)
+    assert(wrap_asm.push_chunk(w0, wl0.to_u64()) is .Some(4u32))
+    let w1 = [0u8; 64]
+    let wl1 = encode_chunk(0u16, 0u32, small, 4u64, NET_MAX_UNRELIABLE_BYTES, mut w1)
+    assert(wrap_asm.push_chunk(w1, wl1.to_u64()) is .Some(4u32))
+
+    let cfg = LoopbackConfig {
+        latency_ms: 12u32
+        jitter_ms: 8u32
+        drop_pct_x10: 0u16
+        reorder_pct_x10: 500u16
+        seed: 2027u64
+    }
+    let sim = LoopbackNet.new(cfg)
+    let h = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+    let c = match sim.add_peer() { .Some(s) => s, .None => { assert(false); 0u32 } }
+    sim.peers[h.to_u64()].outbox.host_lobby(4u8, FixedBytes32.from_str("Host"), FixedBytes128.from_str("chunk"))
+    sim.step(16u32)
+    let inv = sim.peers[h.to_u64()].inbox.invite_url
+    sim.peers[c.to_u64()].outbox.join_lobby(inv, FixedBytes32.from_str("Client"))
+    sim.step(16u32)
+
+    let encoded_snap = [0u8; 3400]
+    let (resync_len, resync_over) = encode_resync_snapshot_256(
+        900u32,
+        42u16,
+        0u16,
+        0u32,
+        80u16,
+        snap_a,
+        40u64,
+        mut encoded_snap,
+    )
+    assert(!resync_over)
+    assert(resync_len > NET_MAX_UNRELIABLE_BYTES)
+
+    let sent_chunks = sim.peers[h.to_u64()].outbox.send_chunked(
+        .Broadcast,
+        10u16,
+        encoded_snap,
+        resync_len.to_u64(),
+    )
+    assert(sent_chunks == 3u32)
+    assert(!sim.peers[h.to_u64()].outbox.overflowed)
+
+    let rx_asm = NetChunkAssembler.new()
+    let got_complete = false
+    let reassembled = [0u8; 3400]
+    for _ in 0u32..12u32 {
+        sim.step(16u32)
+        for p in 0u64..sim.peers[c.to_u64()].inbox.packet_count.to_u64() {
+            let pkt = sim.peers[c.to_u64()].inbox.packets[p]
+            assert(pkt.payload_len <= NET_MAX_UNRELIABLE_BYTES)
+            let dgram = [0u8; 1400]
+            let n = sim.peers[c.to_u64()].inbox.read_packet(pkt, mut dgram)
+            match rx_asm.push_chunk(dgram, n.to_u64()) {
+                .Some(mlen) => {
+                    assert(mlen == resync_len)
+                    assert(rx_asm.read_message(mut reassembled) == resync_len)
+                    got_complete = true
+                }
+                .None => {}
+            }
+        }
+        if got_complete { break }
+    }
+    assert(got_complete)
+    assert(sim.dropped_oversized == 0u32)
+
+    let client_world = [0u8; 3200]
+    let (rh, rm, rok) = apply_delta_snapshot_256(reassembled, resync_len.to_u64(), mut client_world)
+    assert(rok)
+    assert(rh.tick == 900u32 && rh.entity_count == 80u16)
+    assert(rm.count() == 80u32)
+    for i in 0u64..3200u64 {
+        assert(client_world[i] == snap_a[i])
+    }
+}

@@ -5,6 +5,7 @@ pub const SNAP_FLAG_RESYNC: u8 = 2
 pub const SNAP_HEADER_BYTES: u64 = 19
 pub const SNAP_RING_CAP: u64 = 32
 pub const SNAP_SLOT_BYTES: u64 = 1024
+pub const DELTA_MASK_256_MAX: u32 = 256
 
 @repr(C)
 @derive(Copy, Eq, Show)
@@ -22,6 +23,12 @@ pub struct SnapshotHeader {
 @derive(Copy, Eq, Show)
 pub struct DeltaMask {
     pub bits: u64
+}
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct DeltaMask256 {
+    pub words: [u64; 4]
 }
 
 @repr(C)
@@ -123,6 +130,18 @@ pub fn DeltaMask.set(mut m: DeltaMask, id: u32) {
     }
 }
 
+pub fn DeltaMask.set_checked(mut m: DeltaMask, id: u32) -> bool {
+    if id >= 64u32 {
+        return false
+    }
+    m.bits = m.bits | (1u64 << id.to_u64())
+    true
+}
+
+pub fn DeltaMask.is_empty(m: DeltaMask) -> bool {
+    m.bits == 0u64
+}
+
 pub fn DeltaMask.clear(mut m: DeltaMask, id: u32) {
     if id < 64u32 {
         m.bits = m.bits & ((1u64 << id.to_u64()) ^ 0xffff_ffff_ffff_ffffu64)
@@ -169,6 +188,152 @@ pub fn DeltaMask.diff_bytes(prev: [u8], cur: [u8], stride: u64, entity_count: u3
         }
     }
     mask
+}
+
+priv fn popcount_u64(v: u64) -> u32 {
+    let x = v
+    let c: u32 = 0u32
+    while x != 0u64 {
+        x = x & (x - 1u64)
+        c += 1u32
+    }
+    c
+}
+
+pub fn DeltaMask256.new() -> DeltaMask256 {
+    DeltaMask256 { words: [0u64; 4] }
+}
+
+pub fn DeltaMask256.empty() -> DeltaMask256 {
+    DeltaMask256.new()
+}
+
+pub fn DeltaMask256.all(count: u32) -> DeltaMask256 {
+    let m = DeltaMask256.new()
+    let limit = if count > DELTA_MASK_256_MAX { DELTA_MASK_256_MAX } else { count }
+    let full_words = (limit >> 6).to_u64()
+    for i in 0u64..full_words {
+        m.words[i] = 0xffff_ffff_ffff_ffffu64
+    }
+    let rem = limit & 63u32
+    if rem > 0u32 && full_words < 4u64 {
+        m.words[full_words] = (1u64 << rem.to_u64()) - 1u64
+    }
+    m
+}
+
+pub fn DeltaMask256.set(mut m: DeltaMask256, id: u32) -> bool {
+    if id >= DELTA_MASK_256_MAX {
+        return false
+    }
+    let w = (id >> 6).to_u64()
+    let b = (id & 63u32).to_u64()
+    m.words[w] = m.words[w] | (1u64 << b)
+    true
+}
+
+pub fn DeltaMask256.clear(mut m: DeltaMask256, id: u32) {
+    if id >= DELTA_MASK_256_MAX {
+        return
+    }
+    let w = (id >> 6).to_u64()
+    let b = (id & 63u32).to_u64()
+    m.words[w] = m.words[w] & ((1u64 << b) ^ 0xffff_ffff_ffff_ffffu64)
+}
+
+pub fn DeltaMask256.get(m: DeltaMask256, id: u32) -> bool {
+    if id >= DELTA_MASK_256_MAX {
+        return false
+    }
+    let w = (id >> 6).to_u64()
+    let b = (id & 63u32).to_u64()
+    (m.words[w] & (1u64 << b)) != 0u64
+}
+
+pub fn DeltaMask256.is_set(m: DeltaMask256, id: u32) -> bool {
+    m.get(id)
+}
+
+pub fn DeltaMask256.is_empty(m: DeltaMask256) -> bool {
+    (m.words[0] | m.words[1] | m.words[2] | m.words[3]) == 0u64
+}
+
+pub fn DeltaMask256.count(m: DeltaMask256) -> u32 {
+    popcount_u64(m.words[0])
+        + popcount_u64(m.words[1])
+        + popcount_u64(m.words[2])
+        + popcount_u64(m.words[3])
+}
+
+pub fn DeltaMask256.union(a: DeltaMask256, b: DeltaMask256) -> DeltaMask256 {
+    DeltaMask256 {
+        words: [
+            a.words[0] | b.words[0],
+            a.words[1] | b.words[1],
+            a.words[2] | b.words[2],
+            a.words[3] | b.words[3],
+        ]
+    }
+}
+
+pub fn DeltaMask256.diff_bytes(prev: [u8], cur: [u8], stride: u64, entity_count: u32) -> DeltaMask256 {
+    let mask = DeltaMask256.new()
+    if stride == 0u64 { return mask }
+    let limit = if entity_count > DELTA_MASK_256_MAX { DELTA_MASK_256_MAX } else { entity_count }
+    for id in 0u32..limit {
+        let off = id.to_u64() * stride
+        if off + stride > prev.len || off + stride > cur.len {
+            break
+        }
+        let dirty = for j in 0u64..stride {
+            if prev[off + j] != cur[off + j] {
+                break true
+            }
+        } else {
+            false
+        }
+        if dirty {
+            let _ = mask.set(id)
+        }
+    }
+    mask
+}
+
+pub fn DeltaMask256.write(m: DeltaMask256, mut w: ByteWriter, mut buf: [u8]) -> bool {
+    if w.overflowed {
+        return false
+    }
+    let active: u8 = 0u8
+    for i in 0u64..4u64 {
+        if m.words[i] != 0u64 {
+            active = active | (1u8 << i.to_u8())
+        }
+    }
+    w.write_u8(mut buf, active)
+    for i in 0u64..4u64 {
+        if m.words[i] != 0u64 {
+            w.write_u64(mut buf, m.words[i])
+        }
+    }
+    !w.overflowed
+}
+
+pub fn DeltaMask256.read(mut r: ByteReader, buf: [u8]) -> Option<DeltaMask256> {
+    let active = r.read_u8(buf)
+    if r.overflowed || (active & 0xF0u8) != 0u8 {
+        r.overflowed = true
+        return .None
+    }
+    let m = DeltaMask256.new()
+    for i in 0u64..4u64 {
+        if (active & (1u8 << i.to_u8())) != 0u8 {
+            m.words[i] = r.read_u64(buf)
+            if r.overflowed {
+                return .None
+            }
+        }
+    }
+    .Some(m)
 }
 
 pub fn AckTracker.new() -> AckTracker {
@@ -351,6 +516,95 @@ pub fn apply_delta_snapshot(
     let limit = if header.entity_count > 64u16 { 64u32 } else { header.entity_count.to_u32() }
     for id in 0u32..limit {
         if !mask.is_set(id) { continue }
+        let off = id.to_u64() * stride
+        if off + stride > dst_entities.len || r.pos + stride > n {
+            return (header, mask, false)
+        }
+        for j in 0u64..stride {
+            dst_entities[off + j] = src[r.pos + j]
+        }
+        r.pos += stride
+    }
+    (header, mask, !r.overflowed && r.pos <= n)
+}
+
+pub fn encode_delta_snapshot_256(
+    header: SnapshotHeader,
+    cur_entities: [u8],
+    baseline_entities: [u8],
+    stride: u64,
+    mut out: [u8],
+) -> (u32, bool) {
+    if header.entity_count.to_u32() > DELTA_MASK_256_MAX || stride == 0u64 {
+        return (0u32, true)
+    }
+    let full = header.is_full()
+    let mask = if full {
+        DeltaMask256.all(header.entity_count.to_u32())
+    } else {
+        DeltaMask256.diff_bytes(baseline_entities, cur_entities, stride, header.entity_count.to_u32())
+    }
+    let w = ByteWriter.new()
+    header.encode(mut w, mut out)
+    w.write_u16(mut out, stride.to_u16())
+    let _ = mask.write(mut w, mut out)
+    let limit = header.entity_count.to_u32()
+    for id in 0u32..limit {
+        if !mask.get(id) { continue }
+        let off = id.to_u64() * stride
+        if off + stride > cur_entities.len || w.pos + stride > out.len {
+            w.overflowed = true
+            break
+        }
+        for j in 0u64..stride {
+            out[w.pos + j] = cur_entities[off + j]
+        }
+        w.pos += stride
+    }
+    (w.pos.to_u32(), w.overflowed)
+}
+
+pub fn encode_resync_snapshot_256(
+    tick: u32,
+    seq: u16,
+    ack: u16,
+    ack_bits: u32,
+    entity_count: u16,
+    cur_entities: [u8],
+    stride: u64,
+    mut out: [u8],
+) -> (u32, bool) {
+    let h = SnapshotHeader {
+        tick
+        seq
+        ack
+        ack_bits
+        baseline_tick: 0u32
+        flags: SNAP_FLAG_FULL | SNAP_FLAG_RESYNC
+        entity_count
+    }
+    encode_delta_snapshot_256(h, cur_entities, cur_entities, stride, mut out)
+}
+
+pub fn apply_delta_snapshot_256(
+    src: [u8],
+    src_len: u64,
+    mut dst_entities: [u8],
+) -> (SnapshotHeader, DeltaMask256, bool) {
+    let n = if src_len < src.len { src_len } else { src.len }
+    let r = ByteReader.new(n)
+    let header = SnapshotHeader.decode(mut r, src)
+    let stride = r.read_u16(src).to_u64()
+    let mask = match DeltaMask256.read(mut r, src) {
+        .Some(m) => m
+        .None => return (header, DeltaMask256.new(), false)
+    }
+    if r.overflowed || stride == 0u64 || header.entity_count.to_u32() > DELTA_MASK_256_MAX {
+        return (header, mask, false)
+    }
+    let limit = header.entity_count.to_u32()
+    for id in 0u32..limit {
+        if !mask.get(id) { continue }
         let off = id.to_u64() * stride
         if off + stride > dst_entities.len || r.pos + stride > n {
             return (header, mask, false)
