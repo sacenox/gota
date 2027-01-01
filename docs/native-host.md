@@ -12,19 +12,19 @@ Blood `0.0.30` restricts `std.Unsafe` in `.Git` dependencies, so native launcher
 Sync the four native packages into `native/vendor/gota/`, exclude `*_tests.blood` so external workspace `blood test` runs cleanly without `gota` repo fixtures, rewrite `native_host/package.blood`'s six pure `caps: []` dependencies to portable `.Git` refs (`--tag`, `--branch`, `--rev`, or `HEAD` rev by default; pass `--local-paths` only inside a shared monorepo workspace), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.11.0
+./scripts/sync-native.sh /path/to/my_game --tag v0.12.0
 ```
 
 Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `net.js`, `shell.js`) with `0644` permissions (`--tag`, `--branch`, or `--rev`):
 
 ```bash
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.11.0
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.12.0
 ```
 
 To scaffold a complete external dual-target workspace (`workspace.blood`, `game/`, `native/`, `web/`, `scripts/build.sh`, plus synced vendor packages) in one command:
 
 ```bash
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.11.0
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.12.0
 ```
 
 Configure the game root `workspace.blood` to cover the pure simulation package, the vendored native host packages, and the native desktop binary:
@@ -53,8 +53,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.11.0", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.11.0", path: "pkg/net" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }

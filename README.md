@@ -9,10 +9,10 @@ Gota provides 2D and 3D game engine packages written in [Blood](https://github.c
 
 ## Status & Limitations
 
-- Pre-alpha (`v0.11.0`) targeting Blood `0.0.30`; APIs still shift between minor releases.
+- Pre-alpha (`v0.12.0`) targeting Blood `0.0.30`; APIs still shift between minor releases.
 - Ships a browser WebGL2 shell (`web/`) and native Linux and Windows 11 hosts (`pkg/native_host` + `pkg/{window,gl,audio_out}`) with zero third-party link-time dependencies; macOS remains unplanned for now.
 - Ships no visual scene editor by design; games define scenes, UI layout, and asset manifests in Blood code.
-- Current renderer ceilings: 16 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per pose (single or instanced crowd draws), and a single 2048px directional shadow map.
+- Current renderer ceilings: 32 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per pose (single or instanced crowd draws), and up to two 2048px directional shadow cascades.
 
 ## Games Built with Gota
 
@@ -37,7 +37,7 @@ python3 -m http.server 4190
 Scaffold a new external dual-target (WebAssembly + native Linux/Windows 11) project in one command, or follow the minimal 3D cube walkthrough in [docs/quickstart.md](docs/quickstart.md):
 
 ```bash
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.11.0
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.12.0
 cd /path/to/my_game && blood pkg lock && blood check && blood test && ./scripts/build.sh
 ```
 
@@ -82,7 +82,7 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 | [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz fixed clock, 2D tile-grid/spatial-hash/CCD, 3D BVH, sphere and FPS capsule solvers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/vfx`](pkg/vfx) | `gota.vfx` | Fixed-capacity particle pool, ribbon trails, and fading decals ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`, `KEY_CTRL`), sub-frame `pressed_mask`, gamepad deadzone, Pointer Lock deltas, coyote/jump timers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
-| [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser and world-triangle extractor ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
+| [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser, writer, and world-triangle extractor ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
 | [`pkg/net`](pkg/net) | `gota.net` | Pure `caps: []` transport-agnostic `NetInbox`/`NetOutbox` bus, bit/byte/quantized codecs, `SnapshotRing`, and `LoopbackNet` simulator ([docs/api-net.md](docs/api-net.md)) |
 | [`pkg/nav`](pkg/nav) | `gota.nav` | Pure `caps: []` multi-level 3D convex-polygon NavMesh, funnel pathfinding, raycasting, flow fields, `.gnav` loader, and crowd steering ([docs/api-nav.md](docs/api-nav.md)) |
 | [`pkg/window`](pkg/window) | `gota.window` | Standalone runtime-loaded Linux (Wayland HiDPI, X11) and Windows 11 (Win32) windowing with `DisplayMode`, pointer capture, cursor shapes, and clipboard |

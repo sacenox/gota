@@ -2,6 +2,26 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.12.0] - 2027-01-01
+
+### Added
+- `web/shell.js`, `web/glb.js`, `web/audio.js`, `tools/glb_tools`, and `pkg/native_host` (#50, #51): added the `bootGame` `onProgress` streaming stage and byte-progress callback (`wasm`, `shaders`, `font`, `assets`, `audio`, `ready`), plus zero-404 shader hook loading through explicit `shaders`, `shaderFiles`, `glb_tools gen-manifest` `"shaders"` discovery, and object-manifest parsing in `pkg/native_host/assets.blood`.
+- `pkg/render`, `web/gpu.js`, and `pkg/native_host`: raised `MAX_POINT_LIGHTS` to `32` with `w.overflowed` overflow tracking and `select_nearest_point_lights`; added opt-in 2-cascade outdoor directional shadows (`CMD_SHADOW_CASCADE_FAR`, `make_shadow_cascade_views`, `emit_shadow_cascade_far`), opt-in height and aerial sky-horizon fog (`CMD_FOG_HEIGHT`, `emit_fog_height`), and instanced procedural meshes (`CMD_DRAW_MESH_INSTANCED`, `MeshInstance`, `emit_draw_mesh_instances`).
+- `pkg/gltf` (`caps: []`): added pure-Blood `gota.gltf.GlbWriter` supporting static meshes, `COLOR_0` vertex colors, PBR metallic-roughness and emissive materials, `MASK` and `BLEND` alpha modes, embedded PNG textures, and skins with skeletal TRS animations.
+- `pkg/nav` (`caps: []`): relaxed spatial grid cell sizes down to `0.5 m` and added 3D-layered `NavObstacle` crowd avoidance (`steer_crowd_agent_with_obstacles_slices`).
+- `pkg/physics` (`caps: []`) and `tools/glb_tools`: added fail-loud `ColError.BufferTooSmall`, `load_col_bin_into`, and `Bvh.export_into_exact`, and emitted `COL_BIN_TRIS` and `COL_BIN_NODES` sizing constants from `glb_tools collision`.
+- `pkg/input`, `pkg/window`, `pkg/native_host`, and `web/shell.js`: added physical `KEY_CTRL` (`ctrl_down`, `ctrl_pressed`) across Web, Linux X11/Wayland, Windows Win32, and `InputBridge`.
+- `pkg/vfx` (`caps: []`): added opt-in `FLAG_ADDITIVE` blending and HDR emissive controls to `ParticlePool`, `RibbonTrail`, and `DecalPool`.
+- `pkg/math` (`caps: []`): added `project_screen_checked`, `RayHit`, `ray_hit_sphere`, and `ray_hit_capsule`.
+- `pkg/net` (`caps: []`), `pkg/native_host`, and `web/net.js`: added `DeltaMask256`, unified `1400 B` `NET_MAX_UNRELIABLE_BYTES` and `413` `ErrorRaised` MTU parity across `LoopbackNet`, native LAN UDP, and Web, and added zero-alloc `NetChunkAssembler` and `NetOutbox.send_chunked`.
+- `pkg/native_host` and `scripts/new-project.sh`: added `parse_host_cli_ext`, `extra_flag_value`, and `has_extra_flag` for custom game flags alongside standard host flags, and added full 3D package dependencies to `scripts/new-project.sh --3d`.
+
+### Fixed
+- `web/gpu.js` and `pkg/native_host`: fixed WebGL2 `x >= 1024` SSAO FP16 coordinate collapse with `precision highp int;` and eliminated grazing-angle shadow acne using geometric normal receiver bias (`geoN`), slope-scaled bias, and `polygonOffset`.
+
+### Changed
+- `README.md`, `ROADMAP.md`, `SECURITY.md`, `docs/`, `.agents/skills/gota/`, and `examples/fps_starter`: synced documentation and skill cookbooks for all `v0.12.0` APIs, updated renderer ceilings (`32` 3D point lights, 2-cascade shadows), and bumped release tag references and `examples/fps_starter` (`V0.12.0`).
+
 ## [0.11.0] - 2027-01-01
 
 ### Added
