@@ -31,11 +31,12 @@ SDF font measurement and quad emission (`FONT_TEX_ID = 0`, ASCII `32..126`).
 
 ## `gota.vfx` (`pkg/vfx`)
 
-Zero-allocation 3D particle, ribbon, and decal pools emitting stride-12 UV meshes into `gota.render`.
+Zero-allocation 3D particle, ribbon, and decal pools emitting stride-12 UV meshes into `gota.render`. All three pools default to alpha blending (`FLAG_ALPHA_BLEND`) with zero emissive and support opt-in additive HDR emissive (`FLAG_ADDITIVE` with bloom-driving `em_r`/`em_g`/`em_b > 1.0`). Non-finite, negative, or `>= 1.0e30` emissive components sanitize to `0.0`.
 
-- `ParticlePool` (`MAX_PARTICLES = 256`): `EMPTY_PARTICLE_POOL`, `new`, `clear`, `spawn`, `spawn_uv`, `spawn_burst`, `spawn_burst_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id) -> u32`.
-- `RibbonTrail` (`MAX_RIBBON_POINTS = 64`): `EMPTY_RIBBON_TRAIL`, `new(min_spacing)`, `clear`, `push_point`, `push_point_normal`, `step(dt) -> u32`, `emit_mesh(...)`, `emit_surface_mesh(mut w, mut cmd, mut data, mut idx, mesh_id, up_dir, u_scale, v0, v1, flags, shading) -> u32`.
-- `DecalPool` (`MAX_DECALS = 64`): `EMPTY_DECAL_POOL`, `new`, `clear`, `spawn`, `spawn_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, mesh_id) -> u32`.
+- `ParticlePool` (`MAX_PARTICLES = 256`): `EMPTY_PARTICLE_POOL`, `new`, `set_additive(additive: bool)`, `set_emissive(r, g, b)`, `clear`, `spawn`, `spawn_uv`, `spawn_burst`, `spawn_burst_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id) -> u32`, `emit_additive(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id, em_r, em_g, em_b) -> u32`.
+- `RibbonTrail` (`MAX_RIBBON_POINTS = 64`): `EMPTY_RIBBON_TRAIL`, `new(min_spacing)`, `set_additive(additive: bool)`, `set_emissive(r, g, b)`, `clear`, `push_point`, `push_point_normal`, `step(dt) -> u32`, `emit_mesh(...)`, `emit_additive(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id, em_r, em_g, em_b) -> u32`, `emit_surface_mesh(mut w, mut cmd, mut data, mut idx, mesh_id, up_dir, u_scale, v0, v1, flags, shading) -> u32` (replaces `FLAG_ALPHA_BLEND` with `FLAG_ADDITIVE` when `trail.additive` holds true and applies `em_r`/`em_g`/`em_b`).
+- `DecalPool` (`MAX_DECALS = 64`): `EMPTY_DECAL_POOL`, `new`, `set_additive(additive: bool)`, `set_emissive(r, g, b)`, `clear`, `spawn`, `spawn_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, mesh_id) -> u32`, `emit_additive(mut w, mut cmd, mut data, mut idx, mesh_id, em_r, em_g, em_b) -> u32`.
+- `emit_additive` emits a single draw using `FLAG_ADDITIVE` (`FLAG_DOUBLE_SIDED | FLAG_VERTEX_ALPHA | FLAG_NO_DEPTH_WRITE`) and explicit HDR emissive RGB without mutating pool state.
 - Batch helper: `emit_to_render(particles, ribbon, decals, mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id_particles, mesh_id_ribbon, mesh_id_decals) -> VfxEmitStats`.
 
 ## `gota.sprite` (`pkg/sprite`)
@@ -73,9 +74,10 @@ Deterministic sound event queue, continuous loop bank, and pure `caps: []` WAV e
 
 ## `gota.input` (`pkg/input`)
 
-Physical scancode bitmask (`KEY_W`..`KEY_M`, `KEY_1`..`KEY_9`, `KEY_0`), sub-frame tap latching (`pressed_mask`), gamepad deadzone handling, and Pointer Lock raw mouse look with spike rejection.
+Physical scancode bitmask (`KEY_W`..`KEY_M`, `KEY_1`..`KEY_9`, `KEY_0`, `KEY_CTRL = 1 << 27`), sub-frame tap latching (`pressed_mask`), gamepad deadzone handling, and Pointer Lock raw mouse look with spike rejection.
 
-- `InputState` (`EMPTY_INPUT_STATE`): `on_scancode(mask, down)`, `on_look(dx, dy)`, `consume_look() -> (f32, f32)`, `on_gamepad(lx, ly, rx, ry, lt, rt, buttons, connected)`, `step_timers(dt, grounded)`, `is_key_down(mask)`, `consume_pressed(mask) -> bool`, `take_pressed() -> u32`, `clear_pressed()`, `move_axes() -> (f32, f32)`, `look_axes() -> (f32, f32)`, `jump_held()`, `consume_jump()`, `consume_jump_pressed()`, `consume_use()`, `consume_restart()`, `consume_pause()`, `consume_mute()`, `clear_all()`.
+- `InputState` (`EMPTY_INPUT_STATE`): `on_scancode(mask, down)`, `on_look(dx, dy)`, `consume_look() -> (f32, f32)`, `on_gamepad(lx, ly, rx, ry, lt, rt, buttons, connected)`, `step_timers(dt, grounded)`, `is_key_down(mask)`, `ctrl_down() -> bool`, `ctrl_pressed() -> bool`, `consume_pressed(mask) -> bool`, `take_pressed() -> u32`, `clear_pressed()`, `move_axes() -> (f32, f32)`, `look_axes() -> (f32, f32)`, `jump_held()`, `consume_jump()`, `consume_jump_pressed()`, `consume_use()`, `consume_restart()`, `consume_pause()`, `consume_mute()`, `clear_all()`.
+- `KEY_CTRL` (`1 << 27`): maps left and right Control across all backends (`ControlLeft`/`ControlRight` in `web/shell.js`, `KEY_CONTROL_L`/`KEY_CONTROL_R` on Linux Wayland/X11, and `VK_CONTROL`/`VK_LCONTROL`/`VK_RCONTROL` on Win32). Query held state with `ctrl_down()` or consume a rising-edge tap with `ctrl_pressed()` (wraps `consume_pressed(KEY_CTRL)`).
 - Sub-frame tap latching: `on_scancode(mask, true)` sets rising-edge bits on `pressed_mask` even when the matching keyup arrives before `step` runs. Query and clear one bit via `consume_pressed(KEY_1)`, drain the entire bitmask via `take_pressed()`, or clear it with `clear_pressed()`.
 - Jump consumption: `consume_jump()` requires `step_timers(dt, grounded)` to arm coyote time (ideal for platformers and FPS). Call `consume_jump_pressed()` to consume `jump_queued` directly without coyote timers.
 - Pointer lock status lives in `input.pointer_locked: bool` (updated from your `${ffiPrefix}_input_pointer_lock` export).

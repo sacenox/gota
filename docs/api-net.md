@@ -30,14 +30,26 @@ Both `NetInbox` and `NetOutbox` use `@repr(C)` fixed-capacity buffers so any gam
 | `set_lobby_meta(open, player_count, meta)` | Updates lobby joinability and metadata bytes (host only) |
 | `open_invite_overlay()` | Triggers platform invite UI (copies invite link on browser/LAN; maps to Steam Overlay later) |
 | `send_packet(target, channel, payload, len)` | Sends payload to `PeerTarget.Peer { id }`, `.Broadcast`, or `.Host` over `.Reliable` or `.Unreliable` |
+| `send_packet_checked(target, channel, payload, len) -> bool` | Enforces `max_payload_for_channel(channel)` (`1400 B` unreliable, `16384 B` reliable) and outbox capacity, returning `false` and setting `overflowed` on violation |
+| `send_chunked(target, msg_id, payload, len) -> u32` | Splits a payload up to `16384 B` into `<= 1400 B` unreliable datagrams with a 9-byte `NetChunkHeader`, returning chunk count (`0` and `overflowed = true` on error) |
 | `copy_to_clipboard(text)` / `request_clipboard()` | Writes host clipboard or requests a `ClipboardText` inbox event on the next frame |
 
-## Zero-Alloc Codecs & Snapshot Framing (`codec.blood`, `snapshot.blood`)
+## Unified Payload MTU Parity (`1400 B` / `16384 B` & `413` Error)
+
+All three transports (`LoopbackNet`, native `NetTransport`, and browser `web/net.js`) enforce identical packet ceilings defined in `pkg/net/bus.blood`:
+
+- `NET_MAX_UNRELIABLE_BYTES = 1400` (`Channel.Unreliable` datagram cap; avoids IPv4/IPv6 UDP fragmentation across LAN and WebRTC DataChannels).
+- `NET_MAX_RELIABLE_BYTES = 16384` (`Channel.Reliable` cap matching `PACKET_BUF_CAP`).
+- `max_payload_for_channel(channel: Channel) -> u32` returns the channel cap.
+- `NET_ERR_PAYLOAD_TOO_LARGE = 413`: when a game sends an oversized packet, every transport drops it without truncating, increments its oversized counter (`LoopbackNet.dropped_oversized`, `NetTransport.dropped_oversized()`, `netShell.droppedOversized()`), and queues `NetEvent.ErrorRaised { code: 413, detail }`. `web/net.js` also logs one console warning per channel.
+
+## Zero-Alloc Codecs, 256-Entity Deltas & Snapshot Chunking (`codec.blood`, `snapshot.blood`, `chunk.blood`)
 
 - `ByteWriter` and `ByteReader`: little-endian `u8`, `u16`, `i16`, `u32`, `i32`, `u64`, `f32`, `bool`, raw bytes, length-prefixed bytes, and bounded strings with an `overflowed` guard.
 - `BitWriter` and `BitReader`: packed 1..32-bit unsigned (`write_bits`/`read_bits`), 2..32-bit signed (`write_signed`/`read_signed`), `write_bool`/`read_bool`, and `align_byte`.
 - Quantized transforms: `pack_vec3_quant` / `unpack_vec3_quant` (6 bytes, bounded min/max to `u16` per axis), `pack_quat_smallest3` / `unpack_quat_smallest3` (4-byte 2+3x10-bit unit quaternion), `pack_quat_smallest3_hi` / `unpack_quat_smallest3_hi` (6-byte 2+3x15-bit unit quaternion), and `pack_yaw_pitch` / `unpack_yaw_pitch` (4-byte FPS aim angles).
-- Snapshot and delta helpers: `SnapshotHeader` (tick, seq, ack, ack_bits, baseline_tick, flags, entity_count), `DeltaMask` (64-entity dirty bitmask with `diff_bytes`), `AckTracker` (wrapping 16-bit sequence + 32-bit ack history), `SnapshotRing` (32-slot fixed history ring), `encode_delta_snapshot`, `encode_resync_snapshot` (join-in-progress full keyframe), and `apply_delta_snapshot`.
+- 64-entity and 256-entity delta snapshots: `SnapshotHeader` (tick, seq, ack, ack_bits, baseline_tick, flags, entity_count), `DeltaMask` (64-entity dirty bitmask with `set_checked(id) -> bool` returning `false` when `id >= 64` and `diff_bytes`), `DeltaMask256` (`DELTA_MASK_256_MAX = 256`, `words: [u64; 4]`, `new`, `empty`, `all`, `set`, `clear`, `get`, `is_set`, `is_empty`, `count`, `union`, `diff_bytes`, sparse `write`/`read` encoding 1 active-word byte plus only non-zero `u64` words), `AckTracker` (wrapping 16-bit sequence + 32-bit ack history), `SnapshotRing` (32-slot fixed history ring), `encode_delta_snapshot` / `encode_resync_snapshot` / `apply_delta_snapshot`, and `encode_delta_snapshot_256` / `encode_resync_snapshot_256` / `apply_delta_snapshot_256`.
+- Zero-alloc snapshot chunking (`pkg/net/chunk.blood`): `NET_CHUNK_MAGIC` (`0xC7`), `NET_CHUNK_HEADER_BYTES` (`9`), `NET_CHUNK_MAX_PAYLOAD_BYTES` (`1391`), `NET_CHUNK_MAX_TOTAL_BYTES` (`16384`), `NET_CHUNK_MAX_COUNT` (`32`), `NetChunkHeader`, `write_chunk_header`, `read_chunk_header`, `chunk_count_for(total_len, max_datagram_bytes) -> u32`, `encode_chunk`, `NetOutbox.send_chunked(target, msg_id, payload, payload_len) -> u32`, and `NetChunkAssembler` (`new`, `reset`, `clear`, `push_chunk(datagram, datagram_len) -> Option<u32>`, `read_message(mut dst) -> u32`, plus `completed_messages`, `dropped_incomplete`, `stale_chunks`, `invalid_chunks` counters). `NetChunkAssembler` handles out-of-order and duplicate chunks, drops incomplete frames when a newer `msg_id` arrives (wrapping 16-bit `seq_newer`), and rejects stale or malformed datagrams with zero heap allocation.
 
 ## Deterministic Loopback Simulator (`pkg/net/loopback.blood`)
 

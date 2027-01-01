@@ -9,18 +9,19 @@ Embed `@repr(C)` `NetInbox` and `NetOutbox` inside `State` (`MAX_PEERS = 8`, `NE
 | Surface | Key Fields & Methods |
 | :--- | :--- |
 | `NetInbox` (Host -> Game) | `state()` (`LobbyState`: `Idle`, `Creating`, `Hosting`, `Joining`, `Connected`, `Error`), `local_peer_id`, `host_peer_id`, `is_host`, `room_code`, `invite_url`, `consume_startup_invite()`, `event(i)` (`PeerJoined`, `PeerLeft`, `HostDisconnected`, `LobbyMetaUpdated`, `ClipboardText`, `ErrorRaised`), `packets[0..packet_count]` + `read_packet(pkt, mut dst)`, `peer_rtt_ms(peer_id)` |
-| `NetOutbox` (Game -> Host) | `host_lobby(max_players, display_name, meta)`, `join_lobby(code_or_url, display_name)`, `leave_lobby()`, `set_lobby_meta(open, player_count, meta)`, `open_invite_overlay()`, `send_packet(target, channel, payload, len)`, `copy_to_clipboard(text)`, `request_clipboard()` |
+| `NetOutbox` (Game -> Host) | `host_lobby(max_players, display_name, meta)`, `join_lobby(code_or_url, display_name)`, `leave_lobby()`, `set_lobby_meta(open, player_count, meta)`, `open_invite_overlay()`, `send_packet(target, channel, payload, len)`, `send_packet_checked(target, channel, payload, len) -> bool`, `send_chunked(target, msg_id, payload, len) -> u32`, `copy_to_clipboard(text)`, `request_clipboard()` |
 
-Targets use `PeerTarget.Peer { id }`, `.Broadcast`, or `.Host`. Channels use `Channel.Reliable` (lobby state, cosmetics, chat, full resync) or `Channel.Unreliable` (high-rate movement and input snapshots).
+Targets use `PeerTarget.Peer { id }`, `.Broadcast`, or `.Host`. Channels use `Channel.Reliable` (up to `NET_MAX_RELIABLE_BYTES = 16384` for lobby state, cosmetics, chat, full resync) or `Channel.Unreliable` (up to `NET_MAX_UNRELIABLE_BYTES = 1400` for high-rate movement and input snapshots). All three transports (`LoopbackNet`, native `NetTransport`, and `web/net.js`) drop packets exceeding `max_payload_for_channel(channel)`, increment `dropped_oversized`, and emit `NetEvent.ErrorRaised { code: NET_ERR_PAYLOAD_TOO_LARGE (413), detail }`.
 
-## Zero-Alloc Codecs & Snapshot Resync
+## Zero-Alloc Codecs, 256-Entity Deltas & Snapshot Chunking
 
-Serialize packets into fixed stack byte arrays (`[u8; 256]`) with zero heap allocation:
+Serialize packets into fixed stack byte arrays (`[u8; 256]` or `[u8; 1400]`) with zero heap allocation:
 
 - `ByteWriter` / `ByteReader`: little-endian `u8`, `u16`, `i16`, `u32`, `i32`, `u64`, `f32`, `bool`, raw/length-prefixed bytes, bounded strings, and `overflowed` guard.
 - `BitWriter` / `BitReader`: packed 1..32-bit unsigned (`write_bits`/`read_bits`), 2..32-bit signed (`write_signed`/`read_signed`), `write_bool`/`read_bool`, `align_byte`.
 - Quantized transforms: `pack_vec3_quant` / `unpack_vec3_quant` (6 bytes over bounded min/max), `pack_quat_smallest3` (4 bytes, 2+3x10-bit), `pack_quat_smallest3_hi` (6 bytes, 2+3x15-bit), and `pack_yaw_pitch` (4 bytes).
-- Delta and join-in-progress snapshots: `SnapshotHeader`, `DeltaMask` (64-entity dirty bitmask + `diff_bytes`), `AckTracker` (wrapping 16-bit seq + 32-bit ack history), `SnapshotRing` (32-slot history), `encode_delta_snapshot`, `encode_resync_snapshot` (full keyframe on `PeerJoined`), and `apply_delta_snapshot`.
+- 64-entity and 256-entity delta snapshots: `SnapshotHeader`, `DeltaMask` (64-entity bitmask with `set_checked(id) -> bool` and `diff_bytes`), `DeltaMask256` (`DELTA_MASK_256_MAX = 256`, `words: [u64; 4]`, sparse 1-byte active-word `write`/`read`), `AckTracker` (wrapping 16-bit seq + 32-bit ack history), `SnapshotRing` (32-slot history), `encode_delta_snapshot` / `encode_resync_snapshot` / `apply_delta_snapshot`, and `encode_delta_snapshot_256` / `encode_resync_snapshot_256` / `apply_delta_snapshot_256`.
+- Unreliable snapshot chunking (`pkg/net/chunk.blood`): split snapshots exceeding `1400 B` (up to `16384 B`, `32` chunks max, `9 B` `NetChunkHeader`, `1391 B` payload per datagram) via `NetOutbox.send_chunked(target, msg_id, payload, payload_len) -> u32` and reassemble on the receiver with `NetChunkAssembler` (`push_chunk(datagram, datagram_len) -> Option<u32>`, `read_message(mut dst) -> u32`). Handles out-of-order and duplicate datagrams and abandons incomplete older frames when a newer `msg_id` arrives.
 
 ## Mandatory `LoopbackNet` `blood test`
 

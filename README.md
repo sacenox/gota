@@ -71,7 +71,7 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 
 | Path | Namespace / Role | Summary & Reference |
 | :--- | :--- | :--- |
-| [`pkg/math`](pkg/math) | `gota.math` | Vectors, quaternions, matrices, rays, AABB intersections, easing, damped springs |
+| [`pkg/math`](pkg/math) | `gota.math` | Vectors, quaternions, matrices, checked screen projection, sphere/capsule/AABB rays, easing, damped springs ([docs/api-math.md](docs/api-math.md)) |
 | [`pkg/render`](pkg/render) | `gota.render` | Linear-memory 2D/3D render command encoder and `MeshBuilder` ([docs/api-render.md](docs/api-render.md)) |
 | [`pkg/sprite`](pkg/sprite) | `gota.sprite` | Sorted 2D sprite batcher, autotiled tilemaps, flipbook animation, decal ring ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/font`](pkg/font) | `gota.font` | SDF font atlas measurement, optical cap-height centering, rotated text ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
@@ -81,7 +81,7 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 | [`pkg/audio`](pkg/audio) | `gota.audio` | Cooldown/jitter sound queue, 3D spatial attenuation, `LoopBank`, pure-Blood PCM16/IMA-ADPCM WAV encoders ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz fixed clock, 2D tile-grid/spatial-hash/CCD, 3D BVH, sphere and FPS capsule solvers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/vfx`](pkg/vfx) | `gota.vfx` | Fixed-capacity particle pool, ribbon trails, and fading decals ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
-| [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`), sub-frame `pressed_mask`, gamepad deadzone, Pointer Lock deltas, coyote/jump timers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
+| [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`, `KEY_CTRL`), sub-frame `pressed_mask`, gamepad deadzone, Pointer Lock deltas, coyote/jump timers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser and world-triangle extractor ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
 | [`pkg/net`](pkg/net) | `gota.net` | Pure `caps: []` transport-agnostic `NetInbox`/`NetOutbox` bus, bit/byte/quantized codecs, `SnapshotRing`, and `LoopbackNet` simulator ([docs/api-net.md](docs/api-net.md)) |
 | [`pkg/nav`](pkg/nav) | `gota.nav` | Pure `caps: []` multi-level 3D convex-polygon NavMesh, funnel pathfinding, raycasting, flow fields, `.gnav` loader, and crowd steering ([docs/api-nav.md](docs/api-nav.md)) |

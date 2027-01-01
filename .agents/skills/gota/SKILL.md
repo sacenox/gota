@@ -97,7 +97,7 @@ Avoid browser `404` console noise for unused shader hooks by passing `shaders: {
 Export these symbols with your `ffiPrefix` (default `"game"` in `bootGame({ wasmUrl, ffiPrefix })`):
 
 - Required: `${ffiPrefix}_state_bytes() -> u32`, `${ffiPrefix}_cmd_capacity() -> u32`, `${ffiPrefix}_data_capacity() -> u32`, `${ffiPrefix}_idx_capacity() -> u32`, `${ffiPrefix}_init(mut s: State)`, `${ffiPrefix}_step(mut s: State, dt: f32, w: u32, h: u32, mut cmd: [u32], mut data: [f32], mut idx: [u32]) -> u32`
-- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`; read latched sub-frame taps via `consume_pressed(KEY_1)` or `take_pressed()`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
+- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`, `KEY_CTRL = 1 << 27`; read held/latched taps via `ctrl_down()`, `ctrl_pressed()`, `consume_pressed(KEY_1)`, or `take_pressed()`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
 - Networking: `_net_in_capacity`, `_net_out_capacity`, `_net_apply`, `_net_drain`
 
 ### `CmdWriter` Per-Frame Emit Order
@@ -120,7 +120,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 
 | Package | Role |
 | :--- | :--- |
-| `gota.math` | `Vec2`/`Vec3`/`Mat4`/`Quat`, rays, AABB intersections, easing, springs |
+| `gota.math` | `Vec3`/`Mat4`/`Quat`, `project_screen_checked`, `RayHit` (`ray_hit_sphere`, `ray_hit_capsule`), AABB intersections, easing, springs |
 | `gota.render` | `CmdWriter`, `MeshBuilder`, 2D/3D/UI/audio opcodes, 2-cascade shadows, height fog, `MeshInstance`, `SkinnedInstance`, `select_nearest_point_lights` |
 | `gota.sprite` | `SpriteBatch`, `Tilemap2D` autotiling, `Anim2D`, `DecalRing2D` |
 | `gota.font` | SDF font measurement, optical `text_y_centered`, straight and rotated text |
@@ -129,10 +129,10 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.camera` | `Camera2D`, `OrbitCamera`, `IsoFollowCamera`, `ChaseOrbitCamera`, `FpsCamera`, viewmodels |
 | `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization, `LoopBank`, pure `caps: []` PCM16/IMA-ADPCM WAV encoders |
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, sphere and FPS capsule |
-| `gota.vfx` | Fixed-capacity `ParticlePool`, `RibbonTrail`, `DecalPool` |
-| `gota.input` | Physical scancode bitmask, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
+| `gota.vfx` | Fixed-capacity `ParticlePool`, `RibbonTrail`, `DecalPool` with opt-in additive HDR emissive (`set_additive`, `set_emissive`, `emit_additive`) |
+| `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`, `KEY_CTRL`), `ctrl_down`/`ctrl_pressed`, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
 | `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (`.glb` 2.0 serializer with PBR, PNG, skins, TRS clips), world-triangle extractor |
-| `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, bit/byte/quantized codecs, `SnapshotRing`, `LoopbackNet` |
+| `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, unified `1400 B` unreliable MTU (`413`), `DeltaMask256`, `NetChunkAssembler` / `send_chunked`, `SnapshotRing`, `LoopbackNet` |
 | `gota.nav` | Multi-level 3D convex-polygon NavMesh (`0.5 m` min cell), `.gnav` loader, funnel pathfinding, raycast, flow fields, `NavObstacle` crowd steering |
 
 ### 4 Vendored Native Host Packages & 3 CLI Tools
@@ -154,7 +154,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | Render buffers | `CMD_CAPACITY = 16384`, `DATA_CAPACITY = 262144`, `IDX_CAPACITY = 131072` |
 | 3D slots & shadows | `64` procedural meshes (static or instanced via `MeshInstance`), `128` GLB assets (`0..127`; ID `0` works independently of texture slot `0`), `32` texture slots (`0` font/solid, `1..31` user), `32` 3D point lights (`select_nearest_point_lights` for larger pools), `16` skin/FK bones per pose (single or instanced `RGBA32F` palette on unit `7`), `4` morph targets, `2048px` near shadow map + opt-in `2048px` far cascade (`emit_shadow_cascade_far`) |
 | 2D slots | `32` 2D point lights, `2048` sprites per `SpriteBatch`, `4096` tilemap cells, `256` 2D decals |
-| Nav, Audio, VFX & Net | `6` verts/nav poly, `8` flow-field goals, `0.5 m` min nav cell size (`256` max grid dim); `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `24576` B wire buffers |
+| Nav, Audio, VFX & Net | `6` verts/nav poly, `8` flow-field goals, `0.5 m` min nav cell size (`256` max grid dim); `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `1400 B` unreliable MTU / `16384 B` reliable max (`24576 B` wire buffers), `256`-entity `DeltaMask256`, `32`-chunk `NetChunkAssembler` |
 
 ## Exact Commands
 

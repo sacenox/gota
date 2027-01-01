@@ -81,7 +81,7 @@ const api = await bootGame({
 
 - `${ffiPrefix}_reset_gpu_uploads(state_ptr)`: called automatically after `webglcontextrestored` so Blood re-uploads procedural meshes on the next frame.
 - `${ffiPrefix}_input_key(state_ptr, key_code, mods, down, repeat)`: printable ASCII (`32..126`) + arrows (`256..259`), Enter (`260`), Escape (`261`), Tab (`262`), Backspace (`263`).
-- `${ffiPrefix}_input_scancode(state_ptr, mask, down)`: physical `e.code` bitmask matching `gota.input.KEY_*`; `window.blur` clears all bits (`0xffffffff, 0`).
+- `${ffiPrefix}_input_scancode(state_ptr, mask, down)`: physical `e.code` bitmask matching `gota.input.KEY_*` (including `ControlLeft`/`ControlRight` mapped to `KEY_CTRL = 1 << 27`); `window.blur` clears all bits (`0xffffffff, 0`). `ControlLeft`/`ControlRight` always forward to `fnInputScancode`; while Pointer Lock holds the canvas, Ctrl+game keys forward and call `preventDefault()` while preserving DevTools (`Ctrl+Shift+I/J/C/K`), and when unlocked, browser shortcuts (`Ctrl+R/L/T/W/N/I/J/K/P/F/H/U`) pass through to the browser.
 - `${ffiPrefix}_input_pointer(state_ptr, kind, x, y, button, wheel)`: `kind`: `1` move, `2` down, `3` up, `4` wheel; coordinates match framebuffer pixels (`canvas.width x canvas.height`).
 - `${ffiPrefix}_input_look(state_ptr, dx, dy)`: raw `movementX`/`movementY` deltas while Pointer Lock stays active.
 - `${ffiPrefix}_input_pointer_lock(state_ptr, locked)`: `1` locked, `0` unlocked.
