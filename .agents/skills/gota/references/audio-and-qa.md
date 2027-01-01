@@ -9,7 +9,7 @@ Cue IDs start at 1 (`0` means silence). Embed `@repr(C)` `SoundQueue` and `LoopB
 - `SoundQueue` (`MAX_SOUND_EVENTS = 32`, `MAX_SOUND_CUES = 64`): configure per-cue cooldown and jitter with `configure(cue_id, min_interval, pitch_jitter, gain_jitter)`, advance timers with `advance(dt)`, queue cues via `push`, `push_world`, or `push_3d(cue_id, source_pos, listener_pos, listener_right, listener_fwd, ref_dist, max_dist, vol_scale, pitch_scale)` (backed by `NaN`-safe `spatialize_3d`), combine queues via `merge_into`, and mute via `toggle_mute` / `set_muted`.
 - `LoopBank` (`MAX_LOOP_VOICES = 8`): drive continuous engine hums, wind, or music beds via `set_slot`, `set_cue`, `stop_cue`, and `set_muted`.
 - Command emission: emit `w.emit_audio_mute(mut cmd, muted)`, `w.emit_sound_queue(mut cmd, mut data, mut q)`, and `w.emit_loop_bank(mut cmd, mut data, bank)`. `[M]` mute works immediately across both browser Web Audio and native backends with zero JS glue.
-- Browser loading: pass 1-indexed `audioCues: [null, 'audio/click.wav', ...]` to `bootGame`. `web/audio.js` pre-decodes all cues upfront via `OfflineAudioContext` and unlocks `AudioContext` on the first keydown or pointerdown.
+- Browser loading: pass 1-indexed `audioCues: [null, 'audio/click.wav', ...]` to `bootGame`. `web/audio.js` pre-decodes cues upfront via `OfflineAudioContext` (with a built-in mono/stereo IMA-ADPCM `0x0011` decoder) and unlocks `AudioContext` on the first real DOM `keydown` or `pointerdown`. Synthetic `window.__gota.key()` or `scancode()` calls do not satisfy browser autoplay policy.
 - Native loading: run `gota.audio_out.run_audio_worker(cfg, rx)` on `std.tasks.PoolTasks` and load cues via `gota.native_host.load_wav_cues(base_dir, rel_paths, tx)`. `.Auto` picks PipeWire/PulseAudio then ALSA on Linux, WASAPI on Windows, and `.Null` headless.
 
 ```blood
@@ -29,29 +29,29 @@ Never rely on Python `scipy`/`numpy` scripts to build or check SFX. Write determ
 
 ### ~4:1 IMA-ADPCM Compression
 
-For larger SFX banks or looping beds, encode mono or stereo WAVs with `gota.audio_out.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)`:
+For larger SFX banks or looping beds, encode mono or stereo WAVs with pure `caps: []` `gota.audio.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)` (no `gota.audio_out` or `.Scheduler` needed in offline generator tools):
 
 ```blood
-let wav_bytes = gota.audio_out.encode_wav_ima_adpcm(48000u32, interleaved_stereo.view_of(), true)
+let wav_bytes = gota.audio.encode_wav_ima_adpcm(48000u32, interleaved_stereo.view_of(), true)
 std.sys.Fs.write("web/audio/ambience.wav", wav_bytes)?
 ```
 
-IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16 and decodes natively in both browser Web Audio and `gota.audio_out.decode_wav`. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
+IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16. `web/audio.js` decodes mono and stereo IMA-ADPCM directly in JavaScript across Chromium, Firefox, and Safari, and `gota.audio_out.decode_wav` decodes the same format natively on Linux and Windows 11. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
 
 ### Mandatory `gota.sfx_qa` Check
 
-Run `gota.sfx_qa` against every PCM16 WAV before shipping:
+Run `gota.sfx_qa` directly against shipped PCM16, PCM24, IEEE float32, or IMA-ADPCM (`0x0011`) WAVs (pass `--loop` for looping beds):
 
 ```bash
 blood run gota.sfx_qa.main -- synth-click web/audio/click.wav --rate 44100
-blood run gota.sfx_qa.main -- check web/audio/*.wav
+blood run gota.sfx_qa.main -- check web/audio/sfx_*.wav
+blood run gota.sfx_qa.main -- check --loop web/audio/loop_*.wav
 ```
 
 `check` enforces strict pass criteria per file:
 
-- `0` non-finite samples (`NaN` / `Inf`)
-- `0` clipped samples (`|s| >= 0.995`)
-- `0` boundary or step clicks (`|first| > 0.05`, `|last| > 0.05`, or `|cur - prev| > 0.92`)
+- `0` non-finite samples (`NaN` / `Inf`) and `0` clipped samples (`|s| >= 0.995`)
+- `0` clicks: one-shots require `|first| <= 0.05` and `|last| <= 0.05`; `--loop` checks cyclic wrap seam `|last - first| <= 0.05` per channel; internal checks catch isolated spikes and abrupt splice steps without penalizing loud clean transients
 - DC offset `< 0.02` and peak `<= -0.2 dBFS`
 
 ## Optional Procedural Audio: anomalyco/blood-sound
@@ -70,7 +70,16 @@ deps: [
 ]
 ```
 
-Use an offline workflow: synthesize WAVs inside a native tool package (`tools/gen_audio/`), check LUFS, loop seams, and PNG spectrograms with `sounds.verify`, optionally compress 4:1 via `gota.audio_out.encode_wav_ima_adpcm`, and play them at runtime through `gota.audio`, `gota.audio_out`, and `web/audio.js`. `blood-sound` includes no Linux/Windows output driver or IMA-ADPCM codec.
+Use an offline workflow: synthesize WAVs inside a native tool package (`tools/gen_audio/`), inspect loops/music beds with `sounds.verify.analyze_qa_loop` (integrated LUFS targets sustained loops and music beds; short one-shots verify peak, true peak, clicks, and DC offset), render 1440x900 PNG contact sheets via `render_single_sheet`, compress 4:1 via `gota.audio.encode_wav_ima_adpcm`, and play them at runtime through `gota.audio`, `gota.audio_out`, and `web/audio.js`. `blood-sound` includes no Linux/Windows output driver or IMA-ADPCM codec.
+
+```blood
+let qa = sounds.verify.analyze_qa_loop(buf, -18.0, 2.0, -1.0, 0.02)
+let canvas = sounds.verify.render_single_sheet(buf, sounds.verify.SingleSheetSpec {
+    title: "Ambient Loop", subtitle: "48kHz stereo",
+    lufs: qa.integrated_lufs, true_peak_dbtp: qa.true_peak_dbtp, lra_lu: qa.lra_lu, corr: qa.stereo_correlation, clicks: qa.click_count,
+})
+std.sys.Fs.write("build/ambient_sheet.png", canvas.to_png())?
+```
 
 ### WASM Size and Notice Guardrails
 

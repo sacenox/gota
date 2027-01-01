@@ -18,7 +18,7 @@ Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm3
 | Node, npm, Vite, Three.js, Pixi, React | Zero-dependency `web/{shell,gpu,glb,audio,net}.js` via `scripts/sync-web.sh` |
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
 | Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shadersDir })` and `ShaderHooks.load_dir` |
-| External Python or Node glTF/font/WAV scripts | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio_out.encode_wav_ima_adpcm` |
+| External Python or Node glTF/font/WAV scripts | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
 | Python/`scipy` scripts for procedural SFX, music, or LUFS checks | Optional `anomalyco/blood-sound` `.Git` dependency (see [references/audio-and-qa.md](references/audio-and-qa.md)) |
 | `#00FF00` chroma-green sprite backgrounds or binary alpha erosion | Pure `#FFFFFF` white background, smooth analytical AA, `2048x2048` atlases, and `fix_alpha_edges` |
 | `//` or `/* */` comments in `.blood`, `.js`, or `.sh` | Zero comments in code and scripts (required shebangs only) |
@@ -92,7 +92,7 @@ bootGame({
 Export these symbols with your `ffiPrefix` (default `"game"` in `bootGame({ wasmUrl, ffiPrefix })`):
 
 - Required: `${ffiPrefix}_state_bytes() -> u32`, `${ffiPrefix}_cmd_capacity() -> u32`, `${ffiPrefix}_data_capacity() -> u32`, `${ffiPrefix}_idx_capacity() -> u32`, `${ffiPrefix}_init(mut s: State)`, `${ffiPrefix}_step(mut s: State, dt: f32, w: u32, h: u32, mut cmd: [u32], mut data: [f32], mut idx: [u32]) -> u32`
-- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)`, `_input_scancode(mut s, mask: u32, down: u32)`, `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
+- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
 - Networking: `_net_in_capacity`, `_net_out_capacity`, `_net_apply`, `_net_drain`
 
 ### `CmdWriter` Per-Frame Emit Order
@@ -128,7 +128,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.ui` | `UiRect` layout combinators, buttons, sliders, toggles, `TextInputState`, minimaps |
 | `gota.rig` | Zero-alloc GLB GPU skinning, FK evaluation, TRS and morph clip blending |
 | `gota.camera` | `Camera2D`, `OrbitCamera`, `IsoFollowCamera`, `ChaseOrbitCamera`, `FpsCamera`, viewmodels |
-| `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization, continuous `LoopBank` |
+| `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization, `LoopBank`, pure `caps: []` PCM16/IMA-ADPCM WAV encoders |
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, sphere and FPS capsule |
 | `gota.vfx` | Fixed-capacity `ParticlePool`, `RibbonTrail`, `DecalPool` |
 | `gota.input` | Physical scancode bitmask, gamepad deadzone, Pointer Lock deltas, coyote/jump timers |
@@ -145,7 +145,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.native_host` | `[.Env, .Fs, .Net, .Scheduler]` native `Renderer2D`/`Renderer3D`, `ShaderHooks`, `InputBridge`, `HostCli`, `NetTransport` |
 | `gota.font_gen` | CLI generating R8 SDF `.png` + `.blood` `FontAtlas` from `.ttf` (`--strict` hairline guard) |
 | `gota.glb_tools` | CLI for `collision`, `gen-manifest`, `pivots`, `pivots-pack`, `optimize-textures` |
-| `gota.sfx_qa` | CLI for WAV mastering/QA (`check`, `synth-click`) |
+| `gota.sfx_qa` | CLI for WAV mastering/QA (`check [--loop]` across PCM16/PCM24/f32/IMA-ADPCM, `synth-click`) |
 
 ### Verified Engine Ceilings
 
@@ -189,6 +189,7 @@ blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
 blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
 blood run gota.font_gen.main -- --ttf font.ttf --out-png web/textures/font-sdf.png --out-blood game/font_data.blood --namespace my_game --strict
 blood run gota.sfx_qa.main -- check web/audio/*.wav
+blood run gota.sfx_qa.main -- check --loop web/audio/ambience.wav
 ./scripts/shots.sh examples/sandbox/web/ build/shot.png
 ./scripts/bench.sh --dir /path/to/my_game/web --res 1920x1080 --browser chromium --frames 30
 ```

@@ -32,6 +32,7 @@ Texture slot `0` stays reserved for untextured solid quads and the R8 SDF font a
 Pass `mode2d: true` in `bootGame` so 3D shadow maps skip binding on `CMD_CLEAR` and 2D post-processing activates when no 3D draw commands emit.
 
 - Camera setup: `Camera2D.new(x, y, cfg)` supports exponential follow, bounded aim look-ahead, trauma shake (`add_trauma`), directional kick (`push`), `zoom_punch`, and `pixel_snap`. Emit via `cam.emit(mut w, mut cmd, mut data, virtual_w, virtual_h)`.
+- Coordinate spaces: `emit_camera_2d(cx, cy, zoom, rot, vw, vh)` places `(cx, cy)` at the viewport center with `+X` right and `+Y` down, whereas `gota.ui` and `emit_ui_quads` use top-left `(0, 0)` framebuffer pixel coordinates (`+X` right, `+Y` down). At `zoom == 1.0`, `rot == 0.0`, `vw == fb_w`, `vh == fb_h`, world `(wx, wy)` maps to `ui_x = wx - cx + fb_w * 0.5`, `ui_y = wy - cy + fb_h * 0.5`.
 - Drift-free aiming: map physical canvas pointer coordinates into virtual 2D viewports with `cam.screen_to_world_virtual(sx, sy, vp_w, vp_h, virt_w, virt_h)`.
 - 2.5D lighting: emit `emit_light2d_ambient(mut cmd, mut data, r, g, b, intensity, vignette, grain, chromatic_split)` and `emit_point_lights_2d(mut cmd, mut data, lights, count)` (up to `32` `PointLight2D` entries with `z_height` and normal-atlas `dot(N, L)`).
 
@@ -71,6 +72,7 @@ Compose HUDs and menus directly in Blood using pixel-space `UiRect` combinators 
 - Pointer edges: `UiPointer.pressed` and `.released` represent one-frame edges; the game owns and clears both (`ptr.pressed = false; ptr.released = false`) at the end of `step`.
 - Jump consumption: `InputState.consume_jump()` requires `step_timers(dt, grounded)` to arm coyote time; call `InputState.consume_jump_pressed()` for direct jump-press consumption without coyote timers.
 - Compound HUD batching: `draw_banner_toast`, `draw_segmented_bar`, `draw_minimap_grid`, `draw_button`, `draw_slider`, and `draw_toggle` emit `CMD_UI_QUADS` internally. Finish and emit any open manual `push_solid_quad` / `emit_text` batch before calling a compound widget, or call compound widgets before opening a manual batch.
+- Same-frame widget hit ordering: `gota.ui` draw calls execute after `SpriteBatch.flush` so UI overlays render above the world. When clicking a button or slider must affect same-frame 2D lights, sprites, or VFX, compute the `UiRect` layout early and pre-check `rect.contains(ptr.x, ptr.y)` with `ptr.pressed` before emitting world passes, then draw the widget in the UI pass.
 - Text entry without DOM inputs: embed `@repr(C)` `gota.ui.TextInputState` (`TextInputState.new()` or `TextInputState.for_room_code()`), feed keyboard events to `handle_key`, paste clipboard text via `paste_str` / `paste_bytes`, check `take_submitted()`, and draw with `render_text_input`.
 - Ink-on-paper multiply blending: pass `gota.render.UI_FLAG_MULTIPLY` (`1`) to `emit_ui_sprites` for fringe-free dark overlays over bright textured backgrounds.
 
