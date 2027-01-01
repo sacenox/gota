@@ -26,6 +26,7 @@ export const CMD_ENVIRONMENT = 25;
 export const CMD_POST_GRADE = 26;
 export const CMD_SSAO = 27;
 export const CMD_TONEMAP = 28;
+export const CMD_DRAW_SKINNED_INSTANCED = 29;
 
 export const TONEMAP_ACES = 0;
 export const TONEMAP_AGX = 1;
@@ -53,6 +54,8 @@ const MAX_LIGHTS = 16;
 const MAX_LIGHTS_2D = 32;
 const MAX_ASSETS = 128;
 const MAX_BONES = 16;
+const BONE_TEX_WIDTH = MAX_BONES * 4;
+const SKINNED_INSTANCE_STRIDE = 24;
 const SHADOW_SIZE = 2048;
 const BLOOM_MIPS = 5;
 const ENV_CUBE_SIZE = 128;
@@ -120,6 +123,52 @@ void main() {
     skinMat = w.x * uBones[j.x] + w.y * uBones[j.y] + w.z * uBones[j.z] + w.w * uBones[j.w];
   }
   gl_Position = uLightViewProj * (uModel * uPartModel * skinMat * vec4(aPos, 1.0));
+}
+`;
+
+const SHADOW_SKIN_INST_VS = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 4) in vec4 aJoints;
+layout(location = 5) in vec4 aWeights;
+layout(location = 10) in vec4 iModel0;
+layout(location = 11) in vec4 iModel1;
+layout(location = 12) in vec4 iModel2;
+layout(location = 13) in vec4 iModel3;
+layout(location = 15) in vec4 iParams;
+
+uniform mat4 uLightViewProj;
+uniform mat4 uPartModel;
+uniform sampler2D uBoneTex;
+uniform int uMaxPoseRow;
+
+mat4 fetchBone(int boneIdx, int poseRow) {
+  int bx = boneIdx * 4;
+  return mat4(
+    texelFetch(uBoneTex, ivec2(bx, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 1, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 2, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 3, poseRow), 0)
+  );
+}
+
+void main() {
+  int poseRow = clamp(int(floor(iParams.x + 0.5)), 0, uMaxPoseRow);
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  float wsum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+  mat4 skinMat = mat4(1.0);
+  if (wsum >= 0.001) {
+    vec4 w = aWeights / wsum;
+    skinMat = mat4(0.0);
+    if (w.x > 0.0) skinMat += w.x * fetchBone(j.x, poseRow);
+    if (w.y > 0.0) skinMat += w.y * fetchBone(j.y, poseRow);
+    if (w.z > 0.0) skinMat += w.z * fetchBone(j.z, poseRow);
+    if (w.w > 0.0) skinMat += w.w * fetchBone(j.w, poseRow);
+  }
+  mat4 instModel = mat4(iModel0, iModel1, iModel2, iModel3);
+  gl_Position = uLightViewProj * (instModel * uPartModel * skinMat * vec4(aPos, 1.0));
 }
 `;
 
@@ -195,6 +244,56 @@ void main() {
     skinMat = w.x * uBones[j.x] + w.y * uBones[j.y] + w.z * uBones[j.z] + w.w * uBones[j.w];
   }
   gl_Position = uLightViewProj * (uModel * uPartModel * skinMat * vec4(aPos, 1.0));
+}
+`;
+
+const SHADOW_MASK_SKIN_INST_VS = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 2) in vec2 aUv;
+layout(location = 4) in vec4 aJoints;
+layout(location = 5) in vec4 aWeights;
+layout(location = 10) in vec4 iModel0;
+layout(location = 11) in vec4 iModel1;
+layout(location = 12) in vec4 iModel2;
+layout(location = 13) in vec4 iModel3;
+layout(location = 15) in vec4 iParams;
+
+uniform mat4 uLightViewProj;
+uniform mat4 uPartModel;
+uniform sampler2D uBoneTex;
+uniform int uMaxPoseRow;
+
+out vec2 vUv;
+
+mat4 fetchBone(int boneIdx, int poseRow) {
+  int bx = boneIdx * 4;
+  return mat4(
+    texelFetch(uBoneTex, ivec2(bx, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 1, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 2, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 3, poseRow), 0)
+  );
+}
+
+void main() {
+  vUv = aUv;
+  int poseRow = clamp(int(floor(iParams.x + 0.5)), 0, uMaxPoseRow);
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  float wsum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+  mat4 skinMat = mat4(1.0);
+  if (wsum >= 0.001) {
+    vec4 w = aWeights / wsum;
+    skinMat = mat4(0.0);
+    if (w.x > 0.0) skinMat += w.x * fetchBone(j.x, poseRow);
+    if (w.y > 0.0) skinMat += w.y * fetchBone(j.y, poseRow);
+    if (w.z > 0.0) skinMat += w.z * fetchBone(j.z, poseRow);
+    if (w.w > 0.0) skinMat += w.w * fetchBone(j.w, poseRow);
+  }
+  mat4 instModel = mat4(iModel0, iModel1, iModel2, iModel3);
+  gl_Position = uLightViewProj * (instModel * uPartModel * skinMat * vec4(aPos, 1.0));
 }
 `;
 
@@ -633,6 +732,87 @@ void main() {
   vColor = vec4(aColor.rgb * tintLin, aColor.a * uTint.a);
   vEmissive = uEmissiveMat.rgb;
   vMat = uEmissiveMat.w;
+  vShadowPos = uLightViewProj * wp;
+  vIsSkinned = 1.0;
+}
+`;
+
+const GLB_SKIN_INST3D_VS = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUv;
+layout(location = 3) in vec4 aColor;
+layout(location = 4) in vec4 aJoints;
+layout(location = 5) in vec4 aWeights;
+layout(location = 9) in vec4 aTangent;
+layout(location = 10) in vec4 iModel0;
+layout(location = 11) in vec4 iModel1;
+layout(location = 12) in vec4 iModel2;
+layout(location = 13) in vec4 iModel3;
+layout(location = 14) in vec4 iTint;
+layout(location = 15) in vec4 iParams;
+
+uniform mat4 uViewProj;
+uniform mat4 uPartModel;
+uniform mat4 uLightViewProj;
+uniform sampler2D uBoneTex;
+uniform int uMaxPoseRow;
+
+out vec3 vWorldPos;
+out vec3 vLocalPos;
+out vec3 vNormal;
+out vec4 vTangent;
+out vec2 vUv;
+out vec4 vColor;
+out vec3 vEmissive;
+out float vMat;
+out vec4 vShadowPos;
+out float vIsSkinned;
+
+mat4 fetchBone(int boneIdx, int poseRow) {
+  int bx = boneIdx * 4;
+  return mat4(
+    texelFetch(uBoneTex, ivec2(bx, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 1, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 2, poseRow), 0),
+    texelFetch(uBoneTex, ivec2(bx + 3, poseRow), 0)
+  );
+}
+
+void main() {
+  int poseRow = clamp(int(floor(iParams.x + 0.5)), 0, uMaxPoseRow);
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  float weightSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+  mat4 skinMat = mat4(1.0);
+  if (weightSum >= 0.001) {
+    vec4 w = aWeights / weightSum;
+    skinMat = mat4(0.0);
+    if (w.x > 0.0) skinMat += w.x * fetchBone(j.x, poseRow);
+    if (w.y > 0.0) skinMat += w.y * fetchBone(j.y, poseRow);
+    if (w.z > 0.0) skinMat += w.z * fetchBone(j.z, poseRow);
+    if (w.w > 0.0) skinMat += w.w * fetchBone(j.w, poseRow);
+  }
+  mat4 instModel = mat4(iModel0, iModel1, iModel2, iModel3);
+  mat4 fullMat = instModel * uPartModel * skinMat;
+  vec4 wp = fullMat * vec4(aPos, 1.0);
+  gl_Position = uViewProj * wp;
+  vWorldPos = wp.xyz;
+  vLocalPos = (uPartModel * skinMat * vec4(aPos, 1.0)).xyz;
+  mat3 m3 = mat3(fullMat);
+  float det = determinant(m3);
+  vec3 n = abs(det) > 1e-6 ? (transpose(inverse(m3)) * aNormal) : (m3 * aNormal);
+  vNormal = length(n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+  vec3 t = m3 * aTangent.xyz;
+  vTangent = vec4(length(t) > 1e-6 ? normalize(t) : vec3(0.0), aTangent.w);
+  vUv = aUv;
+  vec3 tintLin = pow(max(iTint.rgb, vec3(0.0)), vec3(2.2));
+  vec3 col = aColor.rgb * tintLin;
+  vColor = vec4(col, aColor.a * iTint.a);
+  vEmissive = col * iParams.y;
+  vMat = iParams.z;
   vShadowPos = uLightViewProj * wp;
   vIsSkinned = 1.0;
 }
@@ -2098,13 +2278,16 @@ function queryShadowUniforms(gl, prog) {
     uModel: gl.getUniformLocation(prog, 'uModel'),
     uPartModel: gl.getUniformLocation(prog, 'uPartModel'),
     uBones: gl.getUniformLocation(prog, 'uBones'),
+    uMaxPoseRow: gl.getUniformLocation(prog, 'uMaxPoseRow'),
     uAlphaParams: gl.getUniformLocation(prog, 'uAlphaParams'),
     shadowVersion: -1,
   };
   const bmLoc = gl.getUniformLocation(prog, 'uBaseMap');
-  if (bmLoc !== null) {
+  const btLoc = gl.getUniformLocation(prog, 'uBoneTex');
+  if (bmLoc !== null || btLoc !== null) {
     gl.useProgram(prog);
-    gl.uniform1i(bmLoc, 0);
+    if (bmLoc !== null) gl.uniform1i(bmLoc, 0);
+    if (btLoc !== null) gl.uniform1i(btLoc, 7);
     gl.useProgram(null);
   }
   return pass;
@@ -2206,6 +2389,7 @@ function queryGlbUniforms(gl, prog) {
   base.uNormalInfo = gl.getUniformLocation(prog, 'uNormalInfo');
   base.uOcclusionStrength = gl.getUniformLocation(prog, 'uOcclusionStrength');
   base.uBones = gl.getUniformLocation(prog, 'uBones');
+  base.uMaxPoseRow = gl.getUniformLocation(prog, 'uMaxPoseRow');
   gl.useProgram(prog);
   gl.uniform1i(gl.getUniformLocation(prog, 'uBaseMap'), 0);
   gl.uniform1i(gl.getUniformLocation(prog, 'uMrMap'), 1);
@@ -2216,6 +2400,8 @@ function queryGlbUniforms(gl, prog) {
   if (envLoc !== null) gl.uniform1i(envLoc, 5);
   const occLoc = gl.getUniformLocation(prog, 'uOcclusionMap');
   if (occLoc !== null) gl.uniform1i(occLoc, 6);
+  const boneTexLoc = gl.getUniformLocation(prog, 'uBoneTex');
+  if (boneTexLoc !== null) gl.uniform1i(boneTexLoc, 7);
   gl.useProgram(null);
   return base;
 }
@@ -2227,9 +2413,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   const shadowStatic = queryShadowUniforms(gl, linkProgram(gl, SHADOW_STATIC_VS, SHADOW_FS, 'shadowStatic'));
   const shadowInst = queryShadowUniforms(gl, linkProgram(gl, SHADOW_INST_VS, SHADOW_FS, 'shadowInst'));
   const shadowSkin = queryShadowUniforms(gl, linkProgram(gl, SHADOW_SKIN_VS, SHADOW_FS, 'shadowSkin'));
+  const shadowSkinInst = queryShadowUniforms(gl, linkProgram(gl, SHADOW_SKIN_INST_VS, SHADOW_FS, 'shadowSkinInst'));
   const shadowMaskStatic = queryShadowUniforms(gl, linkProgram(gl, SHADOW_MASK_STATIC_VS, SHADOW_MASK_FS, 'shadowMaskStatic'));
   const shadowMaskInst = queryShadowUniforms(gl, linkProgram(gl, SHADOW_MASK_INST_VS, SHADOW_MASK_FS, 'shadowMaskInst'));
   const shadowMaskSkin = queryShadowUniforms(gl, linkProgram(gl, SHADOW_MASK_SKIN_VS, SHADOW_MASK_FS, 'shadowMaskSkin'));
+  const shadowMaskSkinInst = queryShadowUniforms(gl, linkProgram(gl, SHADOW_MASK_SKIN_INST_VS, SHADOW_MASK_FS, 'shadowMaskSkinInst'));
 
   const worldFs = buildWorldFs(shaders.worldCustomFs);
   const glbFs = buildGlbFs(shaders.glbPreSampleFs, shaders.glbCustomFs, shaders.postPbrHook);
@@ -2238,6 +2426,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   const glb3d = queryGlbUniforms(gl, linkProgram(gl, GLB3D_VS, glbFs, 'glb3d'));
   const glbInst3d = queryGlbUniforms(gl, linkProgram(gl, GLB_INST3D_VS, glbFs, 'glbInst3d'));
   const glbSkin3d = queryGlbUniforms(gl, linkProgram(gl, GLB_SKIN3D_VS, glbFs, 'glbSkin3d'));
+  const glbSkinInst3d = queryGlbUniforms(gl, linkProgram(gl, GLB_SKIN_INST3D_VS, glbFs, 'glbSkinInst3d'));
 
   const skyProg = linkProgram(gl, SKYBOX_VS, SKYBOX_FS, 'skybox');
   const skyPass = {
@@ -2578,6 +2767,16 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let instanceCapFloats = 1024 * 12;
   gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
   gl.bufferData(gl.ARRAY_BUFFER, instanceCapFloats * 4, gl.DYNAMIC_DRAW);
+
+  const skinnedInstVbo = gl.createBuffer();
+  let skinnedInstCapFloats = 256 * SKINNED_INSTANCE_STRIDE;
+  gl.bindBuffer(gl.ARRAY_BUFFER, skinnedInstVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, skinnedInstCapFloats * 4, gl.DYNAMIC_DRAW);
+
+  const boneTex = gl.createTexture();
+  let boneTexCapRows = 0;
+  let lastBonePalOff = -1;
+  let lastBonePoseCount = 0;
 
   const uiVbo = gl.createBuffer();
   let uiCapFloats = 2048 * 12;
@@ -3043,7 +3242,75 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     }
   }
 
-  function drawGlbParts(pass, asset, partMask, flags, instCount) {
+  function uploadBonePalette(data, palOff, poseCount) {
+    if (lastBonePalOff === palOff && lastBonePoseCount === poseCount) return;
+    lastBonePalOff = palOff;
+    lastBonePoseCount = poseCount;
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, boneTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    if (poseCount > boneTexCapRows) {
+      boneTexCapRows = Math.max(64, Math.max(poseCount, boneTexCapRows * 2));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_TEX_WIDTH, boneTexCapRows, 0, gl.RGBA, gl.FLOAT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
+    }
+    const palFloats = poseCount * MAX_BONES * 16;
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      BONE_TEX_WIDTH,
+      poseCount,
+      gl.RGBA,
+      gl.FLOAT,
+      data.subarray(palOff, palOff + palFloats),
+    );
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  function drawPartWithMode(part, instCount, useSkinnedInst) {
+    if (useSkinnedInst && instCount > 0) {
+      setVao(part.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, skinnedInstVbo);
+      for (let loc = 10; loc < 16; loc++) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 96, (loc - 10) * 16);
+        gl.vertexAttribDivisor(loc, 1);
+      }
+      if (part.indexType !== null) {
+        gl.drawElementsInstanced(part.mode, part.count, part.indexType, 0, instCount);
+      } else {
+        gl.drawArraysInstanced(part.mode, 0, part.count, instCount);
+      }
+      for (let loc = 10; loc < 16; loc++) {
+        gl.disableVertexAttribArray(loc);
+      }
+    } else if (instCount > 0) {
+      setVao(part.instVao);
+      if (part.indexType !== null) {
+        gl.drawElementsInstanced(part.mode, part.count, part.indexType, 0, instCount);
+      } else {
+        gl.drawArraysInstanced(part.mode, 0, part.count, instCount);
+      }
+    } else {
+      setVao(part.vao);
+      if (part.indexType !== null) {
+        gl.drawElements(part.mode, part.count, part.indexType, 0);
+      } else {
+        gl.drawArrays(part.mode, 0, part.count);
+      }
+    }
+  }
+
+  function drawGlbParts(pass, asset, partMask, flags, instCount, useSkinnedInst = false) {
     const parts = asset.parts;
     const passes = asset.hasBlend ? 2 : 1;
     for (let p = 0; p < passes; p++) {
@@ -3054,26 +3321,12 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         if (part.partIndex < 32 && ((partMask >>> part.partIndex) & 1) === 0) continue;
         if (part.count === 0) continue;
         bindGlbPart(pass, part, flags);
-        if (instCount > 0) {
-          setVao(part.instVao);
-          if (part.indexType !== null) {
-            gl.drawElementsInstanced(part.mode, part.count, part.indexType, 0, instCount);
-          } else {
-            gl.drawArraysInstanced(part.mode, 0, part.count, instCount);
-          }
-        } else {
-          setVao(part.vao);
-          if (part.indexType !== null) {
-            gl.drawElements(part.mode, part.count, part.indexType, 0);
-          } else {
-            gl.drawArrays(part.mode, 0, part.count);
-          }
-        }
+        drawPartWithMode(part, instCount, useSkinnedInst);
       }
     }
   }
 
-  function drawShadowParts(opaquePass, maskPass, asset, partMask, instCount, modelMat, bones, tintAlpha) {
+  function drawShadowParts(opaquePass, maskPass, asset, partMask, instCount, modelMat, bones, tintAlpha, useSkinnedInst = false, maxPoseRow = 0) {
     setDepthTest(true);
     setDepthWrite(true);
     setBlend(false);
@@ -3095,6 +3348,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           maskBound = true;
           if (modelMat && pass.uModel) gl.uniformMatrix4fv(pass.uModel, false, modelMat);
           if (bones && pass.uBones) gl.uniformMatrix4fv(pass.uBones, false, bones);
+          if (pass.uMaxPoseRow !== null) gl.uniform1i(pass.uMaxPoseRow, maxPoseRow);
         }
         setTexUnit(0, mat.baseMap);
         if (pass.uAlphaParams) {
@@ -3104,24 +3358,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         opaqueBound = true;
         if (modelMat && pass.uModel) gl.uniformMatrix4fv(pass.uModel, false, modelMat);
         if (bones && pass.uBones) gl.uniformMatrix4fv(pass.uBones, false, bones);
+        if (pass.uMaxPoseRow !== null) gl.uniform1i(pass.uMaxPoseRow, maxPoseRow);
       }
       setCull(!mat.doubleSided);
       gl.uniformMatrix4fv(pass.uPartModel, false, part.nodeMatrix);
-      if (instCount > 0) {
-        setVao(part.instVao);
-        if (part.indexType !== null) {
-          gl.drawElementsInstanced(part.mode, part.count, part.indexType, 0, instCount);
-        } else {
-          gl.drawArraysInstanced(part.mode, 0, part.count, instCount);
-        }
-      } else {
-        setVao(part.vao);
-        if (part.indexType !== null) {
-          gl.drawElements(part.mode, part.count, part.indexType, 0);
-        } else {
-          gl.drawArrays(part.mode, 0, part.count);
-        }
-      }
+      drawPartWithMode(part, instCount, useSkinnedInst);
     }
   }
 
@@ -3536,6 +3777,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     frameCounter++;
     inShadowPass = false;
     usingSceneFbo = false;
+    lastBonePalOff = -1;
+    lastBonePoseCount = 0;
     let used2dPass = mode2dDefault;
     let used3dPass = false;
     hasCam2d = false;
@@ -4134,6 +4377,55 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             setProg(glbInst3d.prog);
             syncLitUniforms(glbInst3d);
             drawGlbParts(glbInst3d, asset, 0xffffffff, flags, count);
+          }
+        }
+      } else if (op === CMD_DRAW_SKINNED_INSTANCED && argCount >= 7) {
+        const assetId = cmd[args];
+        const partMask = cmd[args + 1];
+        const flags = cmd[args + 2];
+        const instCount = cmd[args + 3];
+        const instOff = cmd[args + 4];
+        const poseCount = cmd[args + 5];
+        const palOff = cmd[args + 6];
+        const asset = assetId < MAX_ASSETS ? assets[assetId] : null;
+        const instFloats = instCount * SKINNED_INSTANCE_STRIDE;
+        const palFloats = poseCount * MAX_BONES * 16;
+        if (
+          asset &&
+          partMask !== 0 &&
+          instCount > 0 &&
+          poseCount > 0 &&
+          instOff + instFloats <= data.length &&
+          palOff + palFloats <= data.length
+        ) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, skinnedInstVbo);
+          if (instFloats > skinnedInstCapFloats) {
+            skinnedInstCapFloats = Math.max(instFloats, skinnedInstCapFloats * 2);
+            gl.bufferData(gl.ARRAY_BUFFER, skinnedInstCapFloats * 4, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(instOff, instOff + instFloats));
+          uploadBonePalette(data, palOff, poseCount);
+          const maxPoseRow = poseCount - 1;
+          if (inShadowPass) {
+            drawShadowParts(
+              shadowSkinInst,
+              shadowMaskSkinInst,
+              asset,
+              partMask,
+              instCount,
+              null,
+              null,
+              1.0,
+              true,
+              maxPoseRow,
+            );
+          } else {
+            used3dPass = true;
+            ensureEnvCubemap();
+            setProg(glbSkinInst3d.prog);
+            syncLitUniforms(glbSkinInst3d);
+            if (glbSkinInst3d.uMaxPoseRow !== null) gl.uniform1i(glbSkinInst3d.uMaxPoseRow, maxPoseRow);
+            drawGlbParts(glbSkinInst3d, asset, partMask, flags, instCount, true);
           }
         }
       }
