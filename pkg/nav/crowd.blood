@@ -63,7 +63,7 @@ pub fn constrain_to_nav(nav: NavMesh, prev_pos: gota.math.Vec3, next_pos: gota.m
     )
 }
 
-pub fn steer_crowd_agent_slices(
+pub fn steer_crowd_agent_with_obstacles_slices(
     hdr: NavHeader,
     verts: [gota.math.Vec3],
     polys: [NavPoly],
@@ -74,6 +74,7 @@ pub fn steer_crowd_agent_slices(
     positions: [gota.math.Vec3],
     velocities: [gota.math.Vec3],
     radii: [f32],
+    obstacles: [NavObstacle],
     agent_height: f32,
     max_speed: f32,
     sep_weight: f32,
@@ -137,10 +138,75 @@ pub fn steer_crowd_agent_slices(
     }
 
     let des = if nav_is_finite_vec3(desired_dir) { desired_dir.normalize_or(gota.math.ZERO) } else { gota.math.ZERO }
+
+    let obs_x: f32 = 0.0
+    let obs_z: f32 = 0.0
+    let agent_min_y = self_pos.y
+    let agent_max_y = self_pos.y + height_lim
+    for oi in 0u64..obstacles.len {
+        let obs = obstacles[oi]
+        if !nav_is_finite(obs.x) || !nav_is_finite(obs.y) || !nav_is_finite(obs.z)
+            || !nav_is_finite(obs.radius) || !nav_is_finite(obs.half_height)
+            || obs.radius <= 0.0 || obs.half_height <= 0.0 {
+            continue
+        }
+        if agent_max_y <= obs.y - obs.half_height || agent_min_y >= obs.y + obs.half_height {
+            continue
+        }
+        let min_sep = self_r + obs.radius
+        let avoid_range = gota.math.maxf(min_sep * 1.5, min_sep + self_r * 2.0)
+        let dx = self_pos.x - obs.x
+        let dz = self_pos.z - obs.z
+        let d2 = dx * dx + dz * dz
+        if d2 >= avoid_range * avoid_range {
+            continue
+        }
+        let nx: f32 = 0.0
+        let nz: f32 = 0.0
+        let repulse: f32 = 0.0
+        if d2 < 1.0e-8 {
+            let ang = ((su * 53u64 + oi * 29u64) % 360u64).to_f32() * gota.math.DEG_TO_RAD
+            nx = gota.math.cosf(ang)
+            nz = gota.math.sinf(ang)
+            repulse = 3.0
+        } else {
+            let dist = gota.math.sqrtf(d2)
+            nx = dx / dist
+            nz = dz / dist
+            if dist < min_sep {
+                repulse = 1.5 + (min_sep - dist) / gota.math.maxf(min_sep, 0.01) * 3.0
+            } else {
+                let t = (avoid_range - dist) / gota.math.maxf(avoid_range - min_sep, 0.01)
+                repulse = t * t * 1.5
+            }
+        }
+        obs_x += nx * repulse
+        obs_z += nz * repulse
+        let approach = -(des.x * nx + des.z * nz)
+        if approach > 0.0 {
+            let tx = -nz
+            let tz = nx
+            let des_t = des.x * tx + des.z * tz
+            let side = if des_t > 1.0e-3 {
+                1.0
+            } else if des_t < -1.0e-3 {
+                -1.0
+            } else if (su & 1u64) == 0u64 {
+                1.0
+            } else {
+                -1.0
+            }
+            let slide = approach * (0.85 + repulse)
+            obs_x += tx * side * slide
+            obs_z += tz * side * slide
+        }
+    }
+
+    let obs_w = gota.math.maxf(sw, 1.0)
     let vel = gota.math.vec3(
-        des.x * speed + sep_x * speed * sw,
+        des.x * speed + sep_x * speed * sw + obs_x * speed * obs_w,
         des.y * speed,
-        des.z * speed + sep_z * speed * sw,
+        des.z * speed + sep_z * speed * sw + obs_z * speed * obs_w,
     )
     let _ = velocities
     let vlen = vel.len()
@@ -149,6 +215,36 @@ pub fn steer_crowd_agent_slices(
     }
 
     let raw_next = self_pos.add(vel.scale(dt))
+    for oi in 0u64..obstacles.len {
+        let obs = obstacles[oi]
+        if !nav_is_finite(obs.x) || !nav_is_finite(obs.y) || !nav_is_finite(obs.z)
+            || !nav_is_finite(obs.radius) || !nav_is_finite(obs.half_height)
+            || obs.radius <= 0.0 || obs.half_height <= 0.0 {
+            continue
+        }
+        if raw_next.y + height_lim <= obs.y - obs.half_height || raw_next.y >= obs.y + obs.half_height {
+            continue
+        }
+        let min_sep = self_r + obs.radius
+        let rx = raw_next.x - obs.x
+        let rz = raw_next.z - obs.z
+        let d2 = rx * rx + rz * rz
+        if d2 < min_sep * min_sep {
+            if d2 > 1.0e-8 {
+                let dist = gota.math.sqrtf(d2)
+                let scale_out = min_sep / dist
+                raw_next = gota.math.vec3(obs.x + rx * scale_out, raw_next.y, obs.z + rz * scale_out)
+            } else {
+                let ang = ((su * 53u64 + oi * 29u64) % 360u64).to_f32() * gota.math.DEG_TO_RAD
+                raw_next = gota.math.vec3(
+                    obs.x + gota.math.cosf(ang) * min_sep,
+                    raw_next.y,
+                    obs.z + gota.math.sinf(ang) * min_sep,
+                )
+            }
+        }
+    }
+
     let first_ray = nav_raycast_slices(hdr, verts, polys, grid_offsets, grid_polys, self_pos, raw_next)
     let constrained = constrain_to_nav_slices(hdr, verts, polys, grid_offsets, grid_polys, self_pos, raw_next)
     let actual_vel = if dt > 1.0e-6 {
@@ -162,6 +258,48 @@ pub fn steer_crowd_agent_slices(
         poly: constrained.poly
         hit_boundary: first_ray.hit
     }
+}
+
+pub fn steer_crowd_agent_with_obstacles(
+    nav: NavMesh,
+    desired_dir: gota.math.Vec3,
+    self_idx: i32,
+    positions: [gota.math.Vec3],
+    velocities: [gota.math.Vec3],
+    radii: [f32],
+    obstacles: [NavObstacle],
+    agent_height: f32,
+    max_speed: f32,
+    sep_weight: f32,
+    dt: f32,
+) -> CrowdSteerResult {
+    steer_crowd_agent_with_obstacles_slices(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys,
+        desired_dir, self_idx, positions, velocities, radii, obstacles, agent_height, max_speed, sep_weight, dt,
+    )
+}
+
+pub fn steer_crowd_agent_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    desired_dir: gota.math.Vec3,
+    self_idx: i32,
+    positions: [gota.math.Vec3],
+    velocities: [gota.math.Vec3],
+    radii: [f32],
+    agent_height: f32,
+    max_speed: f32,
+    sep_weight: f32,
+    dt: f32,
+) -> CrowdSteerResult {
+    let no_obs: [NavObstacle; 0] = []
+    steer_crowd_agent_with_obstacles_slices(
+        hdr, verts, polys, grid_offsets, grid_polys,
+        desired_dir, self_idx, positions, velocities, radii, no_obs, agent_height, max_speed, sep_weight, dt,
+    )
 }
 
 pub fn steer_crowd_agent(

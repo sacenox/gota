@@ -7,6 +7,8 @@ pub const NAV_MAX_POLY_VERTS: u64 = 6
 pub const NAV_NO_NEIGHBOR: i32 = -1
 pub const NAV_MAX_FLOW_GOALS: u64 = 8
 pub const NAV_MAX_GRID_DIM: u32 = 256
+pub const NAV_MIN_CELL_SIZE: f32 = 0.5f32
+pub const NAV_DEFAULT_CELL_SIZE: f32 = 2.0f32
 
 @derive(Copy, Eq, Show)
 pub enum NavError {
@@ -160,6 +162,24 @@ pub struct CrowdSteerResult {
     pub next_pos: gota.math.Vec3
     pub poly: i32
     pub hit_boundary: bool
+}
+
+@repr(C)
+@derive(Copy)
+pub struct NavObstacle {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub radius: f32
+    pub half_height: f32
+}
+
+pub const EMPTY_NAV_OBSTACLE: NavObstacle = NavObstacle {
+    x: 0.0f32
+    y: 0.0f32
+    z: 0.0f32
+    radius: 0.0f32
+    half_height: 0.0f32
 }
 
 pub struct NavQueryScratch {
@@ -326,6 +346,17 @@ priv fn clamp_grid_coord(v: i32, lim: u32) -> u32 {
     if v < 0 { 0u32 } else if v.to_u32() >= lim { lim - 1u32 } else { v.to_u32() }
 }
 
+priv fn resolve_grid_cell_size(requested_cell_size: f32, span_x: f32, span_z: f32) -> f32 {
+    let cs = if nav_is_finite(requested_cell_size) && requested_cell_size > 0.0f32 {
+        gota.math.maxf(requested_cell_size, NAV_MIN_CELL_SIZE)
+    } else {
+        NAV_DEFAULT_CELL_SIZE
+    }
+    let max_span = gota.math.maxf(span_x, span_z)
+    let min_cs = max_span / (NAV_MAX_GRID_DIM - 1u32).to_f32()
+    if cs < min_cs { min_cs } else { cs }
+}
+
 pub fn NavMesh.header(nav: NavMesh) -> NavHeader {
     NavHeader {
         vert_count: nav.verts.len().to_u32()
@@ -354,11 +385,7 @@ pub fn build_nav_grid_into(
             fail NavError.BufferTooSmall
         }
         cell_offsets[0u64] = 0u32
-        let cs_def = if nav_is_finite(requested_cell_size) && requested_cell_size > 0.05 {
-            requested_cell_size
-        } else {
-            2.0
-        }
+        let cs_def = resolve_grid_cell_size(requested_cell_size, 0.0f32, 0.0f32)
         return (0.0f32, 0.0f32, cs_def, 0u32, 0u32, 0u32)
     }
     let min_x = polys[0u64].bounds_min.x
@@ -374,16 +401,7 @@ pub fn build_nav_grid_into(
     }
     let span_x = gota.math.maxf(max_x - min_x, 0.01)
     let span_z = gota.math.maxf(max_z - min_z, 0.01)
-    let cs = if nav_is_finite(requested_cell_size) && requested_cell_size > 0.05 {
-        requested_cell_size
-    } else {
-        2.0
-    }
-    let max_span = gota.math.maxf(span_x, span_z)
-    let min_cs = max_span / (NAV_MAX_GRID_DIM - 1u32).to_f32()
-    if cs < min_cs {
-        cs = min_cs
-    }
+    let cs = resolve_grid_cell_size(requested_cell_size, span_x, span_z)
     let cols_raw = gota.math.floorf(span_x / cs).to_i32() + 1
     let rows_raw = gota.math.floorf(span_z / cs).to_i32() + 1
     let cols = if cols_raw < 1 { 1u32 } else if cols_raw.to_u32() > NAV_MAX_GRID_DIM { NAV_MAX_GRID_DIM } else { cols_raw.to_u32() }
@@ -458,16 +476,7 @@ pub fn build_nav_grid(polys: [NavPoly], requested_cell_size: f32) -> NavGrid {
     }
     let span_x = gota.math.maxf(max_x - min_x, 0.01)
     let span_z = gota.math.maxf(max_z - min_z, 0.01)
-    let cs = if nav_is_finite(requested_cell_size) && requested_cell_size > 0.05 {
-        requested_cell_size
-    } else {
-        2.0
-    }
-    let max_span = gota.math.maxf(span_x, span_z)
-    let min_cs = max_span / (NAV_MAX_GRID_DIM - 1u32).to_f32()
-    if cs < min_cs {
-        cs = min_cs
-    }
+    let cs = resolve_grid_cell_size(requested_cell_size, span_x, span_z)
     let cols_raw = gota.math.floorf(span_x / cs).to_i32() + 1
     let rows_raw = gota.math.floorf(span_z / cs).to_i32() + 1
     let cols = if cols_raw < 1 { 1u32 } else if cols_raw.to_u32() > NAV_MAX_GRID_DIM { NAV_MAX_GRID_DIM } else { cols_raw.to_u32() }
