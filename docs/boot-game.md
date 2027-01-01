@@ -20,14 +20,11 @@ const api = await bootGame({
   audioCues: [null, 'audio/click.wav'],
   audioOptions: { masterGain: 0.72, debounceMs: 0, autoPreload: true },
   shaders: {
-    worldCustomFs: '...',
-    glbPreSampleFs: '...',
-    glbCustomFs: '...',
-    postPbrHook: '...',
-    postProcessFs: '...',
-    sprite2dCustomFs: '...',
+    world_custom: 'shaders/world_custom.glsl',
+    post_process: 'shaders/post_process.glsl',
   },
   shadersDir: 'shaders',
+  shaderFiles: ['world_custom.glsl'],
   shaderUrls: null,
   mode2d: false,
   pointerLock: false,
@@ -35,6 +32,7 @@ const api = await bootGame({
   net: null,
   assetOptions: null,
   onInit: null,
+  onProgress: null,
   onFrame: null,
   persistence: null,
   debugHooks: null,
@@ -48,20 +46,22 @@ const api = await bootGame({
 | :--- | :--- | :--- |
 | `wasmUrl` | *(required)* | URL of the compiled Blood `.wasm` module |
 | `ffiPrefix` | `'game'` | Prefix for exported WASM symbols (`${ffiPrefix}_init`, `${ffiPrefix}_step`, etc.) |
-| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided? }` GLB entries loaded via `web/glb.js` |
+| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided? }` GLB entries, or an object `{ assets: [...], shaders?: [...] }` produced by `glb_tools gen-manifest`, loaded via `web/glb.js` |
 | `fontUrl` | `null` | R8 SDF font atlas PNG bound to `texId = 0` |
 | `textures` | `null` | Array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or `{ [id]: url \| config }` for `texId = 1..31` |
 | `audioCues` | `[]` | 1-indexed array of WAV/audio URLs (`audioCues[0] = null`; cue ID `1` maps to `audioCues[1]`) |
 | `audioOptions` | `{}` | Forwarded to `createAudioShell`: `{ masterGain?: number, debounceMs?: number, autoPreload?: boolean }` |
-| `shaders` | `{}` | Inline GLSL ES 3.00 hook snippets (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`, `sprite2dCustomFs`); see [docs/shaders.md](shaders.md) |
-| `shadersDir` | `null` | Base directory for optional shared `.glsl` hook files (`world_custom.glsl`, `glb_pre_sample.glsl`, `glb_custom.glsl`, `post_pbr.glsl`, `post_process.glsl`, `sprite2d_custom.glsl`), fetched in parallel and skipped on `404` |
-| `shaderUrls` | `null` | Optional map of hook keys (such as `{ worldCustomFs: 'shaders/world_custom.glsl' }`) fetched in parallel; fails boot on non-2xx responses |
+| `shaders` | `{}` | Map of inline GLSL ES 3.00 snippets or `.glsl` file URLs accepting either canonical snake_case (`world_custom`, `glb_pre_sample`, `glb_custom`, `post_pbr`, `post_process`, `sprite2d_custom`) or camelCase (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`, `sprite2dCustomFs`) keys; fetches only declared URLs with zero `404` requests. See [docs/shaders.md](shaders.md) |
+| `shadersDir` | `null` | Base directory for shared `.glsl` hook files (`world_custom.glsl`, `glb_pre_sample.glsl`, `glb_custom.glsl`, `post_pbr.glsl`, `post_process.glsl`, `sprite2d_custom.glsl`). Pairs with `shaderFiles` or `manifest.shaders` from `glb_tools gen-manifest` for zero `404` requests; probes all 6 filenames only when none of `shaders`, `shaderFiles`, `shaderUrls`, or `manifest.shaders` appear |
+| `shaderFiles` | `null` | Optional array of shader hook filenames (such as `['post_process.glsl']`) resolved relative to `shadersDir`; fetches only those files with zero `404` requests and fails boot on non-2xx responses |
+| `shaderUrls` | `null` | Optional map of hook keys (snake_case or camelCase) to URLs fetched in parallel; fails boot on non-2xx responses |
 | `mode2d` | `false` | Skips 3D shadow texture binding on `CMD_CLEAR` and selects 2D post-processing when no 3D commands run |
 | `pointerLock` | `false` | Requests Pointer Lock on canvas click; queries `${ffiPrefix}_wants_pointer_lock(statePtr)` or `gota_wants_pointer_lock(statePtr)` when exported and releases Pointer Lock after `step` when it returns `0` |
 | `wantsPointerLock` | `null` | Optional `(blood, statePtr) => boolean` override taking priority over `pointerLock` |
 | `net` | `null` | Optional `web/net.js` config (`{ mode: 'broadcast' \| 'webrtc' \| 'ws', signalingUrl?, relayUrl?, iceServers?, onInviteOverlay? }`) bridging `NetInbox`/`NetOutbox` when net exports exist; pass `false` to disable. See [docs/api-net.md](api-net.md) |
 | `assetOptions` | `null` | Optional `(manifestEntry) => { doubleSided: 'gltf' \| true \| false }` passed to `loadGlb` |
 | `onInit` | `null` | Callback `({ blood, statePtr, canvas })` invoked immediately after `${ffiPrefix}_init` and `persistence.load` |
+| `onProgress` | `null` | Optional callback `({ stage, loaded, total, bytesLoaded, bytesTotal, ratio, label })` firing monotonically across `'wasm'`, `'shaders'`, `'font'`, `'assets'`, `'audio'`, and `'ready'` (`ratio` clamped to `[0, 1]`, ending at `1`) using streaming `response.body.getReader()` byte counts when available |
 | `onFrame` | `null` | Callback `({ dt, blood, statePtr, gpu, audio, canvas })` invoked after each GPU frame execution |
 | `persistence` | `null` | `{ load?(blood, statePtr), isDirty?(blood, statePtr) => bool, save?(blood, statePtr) }` |
 | `debugHooks` | `null` | `({ blood, statePtr, gpu, audio, canvas }) => object` merged onto `window[globalName]` |
@@ -92,6 +92,26 @@ const api = await bootGame({
 ## Dual-Target `State.new()` and `State.init()` Convention
 
 Games targeting both WebAssembly (`web/shell.js`) and native Linux or Windows 11 (`pkg/native_host`) define both `State.new() -> State` and `State.init(mut s: State)`. `${ffiPrefix}_init(mut s)` calls `s.init()` on zeroed WASM linear memory, while the native launcher constructs `State` on the stack with `State.new()`. See [docs/native-host.md](native-host.md) for the complete dual-target layout.
+
+## Loading Progress (`onProgress`)
+
+Pass `onProgress(progress)` to drive a lightweight page loader during multi-MB WASM and GLB downloads without adding DOM overlays inside `web/shell.js`:
+
+```js
+bootGame({
+  wasmUrl: 'game.wasm',
+  manifestUrl: 'assets/manifest.json',
+  fontUrl: 'textures/font-sdf.png',
+  onProgress({ stage, loaded, total, bytesLoaded, bytesTotal, ratio, label }) {
+    bar.style.width = `${Math.round(ratio * 100)}%`;
+    statusEl.textContent = `${stage}: ${label} (${loaded}/${total})`;
+    if (stage === 'ready') loaderEl.hidden = true;
+  },
+});
+```
+
+- `ratio` stays finite, clamped to `[0, 1]`, and monotonically non-decreasing, finishing with `{ stage: 'ready', loaded: 1, total: 1, ratio: 1, label: 'ready' }`.
+- `web/shell.js` streams `fetch()` responses with `response.body.getReader()` when available so multi-MB `.wasm` and `.glb` downloads emit incremental `bytesLoaded` / `bytesTotal` updates, falling back cleanly when `Content-Length` omits a size or arrives chunked.
 
 ## Lifecycle & Context Loss
 

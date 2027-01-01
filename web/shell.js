@@ -82,41 +82,389 @@ function normalizeTextures(textures) {
   return [];
 }
 
-const SHADER_HOOK_FILES = [
-  ['worldCustomFs', 'world_custom.glsl'],
-  ['glbPreSampleFs', 'glb_pre_sample.glsl'],
-  ['glbCustomFs', 'glb_custom.glsl'],
-  ['postPbrHook', 'post_pbr.glsl'],
-  ['postProcessFs', 'post_process.glsl'],
-  ['sprite2dCustomFs', 'sprite2d_custom.glsl'],
+const SHADER_HOOKS = [
+  { key: 'worldCustomFs', alias: 'world_custom', file: 'world_custom.glsl' },
+  { key: 'glbPreSampleFs', alias: 'glb_pre_sample', file: 'glb_pre_sample.glsl' },
+  { key: 'glbCustomFs', alias: 'glb_custom', file: 'glb_custom.glsl' },
+  { key: 'postPbrHook', alias: 'post_pbr', file: 'post_pbr.glsl' },
+  { key: 'postProcessFs', alias: 'post_process', file: 'post_process.glsl' },
+  { key: 'sprite2dCustomFs', alias: 'sprite2d_custom', file: 'sprite2d_custom.glsl' },
 ];
 
-async function resolveShaders(shaders, shadersDir, shaderUrls) {
-  const out = {};
-  const tasks = [];
-  if (typeof shadersDir === 'string' && shadersDir.length > 0) {
-    const base = shadersDir.replace(/\/+$/, '');
-    for (const [key, file] of SHADER_HOOK_FILES) {
-      if ((shaders && shaders[key]) || (shaderUrls && shaderUrls[key])) continue;
-      tasks.push((async () => {
-        const resp = await fetch(`${base}/${file}`);
-        if (resp.ok) out[key] = await resp.text();
-        else if (resp.status !== 404) throw new Error(`Loading ${base}/${file} failed (${resp.status}).`);
-      })());
+const SHADER_HOOK_BY_KEY = new Map();
+const SHADER_HOOK_BY_FILE = new Map();
+for (const hook of SHADER_HOOKS) {
+  SHADER_HOOK_BY_KEY.set(hook.key, hook);
+  SHADER_HOOK_BY_KEY.set(hook.alias, hook);
+  SHADER_HOOK_BY_FILE.set(hook.file, hook);
+}
+
+const STAGE_WEIGHTS = {
+  wasm: 30,
+  shaders: 5,
+  font: 10,
+  assets: 45,
+  audio: 10,
+};
+
+async function readResponseBytes(response, onBytes) {
+  if (!onBytes) return response.arrayBuffer();
+  const rawLen = response.headers?.get('content-length');
+  const parsedLen = rawLen !== null && rawLen !== undefined ? Number(rawLen) : 0;
+  const contentLen = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : 0;
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = await response.arrayBuffer();
+    const size = buf.byteLength;
+    onBytes(size, Math.max(contentLen, size));
+    return buf;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  onBytes(0, contentLen);
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onBytes(loaded, contentLen >= loaded ? contentLen : 0);
     }
   }
+  const out = new Uint8Array(loaded);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], offset);
+    offset += chunks[i].byteLength;
+  }
+  return out.buffer;
+}
+
+function createProgressTracker(onProgress, activeStages) {
+  const emit = typeof onProgress === 'function' ? onProgress : null;
+  const stages = new Map();
+  let totalWeight = 0;
+  for (const name of activeStages) {
+    const weight = STAGE_WEIGHTS[name] || 0;
+    if (weight <= 0 || stages.has(name)) continue;
+    stages.set(name, {
+      weight,
+      total: 1,
+      items: [],
+      doneCount: 0,
+      frac: 0,
+      bytesLoaded: 0,
+      bytesTotal: 0,
+      finished: false,
+    });
+    totalWeight += weight;
+  }
+  if (totalWeight <= 0) {
+    stages.set('wasm', {
+      weight: 100,
+      total: 1,
+      items: [],
+      doneCount: 0,
+      frac: 0,
+      bytesLoaded: 0,
+      bytesTotal: 0,
+      finished: false,
+    });
+    totalWeight = 100;
+  }
+
+  let maxRatio = 0;
+
+  function computeRatio() {
+    let weighted = 0;
+    for (const st of stages.values()) {
+      weighted += st.weight * st.frac;
+    }
+    const raw = (weighted / totalWeight) * 0.99;
+    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(0.99, raw)) : 0;
+    if (clamped > maxRatio) maxRatio = clamped;
+    return maxRatio;
+  }
+
+  function recomputeStage(st) {
+    if (st.total <= 0) {
+      st.frac = st.finished ? 1 : 0;
+      st.doneCount = 0;
+      st.bytesLoaded = 0;
+      st.bytesTotal = 0;
+      return;
+    }
+    let done = 0;
+    let sumFrac = 0;
+    let bytesLoaded = 0;
+    let bytesTotal = 0;
+    let allTotalsKnown = true;
+    for (let i = 0; i < st.total; i++) {
+      const it = st.items[i];
+      if (!it) {
+        allTotalsKnown = false;
+        continue;
+      }
+      bytesLoaded += it.bytesLoaded;
+      if (it.bytesTotal > 0) {
+        bytesTotal += it.bytesTotal;
+      } else if (it.done) {
+        bytesTotal += it.bytesLoaded;
+      } else {
+        allTotalsKnown = false;
+      }
+      if (it.done) {
+        done++;
+        sumFrac += 1;
+      } else if (it.bytesTotal > 0) {
+        sumFrac += Math.max(0, Math.min(0.99, it.bytesLoaded / it.bytesTotal));
+      } else if (it.bytesLoaded > 0) {
+        sumFrac += 0.95 * (1 - 1 / (1 + it.bytesLoaded / 65536));
+      }
+    }
+    st.doneCount = done;
+    st.bytesLoaded = bytesLoaded;
+    st.bytesTotal = allTotalsKnown
+      ? Math.max(bytesTotal, bytesLoaded)
+      : (bytesTotal >= bytesLoaded ? bytesTotal : 0);
+    const frac = Math.max(0, Math.min(1, sumFrac / st.total));
+    if (frac > st.frac) st.frac = frac;
+  }
+
+  function notify(stage, label) {
+    if (!emit) return;
+    const st = stages.get(stage);
+    if (!st) return;
+    emit({
+      stage,
+      loaded: st.doneCount,
+      total: st.total,
+      bytesLoaded: st.bytesLoaded,
+      bytesTotal: st.bytesTotal,
+      ratio: computeRatio(),
+      label: label || stage,
+    });
+  }
+
+  function beginStage(stage, total, label) {
+    const st = stages.get(stage);
+    if (!st) return;
+    st.total = Math.max(0, total | 0);
+    st.items = new Array(st.total);
+    for (let i = 0; i < st.total; i++) {
+      st.items[i] = { bytesLoaded: 0, bytesTotal: 0, done: false };
+    }
+    if (st.total === 0) {
+      st.finished = true;
+      st.frac = 1;
+    } else {
+      recomputeStage(st);
+      notify(stage, label);
+    }
+  }
+
+  function updateItem(stage, index, bytesLoaded, bytesTotal, done, label) {
+    const st = stages.get(stage);
+    if (!st || index < 0 || index >= st.total) return;
+    const it = st.items[index];
+    const safeLoaded = Number.isFinite(bytesLoaded) && bytesLoaded > 0 ? Math.floor(bytesLoaded) : 0;
+    const safeTotal = Number.isFinite(bytesTotal) && bytesTotal > 0 ? Math.floor(bytesTotal) : 0;
+    if (safeLoaded > it.bytesLoaded) it.bytesLoaded = safeLoaded;
+    if (done) {
+      it.done = true;
+      it.bytesTotal = Math.max(safeTotal, it.bytesLoaded);
+    } else {
+      it.bytesTotal = safeTotal >= it.bytesLoaded ? safeTotal : 0;
+    }
+    recomputeStage(st);
+    notify(stage, label);
+  }
+
+  function finishReady() {
+    if (!emit) return;
+    let totalBytes = 0;
+    for (const st of stages.values()) {
+      totalBytes += st.bytesLoaded;
+    }
+    maxRatio = 1;
+    emit({
+      stage: 'ready',
+      loaded: 1,
+      total: 1,
+      bytesLoaded: totalBytes,
+      bytesTotal: totalBytes,
+      ratio: 1,
+      label: 'ready',
+    });
+  }
+
+  return { active: Boolean(emit), beginStage, updateItem, finishReady };
+}
+
+function normalizeShaderKey(rawKey) {
+  const hook = SHADER_HOOK_BY_KEY.get(rawKey);
+  if (hook) return hook.key;
+  const byFile = SHADER_HOOK_BY_FILE.get(rawKey);
+  if (byFile) return byFile.key;
+  return null;
+}
+
+function isShaderUrl(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || /[\r\n{};]/.test(trimmed)) return false;
+  return /\.glsl(?:[?#].*)?$/i.test(trimmed);
+}
+
+function joinShaderPath(base, entry) {
+  const trimmed = entry.trim();
+  if (!base || /^(?:https?:)?\/\//i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith(`${base}/`)) return trimmed;
+  return `${base}/${trimmed}`;
+}
+
+function resolveShaderFileEntry(entry, base) {
+  if (typeof entry !== 'string' || entry.trim().length === 0) {
+    throw new Error('Shader file entry requires a non-empty string.');
+  }
+  const trimmed = entry.trim();
+  const clean = trimmed.split(/[?#]/)[0];
+  const slashIdx = clean.lastIndexOf('/');
+  const fileName = slashIdx >= 0 ? clean.slice(slashIdx + 1) : clean;
+  const byFile = SHADER_HOOK_BY_FILE.get(fileName);
+  if (byFile) {
+    return { key: byFile.key, url: joinShaderPath(base, trimmed) };
+  }
+  const byKey = SHADER_HOOK_BY_KEY.get(clean);
+  if (byKey) {
+    return { key: byKey.key, url: joinShaderPath(base, byKey.file) };
+  }
+  throw new Error(`Unknown shader hook file "${entry}".`);
+}
+
+function planShaders(shaders, shadersDir, shaderUrls, shaderFiles, manifestShaders) {
+  const base = typeof shadersDir === 'string' && shadersDir.length > 0 ? shadersDir.replace(/\/+$/, '') : '';
+  const inline = {};
+  const toFetch = [];
+  const claimed = new Set();
+
+  if (shaders && typeof shaders === 'object') {
+    for (const [rawKey, val] of Object.entries(shaders)) {
+      if (val === null || val === undefined || val === '') continue;
+      const key = normalizeShaderKey(rawKey);
+      if (!key) throw new Error(`Unknown shader hook key "${rawKey}".`);
+      claimed.add(key);
+      if (isShaderUrl(val)) {
+        const trimmed = val.trim();
+        const url = !trimmed.includes('/') && base ? `${base}/${trimmed}` : trimmed;
+        toFetch.push({ key, url, optional: false });
+      } else if (typeof val === 'string') {
+        inline[key] = val;
+      } else {
+        throw new Error(`Shader hook "${rawKey}" requires a GLSL string or .glsl URL.`);
+      }
+    }
+  }
+
   if (shaderUrls && typeof shaderUrls === 'object') {
-    for (const [key, url] of Object.entries(shaderUrls)) {
-      if (!url || (shaders && shaders[key])) continue;
-      tasks.push((async () => {
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`Loading ${url} failed (${resp.status}).`);
-        out[key] = await resp.text();
-      })());
+    for (const [rawKey, url] of Object.entries(shaderUrls)) {
+      if (!url) continue;
+      const key = normalizeShaderKey(rawKey);
+      if (!key) throw new Error(`Unknown shader hook key "${rawKey}".`);
+      if (claimed.has(key)) continue;
+      claimed.add(key);
+      toFetch.push({ key, url: String(url).trim(), optional: false });
     }
   }
-  if (tasks.length > 0) await Promise.all(tasks);
-  return { ...out, ...(shaders || {}) };
+
+  if (Array.isArray(shaderFiles)) {
+    for (const entry of shaderFiles) {
+      const { key, url } = resolveShaderFileEntry(entry, base);
+      if (claimed.has(key)) continue;
+      claimed.add(key);
+      toFetch.push({ key, url, optional: false });
+    }
+  }
+
+  const hasExplicit = claimed.size > 0 || Array.isArray(shaderFiles);
+  if (!hasExplicit && base.length > 0) {
+    if (Array.isArray(manifestShaders)) {
+      for (const entry of manifestShaders) {
+        const { key, url } = resolveShaderFileEntry(entry, base);
+        if (claimed.has(key)) continue;
+        claimed.add(key);
+        toFetch.push({ key, url, optional: false });
+      }
+    } else if (manifestShaders && typeof manifestShaders === 'object') {
+      for (const [rawKey, val] of Object.entries(manifestShaders)) {
+        if (!val) continue;
+        const key = normalizeShaderKey(rawKey);
+        if (!key) throw new Error(`Unknown manifest shader hook key "${rawKey}".`);
+        if (claimed.has(key)) continue;
+        claimed.add(key);
+        toFetch.push({ key, url: joinShaderPath(base, String(val)), optional: false });
+      }
+    } else {
+      for (const hook of SHADER_HOOKS) {
+        if (claimed.has(hook.key)) continue;
+        toFetch.push({ key: hook.key, url: `${base}/${hook.file}`, optional: true });
+      }
+    }
+  }
+
+  return { inline, toFetch };
+}
+
+async function resolveShaders(plan, tracker) {
+  const out = { ...plan.inline };
+  const list = plan.toFetch;
+  if (list.length === 0) {
+    tracker.beginStage('shaders', 0, 'shaders');
+    return out;
+  }
+  tracker.beginStage('shaders', list.length, list[0].url);
+  const decoder = new TextDecoder();
+  await Promise.all(list.map(async (item, index) => {
+    const resp = await fetch(item.url);
+    if (!resp.ok) {
+      if (item.optional && resp.status === 404) {
+        tracker.updateItem('shaders', index, 0, 0, true, item.url);
+        return;
+      }
+      throw new Error(`Loading ${item.url} failed (${resp.status}).`);
+    }
+    const buf = await readResponseBytes(resp, tracker.active ? (loaded, total) => {
+      tracker.updateItem('shaders', index, loaded, total, false, item.url);
+    } : null);
+    out[item.key] = decoder.decode(buf);
+    tracker.updateItem('shaders', index, buf.byteLength, buf.byteLength, true, item.url);
+  }));
+  return out;
+}
+
+function parseManifestData(raw) {
+  if (Array.isArray(raw)) {
+    return { assets: raw, shaders: null };
+  }
+  if (raw && typeof raw === 'object') {
+    const assets = Array.isArray(raw.assets) ? raw.assets : [];
+    let shaders = null;
+    if (Array.isArray(raw.shaders)) {
+      shaders = raw.shaders;
+    } else if (raw.shaders && typeof raw.shaders === 'object') {
+      shaders = raw.shaders;
+    }
+    return { assets, shaders };
+  }
+  throw new Error('Invalid manifest.json format.');
+}
+
+async function fetchManifest(manifestUrl) {
+  const resp = await fetch(manifestUrl);
+  if (!resp.ok) throw new Error(`Loading ${manifestUrl} failed (${resp.status}).`);
+  return parseManifestData(await resp.json());
 }
 
 export async function bootGame(config) {
@@ -131,11 +479,13 @@ export async function bootGame(config) {
     shaders = {},
     shadersDir = null,
     shaderUrls = null,
+    shaderFiles = null,
     mode2d = false,
     pointerLock = false,
     wantsPointerLock = null,
     net = null,
     onInit = null,
+    onProgress = null,
     assetOptions = null,
     onFrame = null,
     persistence = null,
@@ -171,9 +521,30 @@ export async function bootGame(config) {
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('WebGL2 context unavailable.');
 
+    const textureEntries = normalizeTextures(textures);
+    const activeAudioCues = Array.isArray(audioCues) ? audioCues.filter(Boolean) : [];
+    const preloadAudio = audioOptions?.autoPreload !== false && activeAudioCues.length > 0;
+    const mayFetchShaders = Boolean(
+      (typeof shadersDir === 'string' && shadersDir.length > 0)
+      || (shaderUrls && Object.keys(shaderUrls).length > 0)
+      || (Array.isArray(shaderFiles) && shaderFiles.length > 0)
+      || (shaders && Object.values(shaders).some(isShaderUrl)),
+    );
+    const activeStages = ['wasm'];
+    if (mayFetchShaders) activeStages.push('shaders');
+    if (fontUrl) activeStages.push('font');
+    if (manifestUrl || textureEntries.length > 0) activeStages.push('assets');
+    if (preloadAudio) activeStages.push('audio');
+    const tracker = createProgressTracker(onProgress, activeStages);
+
+    tracker.beginStage('wasm', 1, wasmUrl);
     const resp = await fetch(wasmUrl);
     if (!resp.ok) throw new Error(`Loading ${wasmUrl} failed (${resp.status}).`);
-    const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer(), {});
+    const wasmBytes = await readResponseBytes(resp, tracker.active ? (loaded, total) => {
+      tracker.updateItem('wasm', 0, loaded, total, false, wasmUrl);
+    } : null);
+    const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+    tracker.updateItem('wasm', 0, wasmBytes.byteLength, wasmBytes.byteLength, true, wasmUrl);
     const blood = instance.exports;
     blood.__wasm_call_ctors?.();
 
@@ -257,31 +628,61 @@ export async function bootGame(config) {
 
     onInit?.({ blood, statePtr, canvas });
 
-    const resolvedShaders = await resolveShaders(shaders, shadersDir, shaderUrls);
-    const audio = createAudioShell(audioCues, audioOptions);
+    const manifestData = manifestUrl ? await fetchManifest(manifestUrl) : null;
+    const shaderPlan = planShaders(shaders, shadersDir, shaderUrls, shaderFiles, manifestData?.shaders ?? null);
+    const resolvedShaders = await resolveShaders(shaderPlan, tracker);
+
+    if (preloadAudio) {
+      tracker.beginStage('audio', activeAudioCues.length, activeAudioCues[0]);
+    }
+    const audioOpts = preloadAudio && tracker.active
+      ? {
+        ...audioOptions,
+        autoPreload: false,
+        onProgress: ({ index, path, bytesLoaded, bytesTotal, done }) => {
+          tracker.updateItem('audio', index, bytesLoaded, bytesTotal, done, path);
+        },
+      }
+      : audioOptions;
+    const audio = createAudioShell(audioCues, audioOpts);
     let gpu = createGpuShell(gl, canvas, audio, resolvedShaders, { mode2d });
     let contextLost = false;
 
-    const textureEntries = normalizeTextures(textures);
-
-    async function loadAllAssets(targetGpu) {
+    async function loadAllAssets(targetGpu, cachedManifest, trackProgress) {
       const tasks = [];
       if (fontUrl) {
+        if (trackProgress) tracker.beginStage('font', 1, fontUrl);
         tasks.push((async () => {
           const fontResp = await fetch(fontUrl);
           if (!fontResp.ok) throw new Error(`Loading ${fontUrl} failed (${fontResp.status}).`);
-          const fontBitmap = await createImageBitmap(await fontResp.blob(), {
+          const fontBuf = await readResponseBytes(fontResp, trackProgress && tracker.active ? (loaded, total) => {
+            tracker.updateItem('font', 0, loaded, total, false, fontUrl);
+          } : null);
+          const fontBlob = new Blob([fontBuf], { type: fontResp.headers?.get('content-type') || 'image/png' });
+          const fontBitmap = await createImageBitmap(fontBlob, {
             imageOrientation: 'none',
             colorSpaceConversion: 'none',
           });
           targetGpu.setTextureImage(0, fontBitmap, 3);
           fontBitmap.close();
+          if (trackProgress) {
+            tracker.updateItem('font', 0, fontBuf.byteLength, fontBuf.byteLength, true, fontUrl);
+          }
         })());
       }
+
+      const activeManifest = manifestUrl ? (cachedManifest || await fetchManifest(manifestUrl)) : null;
+      const manifestAssets = activeManifest ? activeManifest.assets : [];
+      const totalAssetItems = textureEntries.length + manifestAssets.length;
+      if (trackProgress && (manifestUrl || textureEntries.length > 0)) {
+        const firstLabel = textureEntries[0]?.url || manifestAssets[0]?.path || manifestUrl || 'assets';
+        tracker.beginStage('assets', totalAssetItems, firstLabel);
+      }
+
       if (textureEntries.length > 0) {
         tasks.push((async () => {
           const failures = [];
-          await Promise.all(textureEntries.map(async entry => {
+          await Promise.all(textureEntries.map(async (entry, texIdx) => {
             try {
               const id = Number(entry?.id);
               const url = entry?.url;
@@ -293,8 +694,12 @@ export async function bootGame(config) {
               }
               const texResp = await fetch(url);
               if (!texResp.ok) throw new Error(`HTTP ${texResp.status}`);
+              const texBuf = await readResponseBytes(texResp, trackProgress && tracker.active ? (loaded, total) => {
+                tracker.updateItem('assets', texIdx, loaded, total, false, url);
+              } : null);
               const premul = entry.premultiplyAlpha !== false && !entry.normal;
-              const bitmap = await createImageBitmap(await texResp.blob(), {
+              const texBlob = new Blob([texBuf], { type: texResp.headers?.get('content-type') || 'image/png' });
+              const bitmap = await createImageBitmap(texBlob, {
                 imageOrientation: 'none',
                 colorSpaceConversion: 'none',
                 premultiplyAlpha: premul ? 'premultiply' : 'none',
@@ -309,6 +714,9 @@ export async function bootGame(config) {
                 fixAlphaEdges: entry.fixAlphaEdges,
               });
               bitmap.close();
+              if (trackProgress) {
+                tracker.updateItem('assets', texIdx, texBuf.byteLength, texBuf.byteLength, true, url);
+              }
             } catch (err) {
               failures.push(`${entry?.url ?? entry?.id}: ${err instanceof Error ? err.message : String(err)}`);
             }
@@ -318,17 +726,26 @@ export async function bootGame(config) {
           }
         })());
       }
-      if (manifestUrl) {
+
+      if (manifestAssets.length > 0) {
+        const assetBaseIdx = textureEntries.length;
         tasks.push((async () => {
-          const manifestResp = await fetch(manifestUrl);
-          if (!manifestResp.ok) throw new Error(`Loading ${manifestUrl} failed (${manifestResp.status}).`);
-          const manifest = await manifestResp.json();
           const failures = [];
-          await Promise.all(manifest.map(async entry => {
+          await Promise.all(manifestAssets.map(async (entry, idx) => {
+            const itemIndex = assetBaseIdx + idx;
             try {
-              const loadOpts = typeof assetOptions === 'function'
+              const rawOpts = typeof assetOptions === 'function'
                 ? assetOptions(entry)
                 : { doubleSided: entry.doubleSided ?? false };
+              const loadOpts = typeof rawOpts === 'object' && rawOpts !== null
+                ? { ...rawOpts }
+                : { doubleSided: rawOpts };
+              const assetResp = await fetch(entry.path);
+              if (!assetResp.ok) throw new Error(`HTTP ${assetResp.status}`);
+              const buf = await readResponseBytes(assetResp, trackProgress && tracker.active ? (loaded, total) => {
+                tracker.updateItem('assets', itemIndex, loaded, total, false, entry.path);
+              } : null);
+              loadOpts.buffer = buf;
               const asset = await loadGlb(
                 gl,
                 entry.path,
@@ -337,6 +754,9 @@ export async function bootGame(config) {
                 loadOpts,
               );
               targetGpu.setAsset(entry.id, asset);
+              if (trackProgress) {
+                tracker.updateItem('assets', itemIndex, buf.byteLength, buf.byteLength, true, entry.path);
+              }
             } catch (err) {
               failures.push(`${entry.path}: ${err instanceof Error ? err.message : String(err)}`);
             }
@@ -346,10 +766,15 @@ export async function bootGame(config) {
           }
         })());
       }
+
+      if (trackProgress && tracker.active && preloadAudio) {
+        tasks.push(audio.preload());
+      }
+
       await Promise.all(tasks);
     }
 
-    await loadAllAssets(gpu);
+    await loadAllAssets(gpu, manifestData, true);
 
     canvas.addEventListener('webglcontextlost', e => {
       e.preventDefault();
@@ -360,7 +785,7 @@ export async function bootGame(config) {
     canvas.addEventListener('webglcontextrestored', async () => {
       try {
         gpu = createGpuShell(gl, canvas, audio, resolvedShaders, { mode2d });
-        await loadAllAssets(gpu);
+        await loadAllAssets(gpu, null, false);
         fnResetGpu?.(statePtr);
         if (window[globalName]) {
           window[globalName].assetsLoaded = gpu.getAssetCount();
@@ -560,6 +985,7 @@ export async function bootGame(config) {
       Object.assign(api, debugHooks({ blood, statePtr, gpu, audio, canvas }) || {});
     }
     window[globalName] = api;
+    tracker.finishReady();
 
     let lastTime = performance.now();
 

@@ -1574,3 +1574,18 @@ test "validate_shader_hooks_3d and validate_shader_hooks_2d preserve active GlCo
         ctx.gl.check_error("issue_46_after_validate_hooks")?
     }
 }
+
+test "parse_asset_manifest handles object manifests with shaders and unknown keys" {
+    let arr_json = "[{\"id\":0,\"path\":\"assets/crate.glb\",\"doubleSided\":false},{\"id\":1,\"path\":\"assets/grate.glb\",\"doubleSided\":\"gltf\"}]"
+    let arr_specs = parse_asset_manifest(std.bytes.of_str(arr_json))?
+    assert arr_specs.len() == 2u64
+    assert arr_specs[0u64].id == 0u32 && arr_specs[0u64].path == "assets/crate.glb"
+    assert arr_specs[1u64].id == 1u32 && arr_specs[1u64].double_sided == .Gltf
+
+    let obj_json = "{\"version\":1,\"assets\":[{\"id\":0,\"name\":\"crate\",\"path\":\"assets/crate.glb\",\"doubleSided\":true}],\"shaders\":[\"post_process.glsl\"],\"extra\":{\"ignored\":true}}"
+    let obj_specs = parse_asset_manifest(std.bytes.of_str(obj_json))?
+    assert obj_specs.len() == 1u64
+    assert obj_specs[0u64].id == 0u32
+    assert obj_specs[0u64].path == "assets/crate.glb"
+    assert obj_specs[0u64].double_sided == .Always
+}

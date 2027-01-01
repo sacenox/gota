@@ -167,10 +167,44 @@ function decodeImaAdpcmWav(decoder, arrayBuffer, wav) {
   return audioBuf;
 }
 
+async function readAudioResponse(resp, onBytes) {
+  if (!onBytes) return resp.arrayBuffer();
+  const rawLen = resp.headers?.get('content-length');
+  const parsedLen = rawLen !== null && rawLen !== undefined ? Number(rawLen) : 0;
+  const contentLen = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : 0;
+  if (!resp.body || typeof resp.body.getReader !== 'function') {
+    const buf = await resp.arrayBuffer();
+    const size = buf.byteLength;
+    onBytes(size, Math.max(contentLen, size));
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  onBytes(0, contentLen);
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onBytes(loaded, contentLen >= loaded ? contentLen : 0);
+    }
+  }
+  const out = new Uint8Array(loaded);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i], offset);
+    offset += chunks[i].byteLength;
+  }
+  return out.buffer;
+}
+
 export function createAudioShell(cueFiles = [], options = {}) {
   const cues = Array.isArray(cueFiles) ? cueFiles.slice() : [];
   const masterLevel = typeof options.masterGain === 'number' ? options.masterGain : DEFAULT_MASTER_GAIN;
   const debounceMs = typeof options.debounceMs === 'number' ? Math.max(0, options.debounceMs) : 0;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   let ctx = null;
   let masterGain = null;
   let unlocked = false;
@@ -221,11 +255,23 @@ export function createAudioShell(cueFiles = [], options = {}) {
 
   function preload() {
     if (preloadPromise) return preloadPromise;
-    if (cues.length === 0) return Promise.resolve();
+    const activeEntries = [];
+    for (let id = 0; id < cues.length; id++) {
+      if (cues[id]) activeEntries.push({ id, path: cues[id] });
+    }
+    if (activeEntries.length === 0) return Promise.resolve();
     const decoder = createDecodeContext();
-    if (!decoder) return Promise.resolve();
-    preloadPromise = Promise.all(cues.map(async (path, id) => {
-      if (!path) return;
+    if (!decoder) {
+      if (onProgress) {
+        for (let idx = 0; idx < activeEntries.length; idx++) {
+          onProgress({ index: idx, path: activeEntries[idx].path, bytesLoaded: 0, bytesTotal: 0, done: true });
+        }
+      }
+      return Promise.resolve();
+    }
+    preloadPromise = Promise.all(activeEntries.map(async ({ id, path }, index) => {
+      let lastLoaded = 0;
+      let lastTotal = 0;
       try {
         const resp = await fetch(path);
         if (!resp.ok) {
@@ -233,7 +279,13 @@ export function createAudioShell(cueFiles = [], options = {}) {
           failedCues.add(path);
           return;
         }
-        const arr = await resp.arrayBuffer();
+        const arr = await readAudioResponse(resp, onProgress ? (loaded, total) => {
+          lastLoaded = loaded;
+          lastTotal = total;
+          onProgress({ index, path, bytesLoaded: loaded, bytesTotal: total, done: false });
+        } : null);
+        lastLoaded = arr.byteLength;
+        lastTotal = Math.max(lastTotal, lastLoaded);
         const wav = parseWavHeader(arr);
         if (wav && wav.formatTag === 0x0011) {
           buffers[id] = decodeImaAdpcmWav(decoder, arr, wav);
@@ -244,6 +296,10 @@ export function createAudioShell(cueFiles = [], options = {}) {
       } catch (err) {
         console.warn(`[gota.audio] Failed to decode cue ${path}:`, err);
         failedCues.add(path);
+      } finally {
+        if (onProgress) {
+          onProgress({ index, path, bytesLoaded: lastLoaded, bytesTotal: Math.max(lastTotal, lastLoaded), done: true });
+        }
       }
     }));
     return preloadPromise;

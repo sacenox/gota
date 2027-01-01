@@ -48,10 +48,12 @@ Scene JSON files accept an array (or an object with `instances: [...]`) of entri
 Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset, rig, and per-part visibility bitmask constants (`pub const ASSET_<NAME>_PART_<NODE>: u32 = 1u32 << <idx>`) matching exact GLB mesh-node order from a declarative `assets.json` specification using web-root-relative paths (`"path": "assets/crate.glb"`):
 
 ```bash
-blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
+blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
 To locate each `.glb` for `PART_*` extraction, `gen-manifest` checks in order: `path` directly (absolute or cwd-relative), `parent(parent(manifest.json)) / path` (web root, e.g. `web/` + `assets/crate.glb`), `parent(manifest.json) / path`, and `parent(assets.json) / path`. Missing `.glb` files print a stderr warning instead of silently omitting `PART_*` constants. Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset`, `emit_draw_skinned_asset`, and `emit_draw_skinned_instanced_asset` to toggle sub-meshes without hardcoding bit indices.
+
+`gen-manifest` also scans the web root `shaders/` directory (or an explicit `--shaders-dir <dir>` CLI flag or `"shaders_dir"` field in `assets.json`) for the 6 shader hook files (`world_custom.glsl`, `glb_pre_sample.glsl`, `glb_custom.glsl`, `post_pbr.glsl`, `post_process.glsl`, `sprite2d_custom.glsl`). When that directory exists or gets configured explicitly, `manifest.json` writes `{ "assets": [...], "shaders": [...] }` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` fetches only active shader hooks with zero `404` responses while `Renderer3D.load_manifest_dir` reads `"assets"` and ignores extra keys.
 
 ### `pivots` and `pivots-pack`
 

@@ -219,9 +219,14 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
   const doubleSidedMode = typeof options === 'object' && options !== null
     ? (options.doubleSided ?? false)
     : options;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Loading ${url} failed with status ${response.status}.`);
-  const buffer = await response.arrayBuffer();
+  let buffer = typeof options === 'object' && options !== null && options.buffer instanceof ArrayBuffer
+    ? options.buffer
+    : null;
+  if (!buffer) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Loading ${url} failed with status ${response.status}.`);
+    buffer = await response.arrayBuffer();
+  }
   const header = new DataView(buffer);
   if (buffer.byteLength < 12 || header.getUint32(0, true) !== GLB_MAGIC) {
     throw new Error(`${url} holds invalid GLB magic.`);

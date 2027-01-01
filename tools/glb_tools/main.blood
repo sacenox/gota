@@ -49,11 +49,31 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
         return 0
     }
     if sub == "gen-manifest" {
-        if args.len() < 4 {
-            fail ToolError { message: "Usage: glb_tools gen-manifest <assets.json> <manifest.json> <bindings.blood>" }
+        let shaders_dir = ""
+        let pos: Vec<str> = []
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--shaders-dir" && i + 1u64 < args.len() {
+                shaders_dir = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--shaders-dir" {
+                fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] <assets.json> <manifest.json> <bindings.blood>" }
+            } else {
+                pos.push(a.clone())
+                i += 1u64
+            }
         }
-        let (ac, rc) = run_gen_manifest(args[1], args[2], args[3])?
-        std.sys.Stdio.write_out("Generated ${args[2]} ($ac assets) and ${args[3]} ($rc rigs)\n")?
+        if pos.len() != 3u64 {
+            fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] <assets.json> <manifest.json> <bindings.blood>" }
+        }
+        let (ac, rc) = run_gen_manifest(ManifestConfig {
+            spec_path: pos[0].clone()
+            out_manifest_path: pos[1].clone()
+            out_blood_path: pos[2].clone()
+            shaders_dir: move shaders_dir
+        })?
+        std.sys.Stdio.write_out("Generated ${pos[1]} ($ac assets) and ${pos[2]} ($rc rigs)\n")?
         return 0
     }
     if sub == "collision" {

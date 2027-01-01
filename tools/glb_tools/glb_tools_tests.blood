@@ -61,7 +61,7 @@ test "gen-manifest emits manifest.json and Blood bindings from declarative asset
         std.sys.write_text(rig_path, "{\"bone_count\":2,\"parents\":[-1,0],\"rest_heads\":[[0,0,0],[0,1,0]]}")?
         std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"ASSET_HERO\",\"name\":\"hero\",\"path\":\"models/hero.glb\",\"double_sided\":true}],\"rigs\":[{\"prefix\":\"HERO\",\"fn_prefix\":\"hero\",\"path\":\"$rig_json_path\"}]}")?
 
-        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        let (ac, rc) = run_gen_manifest(ManifestConfig { spec_path, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
         assert ac == 1 && rc == 1
         let mstat = std.sys.Fs.stat(out_manifest)?
         let bstat = std.sys.Fs.stat(out_blood)?
@@ -255,7 +255,7 @@ test "gen-manifest escapes quotes, backslashes, control characters, and non-ASCI
         let expected_path = "models\\hero.glb"
         std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"A\",\"name\":\"a\\\"b\\\\c\\ncaf\\u00e9\",\"path\":\"models\\\\hero.glb\",\"double_sided\":false}],\"rigs\":[]}")?
 
-        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        let (ac, rc) = run_gen_manifest(ManifestConfig { spec_path, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
         assert ac == 1 && rc == 0
         let mtxt = std.sys.Fs.read_text(out_manifest)?
         let mbytes = std.bytes.of_str(mtxt)
@@ -349,7 +349,7 @@ test "gen-manifest emits PART_* bitmask constants matching exact GLB node order"
         let out_blood = "$dir/assets_gen.blood"
         std.sys.write_text(spec_path, "{\"namespace\":\"courtyard\",\"assets\":[{\"const_name\":\"ASSET_BEACON\",\"name\":\"beacon\",\"path\":\"beacon.glb\",\"double_sided\":false}],\"rigs\":[]}")?
 
-        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        let (ac, rc) = run_gen_manifest(ManifestConfig { spec_path, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
         assert ac == 1u64 && rc == 0u64
 
         let btxt = std.sys.Fs.read_text(out_blood)?
@@ -381,12 +381,82 @@ test "gen-manifest resolves web-root-relative assets/foo.glb when manifest write
         let out_blood = "$dir/game/assets_gen.blood"
         std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"ASSET_FOO\",\"name\":\"foo\",\"path\":\"assets/foo.glb\",\"double_sided\":false}],\"rigs\":[]}")?
 
-        let (ac, rc) = run_gen_manifest(spec_path, out_manifest, out_blood)?
+        let (ac, rc) = run_gen_manifest(ManifestConfig { spec_path, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
         assert ac == 1u64 && rc == 0u64
 
         let btxt = std.sys.Fs.read_text(out_blood)?
         assert btxt.contains("pub const ASSET_FOO: u32 = 0\n")
         assert btxt.contains("pub const ASSET_FOO_PART_CHASSIS: u32 = 1u32 << 0\n")
         assert btxt.contains("pub const ASSET_FOO_PART_VISOR: u32 = 1u32 << 1\n")
+    }
+}
+
+test "gen-manifest discovers existing shader hooks under web/shaders, --shaders-dir, and assets.json shaders_dir" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-shaders-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let assets_dir = std.path.join(std.path.join(dir, "web"), "assets")
+        let shaders_dir = std.path.join(std.path.join(dir, "web"), "shaders")
+        std.sys.Fs.make_dir_all(assets_dir)?
+        std.sys.Fs.make_dir_all(shaders_dir)?
+        std.sys.write_text(std.path.join(shaders_dir, "post_process.glsl"), "vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { return color; }\n")?
+        std.sys.write_text(std.path.join(shaders_dir, "ignored_helper.glsl"), "float helper() { return 1.0; }\n")?
+
+        let spec_path = std.path.join(dir, "assets.json")
+        let out_manifest = std.path.join(assets_dir, "manifest.json")
+        let out_blood = std.path.join(std.path.join(dir, "game"), "assets_gen.blood")
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"ASSET_CRATE\",\"name\":\"crate\",\"path\":\"assets/crate.glb\",\"double_sided\":false}],\"rigs\":[]}")?
+
+        let (ac, rc) = run_gen_manifest(ManifestConfig { spec_path: spec_path.clone(), out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+        assert ac == 1u64 && rc == 0u64
+
+        let mbytes = std.sys.Fs.read(out_manifest)?
+        let root = std.json.Cursor.new(mbytes.view_of())
+        assert root.kind()? == .Object
+        let assets_cur = root.field("assets")?
+        let .Some(a0) = assets_cur.next_elem()? else { assert false; return }
+        assert a0.field("path")?.as_str()? == "assets/crate.glb"
+        let shaders_cur = root.field("shaders")?
+        let found: Vec<str> = []
+        while shaders_cur.next_elem()? is .Some(sh) {
+            found.push(sh.as_str()?)
+        }
+        assert found.len() == 1u64
+        assert found[0u64] == "post_process.glsl"
+
+        let custom_dir = std.path.join(dir, "custom_fx")
+        std.sys.Fs.make_dir_all(custom_dir)?
+        std.sys.write_text(std.path.join(custom_dir, "world_custom.glsl"), "bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec4 color, vec3 emissive, float time, out vec4 result) { result = vec4(0.0); return false; }\n")?
+        std.sys.write_text(std.path.join(custom_dir, "post_pbr.glsl"), "vec3 evalPostPbr(int shadingId, vec3 lit, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec3 albedo, float ao, float metallic, float roughness, float shadow, float time, float isSkinned) { return lit; }\n")?
+
+        let out_manifest2 = std.path.join(assets_dir, "manifest_cli.json")
+        let _ = run_gen_manifest(ManifestConfig { spec_path: spec_path.clone(), out_manifest_path: out_manifest2.clone(), out_blood_path: out_blood.clone(), shaders_dir: custom_dir.clone() })?
+        let mbytes2 = std.sys.Fs.read(out_manifest2)?
+        let root2 = std.json.Cursor.new(mbytes2.view_of())
+        let sh_cur2 = root2.field("shaders")?
+        let found2: Vec<str> = []
+        while sh_cur2.next_elem()? is .Some(sh) {
+            found2.push(sh.as_str()?)
+        }
+        assert found2.len() == 2u64
+        assert found2[0u64] == "world_custom.glsl"
+        assert found2[1u64] == "post_pbr.glsl"
+
+        let spec_with_dir = std.path.join(dir, "assets_with_shaders.json")
+        let custom_json = json_path_str(custom_dir)
+        std.sys.write_text(spec_with_dir, "{\"namespace\":\"demo\",\"shaders_dir\":\"$custom_json\",\"assets\":[],\"rigs\":[]}")?
+        let out_manifest3 = std.path.join(assets_dir, "manifest_spec.json")
+        let _ = run_gen_manifest(ManifestConfig { spec_path: spec_with_dir, out_manifest_path: out_manifest3.clone(), out_blood_path: out_blood, shaders_dir: "" })?
+        let mbytes3 = std.sys.Fs.read(out_manifest3)?
+        let root3 = std.json.Cursor.new(mbytes3.view_of())
+        let sh_cur3 = root3.field("shaders")?
+        let count3: u64 = 0u64
+        while sh_cur3.next_elem()? is .Some(_) {
+            count3 += 1u64
+        }
+        assert count3 == 2u64
     }
 }

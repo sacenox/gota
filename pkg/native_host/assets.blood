@@ -394,45 +394,61 @@ pub struct ManifestAssetSpec {
 
 pub fn parse_asset_manifest(json_bytes: [u8]) -> Vec<ManifestAssetSpec> fails { HostError } {
     let out: Vec<ManifestAssetSpec> = []
+    let valid_root = true
     let parsed: Result<(), std.json.Bad> = try {
-        let cur = std.json.Cursor.new(json_bytes)
-        while true {
-            match cur.next_elem()? {
-                .Some(el) => {
-                    let has_id = false
-                    let id: u32 = 0u32
-                    match el.opt_field("id")? {
-                        .Some(idf) => {
-                            if idf.kind()? == std.json.Kind.Number {
-                                let v = idf.as_u64()?
-                                if v <= std.u32.MAX.to_u64() {
-                                    id = v.to_u32()
-                                    has_id = true
+        let root = std.json.Cursor.new(json_bytes)
+        let root_kind = root.kind()?
+        let arr_opt: Option<std.json.Cursor> = if root_kind == .Array {
+            .Some(root)
+        } else if root_kind == .Object {
+            root.opt_field("assets")?
+        } else {
+            valid_root = false
+            .None
+        }
+        if arr_opt is .Some(arr) {
+            let cur = arr
+            while true {
+                match cur.next_elem()? {
+                    .Some(el) => {
+                        let has_id = false
+                        let id: u32 = 0u32
+                        match el.opt_field("id")? {
+                            .Some(idf) => {
+                                if idf.kind()? == std.json.Kind.Number {
+                                    let v = idf.as_u64()?
+                                    if v <= std.u32.MAX.to_u64() {
+                                        id = v.to_u32()
+                                        has_id = true
+                                    }
                                 }
                             }
+                            .None => {}
                         }
-                        .None => {}
-                    }
-                    let path = el.str_or("path", "")?
-                    let ds = DoubleSidedMode.Off
-                    match el.opt_field("doubleSided")? {
-                        .Some(df) => {
-                            let k = df.kind()?
-                            if k == std.json.Kind.Bool {
-                                ds = if df.as_bool()? { .Always } else { .Off }
-                            } else if k == std.json.Kind.Str {
-                                if df.as_str()? == "gltf" { ds = .Gltf }
+                        let path = el.str_or("path", "")?
+                        let ds = DoubleSidedMode.Off
+                        match el.opt_field("doubleSided")? {
+                            .Some(df) => {
+                                let k = df.kind()?
+                                if k == std.json.Kind.Bool {
+                                    ds = if df.as_bool()? { .Always } else { .Off }
+                                } else if k == std.json.Kind.Str {
+                                    if df.as_str()? == "gltf" { ds = .Gltf }
+                                }
                             }
+                            .None => {}
                         }
-                        .None => {}
+                        if has_id && path.len() > 0u64 {
+                            out.push(ManifestAssetSpec { id, path: move path, double_sided: ds })
+                        }
                     }
-                    if has_id && path.len() > 0u64 {
-                        out.push(ManifestAssetSpec { id, path: move path, double_sided: ds })
-                    }
+                    .None => break
                 }
-                .None => break
             }
         }
+    }
+    if !valid_root {
+        fail HostError.MalformedPng { detail: "invalid asset manifest.json" }
     }
     match parsed {
         .Ok(_) => out

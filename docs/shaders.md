@@ -1,19 +1,19 @@
 # Gota Custom Shader & Rendering Contract
 
-`web/gpu.js` and `pkg/native_host` accept optional GLSL ES 3.00 hook snippets through `bootGame({ shadersDir })` / `bootGame({ shaders })` and `ShaderHooks.load_dir(dir)`. Games inject custom material, sprite, and full-screen post-processing logic without editing or forking `web/gpu.js` or `pkg/native_host`.
+`web/gpu.js` and `pkg/native_host` accept optional GLSL ES 3.00 hook snippets through `bootGame({ shaders })`, `bootGame({ shadersDir, shaderFiles })`, `bootGame({ manifestUrl, shadersDir })` (using `shaders` recorded by `glb_tools gen-manifest`), and `ShaderHooks.load_dir(dir)`. Games inject custom material, sprite, and full-screen post-processing logic without editing or forking `web/gpu.js` or `pkg/native_host`.
 
 ## Hook Points
 
-Pass any subset of these keys inside `shaders` (or place matching `.glsl` files inside `shadersDir`):
+Pass any subset of these keys inside `shaders` (inline GLSL or `.glsl` file URLs), list filenames in `shaderFiles`, or let `glb_tools gen-manifest` record present files from `web/shaders/` into `manifest.json` so browsers fetch only active hooks with zero `404` requests:
 
-| Key | Target Program | Runs When |
-| :--- | :--- | :--- |
-| `worldCustomFs` | `world3d` (procedural meshes) | `shadingId >= 16` (`gota.render.SHADING_CUSTOM_0..N`) |
-| `glbPreSampleFs` | `glb3d`, `glbInst3d`, `glbSkin3d` | Start of `main()`, before texture sampling |
-| `glbCustomFs` | `glb3d`, `glbInst3d`, `glbSkin3d` | After texture/normal sampling when `shadingId >= 16` |
-| `postPbrHook` | `glb3d`, `glbInst3d`, `glbSkin3d` | End of built-in `SHADING_PBR` before atmospheric fog and `fragColor` output |
-| `postProcessFs` | `postComposite` (3D and 2D full-screen composite) | Final composite pass over the full frame (skybox + world + GLB + bloom + outlines + vignette + `CMD_POST_GRADE`) |
-| `sprite2dCustomFs` | `sprite2d` (2D instanced sprites) | End of 2D sprite lighting/flash pass before `fragColor` output |
+| Key (`shaders` / `web/gpu.js`) | Canonical Key | Shared File | Target Program | Runs When |
+| :--- | :--- | :--- | :--- | :--- |
+| `worldCustomFs` | `world_custom` | `world_custom.glsl` | `world3d` (procedural meshes) | `shadingId >= 16` (`gota.render.SHADING_CUSTOM_0..N`) |
+| `glbPreSampleFs` | `glb_pre_sample` | `glb_pre_sample.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | Start of `main()`, before texture sampling |
+| `glbCustomFs` | `glb_custom` | `glb_custom.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | After texture/normal sampling when `shadingId >= 16` |
+| `postPbrHook` | `post_pbr` | `post_pbr.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | End of built-in `SHADING_PBR` before atmospheric fog and `fragColor` output |
+| `postProcessFs` | `post_process` | `post_process.glsl` | `postComposite` (3D and 2D full-screen composite) | Final composite pass over the full frame (skybox + world + GLB + bloom + outlines + vignette + `CMD_POST_GRADE`) |
+| `sprite2dCustomFs` | `sprite2d_custom` | `sprite2d_custom.glsl` | `sprite2d` (2D instanced sprites) | End of 2D sprite lighting/flash pass before `fragColor` output |
 
 ## Hook Signatures
 
@@ -283,4 +283,4 @@ Every frame resets lighting uniforms to neutral defaults. Commands override them
 | `post_process_fs` | `postProcessFs` | `post_process.glsl` | `postComposite` (`Renderer3D` and `Renderer2D`) |
 | `sprite2d_custom_fs` | `sprite2dCustomFs` | `sprite2d_custom.glsl` | `sprite2d` (`Renderer2D` and `web/gpu.js`) |
 
-`Renderer3D` binds `vIsSkinned` across static, instanced, and skinned GLB vertex shaders and supplies `uResolution`, `uTime`, `uExposure`, and `uVignette` inside `postComposite`, matching `web/gpu.js`. `examples/sandbox/` shares one `examples/sandbox/web/shaders/world_custom.glsl` file across both `examples/sandbox/web/main.js` (`shadersDir: 'shaders'`) and `examples/sandbox/native/main.blood` (`ShaderHooks.load_dir`).
+`Renderer3D` binds `vIsSkinned` across static, instanced, and skinned GLB vertex shaders and supplies `uResolution`, `uTime`, `uExposure`, and `uVignette` inside `postComposite`, matching `web/gpu.js`. `examples/sandbox/` shares one `examples/sandbox/web/shaders/world_custom.glsl` file across both `examples/sandbox/web/main.js` (`shaders: { world_custom: 'shaders/world_custom.glsl' }`) and `examples/sandbox/native/main.blood` (`ShaderHooks.load_dir`).

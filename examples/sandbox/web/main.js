@@ -5,5 +5,5 @@ bootGame({
   ffiPrefix: 'sandbox',
   fontUrl: 'textures/font-sdf.png',
   audioCues: [null, 'audio/click.wav'],
-  shadersDir: 'shaders',
+  shaders: { world_custom: 'shaders/world_custom.glsl' },
 });

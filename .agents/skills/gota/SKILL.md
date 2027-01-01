@@ -16,7 +16,7 @@ Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm3
 | :--- | :--- |
 | Node, npm, Vite, Three.js, Pixi, React | Zero-dependency `web/{shell,gpu,glb,audio,net}.js` via `scripts/sync-web.sh` |
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
-| Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shadersDir })` and `ShaderHooks.load_dir` |
+| Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shaders })`, `shaderFiles`, or `gen-manifest` + `shadersDir`, and native `ShaderHooks.load_dir` |
 | Python or Node scripts for glTF manifests/collision/pivots/textures, fonts, or WAV QA | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
 | Python (`bpy`, `scipy`, `numpy`) scripts for procedural 3D or audio pipelines | Optional `anomalyco/baku` (`ba`, [references/3d-assets.md](references/3d-assets.md)) or `anomalyco/blood-sound` ([references/audio-and-qa.md](references/audio-and-qa.md)) |
 | `#00FF00` chroma-green sprite backgrounds or binary alpha erosion | Pure `#FFFFFF` white background, smooth analytical AA, `2048x2048` atlases, and `fix_alpha_edges` |
@@ -83,8 +83,12 @@ bootGame({
   fontUrl: 'textures/font-sdf.png',
   shadersDir: 'shaders',
   audioCues: [null, 'audio/click.wav'],
+  onProgress({ stage, ratio, label }) {
+  },
 });
 ```
+
+Avoid browser `404` console noise for unused shader hooks by passing `shaders: { post_process: 'shaders/post_process.glsl' }`, passing `shadersDir: 'shaders', shaderFiles: ['post_process.glsl']`, or generating `manifest.json` with `glb_tools gen-manifest` (which records present `web/shaders/*.glsl` hooks under `"shaders"`). Pass optional `onProgress({ stage, loaded, total, bytesLoaded, bytesTotal, ratio, label })` to drive a page loader smoothly across `'wasm'`, `'shaders'`, `'font'`, `'assets'`, `'audio'`, and `'ready'`.
 
 ### Required & Optional WASM FFI Exports
 

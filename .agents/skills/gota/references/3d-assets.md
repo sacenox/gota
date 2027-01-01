@@ -21,10 +21,10 @@ The generated `.blood` file contains zero comments (`caps: []`) and exports `COL
 Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` using web-root-relative paths (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
 
 ```bash
-blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
+blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
-`gen-manifest` resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order.
+`gen-manifest` resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order. It also scans the web root `shaders/` directory (or `--shaders-dir` / `"shaders_dir"` in `assets.json`) for the 6 shader hook filenames and records found hooks under `"shaders"` in `manifest.json` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` loads only active shaders with zero `404` requests.
 
 ### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
 
