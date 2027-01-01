@@ -187,6 +187,10 @@ EOF
     emit_dep "gota.sprite" "sprite"
   else
     emit_dep "gota.camera" "camera"
+    emit_dep "gota.physics" "physics"
+    emit_dep "gota.nav" "nav"
+    emit_dep "gota.rig" "rig"
+    emit_dep "gota.gltf" "gltf"
   fi
   cat <<'EOF'
     ]
@@ -1053,3 +1057,6 @@ chmod 0755 "$DEST/scripts/build.sh"
 
 printf 'Scaffolded %s (%s) -> %s\n' "$PROJ_NAME" "$MODE" "$DEST"
 printf 'Next: cd %s && blood pkg lock && blood check && blood test && ./scripts/build.sh\n' "$DEST"
+if [ "$MODE" = "3d" ]; then
+  printf 'Asset tools (run from a gota checkout): cd %s && blood run gota.glb_tools.main -- <subcommand> ...\n' "$REPO_ROOT"
+fi

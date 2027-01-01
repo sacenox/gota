@@ -4,7 +4,7 @@ Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, i
 
 ## `gota.glb_tools` CLI Recipes
 
-Every `gota.glb_tools` command writes atomically with `0644` permissions so static web servers serve generated assets without manual `chmod`. Run `blood run gota.glb_tools.main` from a `gota` checkout and pass paths to your game files.
+Every `gota.glb_tools` command writes atomically with `0644` permissions so static web servers serve generated assets without manual `chmod`. Always run `blood run gota.glb_tools.main -- ...` from a `gota` checkout and pass paths to your external game files. Running it inside a game workspace fails with `expected exactly one build entry` because `gota.glb_tools` lives in the `gota` workspace.
 
 ### 1. Collision Extraction (`collision` + `.gcol`)
 
@@ -14,7 +14,7 @@ Extract world-space triangles from a single `.glb` or a JSON scene instance list
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game
 ```
 
-The generated `.blood` file contains zero comments (`caps: []`) and exports `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)` for direct compilation into both WASM and native `game/`. For runtime binary loading, read `.gcol` (`GCOL_MAGIC`, 16-byte header + 40 bytes/triangle) via `std.sys.Fs.read` on native (or fetch inside `bootGame({ onInit })` into a WASM export on web), decode with `gota.physics.load_collision_bin(bytes, mut tris)`, and build a flat BVH with `Bvh.build` + `Bvh.export_into_checked`.
+The generated `.blood` file contains zero comments (`caps: []`) and exports `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)` for direct compilation into both WASM and native `game/`. For runtime binary loading, read `.gcol` (`GCOL_MAGIC`, 16-byte header + 40 bytes/triangle) via `std.sys.Fs.read` on native (or fetch inside `bootGame({ onInit })` into a WASM export on web), and load directly into fixed `@repr(C)` buffers with fail-loud `gota.physics.load_col_bin_into(bytes, mut nodes, mut tris)` (or decode with `load_collision_bin`, build with `Bvh.build`, and export via `Bvh.export_into_exact`). Undersized slices fail with `ColError.BufferTooSmall { needed_tris, needed_nodes }` instead of silently truncating collision geometry.
 
 ### 2. Asset Manifest & Blood Bindings (`gen-manifest`)
 

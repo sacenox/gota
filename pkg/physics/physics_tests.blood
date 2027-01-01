@@ -522,3 +522,137 @@ test "step_sphere_slices rejects non-finite and negative dt without mutating sta
     assert r3.substeps == 0 && r3.contacts == 0
     assert body.pos.y == 2.0 && body.vel.y == 0.0
 }
+
+test "export_into_exact and load_col_bin_into fail loud with exact counts on undersized buffers and succeed when sized" {
+    let src = Vec.new<Tri>()
+    for i in 0u32..8u32 {
+        let z0 = -(i.to_f32() * 2.0)
+        let z1 = z0 - 2.0
+        let (t0, t1) = make_quad_tris(
+            gota.math.vec3(-4.0, 0.0, z0),
+            gota.math.vec3(4.0, 0.0, z0),
+            gota.math.vec3(4.0, 0.0, z1),
+            gota.math.vec3(-4.0, 0.0, z1),
+            SURFACE_HIGH_GRIP,
+            -1,
+        )
+        src.push(t0)
+        src.push(t1)
+    }
+    let bvh = Bvh.build(src.view_of())
+    let (need_n, need_t) = bvh.counts()
+    assert need_n > 1u64 && need_t == 16u64
+
+    let big_nodes = [EMPTY_BVH_NODE; 32]
+    let big_tris = [EMPTY_TRI; 32]
+    let small_nodes = [EMPTY_BVH_NODE; 2]
+    let small_tris = [EMPTY_TRI; 4]
+
+    match try bvh.export_into_exact(mut small_nodes, mut big_tris) {
+        .Err(ColError.BufferTooSmall { needed_tris, needed_nodes }) => {
+            assert needed_tris == need_t.to_u32()
+            assert needed_nodes == need_n.to_u32()
+        }
+        _ => assert false
+    }
+
+    match try bvh.export_into_exact(mut big_nodes, mut small_tris) {
+        .Err(ColError.BufferTooSmall { needed_tris, needed_nodes }) => {
+            assert needed_tris == need_t.to_u32()
+            assert needed_nodes == need_n.to_u32()
+        }
+        _ => assert false
+    }
+
+    match try bvh.export_into_exact(mut small_nodes, mut small_tris) {
+        .Err(ColError.BufferTooSmall { needed_tris, needed_nodes }) => {
+            assert needed_tris == need_t.to_u32()
+            assert needed_nodes == need_n.to_u32()
+        }
+        _ => assert false
+    }
+
+    let exact_nodes = Vec.filled<BvhNode>(need_n, EMPTY_BVH_NODE)
+    let exact_tris = Vec.filled<Tri>(need_t, EMPTY_TRI)
+    let (en, et) = bvh.export_into_exact(mut exact_nodes.slice_mut(0u64, need_n), mut exact_tris.slice_mut(0u64, need_t))?
+    assert en == need_n && et == need_t
+
+    let bin = encode_collision_bin(src.view_of())
+
+    match try load_col_bin_into(bin.view_of(), mut small_nodes, mut big_tris) {
+        .Err(ColError.BufferTooSmall { needed_tris, needed_nodes }) => {
+            assert needed_tris == need_t.to_u32()
+            assert needed_nodes == need_n.to_u32()
+        }
+        _ => assert false
+    }
+
+    match try load_col_bin_into(bin.view_of(), mut big_nodes, mut small_tris) {
+        .Err(ColError.BufferTooSmall { needed_tris, needed_nodes }) => {
+            assert needed_tris == need_t.to_u32()
+            assert needed_nodes == need_n.to_u32()
+        }
+        _ => assert false
+    }
+
+    let (ln, lt) = load_col_bin_into(bin.view_of(), mut big_nodes, mut big_tris)?
+    assert ln == need_n && lt == need_t
+    let .Some(hit) = bvh_raycast_slices(big_nodes[0u64..ln], big_tris[0u64..lt], gota.math.vec3(0.0, 4.0, -9.0), gota.math.vec3(0.0, -1.0, 0.0), 10.0) else {
+        assert false
+        return
+    }
+    assert gota.math.absf(hit.t - 4.0) < 1.0e-4
+    assert hit.surface_id == SURFACE_HIGH_GRIP
+
+    let empty_tris: [Tri; 0] = []
+    let empty_bin = encode_collision_bin(empty_tris)
+    let (zero_n, zero_t) = load_col_bin_into(empty_bin.view_of(), mut small_nodes, mut small_tris)?
+    assert zero_n == 0u64 && zero_t == 0u64
+
+    let short_hdr: [u8; 8] = [0u8; 8]
+    match try load_col_bin_into(short_hdr, mut big_nodes, mut big_tris) {
+        .Err(e) => assert e == ColError.TruncatedBuffer
+        .Ok(_) => assert false
+    }
+
+    let bad_magic = Vec.with_capacity<u8>(bin.len())
+    for i in 0u64..bin.len() { bad_magic.push(bin[i]) }
+    bad_magic[0u64] = 0u8
+    match try load_col_bin_into(bad_magic.view_of(), mut big_nodes, mut big_tris) {
+        .Err(e) => assert e == ColError.InvalidMagic
+        .Ok(_) => assert false
+    }
+
+    let bad_ver = Vec.with_capacity<u8>(bin.len())
+    for i in 0u64..bin.len() { bad_ver.push(bin[i]) }
+    bad_ver[4u64] = 99u8
+    match try load_col_bin_into(bad_ver.view_of(), mut big_nodes, mut big_tris) {
+        .Err(e) => assert e == ColError.UnsupportedVersion
+        .Ok(_) => assert false
+    }
+
+    let trailing = Vec.with_capacity<u8>(bin.len() + 1u64)
+    for i in 0u64..bin.len() { trailing.push(bin[i]) }
+    trailing.push(0u8)
+    match try load_col_bin_into(trailing.view_of(), mut big_nodes, mut big_tris) {
+        .Err(e) => assert e == ColError.TrailingBytes
+        .Ok(_) => assert false
+    }
+
+    let trunc_body = bin[0u64..(bin.len() - 4u64)]
+    match try load_col_bin_into(trunc_body, mut big_nodes, mut big_tris) {
+        .Err(e) => assert e == ColError.TruncatedBuffer
+        .Ok(_) => assert false
+    }
+
+    let nan_bin = Vec.with_capacity<u8>(bin.len())
+    for i in 0u64..bin.len() { nan_bin.push(bin[i]) }
+    nan_bin[GCOL_HEADER_BYTES] = 0xFFu8
+    nan_bin[GCOL_HEADER_BYTES + 1u64] = 0xFFu8
+    nan_bin[GCOL_HEADER_BYTES + 2u64] = 0xFFu8
+    nan_bin[GCOL_HEADER_BYTES + 3u64] = 0x7Fu8
+    match try load_col_bin_into(nan_bin.view_of(), mut big_nodes, mut big_tris) {
+        .Err(e) => assert e == ColError.InvalidFloat
+        .Ok(_) => assert false
+    }
+}

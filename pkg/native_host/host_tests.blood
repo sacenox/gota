@@ -1589,3 +1589,74 @@ test "parse_asset_manifest handles object manifests with shaders and unknown key
     assert obj_specs[0u64].path == "assets/crate.glb"
     assert obj_specs[0u64].double_sided == .Always
 }
+
+test "parse_host_cli_ext collects custom game flags alongside host flags while parse_host_cli stays strict" {
+    let mixed = [
+        "--display", "headless",
+        "--view", "plaza",
+        "--frames", "30",
+        "--shot", "2",
+        "--debug",
+        "--audio", "null",
+        "--yaw=-1.5",
+    ]
+    let strict_failed = match (try parse_host_cli(mixed)) {
+        .Err(HostUtilError { message }) => message.contains("--view")
+        .Ok(_) => false
+    }
+    assert strict_failed
+
+    let ext = parse_host_cli_ext(mixed)?
+    assert ext.cli.display == .Headless
+    assert ext.cli.audio == .Null
+    assert ext.cli.frames == 30u64
+    assert !ext.cli.vsync
+    assert ext.extra_args.len() == 6u64
+
+    let extra = ext.extra_args.view_of()
+    match extra_flag_value(extra, "--view") {
+        .Some(v) => assert v == "plaza"
+        .None => assert false
+    }
+    match extra_flag_value(extra, "--shot") {
+        .Some(v) => assert v == "2"
+        .None => assert false
+    }
+    match extra_flag_value(extra, "--yaw") {
+        .Some(v) => assert v == "-1.5"
+        .None => assert false
+    }
+    assert extra_flag_value(extra, "--missing") is .None
+    assert has_extra_flag(extra, "--debug")
+    assert !has_extra_flag(extra, "--wireframe")
+    assert !has_extra_flag(extra, "--yaw")
+
+    let override_ext = parse_host_cli_ext(["--view", "gate", "--view", "hall", "--display", "headless", "--", "--frames", "99", "--seed", "-42"])?
+    assert override_ext.cli.display == .Headless
+    assert override_ext.cli.frames == 0u64
+    let oextra = override_ext.extra_args.view_of()
+    match extra_flag_value(oextra, "--view") {
+        .Some(v) => assert v == "hall"
+        .None => assert false
+    }
+    match extra_flag_value(oextra, "--frames") {
+        .Some(v) => assert v == "99"
+        .None => assert false
+    }
+    match extra_flag_value(oextra, "--seed") {
+        .Some(v) => assert v == "-42"
+        .None => assert false
+    }
+
+    let missing_host_val = match (try parse_host_cli_ext(["--view", "plaza", "--frames"])) {
+        .Err(HostUtilError { message }) => message.contains("--frames")
+        .Ok(_) => false
+    }
+    assert missing_host_val
+
+    let bad_host_val = match (try parse_host_cli_ext(["--display", "bogus", "--view", "plaza"])) {
+        .Err(HostUtilError { message }) => message.contains("unsupported display backend")
+        .Ok(_) => false
+    }
+    assert bad_host_val
+}

@@ -151,6 +151,28 @@ pub fn Bvh.export_into_checked(bvh: Bvh, mut nodes_out: [BvhNode], mut tris_out:
     BvhExportResult { nodes: need_n, tris: need_t, truncated: false }
 }
 
+pub fn Bvh.export_into_exact(
+    bvh: Bvh,
+    mut nodes_out: [BvhNode],
+    mut tris_out: [Tri],
+) -> (u64, u64) fails { ColError } {
+    let need_n = bvh.nodes.len()
+    let need_t = bvh.tris.len()
+    if need_n > nodes_out.len || need_t > tris_out.len {
+        fail ColError.BufferTooSmall {
+            needed_tris: need_t.to_u32()
+            needed_nodes: need_n.to_u32()
+        }
+    }
+    for i in 0u64..need_n {
+        nodes_out[i] = bvh.nodes[i]
+    }
+    for i in 0u64..need_t {
+        tris_out[i] = bvh.tris[i]
+    }
+    (need_n, need_t)
+}
+
 pub fn bvh_query_aabb_slices(
     nodes: [BvhNode],
     tris: [Tri],
