@@ -42,6 +42,23 @@ pub struct WlInterface {
 }
 
 @repr(C) @derive(Copy)
+pub struct WlCursorImage {
+    pub width: u32
+    pub height: u32
+    pub hotspot_x: u32
+    pub hotspot_y: u32
+    pub delay: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct WlCursor {
+    pub image_count: u32
+    pub pad0: u32
+    pub images: u64
+    pub name: u64
+}
+
+@repr(C) @derive(Copy)
 pub struct WinPoint {
     pub x: i32
     pub y: i32
@@ -179,6 +196,11 @@ pub shareable extern service WindowSys {
     @indirect fn wl_egl_window_create(fp: u64, surface: u64, width: i32, height: i32) -> u64
     @indirect fn wl_egl_window_resize(fp: u64, egl_window: u64, width: i32, height: i32, dx: i32, dy: i32)
     @indirect fn wl_egl_window_destroy(fp: u64, egl_window: u64)
+
+    @indirect fn wl_cursor_theme_load(fp: u64, name: u64, size: i32, shm: u64) -> u64
+    @indirect fn wl_cursor_theme_destroy(fp: u64, theme: u64)
+    @indirect fn wl_cursor_theme_get_cursor(fp: u64, theme: u64, name: std.ffi.CStr) -> u64
+    @indirect fn wl_cursor_image_get_buffer(fp: u64, image: u64) -> u64
 
     @indirect fn xkb_context_new(fp: u64, flags: u32) -> u64
     @indirect fn xkb_context_unref(fp: u64, ctx: u64)

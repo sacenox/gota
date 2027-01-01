@@ -256,3 +256,42 @@ test "wayland protocol interface tables allocate, populate, and free cleanly" {
         assert tables.viewport == 0u64
     }
 }
+
+test "x11 and wayland cursor shape helpers and mouse-mode visibility restore preserve active shape" {
+    assert x11_cursor_font_id(.Default) == 68u32
+    assert x11_cursor_font_id(.Pointer) == 60u32
+    assert x11_cursor_font_id(.Grabbing) == 52u32
+
+    let def_names = wl_cursor_theme_names(.Default)
+    assert def_names[0u64] == "left_ptr"
+    let ptr_names = wl_cursor_theme_names(.Pointer)
+    assert ptr_names[0u64] == "pointer" && ptr_names[2u64] == "left_ptr"
+    let grab_names = wl_cursor_theme_names(.Grabbing)
+    assert grab_names[0u64] == "grabbing" && grab_names[2u64] == "left_ptr"
+
+    provide { std.Unsafe, std.sys.Env.Empty, Dl, WindowSys } {
+        let win = Window.open(WindowDesc {
+            title: "Cursor Restore"
+            width: 320
+            height: 240
+            backend: .Headless
+        })?
+        win.set_cursor_shape(.Pointer)
+        assert win.cursor_shape() == .Pointer
+        win.set_mouse_mode(.Hidden)
+        assert win.mouse_mode() == .Hidden
+        assert win.cursor_shape() == .Pointer
+        win.set_mouse_mode(.Visible)
+        assert win.mouse_mode() == .Visible
+        assert win.cursor_shape() == .Pointer
+
+        win.set_cursor_shape(.Grabbing)
+        win.set_mouse_mode(.Captured)
+        assert win.mouse_mode() == .Captured
+        assert win.cursor_shape() == .Grabbing
+        win.set_mouse_mode(.Visible)
+        assert win.mouse_mode() == .Visible
+        assert win.cursor_shape() == .Grabbing
+        win.close()
+    }
+}

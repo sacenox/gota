@@ -933,3 +933,439 @@ test "Renderer3D executes v0.10 IBL, specular AO, SSAO, TANGENT normal maps, 5-m
         ctx.gl.delete_texture(out_tex)
     }
 }
+
+test "jpeg decoder rejects over-subscribed DHT tables and unbounded dimensions without OOB or OOM" {
+    let bad_dht_1bit: [u8; 24] = [
+        0xFFu8, 0xD8u8,
+        0xFFu8, 0xC4u8, 0x00u8, 0x16u8, 0x00u8,
+        3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8,
+    ]
+    let full_bad1 = std.bytes.Bytes.with_capacity(32u64)
+    full_bad1.push_bytes(bad_dht_1bit)
+    full_bad1.push_byte(1u8)
+    full_bad1.push_byte(2u8)
+    let r1 = match (try decode_jpeg(full_bad1.view_of())) {
+        .Err(HostError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert r1
+
+    let bad_dht_multi = std.bytes.Bytes.with_capacity(32u64)
+    bad_dht_multi.push_bytes([0xFFu8, 0xD8u8, 0xFFu8, 0xC4u8, 0x00u8, 0x16u8, 0x00u8])
+    bad_dht_multi.push_bytes([2u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    bad_dht_multi.push_bytes([0u8, 1u8, 2u8])
+    let r2 = match (try decode_jpeg(bad_dht_multi.view_of())) {
+        .Err(HostError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert r2
+
+    let huge_jpeg = std.bytes.Bytes.with_capacity(32u64)
+    huge_jpeg.push_bytes([
+        0xFFu8, 0xD8u8,
+        0xFFu8, 0xC0u8, 0x00u8, 0x0Bu8, 0x08u8,
+        0xFFu8, 0xFFu8,
+        0xFFu8, 0xFFu8,
+        0x01u8, 0x01u8, 0x11u8, 0x00u8,
+    ])
+    let r3 = match (try decode_jpeg(huge_jpeg.view_of())) {
+        .Err(HostError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert r3
+
+    let over_pixels_jpeg = std.bytes.Bytes.with_capacity(32u64)
+    over_pixels_jpeg.push_bytes([
+        0xFFu8, 0xD8u8,
+        0xFFu8, 0xC0u8, 0x00u8, 0x0Bu8, 0x08u8,
+        0x40u8, 0x00u8,
+        0x40u8, 0x00u8,
+        0x01u8, 0x01u8, 0x11u8, 0x00u8,
+    ])
+    let r4 = match (try decode_jpeg(over_pixels_jpeg.view_of())) {
+        .Err(HostError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert r4
+}
+
+test "png decoder rejects overflowing and excessive header dimensions before inflating" {
+    assert checked_mul_u64(std.u64.MAX, 2u64) is .None
+    assert checked_add_u64(std.u64.MAX, 1u64) is .None
+    assert validate_image_dims(0x80000000u32, 0x80000000u32, 4u64) is .None
+    assert validate_image_dims(MAX_IMAGE_DIM + 1u32, 1u32, 4u64) is .None
+    assert validate_image_dims(16384u32, 16384u32, 4u64) is .None
+    assert validate_image_dims(1024u32, 1024u32, 4u64) is .Some(_)
+
+    let overflow_png = std.bytes.Bytes.with_capacity(64u64)
+    overflow_png.push_bytes([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8])
+    overflow_png.push_u32_be(13u32)
+    overflow_png.push_str("IHDR")
+    overflow_png.push_u32_be(0x80000000u32)
+    overflow_png.push_u32_be(0x80000000u32)
+    overflow_png.push_bytes([8u8, 6u8, 0u8, 0u8, 0u8])
+    overflow_png.push_u32_be(0u32)
+    overflow_png.push_u32_be(0u32)
+    overflow_png.push_str("IEND")
+    overflow_png.push_u32_be(0u32)
+    let r1 = match (try decode_png(overflow_png.view_of())) {
+        .Err(HostError.MalformedPng { .. }) => true
+        _ => false
+    }
+    assert r1
+
+    let wide_png = std.bytes.Bytes.with_capacity(64u64)
+    wide_png.push_bytes([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8])
+    wide_png.push_u32_be(13u32)
+    wide_png.push_str("IHDR")
+    wide_png.push_u32_be(20000u32)
+    wide_png.push_u32_be(1u32)
+    wide_png.push_bytes([8u8, 6u8, 0u8, 0u8, 0u8])
+    wide_png.push_u32_be(0u32)
+    wide_png.push_u32_be(0u32)
+    wide_png.push_str("IEND")
+    wide_png.push_u32_be(0u32)
+    let r2 = match (try decode_png(wide_png.view_of())) {
+        .Err(HostError.MalformedPng { .. }) => true
+        _ => false
+    }
+    assert r2
+}
+
+test "custom shader hooks referencing GLSL ES 3.00 packing builtins translate cleanly to 330 core" {
+    let hook = "vec3 post_grade(vec3 c, vec2 uv) {\n  uint ph = packHalf2x16(c.rg);\n  vec2 uh = unpackHalf2x16(ph);\n  uint ps = packSnorm2x16(uh * 2.0 - 1.0);\n  vec2 us = unpackSnorm2x16(ps);\n  uint pu = packUnorm2x16(uv);\n  vec2 uu = unpackUnorm2x16(pu);\n  return vec3(us * 0.5 + 0.5, uu.x);\n}\n"
+    let combined = "${POST_3D_COMPOSITE_FS_HEAD}\n${hook}\n"
+    let translated = gota.gl.translate_glsl_es300_to_330_core(combined)
+    assert translated.starts_with("#version 330 core\n")
+    assert translated.contains("uint packHalf2x16(vec2 v)")
+    assert translated.contains("vec2 unpackHalf2x16(uint p)")
+    assert translated.contains("uint packSnorm2x16(vec2 v)")
+    assert translated.contains("vec2 unpackSnorm2x16(uint p)")
+    assert translated.contains("uint packUnorm2x16(vec2 v)")
+    assert translated.contains("vec2 unpackUnorm2x16(uint p)")
+}
+
+test "load_wav_cues preserves native non-48kHz sample rate for mixer resampling" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota_host_audio_rate_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let tone: [f32; 200] = [0.25f32; 200]
+        let wav = gota.audio_out.encode_wav_pcm16(44100u32, tone)
+        std.sys.Fs.write(std.path.join(dir, "tone44.wav"), wav)?
+
+        let ch = std.sync.Channel.unbounded<gota.audio_out.AudioCmd>()
+        let tx = ch.sink()
+        let loaded: u32 = try {
+            load_wav_cues(dir, ["tone44.wav"], tx)?
+        } catch {
+            std.sys.IoError { .. } => 0u32
+            gota.audio_out.AudioError.LibraryLoadFailed { .. } | gota.audio_out.AudioError.SymbolMissing { .. } | gota.audio_out.AudioError.DeviceOpenFailed { .. } | gota.audio_out.AudioError.UnsupportedBackend { .. } | gota.audio_out.AudioError.MalformedWav { .. } | gota.audio_out.AudioError.InvalidState { .. } => 0u32
+        }
+        std.sync.Sink.close(tx)
+        let saw_44k = false
+        std.sync.Channel.with_receiver(ch) { rx =>
+            match rx.try_recv() {
+                .Ok(gota.audio_out.AudioCmd.LoadClip { cue_id, clip }) => {
+                    if cue_id == 1u32 && clip.sample_rate == 44100u32 && clip.samples.len() == 200u64 {
+                        saw_44k = true
+                    }
+                }
+                _ => {}
+            }
+        }
+        std.sync.Sink.release(move tx)
+        std.sync.Channel.release(move ch)
+        assert loaded == 1u32
+        assert saw_44k
+    }
+}
+
+test "native_host net transport delivers reliable payloads over 4096 bytes and surfaces oversized UDP errors" {
+    provide { std.sys.Net.Live } {
+        let host = NetTransport.new_lan(LanConfig.localhost(0u16))
+        let client = NetTransport.new_lan(LanConfig.localhost(0u16))
+        let h_in = gota.net.NetInbox.new()
+        let h_out = gota.net.NetOutbox.new()
+        let c_in = gota.net.NetInbox.new()
+        let c_out = gota.net.NetOutbox.new()
+
+        h_out.host_lobby(4u8, gota.net.FixedBytes32.from_str("HostBig"), gota.net.FixedBytes128.from_str("room"))
+        host.flush(h_out)
+        h_out.clear()
+        host.poll(mut h_in)
+
+        let code = host.room_code()
+        c_out.join_lobby(gota.net.FixedBytes192.from_str(code), gota.net.FixedBytes32.from_str("ClientBig"))
+        client.flush(c_out)
+        c_out.clear()
+
+        let connected = false
+        for _ in 0u32..40u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            if c_in.state() is .Connected && h_in.player_count == 2u8 {
+                connected = true
+                break
+            }
+            wait_brief_ns(2_000_000u64)
+        }
+        assert connected
+
+        let big_len: u64 = 5000u64
+        let big = Vec.with_capacity<u8>(big_len)
+        for i in 0u64..big_len {
+            big.push(((i * 31u64 + 7u64) & 0xFFu64).to_u8())
+        }
+        c_out.send_packet(.Host, .Reliable, big.view_of(), big_len)
+        client.flush(c_out)
+        c_out.clear()
+
+        let host_got_big = false
+        for _ in 0u32..60u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            for p in 0u64..h_in.packet_count.to_u64() {
+                let pkt = h_in.packets[p]
+                if pkt.channel() is .Reliable {
+                    let rx_buf = Vec.filled<u8>(big_len, 0u8)
+                    let got = h_in.read_packet(pkt, mut rx_buf.slice_mut(0u64, big_len)).to_u64()
+                    if got == big_len
+                        && rx_buf[0u64] == big[0u64]
+                        && rx_buf[2500u64] == big[2500u64]
+                        && rx_buf[big_len - 1u64] == big[big_len - 1u64]
+                    {
+                        host_got_big = true
+                    }
+                }
+            }
+            if host_got_big { break }
+            wait_brief_ns(2_000_000u64)
+        }
+        assert host_got_big
+
+        let oversized_udp = Vec.filled<u8>(1600u64, 0xABu8)
+        c_out.send_packet(.Host, .Unreliable, oversized_udp.view_of(), 1600u64)
+        client.flush(c_out)
+        c_out.clear()
+        client.poll(mut c_in)
+        let saw_udp_err = false
+        for i in 0u64..c_in.event_count.to_u64() {
+            match c_in.event(i) {
+                .ErrorRaised { code: err_code, .. } => {
+                    if err_code == 413u16 { saw_udp_err = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_udp_err
+
+        host.poll(mut h_in)
+        assert h_in.packet_count == 0u32
+
+        NetTransport.close(move client)
+        NetTransport.close(move host)
+    }
+}
+
+test "native_host net transport blocks UDP peer ID spoofing and endpoint hijacking" {
+    provide { std.sys.Net.Live } {
+        let host = NetTransport.new_lan(LanConfig.localhost(0u16))
+        defer NetTransport.close(move host)
+        let client = NetTransport.new_lan(LanConfig.localhost(0u16))
+        defer NetTransport.close(move client)
+        let h_in = gota.net.NetInbox.new()
+        let h_out = gota.net.NetOutbox.new()
+        let c_in = gota.net.NetInbox.new()
+        let c_out = gota.net.NetOutbox.new()
+
+        h_out.host_lobby(4u8, gota.net.FixedBytes32.from_str("HostSec"), gota.net.FixedBytes128.from_str("sec"))
+        host.flush(h_out)
+        h_out.clear()
+        host.poll(mut h_in)
+
+        c_out.join_lobby(gota.net.FixedBytes192.from_str(host.room_code()), gota.net.FixedBytes32.from_str("Victim"))
+        client.flush(c_out)
+        c_out.clear()
+
+        let connected = false
+        for _ in 0u32..40u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            if c_in.state() is .Connected && h_in.player_count == 2u8 {
+                connected = true
+                break
+            }
+            wait_brief_ns(2_000_000u64)
+        }
+        assert connected
+
+        let attacker_udp = std.sys.Net.socket(.V4, .Datagram)?
+        defer { let _ = try std.sys.Net.close(move attacker_udp) }
+        std.sys.Net.bind(attacker_udp, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16))?
+        std.sys.Net.set_nonblocking(attacker_udp, true)?
+
+        let host_udp_dst = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, host.udp_port())
+        let client_udp_dst = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, client.udp_port())
+
+        let spoof_hello = std.bytes.Bytes.with_capacity(14u64)
+        spoof_hello.push_byte(0x47u8)
+        spoof_hello.push_byte(2u8)
+        spoof_hello.push_u32_le(2u32)
+        spoof_hello.push_u32_le(0xDEADBEEFu32)
+        spoof_hello.push_u32_le(0x12345678u32)
+        let _ = try std.sys.Net.send_to(attacker_udp, host_udp_dst, spoof_hello.view_of())
+
+        let spoof_host_pkt = std.bytes.Bytes.with_capacity(32u64)
+        spoof_host_pkt.push_byte(0x47u8)
+        spoof_host_pkt.push_byte(1u8)
+        spoof_host_pkt.push_u32_le(2u32)
+        spoof_host_pkt.push_u32_le(0xDEADBEEFu32)
+        spoof_host_pkt.push_u32_le(0x12345678u32)
+        spoof_host_pkt.push_byte(2u8)
+        spoof_host_pkt.push_u32_le(1u32)
+        spoof_host_pkt.push_bytes([0x99u8, 0x88u8, 0x77u8])
+        let _ = try std.sys.Net.send_to(attacker_udp, host_udp_dst, spoof_host_pkt.view_of())
+
+        let spoof_client_pkt = std.bytes.Bytes.with_capacity(32u64)
+        spoof_client_pkt.push_byte(0x47u8)
+        spoof_client_pkt.push_byte(1u8)
+        spoof_client_pkt.push_u32_le(1u32)
+        spoof_client_pkt.push_u32_le(0xCAFEBABEu32)
+        spoof_client_pkt.push_u32_le(0x87654321u32)
+        spoof_client_pkt.push_byte(1u8)
+        spoof_client_pkt.push_u32_le(0u32)
+        spoof_client_pkt.push_bytes([0xEEu8, 0xDDu8])
+        let _ = try std.sys.Net.send_to(attacker_udp, client_udp_dst, spoof_client_pkt.view_of())
+
+        wait_brief_ns(5_000_000u64)
+        host.poll(mut h_in)
+        client.poll(mut c_in)
+        assert h_in.packet_count == 0u32
+        assert c_in.packet_count == 0u32
+
+        let legit = [0x33u8, 0x44u8, 0x55u8]
+        h_out.send_packet(.Broadcast, .Unreliable, legit, 3u64)
+        host.flush(h_out)
+        h_out.clear()
+
+        let victim_got_legit = false
+        for _ in 0u32..40u32 {
+            host.poll(mut h_in)
+            client.poll(mut c_in)
+            for p in 0u64..c_in.packet_count.to_u64() {
+                let pkt = c_in.packets[p]
+                if pkt.channel() is .Unreliable {
+                    let b = [0u8; 8]
+                    if c_in.read_packet(pkt, mut b) == 3u32 && b[0] == 0x33u8 && b[2] == 0x55u8 {
+                        victim_got_legit = true
+                    }
+                }
+            }
+            if victim_got_legit { break }
+            wait_brief_ns(2_000_000u64)
+        }
+        assert victim_got_legit
+
+        let attacker_rx = std.bytes.Bytes.with_capacity(64u64)
+        let attacker_got = match (try std.sys.Net.recv_from(attacker_udp, mut attacker_rx, 64u64)) {
+            .Ok(_) => true
+            .Err(_) => false
+        }
+        assert !attacker_got
+    }
+}
+
+test "native_host net transport enforces handshake timeout and caps per-peer TCP buffers" {
+    provide { std.sys.Net.Live } {
+        let cfg = LanConfig {
+            bind_ip: std.sys.Ipv4Addr.LOCALHOST
+            bind_port: 0u16
+            advertise_ip: std.sys.Ipv4Addr.LOCALHOST
+            heartbeat_ms: 25u64
+            timeout_ms: 300u64
+        }
+        let host = NetTransport.new_lan(cfg)
+        defer NetTransport.close(move host)
+        let h_in = gota.net.NetInbox.new()
+        let h_out = gota.net.NetOutbox.new()
+
+        h_out.host_lobby(3u8, gota.net.FixedBytes32.from_str("HostCap"), gota.net.FixedBytes128.from_str("cap"))
+        host.flush(h_out)
+        h_out.clear()
+        host.poll(mut h_in)
+
+        let host_tcp = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, host.tcp_port())
+        let stall1 = std.sys.Net.connect(host_tcp, .None)?
+        defer { let _ = try std.sys.Net.close(move stall1) }
+        let stall2 = std.sys.Net.connect(host_tcp, .None)?
+        defer { let _ = try std.sys.Net.close(move stall2) }
+        host.poll(mut h_in)
+
+        wait_brief_ns(80_000_000u64)
+        host.poll(mut h_in)
+        let saw_unwelcomed_left = false
+        for i in 0u64..h_in.event_count.to_u64() {
+            if h_in.event(i) is .PeerLeft {
+                saw_unwelcomed_left = true
+            }
+        }
+        assert !saw_unwelcomed_left
+
+        let bad_frame_fd = std.sys.Net.connect(host_tcp, .None)?
+        defer { let _ = try std.sys.Net.close(move bad_frame_fd) }
+        let bad_hdr: [u8; 3] = [6u8, 0xFFu8, 0xFFu8]
+        let _ = try std.sys.Net.send(bad_frame_fd, bad_hdr)
+        wait_brief_ns(5_000_000u64)
+        host.poll(mut h_in)
+
+        let flood_fd = std.sys.Net.connect(host_tcp, .None)?
+        defer { let _ = try std.sys.Net.close(move flood_fd) }
+        let hello_hdr: [u8; 6] = [1u8, 3u8, 0u8, 0u8, 0u8, 0u8]
+        let _ = try std.sys.Net.send(flood_fd, hello_hdr)
+        wait_brief_ns(5_000_000u64)
+        host.poll(mut h_in)
+        let flood_chunk = Vec.filled<u8>(4096u64, 0x5Au8)
+        let partial_hdr: [u8; 3] = [6u8, 0x00u8, 0x40u8]
+        let _ = try std.sys.Net.send(flood_fd, partial_hdr)
+        for _ in 0u32..20u32 {
+            let _ = try std.sys.Net.send(flood_fd, flood_chunk.view_of())
+        }
+        wait_brief_ns(5_000_000u64)
+        host.poll(mut h_in)
+        let saw_flood_drop = false
+        for i in 0u64..h_in.event_count.to_u64() {
+            match h_in.event(i) {
+                .PeerLeft { reason, .. } => {
+                    if reason is .TransportError { saw_flood_drop = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_flood_drop
+
+        let real_client = NetTransport.new_lan(cfg)
+        defer NetTransport.close(move real_client)
+        let c_in = gota.net.NetInbox.new()
+        let c_out = gota.net.NetOutbox.new()
+        c_out.join_lobby(gota.net.FixedBytes192.from_str(host.room_code()), gota.net.FixedBytes32.from_str("RealPeer"))
+        real_client.flush(c_out)
+        c_out.clear()
+
+        let joined = false
+        for _ in 0u32..40u32 {
+            host.poll(mut h_in)
+            real_client.poll(mut c_in)
+            if c_in.state() is .Connected && h_in.player_count == 2u8 {
+                joined = true
+                break
+            }
+            wait_brief_ns(2_000_000u64)
+        }
+        assert joined
+    }
+}

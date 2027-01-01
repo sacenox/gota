@@ -210,6 +210,36 @@ test "translate_glsl_es300_to_330_core rewrites #version 300 es, strips precisio
     assert translate_glsl_es300_to_330_core(already) == already
 }
 
+test "translate_glsl_es300_to_330_core injects portable GLSL 330 core packing helpers only when referenced" {
+    let pack_src = "#version 300 es\nprecision highp float;\nuniform vec2 uVal;\nout vec4 fragColor;\nvoid main() {\n  uint h = packHalf2x16(uVal);\n  vec2 uh = unpackHalf2x16(h);\n  uint s = packSnorm2x16(uh);\n  vec2 us = unpackSnorm2x16(s);\n  uint u = packUnorm2x16(us * 0.5 + 0.5);\n  vec2 uu = unpackUnorm2x16(u);\n  fragColor = vec4(uu, 0.0, 1.0);\n}\n"
+    let translated = translate_glsl_es300_to_330_core(pack_src)
+    assert translated.starts_with("#version 330 core\n")
+    assert translated.contains("uint packHalf2x16(vec2 v)")
+    assert translated.contains("vec2 unpackHalf2x16(uint p)")
+    assert translated.contains("uint packSnorm2x16(vec2 v)")
+    assert translated.contains("vec2 unpackSnorm2x16(uint p)")
+    assert translated.contains("uint packUnorm2x16(vec2 v)")
+    assert translated.contains("vec2 unpackUnorm2x16(uint p)")
+
+    let only_unorm = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() {\n  uint u = packUnorm2x16(vec2(0.25, 0.75));\n  fragColor = vec4(unpackUnorm2x16(u), 0.0, 1.0);\n}\n"
+    let t_unorm = translate_glsl_es300_to_330_core(only_unorm)
+    assert t_unorm.contains("uint packUnorm2x16(vec2 v)")
+    assert t_unorm.contains("vec2 unpackUnorm2x16(uint p)")
+    assert !t_unorm.contains("uint packHalf2x16(vec2 v)")
+    assert !t_unorm.contains("uint packSnorm2x16(vec2 v)")
+
+    let sub_ident = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nfloat my_packHalf2x16(vec2 x) { return x.x; }\nvoid main() { fragColor = vec4(my_packHalf2x16(vec2(1.0))); }\n"
+    let t_sub = translate_glsl_es300_to_330_core(sub_ident)
+    assert !t_sub.contains("_gota_f32_to_f16")
+    assert t_sub.split("\n").len() == sub_ident.split("\n").len()
+
+    let with_ext = "#version 300 es\n#extension GL_OES_standard_derivatives : enable\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(unpackHalf2x16(packHalf2x16(vec2(0.5, -0.25))), 0.0, 1.0); }\n"
+    let t_ext = translate_glsl_es300_to_330_core(with_ext)
+    let ext_pos = t_ext.find("#extension ")?
+    let fn_pos = t_ext.find("uint packHalf2x16")?
+    assert ext_pos < fn_pos
+}
+
 test "headless GL queries extensions and anisotropy cleanly with zero GL errors" {
     provide { std.Unsafe, GlSys } {
         let ctx = GlContext.create(.Headless, 16u32, 16u32, false)?
