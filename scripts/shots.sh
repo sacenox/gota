@@ -1,30 +1,134 @@
-#!/bin/sh
-set -eu
-cd "$(dirname "$0")/.."
-mkdir -p build
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CALLER_PWD="$(pwd)"
 
 PORT="${PORT:-4190}"
-URL_PATH="${1:-examples/sandbox/web/}"
-OUT_FILE="${2:-build/gota-sandbox.png}"
 GLOBAL_NAME="${GLOBAL_NAME:-__gota}"
 WIDTH="${WIDTH:-1280}"
 HEIGHT="${HEIGHT:-720}"
-BASE_URL="http://127.0.0.1:${PORT}"
+SERVE_DIR=""
+OUT_FILE=""
+POSITIONAL=()
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/shots.sh [url-path] [out-png]
+  scripts/shots.sh --dir <web-dir> [--port <port>] [--out <out-png>] [out-png]
+
+Options:
+  --dir <web-dir>   Serve <web-dir> directly as web root and open /
+  --port <port>     Listen on 127.0.0.1:<port> (default: 4190 or $PORT)
+  --out <out-png>   Output PNG path
+  -h, --help        Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir)
+      [ "$#" -ge 2 ] || { echo "error: --dir requires a directory argument" >&2; exit 2; }
+      SERVE_DIR="$2"
+      shift 2
+      ;;
+    --port)
+      [ "$#" -ge 2 ] || { echo "error: --port requires a port argument" >&2; exit 2; }
+      PORT="$2"
+      shift 2
+      ;;
+    --out)
+      [ "$#" -ge 2 ] || { echo "error: --out requires an output file path" >&2; exit 2; }
+      OUT_FILE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      while [ "$#" -gt 0 ]; do
+        POSITIONAL+=("$1")
+        shift
+      done
+      ;;
+    -*)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
+  esac
+done
+
+case "$PORT" in
+  ''|*[!0-9]*)
+    echo "error: invalid port '$PORT' (expected 1..65535)" >&2
+    exit 2
+    ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  echo "error: invalid port '$PORT' (expected 1..65535)" >&2
+  exit 2
+fi
+
+if [ -n "$SERVE_DIR" ]; then
+  if [ ! -d "$SERVE_DIR" ]; then
+    echo "error: directory not found: $SERVE_DIR" >&2
+    exit 1
+  fi
+  SERVE_ROOT="$(cd "$SERVE_DIR" && pwd)"
+  TARGET_URL="http://127.0.0.1:${PORT}/"
+  if [ -z "$OUT_FILE" ]; then
+    if [ "${#POSITIONAL[@]}" -ge 1 ]; then
+      OUT_FILE="${POSITIONAL[0]}"
+    else
+      OUT_FILE="${REPO_ROOT}/build/gota-shot.png"
+    fi
+  fi
+else
+  URL_PATH="examples/sandbox/web/"
+  if [ "${#POSITIONAL[@]}" -ge 1 ]; then
+    URL_PATH="${POSITIONAL[0]}"
+  fi
+  if [ -z "$OUT_FILE" ]; then
+    if [ "${#POSITIONAL[@]}" -ge 2 ]; then
+      OUT_FILE="${POSITIONAL[1]}"
+    else
+      OUT_FILE="${REPO_ROOT}/build/gota-sandbox.png"
+    fi
+  fi
+  if [ -d "$URL_PATH" ] && [ "${URL_PATH#/}" != "$URL_PATH" ]; then
+    SERVE_ROOT="$(cd "$URL_PATH" && pwd)"
+    TARGET_URL="http://127.0.0.1:${PORT}/"
+  else
+    SERVE_ROOT="$REPO_ROOT"
+    URL_PATH="${URL_PATH#/}"
+    TARGET_URL="http://127.0.0.1:${PORT}/${URL_PATH}"
+  fi
+fi
+
+case "$OUT_FILE" in
+  /*) ;;
+  *) OUT_FILE="${CALLER_PWD}/${OUT_FILE}" ;;
+esac
+
+mkdir -p "$(dirname "$OUT_FILE")"
+
+if (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then
+  echo "error: port ${PORT} is already bound on 127.0.0.1; pass --port <free-port> or stop the process using port ${PORT}" >&2
+  exit 1
+fi
+
 AB_SESSION="gota-shots$$"
 SERVE_PID=""
-
-if ! curl -sf "${BASE_URL}/${URL_PATH}" >/dev/null 2>&1; then
-  caddy file-server --root . --listen "127.0.0.1:${PORT}" >/dev/null 2>&1 &
-  SERVE_PID=$!
-  i=0
-  while [ "$i" -lt 40 ]; do
-    if curl -sf "${BASE_URL}/${URL_PATH}" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.1
-    i=$((i + 1))
-  done
-fi
+CADDY_LOG="$(mktemp)"
 
 tab() {
   timeout 30 agent-browser --session "$AB_SESSION" --args --use-angle=vulkan,--enable-features=Vulkan,--ignore-gpu-blocklist,--enable-gpu "$@"
@@ -36,11 +140,37 @@ cleanup() {
     kill "$SERVE_PID" 2>/dev/null || true
     wait "$SERVE_PID" 2>/dev/null || true
   fi
+  rm -f "$CADDY_LOG"
 }
 trap cleanup EXIT INT TERM
 
+caddy file-server --root "$SERVE_ROOT" --listen "127.0.0.1:${PORT}" >"$CADDY_LOG" 2>&1 &
+SERVE_PID=$!
+
+READY=0
+i=0
+while [ "$i" -lt 40 ]; do
+  if ! kill -0 "$SERVE_PID" 2>/dev/null; then
+    echo "error: failed to bind caddy file-server on 127.0.0.1:${PORT} for ${SERVE_ROOT}" >&2
+    cat "$CADDY_LOG" >&2
+    exit 1
+  fi
+  if curl -sf "$TARGET_URL" >/dev/null 2>&1; then
+    READY=1
+    break
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+
+if [ "$READY" -ne 1 ]; then
+  echo "error: timed out waiting for ${TARGET_URL} (serving ${SERVE_ROOT})" >&2
+  cat "$CADDY_LOG" >&2
+  exit 1
+fi
+
 tab set viewport "$WIDTH" "$HEIGHT" >/dev/null
-tab open "${BASE_URL}/${URL_PATH}" >/dev/null
+tab open "$TARGET_URL" >/dev/null
 
 tab eval "new Promise((resolve, reject) => {
   const deadline = performance.now() + 20000;
