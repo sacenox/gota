@@ -232,6 +232,7 @@ pub shareable extern service WindowSys {
     @indirect fn win_get_client_rect(fp: u64, hwnd: u64, mut rect: WinRect) -> i32
     @indirect fn win_adjust_window_rect_ex(fp: u64, mut rect: WinRect, style: u32, menu: i32, ex_style: u32) -> i32
     @indirect fn win_client_to_screen(fp: u64, hwnd: u64, mut pt: WinPoint) -> i32
+    @indirect fn win_screen_to_client(fp: u64, hwnd: u64, mut pt: WinPoint) -> i32
     @indirect fn win_monitor_from_window(fp: u64, hwnd: u64, flags: u32) -> u64
     @indirect fn win_get_monitor_info_w(fp: u64, hmon: u64, mut info: WinMonitorInfo) -> i32
     @indirect fn win_set_process_dpi_awareness_context(fp: u64, ctx: i64) -> i32

@@ -295,3 +295,42 @@ test "x11 and wayland cursor shape helpers and mouse-mode visibility restore pre
         win.close()
     }
 }
+
+test "pointer tracker emits MouseMove before unmoved or shifted button and wheel events" {
+    let pt = PointerTracker.new()
+    let evs: Vec<Event> = []
+
+    pt.sync_before_input(240.0f32, 180.0f32, false, mut evs)
+    evs.push(Event.MouseButton { button: MOUSE_LEFT, down: true })
+    assert evs.len() == 2u64
+    let first_ok = match evs[0u64] {
+        .MouseMove { x, y } => x == 240.0f32 && y == 180.0f32
+        _ => false
+    }
+    assert first_ok
+    assert pt.has_pos && pt.x == 240.0f32 && pt.y == 180.0f32
+
+    pt.sync_before_input(240.0f32, 180.0f32, false, mut evs)
+    evs.push(Event.MouseWheel { dx: 0.0f32, dy: 1.0f32 })
+    assert evs.len() == 3u64
+
+    pt.sync_before_input(310.0f32, 95.0f32, false, mut evs)
+    evs.push(Event.MouseButton { button: MOUSE_RIGHT, down: true })
+    assert evs.len() == 5u64
+    let moved_ok = match evs[3u64] {
+        .MouseMove { x, y } => x == 310.0f32 && y == 95.0f32
+        _ => false
+    }
+    assert moved_ok
+
+    let cap_pt = PointerTracker.new()
+    let cap_evs: Vec<Event> = []
+    cap_pt.record_move(100.0f32, 50.0f32, true, mut cap_evs)
+    cap_pt.sync_before_input(100.0f32, 50.0f32, true, mut cap_evs)
+    assert cap_evs.len() == 0u64
+    assert !cap_pt.has_pos
+
+    cap_pt.sync_before_input(100.0f32, 50.0f32, false, mut cap_evs)
+    assert cap_evs.len() == 1u64
+    assert cap_pt.has_pos
+}

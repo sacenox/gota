@@ -97,6 +97,7 @@ pub struct X11State {
     pub cursor_shape: CursorShape
     pub closed: bool
     priv skip_warp_once: bool
+    priv pointer: PointerTracker
 }
 
 priv fn load_x11_procs(lib: DynLib, xi_lib: Option<DynLib>) -> X11Procs needs { std.Unsafe, Dl } fails { WindowError } {
@@ -358,6 +359,7 @@ pub fn X11State.open(desc: WindowDesc) -> X11State needs { std.Unsafe, Dl, Windo
         cursor_shape: .Default
         closed: false
         skip_warp_once: false
+        pointer: PointerTracker.new()
     }
 }
 
@@ -692,22 +694,33 @@ pub fn X11State.poll_events(mut s: X11State, mut out: Vec<Event>) needs { std.Un
         } else if ev_type == X_BUTTON_PRESS || ev_type == X_BUTTON_RELEASE {
             let btn = x11_read_u32(s.ev_buf, 84u64)
             let down = ev_type == X_BUTTON_PRESS
-            if btn == 1u32 {
-                out.push(Event.MouseButton { button: MOUSE_LEFT, down })
+            let bx = x11_read_i32(s.ev_buf, 64u64).to_f32()
+            let by = x11_read_i32(s.ev_buf, 68u64).to_f32()
+            let ev_opt: Option<Event> = if btn == 1u32 {
+                .Some(Event.MouseButton { button: MOUSE_LEFT, down })
             } else if btn == 3u32 {
-                out.push(Event.MouseButton { button: MOUSE_RIGHT, down })
+                .Some(Event.MouseButton { button: MOUSE_RIGHT, down })
             } else if btn == 2u32 {
-                out.push(Event.MouseButton { button: MOUSE_MIDDLE, down })
+                .Some(Event.MouseButton { button: MOUSE_MIDDLE, down })
             } else if down && btn == 4u32 {
-                out.push(Event.MouseWheel { dx: 0.0f32, dy: 1.0f32 })
+                .Some(Event.MouseWheel { dx: 0.0f32, dy: 1.0f32 })
             } else if down && btn == 5u32 {
-                out.push(Event.MouseWheel { dx: 0.0f32, dy: -1.0f32 })
+                .Some(Event.MouseWheel { dx: 0.0f32, dy: -1.0f32 })
             } else if down && btn == 6u32 {
-                out.push(Event.MouseWheel { dx: -1.0f32, dy: 0.0f32 })
+                .Some(Event.MouseWheel { dx: -1.0f32, dy: 0.0f32 })
             } else if down && btn == 7u32 {
-                out.push(Event.MouseWheel { dx: 1.0f32, dy: 0.0f32 })
+                .Some(Event.MouseWheel { dx: 1.0f32, dy: 0.0f32 })
             } else if btn >= 8u32 {
-                out.push(Event.MouseButton { button: btn, down })
+                .Some(Event.MouseButton { button: btn, down })
+            } else {
+                .None
+            }
+            match ev_opt {
+                .Some(ev) => {
+                    s.pointer.sync_before_input(bx, by, s.mouse_mode is .Captured, mut out)
+                    out.push(ev)
+                }
+                .None => {}
             }
         } else if ev_type == X_MOTION_NOTIFY {
             let mx = x11_read_i32(s.ev_buf, 64u64)
@@ -730,7 +743,7 @@ pub fn X11State.poll_events(mut s: X11State, mut out: Vec<Event>) needs { std.Un
                     }
                 }
             } else {
-                out.push(Event.MouseMove { x: mx.to_f32(), y: my.to_f32() })
+                s.pointer.record_move(mx.to_f32(), my.to_f32(), false, mut out)
             }
         } else if ev_type == X_FOCUS_IN {
             out.push(Event.Focus { focused: true })
