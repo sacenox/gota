@@ -7,8 +7,8 @@
 Blood `0.0.29` forbids `std.Unsafe` inside `.Git` dependencies. External game workspaces keep pure `caps: []` packages (`gota.math`, `gota.render`, `gota.net`, etc.) on `.Git` tags and vendor the four FFI host packages (`window`, `gl`, `audio_out`, `native_host`) locally under `native/vendor/gota/`:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.9.3
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.9.3
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.0
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.0
 ```
 
 `sync-native.sh` handles four critical steps automatically:
@@ -46,8 +46,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.3", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.3", path: "pkg/net" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
@@ -79,7 +79,7 @@ Linux binaries link only `libc.so.6`, `libm`, and `ld-linux`, loading Wayland, X
 
 Windows binaries link only `kernel32` and runtime-load `user32.dll`, `gdi32.dll`, `opengl32.dll`, and `ole32.dll` (zero third-party DLLs or ANGLE binaries).
 
-- WGL OpenGL 3.3 Core: `GlContext.create` upgrades to 3.3 Core via `wglCreateContextAttribsARB`, controls vsync via `wglSwapIntervalEXT`, and supports `NativeSurface.Headless` via a hidden Win32 window.
+- WGL OpenGL 3.3 Core: `GlContext.create` upgrades to 3.3 Core via `wglCreateContextAttribsARB`, controls vsync via `wglSwapIntervalEXT`, enables seamless cubemap filtering (`GL_TEXTURE_CUBE_MAP_SEAMLESS`), queries up to 8x anisotropic filtering (`Gl.query_max_anisotropy`), and supports `NativeSurface.Headless` via a hidden Win32 window.
 - Automatic shader translation: `Gl.compile_shader` runs `translate_glsl_es300_to_330_core` on desktop GL, rewriting `#version 300 es` to `#version 330 core` and stripping `precision` qualifiers while preserving line numbers. Engine shaders and custom `ShaderHooks` compile unchanged.
 - OpenGL ICD lookup: hardware NVIDIA/AMD/Intel machines load system `opengl32.dll` directly. On headless VMs or CI runners without a hardware ICD, drop Mesa `opengl32.dll` next to the `.exe`, add its directory to `PATH`, or set `GOTA_OPENGL_DLL=C:\path\to\opengl32.dll` (`LoadLibraryExA` with `LOAD_WITH_ALTERED_SEARCH_PATH`).
 - Win32 windowing and audio: supports `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, `WM_INPUT` raw mouse capture, UTF-16 clipboard, and shared-mode event-driven WASAPI (`--audio wasapi` or `auto`).

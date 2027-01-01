@@ -2,6 +2,16 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.10.0] - 2027-01-01
+
+### Added
+- `web/gpu.js`, `web/glb.js`, `pkg/gltf`, and `pkg/native_host` (#17): added a lazily updated 128px 5-mip GGX-prefiltered procedural environment cubemap (`uEnvMap`) driven automatically by `CMD_SKYBOX` and `CMD_ENVIRONMENT` (with sky panels, horizon silhouette contrast, sun highlight lobe, and ground bounce), Karis/Lazarov split-sum BRDF (`envBrdfApprox`), glTF `occlusionTexture` + `occlusionStrength` parsing (defaulting to ORM red channel), and Lagarde/de Rousiers physically-motivated specular AO (`specAO`) across WebGL2, Native Linux GLES 3.0+, and Native Windows 11 WGL 3.3 Core.
+- `pkg/render`, `web/gpu.js`, and `pkg/native_host` (#18): added opt-in `CMD_SSAO` (`27`), `CmdWriter.emit_ssao(strength, radius, bias)`, and one-line `CmdWriter.emit_ssao_default()`, running a half-res 12-tap world-space horizon SSAO pass plus separable 7-tap depth-aware bilateral blur with HDR emissive protection and pre-`CLEAR_DEPTH` capture for FPS viewmodel isolation.
+- `pkg/gl`, `pkg/native_host`, `web/glb.js`, and `web/gpu.js` (#19): wired exported glTF `TANGENT` (`VEC4`, attribute location `9`) vertex attributes across static, instanced, and skinned GLB shaders with seamless fallback to `dFdx`/`dFdy` cotangent frames when omitted; added `GL_TEXTURE_MAX_ANISOTROPY_EXT`, `GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT`, `GL_NUM_EXTENSIONS`, `Gl.get_float`, `Gl.has_extension`, and `Gl.query_max_anisotropy` in `pkg/gl` and applied up to 8x anisotropic filtering to all mipmapped GLB textures on WebGL2 and native GLES/WGL.
+- `pkg/render`, `web/gpu.js`, and `pkg/native_host` (#20): replaced single-radius bloom with a 5-mip Jimenez progressive bloom pyramid (13-tap Karis prefilter on mip 0 + 9-tap additive tent upsample), and added `CMD_TONEMAP` (`28`), `CmdWriter.emit_tonemap(mode)`, and selectable `TONEMAP_ACES` (`0`, default), `TONEMAP_AGX` (`1`, Blender AgX inset + 6th-order sigmoid + outset), and `TONEMAP_PBR_NEUTRAL` (`2`, Khronos PBR Neutral).
+- `examples/fps_starter` and `examples/native_3d`: upgraded the shared pure-Blood lookdev scene with a chrome + `AO=0.25` recessed cavity pillar, SSAO ground contact shadows (`O` toggle), a MikkTSpace `TANGENT` normal-mapped oblique riveted armor plate, and ribbed `KHR_materials_emissive_strength = 4.2` thermal coils under AgX + 5-mip bloom (`M` tonemap cycle).
+- `.agents/skills/gota/`, `docs/api-render.md`, `docs/shaders.md`, and `README.md`: documented all `v0.10.0` PBR lighting, SSAO, `TANGENT`, anisotropy, bloom pyramid, and tonemapping features plus explicit upstream `anomalyco/baku` bug warnings (`#712`, `#713`, `#714`) pointing to the maintained `https://github.com/sacenox/baku` fork.
+
 ## [0.9.3] - 2026-12-31
 
 ### Added

@@ -62,9 +62,23 @@ s.bake_selected_to_active(target, [high], opts)?
 
 Use `s.bake_object(target, opts)?` for single-mesh `.Ao`, `.Diffuse`, `.Roughness`, or `.Combined` bakes.
 
-### Multi-Target glTF Morph Rigs (`sacenox/baku`)
+### Upstream Baku Limitations & Maintained Fork (`sacenox/baku`)
 
-When exporting multi-target glTF morph-target rigs (`MAX_MORPH_TARGETS = 4` in `gota.rig`), build against the `sacenox/baku` fork until upstream Baku merges issues `#712`, `#713`, and `#714`. Verify exported morph targets with `gota.gltf.parse_glb` (`Primitive.morph_targets`).
+Upstream `anomalyco/baku` currently carries three open bugs that break rigged and morph-target GLB pipelines:
+
+- `#712`: multi-target morph animations drop or overwrite target channels on export.
+- `#713`: bone roll values diverge on rigged skeletons.
+- `#714`: `MeshVertexLookup` mismatches vertices on same-count evaluated meshes.
+
+Use the maintained fork at `https://github.com/sacenox/baku` (synced with upstream `dev` with fixes for `#712`, `#713`, and `#714`) for all rigged, bone-roll-sensitive, and multi-morph (`MAX_MORPH_TARGETS = 4`) assets:
+
+```bash
+git clone https://github.com/sacenox/baku.git && cd baku
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
+```
+
+Pass the built `ba` binary through `PATH` or invoke `./scripts/baku.sh` inside a `gota` checkout. Verify exported `TANGENT` attributes and morph targets with `gota.gltf.parse_glb` (`Primitive.has_tangents`, `Primitive.morph_targets`).
 
 ## `gota.glb_tools` CLI Recipes
 
@@ -114,7 +128,9 @@ Both `web/gpu.js` and `pkg/native_host` (`Renderer3D`) enforce identical glTF 2.
 | `alphaMode: "MASK"` | Discards fragments where `texAlpha * baseAlpha < alphaCutoff` in both PBR and shadow cutout passes (`shadowMask*`) |
 | `alphaMode: "BLEND"` | Alpha-blended (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, `depthMask(false)`) full Cook-Torrance GGX PBR with zero forced glass rim |
 | `KHR_materials_transmission` | `transmissionFactor > 0.0` activates transmissive Fresnel glass highlights scaled by `transmissionFactor` |
-| `KHR_materials_emissive_strength` | Multiplies linear `emissiveFactor` for HDR bloom pickup |
+| `KHR_materials_emissive_strength` | Multiplies linear `emissiveFactor` for 5-mip Jimenez HDR bloom pickup; pair with `emit_tonemap(TONEMAP_AGX)` to preserve saturated amber/orange rib separation |
+| `TANGENT` + `normalTexture` | Uses exported MikkTSpace `VEC4` `TANGENT` attributes (transformed by skinning matrices on skinned meshes) and falls back to `dFdx`/`dFdy` cotangent frames when omitted; samples all GLB textures with up to 8x anisotropic filtering |
+| `occlusionTexture` / ORM R-channel | Drives both diffuse ambient AO and Lagarde/de Rousiers specular AO (`specAO`) on prefiltered IBL cubemap reflections |
 | `doubleSided` | Controlled per asset in `manifest.json` or overridden via `bootGame({ assetOptions })` and `Renderer3D.load_manifest_dir_with(..., default_ds)` (`.Off`, `.Gltf`, `.Always`) |
 
 ## Skeletal Rigging Ceilings (`gota.rig`)

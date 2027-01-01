@@ -113,15 +113,15 @@ Runs at the end of `postComposite` after FXAA, chromatic aberration, ACES tonema
 
 Inside `postProcessFs`, these uniforms and varyings stay in scope:
 
-- `vec2 vUv` — screen UV `[0..1]`
-- `float uTime` — elapsed seconds from `CMD_CAMERA`
-- `vec2 uResolution` — framebuffer pixel dimensions `(width, height)`
-- `vec2 uInvRes` — `1.0 / uResolution`
-- `float uExposure` — effective exposure (`camExposure * postExposure`)
-- `float uVignette` — vignette strength from `CMD_POST_PROCESS`
-- `vec4 uPostGrade` — `rgb` color-grade tint, `w` contrast from `CMD_POST_GRADE`
-- `vec4 uPostAnalog` — `x` grain strength, `y` chromatic split px, `z` saturation, `w` frame seed
-- `sampler2D uSceneTex`, `uBloomTex`, `uDepthTex` — raw HDR scene, half-res bloom, and `DEPTH_COMPONENT24` depth textures
+- `vec2 vUv`: screen UV `[0..1]`
+- `float uTime`: elapsed seconds from `CMD_CAMERA`
+- `vec2 uResolution`: framebuffer pixel dimensions `(width, height)`
+- `vec2 uInvRes`: `1.0 / uResolution`
+- `float uExposure`: effective exposure (`camExposure * postExposure`)
+- `float uVignette`: vignette strength from `CMD_POST_PROCESS`
+- `vec4 uPostGrade`: `rgb` color-grade tint, `w` contrast from `CMD_POST_GRADE`
+- `vec4 uPostAnalog`: `x` grain strength, `y` chromatic split px, `z` saturation, `w` frame seed
+- `sampler2D uSceneTex`, `uBloomTex`, `uDepthTex`: raw HDR scene, half-res bloom, and `DEPTH_COMPONENT24` depth textures
 
 If `postProcessFs` omits an explicit `evalPostProcess` function declaration, `web/gpu.js` wraps the snippet body inside `vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { ... return color; }`.
 
@@ -138,48 +138,58 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 `glb*` fragment shaders also expose:
 
 - `vec3 fresnelRough(float cosTheta, vec3 f0, float rough)`
-- `vec3 perturbNormal(vec3 N, vec3 wp, vec2 uv, float scale)`
+- `vec2 envBrdfApprox(float roughness, float ndv)`
+- `vec3 perturbNormal(vec3 N, vec4 tangent, vec3 wp, vec2 uv, float scale)`
 - `vec3 envRadiance(vec3 d, float rough, vec3 keyDir, vec3 keyTint)`
 
 ## Stable Uniforms and Varyings
 
 ### Shared 3D Uniforms (`world3d` and `glb*`)
 
-- `uniform vec4 uCamPosTime` — `xyz` camera world position, `w` elapsed seconds.
-- `uniform vec4 uKeyDirAmbient` — `xyz` directional key light direction, `w` ambient strength.
-- `uniform vec3 uKeyColor` — directional key light linear radiance (`CMD_ENVIRONMENT` scales `key_rgb * 1.40`; default `(1.38, 1.42, 1.50)`).
-- `uniform vec3 uSkyAmbientColor` — upper hemisphere ambient linear RGB (`CMD_ENVIRONMENT` scales `sky_ambient_rgb * 0.22`).
-- `uniform vec3 uGroundAmbientColor` — lower hemisphere ambient linear RGB (`CMD_ENVIRONMENT` scales `ground_ambient_rgb * 0.22`).
-- `uniform vec4 uFogColorDensity` — `rgb` linear fog color, `w` exponential fog density (`emit_camera` `fog_density`).
-- `uniform vec4 uShadowParams` — `x` depth bias, `y` shadow strength (`<= 0.001` disables shadow sampling).
-- `uniform int uLightCount` — active scene point light count (`0..16`, `CMD_LIGHTS`).
-- `uniform vec4 uLightPosRad[16]` — `xyz` world position, `w` attenuation radius.
-- `uniform vec4 uLightColInt[16]` — `rgb` linear color, `w` intensity.
-- `uniform int uDynLightCount` — active transient dynamic point light count (`0..16`, `CMD_POINT_LIGHTS`).
-- `uniform vec4 uDynLightPosRad[16]` — `xyz` dynamic light world position, `w` attenuation radius.
-- `uniform vec4 uDynLightColInt[16]` — `rgb` dynamic light linear color, `w` intensity.
-- `uniform sampler2D uShadowMap` — 2048px directional depth map.
+- `uniform vec4 uCamPosTime`: `xyz` camera world position, `w` elapsed seconds.
+- `uniform vec4 uKeyDirAmbient`: `xyz` directional key light direction, `w` ambient strength.
+- `uniform vec3 uKeyColor`: directional key light linear radiance (`CMD_ENVIRONMENT` scales `key_rgb * 1.40`; default `(1.38, 1.42, 1.50)`).
+- `uniform vec3 uSkyAmbientColor`: upper hemisphere ambient linear RGB (`CMD_ENVIRONMENT` scales `sky_ambient_rgb * 0.22`).
+- `uniform vec3 uGroundAmbientColor`: lower hemisphere ambient linear RGB (`CMD_ENVIRONMENT` scales `ground_ambient_rgb * 0.22`).
+- `uniform vec4 uFogColorDensity`: `rgb` linear fog color, `w` exponential fog density (`emit_camera` `fog_density`).
+- `uniform vec4 uShadowParams`: `x` depth bias, `y` shadow strength (`<= 0.001` disables shadow sampling).
+- `uniform int uLightCount`: active scene point light count (`0..16`, `CMD_LIGHTS`).
+- `uniform vec4 uLightPosRad[16]`: `xyz` world position, `w` attenuation radius.
+- `uniform vec4 uLightColInt[16]`: `rgb` linear color, `w` intensity.
+- `uniform int uDynLightCount`: active transient dynamic point light count (`0..16`, `CMD_POINT_LIGHTS`).
+- `uniform vec4 uDynLightPosRad[16]`: `xyz` dynamic light world position, `w` attenuation radius.
+- `uniform vec4 uDynLightColInt[16]`: `rgb` dynamic light linear color, `w` intensity.
+- `uniform sampler2D uShadowMap`: 2048px directional depth map.
 
 ### GLB-Only Uniforms
 
-- `uniform vec4 uBaseColor` — linear material base color factor.
-- `uniform vec3 uEmissiveFactor` — linear emissive factor (scaled by `KHR_materials_emissive_strength`).
-- `uniform vec4 uMatPbr` — `x` metallic, `y` roughness, `z` `transmissionFactor` from `KHR_materials_transmission` (`0.0` for non-transmissive `OPAQUE`/`MASK`/`BLEND` PBR), `w` alpha cutoff for `MASK` mode.
-- `uniform vec2 uNormalInfo` — `x` `1.0` when a normal map binds, `y` normal scale.
-- `uniform vec3 uEnvZenith`, `uEnvHorizon`, `uEnvNadir` — linear sky reflection gradient sampled by `envRadiance`.
-- `uniform float uEnvSpecStrength` — environment specular reflection multiplier (`1.0` default, set by `CMD_ENVIRONMENT`).
-- `uniform sampler2D uBaseMap`, `uMrMap`, `uEmissiveMap`, `uNormalMap`.
+- `uniform vec4 uBaseColor`: linear material base color factor.
+- `uniform vec3 uEmissiveFactor`: linear emissive factor (scaled by `KHR_materials_emissive_strength`).
+- `uniform vec4 uMatPbr`: `x` metallic, `y` roughness, `z` `transmissionFactor` from `KHR_materials_transmission` (`0.0` for non-transmissive `OPAQUE`/`MASK`/`BLEND` PBR), `w` alpha cutoff for `MASK` mode.
+- `uniform vec2 uNormalInfo`: `x` `1.0` when a normal map binds, `y` normal scale.
+- `uniform float uOcclusionStrength`: strength multiplier for `uOcclusionMap` (`1.0` default).
+- `uniform vec3 uEnvZenith`, `uEnvHorizon`, `uEnvNadir`: linear environment colors driving the procedural 5-mip prefiltered IBL cubemap.
+- `uniform float uEnvSpecStrength`: environment specular reflection multiplier (`1.0` default, set by `CMD_ENVIRONMENT`).
+- `uniform sampler2D uBaseMap`, `uMrMap`, `uEmissiveMap`, `uNormalMap`, `uOcclusionMap` (defaults to `uMrMap` ORM red channel when `occlusionTexture` does not appear separately).
+- `uniform samplerCube uEnvMap`: lazily updated 5-mip GGX-prefiltered procedural environment cubemap on texture unit `5`.
 
 ### Varyings
 
 - Shared: `vWorldPos`, `vLocalPos`, `vNormal`, `vUv`, `vColor`, `vEmissive`, `vMat`, `vShadowPos`.
-- GLB-Only: `vIsSkinned`.
+- GLB-Only: `vTangent` (world-space `TANGENT` `xyz` + handedness `w`, or `0` when omitted), `vIsSkinned`.
+
+## `v0.10.0` PBR IBL, SSAO, `TANGENT`, Bloom Pyramid & Tonemapping
+
+- Prefiltered IBL + specular AO: `CMD_SKYBOX` and `CMD_ENVIRONMENT` lazily bake a 128px 5-mip GGX-prefiltered procedural cubemap (`uEnvMap`) with sky panels, horizon silhouette variation, sun lobe, and ground bounce. GLB PBR evaluates Karis/Lazarov split-sum BRDF (`envBrdfApprox`) attenuated by Lagarde/de Rousiers `specAO = clamp(pow(max(ndv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0)`.
+- Opt-in SSAO (`CMD_SSAO = 27`): `emit_ssao(strength, radius, bias)` or `emit_ssao_default()` runs a half-res 12-tap world-space horizon occlusion pass plus separable 7-tap depth-aware bilateral blur, protecting HDR emissives (`hdrPeak > 0.85`) and skipping viewmodel pixels drawn after `emit_clear_depth`.
+- Exported `TANGENT` attributes and anisotropy: `web/glb.js` and `pkg/native_host` bind glTF `TANGENT` (`VEC4`) at attribute location `9`, transform it through world, instanced, and skinning matrices, and fall back seamlessly to `dFdx`/`dFdy` cotangent frames when omitted. Both WebGL2 and native GLES/WGL apply up to 8x anisotropic filtering to mipmapped GLB textures.
+- 5-mip bloom pyramid and tonemappers (`CMD_TONEMAP = 28`): `postComposite` runs a 5-mip Jimenez progressive downsample (13-tap Karis prefilter on mip 0) and 9-tap additive tent upsample chain, then applies `TONEMAP_ACES` (`0`, default), `TONEMAP_AGX` (`1`, Blender AgX inset + 6th-order sigmoid + outset), or `TONEMAP_PBR_NEUTRAL` (`2`, Khronos PBR Neutral).
 
 ### World3D Texture Uniforms
 
-- `uniform sampler2D uWorldTex` — bound on texture unit `0` when `CMD_WORLD_BIND_TEX` selects a loaded user texture (`texId = 1..31`).
-- `uniform float uHasWorldTex` — `1.0` when `uWorldTex` binds a user texture, `0.0` for untextured draws.
-- `uniform float uWorldTexPremul` — `1.0` when the bound texture uses premultiplied alpha storage (unpremultiplied before linear albedo tinting).
+- `uniform sampler2D uWorldTex`: bound on texture unit `0` when `CMD_WORLD_BIND_TEX` selects a loaded user texture (`texId = 1..31`).
+- `uniform float uHasWorldTex`: `1.0` when `uWorldTex` binds a user texture, `0.0` for untextured draws.
+- `uniform float uWorldTexPremul`: `1.0` when the bound texture uses premultiplied alpha storage (unpremultiplied before linear albedo tinting).
 
 ## 3D Environment, Atmospheric Fog, Exposure & Grading (`v0.7.0`)
 

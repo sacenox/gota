@@ -32,7 +32,7 @@ my_game/
   workspace.blood          # game, native/vendor/gota/{window,gl,audio_out,native_host}, native
   game/                    # pure caps: [] simulation + WASM @export FFI
   native/                  # Linux & Windows 11 launcher
-    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.9.3
+    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.0
   web/                     # index.html, main.js, synced {audio,glb,gpu,net,shell}.js, assets/, shaders/
 ```
 
@@ -63,9 +63,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.3", path: "pkg/math" }, caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.3", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.9.3", path: "pkg/camera" }, caps: [] }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.0", path: "pkg/camera" }, caps: [] }
     ]
 }
 ```
@@ -99,12 +99,16 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 1. Procedural mesh uploads (`MeshBuilder.finish` / `finish_uv`, once when `s.uploaded == 0` or per frame for dynamic VFX; reset `s.uploaded = 0` inside `_reset_gpu_uploads`).
 2. Optional `emit_shadow_pass` followed by shadow-casting mesh/asset draws.
 3. `emit_clear` (ends any shadow pass and binds the HDR scene FBO).
-4. Camera and lighting: `emit_camera` (or `emit_camera_2d`), `emit_skybox`, `emit_environment`, `emit_lights`, `emit_point_lights` (or `emit_light2d_ambient`, `emit_point_lights_2d`).
-5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`), then alpha-blended VFX (or `SpriteBatch.flush`).
-6. Optional world-lit FPS viewmodel pass: `emit_clear_depth`, `emit_camera(make_viewmodel_camera_world(...))`, `emit_draw_asset(viewmodel_local_to_world(...))`.
-7. `emit_outline_config` and `emit_post_grade` strictly before `emit_post_process` (first `emit_ui_quads` / `emit_ui_sprites` auto-triggers 2D/3D post-composite if `emit_post_process` did not run).
+4. Camera and lighting: `emit_camera` (or `emit_camera_2d`), `emit_skybox`, `emit_environment` (automatically drives the 5-mip prefiltered IBL cubemap + Lagarde AO specular occlusion on GLBs), `emit_lights`, `emit_point_lights` (or `emit_light2d_ambient`, `emit_point_lights_2d`).
+5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`), then alpha-blended VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically (falling back to `dFdx`/`dFdy` when absent) and sample with up to 8x anisotropic filtering on WebGL2 and native GLES/WGL.
+6. Optional SSAO and world-lit FPS viewmodel pass: emit `emit_ssao_default()` (or `emit_ssao(strength, radius, bias)`) before `emit_clear_depth` so ground contact shadows capture world depth and skip viewmodel pixels; then emit `emit_clear_depth`, `emit_camera(make_viewmodel_camera_world(...))`, `emit_draw_asset(viewmodel_local_to_world(...))`.
+7. `emit_outline_config`, `emit_post_grade`, and optional `emit_tonemap(TONEMAP_ACES | TONEMAP_AGX | TONEMAP_PBR_NEUTRAL)` strictly before `emit_post_process` (5-mip Jimenez bloom pyramid; first `emit_ui_quads` / `emit_ui_sprites` auto-triggers 2D/3D post-composite if `emit_post_process` did not run).
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`) after post-processing.
 9. Audio (`emit_audio_mute`, `emit_sound_queue`, `emit_loop_bank`) anywhere in the frame.
+
+### Baku (`ba`) Fork Note for Rigged & Multi-Morph GLBs
+
+Upstream `anomalyco/baku` currently carries open bugs affecting rigged and morph-target GLBs (`#712` multi-target morph animations, `#713` bone roll, `#714` `MeshVertexLookup` on same-count evaluated meshes). Build and run `ba` from `https://github.com/sacenox/baku` (which ships fixes for `#712` to `#714` synced with upstream `dev`) whenever authoring rigged or multi-morph assets; see [references/3d-baku-assets.md](references/3d-baku-assets.md).
 
 ## Package Map, Tools & Ceilings
 
@@ -169,8 +173,8 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 
 ```bash
 ./scripts/test-all.sh && ./scripts/build.sh
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.9.3
-./scripts/sync-native.sh /path/to/my_game --tag v0.9.3
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.0
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.0
 ba run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
