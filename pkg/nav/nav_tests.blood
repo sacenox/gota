@@ -1,0 +1,390 @@
+namespace gota.nav
+
+priv fn build_two_level_test_mesh() -> NavMesh {
+    let verts = [
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 0.0, 4.0),
+        gota.math.vec3(4.0, 0.0, 4.0),
+        gota.math.vec3(4.0, 0.0, 0.0),
+        gota.math.vec3(8.0, 0.0, 4.0),
+        gota.math.vec3(8.0, 0.0, 0.0),
+        gota.math.vec3(12.0, 0.0, 4.0),
+        gota.math.vec3(12.0, 0.0, 0.0),
+        gota.math.vec3(12.0, 0.0, 8.0),
+        gota.math.vec3(8.0, 0.0, 8.0),
+        gota.math.vec3(12.0, 3.0, 14.0),
+        gota.math.vec3(8.0, 3.0, 14.0),
+        gota.math.vec3(12.0, 3.0, 18.0),
+        gota.math.vec3(8.0, 3.0, 18.0),
+        gota.math.vec3(0.0, 3.0, 4.0),
+        gota.math.vec3(4.0, 3.0, 4.0),
+        gota.math.vec3(0.0, 3.0, 0.0),
+        gota.math.vec3(4.0, 3.0, 0.0),
+        gota.math.vec3(8.0, 3.0, 4.0),
+        gota.math.vec3(8.0, 3.0, 0.0),
+        gota.math.vec3(30.0, 0.0, 0.0),
+        gota.math.vec3(30.0, 0.0, 4.0),
+        gota.math.vec3(34.0, 0.0, 4.0),
+        gota.math.vec3(34.0, 0.0, 0.0),
+    ]
+
+    let polys: Vec<NavPoly> = []
+    polys.push(NavPoly.new([0u32, 1u32, 2u32, 3u32], [-1, -1, 1, -1], 0u16, 1u16))
+    polys.push(NavPoly.new([3u32, 2u32, 4u32, 5u32], [0, -1, 2, -1], 0u16, 1u16))
+    polys.push(NavPoly.new([5u32, 4u32, 6u32, 7u32], [1, 3, -1, -1], 0u16, 1u16))
+    polys.push(NavPoly.new([4u32, 9u32, 8u32, 6u32], [-1, 4, -1, 2], 0u16, 1u16))
+    polys.push(NavPoly.new([9u32, 11u32, 10u32, 8u32], [-1, 5, -1, 3], 0u16, 1u16))
+    polys.push(NavPoly.new([11u32, 13u32, 12u32, 10u32], [6, -1, -1, 4], 1u16, 1u16))
+    polys.push(NavPoly.new([19u32, 18u32, 13u32, 11u32], [7, -1, 5, -1], 1u16, 1u16))
+    polys.push(NavPoly.new([17u32, 15u32, 18u32, 19u32], [8, -1, 6, -1], 1u16, 1u16))
+    polys.push(NavPoly.new([16u32, 14u32, 15u32, 17u32], [-1, -1, 7, -1], 1u16, 1u16))
+    polys.push(NavPoly.new([20u32, 21u32, 22u32, 23u32], [-1, -1, -1, -1], 0u16, 1u16))
+
+    NavMesh.build(verts, polys.view_of(), 2.0, 0.45, 2.0)
+}
+
+test "gnav binary encode and load round-trip preserves multi-level mesh" {
+    let nav = build_two_level_test_mesh()
+    let bin = encode_nav_bin(nav)
+    assert bin.len() > GNAV_HEADER_BYTES
+    let loaded = load_nav_bin(bin.view_of())?
+    assert loaded.verts.len() == nav.verts.len()
+    assert loaded.polys.len() == nav.polys.len()
+    assert loaded.layer_count == 2u32
+    for i in 0u64..nav.polys.len() {
+        assert loaded.polys[i].vert_count == nav.polys[i].vert_count
+        assert loaded.polys[i].layer_id == nav.polys[i].layer_id
+        for k in 0u64..nav.polys[i].vert_count.to_u64() {
+            assert loaded.polys[i].verts[k] == nav.polys[i].verts[k]
+            assert loaded.polys[i].neighbors[k] == nav.polys[i].neighbors[k]
+        }
+    }
+}
+
+test "load_nav_bin rejects corrupt, truncated, and out-of-bounds buffers cleanly" {
+    let nav = build_two_level_test_mesh()
+    let good = encode_nav_bin(nav)
+
+    let empty_buf: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    match try load_nav_bin(empty_buf) {
+        .Err(e) => assert e == NavError.TruncatedBuffer
+        .Ok(_) => assert false
+    }
+
+    let bad_magic = good.clone()
+    bad_magic[0u64] = 0xFFu8
+    match try load_nav_bin(bad_magic.view_of()) {
+        .Err(e) => assert e == NavError.InvalidMagic
+        .Ok(_) => assert false
+    }
+
+    let bad_ver = good.clone()
+    bad_ver[4u64] = 99u8
+    match try load_nav_bin(bad_ver.view_of()) {
+        .Err(e) => assert e == NavError.UnsupportedVersion
+        .Ok(_) => assert false
+    }
+
+    let bad_grid = good.clone()
+    bad_grid[20u64] = 0xFFu8
+    bad_grid[21u64] = 0xFFu8
+    bad_grid[22u64] = 0xFFu8
+    bad_grid[23u64] = 0x7Fu8
+    match try load_nav_bin(bad_grid.view_of()) {
+        .Err(e) => assert e == NavError.InvalidGridParam
+        .Ok(_) => assert false
+    }
+
+    let bad_float = good.clone()
+    bad_float[32u64] = 0xFFu8
+    bad_float[33u64] = 0xFFu8
+    bad_float[34u64] = 0xFFu8
+    bad_float[35u64] = 0x7Fu8
+    match try load_nav_bin(bad_float.view_of()) {
+        .Err(e) => assert e == NavError.InvalidFloat
+        .Ok(_) => assert false
+    }
+
+    let poly_off = GNAV_HEADER_BYTES + nav.verts.len() * 12u64
+    let bad_vc = good.clone()
+    bad_vc[poly_off] = 7u8
+    match try load_nav_bin(bad_vc.view_of()) {
+        .Err(e) => assert e == NavError.InvalidPolyVertCount
+        .Ok(_) => assert false
+    }
+
+    let bad_vidx = good.clone()
+    bad_vidx[poly_off + 6u64] = 250u8
+    match try load_nav_bin(bad_vidx.view_of()) {
+        .Err(e) => assert e == NavError.VertexIndexOutOfBounds
+        .Ok(_) => assert false
+    }
+
+    let bad_nidx = good.clone()
+    let nb_off = poly_off + 6u64 + 16u64
+    bad_nidx[nb_off] = 200u8
+    bad_nidx[nb_off + 1u64] = 0u8
+    bad_nidx[nb_off + 2u64] = 0u8
+    bad_nidx[nb_off + 3u64] = 0u8
+    match try load_nav_bin(bad_nidx.view_of()) {
+        .Err(e) => assert e == NavError.NeighborIndexOutOfBounds
+        .Ok(_) => assert false
+    }
+
+    let self_nb = good.clone()
+    self_nb[nb_off] = 0u8
+    self_nb[nb_off + 1u64] = 0u8
+    self_nb[nb_off + 2u64] = 0u8
+    self_nb[nb_off + 3u64] = 0u8
+    match try load_nav_bin(self_nb.view_of()) {
+        .Err(e) => assert e == NavError.NeighborIndexOutOfBounds
+        .Ok(_) => assert false
+    }
+
+    let trunc = good.slice(0u64, good.len() - 5u64)
+    match try load_nav_bin(trunc.view_of()) {
+        .Err(e) => assert e == NavError.TruncatedBuffer
+        .Ok(_) => assert false
+    }
+
+    let trailing = good.clone()
+    trailing.push(0xAAu8)
+    match try load_nav_bin(trailing.view_of()) {
+        .Err(e) => assert e == NavError.TrailingBytes
+        .Ok(_) => assert false
+    }
+}
+
+test "find_nearest_point distinguishes overlapping vertical catwalk and floor layers" {
+    let nav = build_two_level_test_mesh()
+    let .Some(low) = find_nearest_point(nav, gota.math.vec3(2.0, 0.2, 2.0), 4.0) else { assert false; return }
+    let .Some(high) = find_nearest_point(nav, gota.math.vec3(2.0, 3.1, 2.0), 4.0) else { assert false; return }
+    assert low.poly == 0
+    assert high.poly == 8
+    assert gota.math.absf(low.pos.y - 0.0) < 1.0e-3
+    assert gota.math.absf(high.pos.y - 3.0) < 1.0e-3
+    assert gota.math.absf(low.dist - 0.2) < 1.0e-3
+    assert gota.math.absf(high.dist - 0.1) < 1.0e-3
+    assert find_nearest_point(nav, gota.math.vec3(-50.0, 0.0, -50.0), 2.0) is .None
+}
+
+test "find_path routes multi-level ramp to catwalk with SSFA funnel and handles unreachable island" {
+    let nav = build_two_level_test_mesh()
+    let scratch = NavQueryScratch.for_mesh(nav)
+    let out = [gota.math.ZERO; 32]
+
+    let count = find_path(
+        nav,
+        mut scratch,
+        gota.math.vec3(1.0, 0.0, 2.0),
+        gota.math.vec3(1.0, 3.0, 2.0),
+        mut out,
+    )
+    assert count >= 3
+    assert count.to_u64() < scratch.corridor_len
+    assert out[0u64].dist(gota.math.vec3(1.0, 0.0, 2.0)) < 0.05
+    assert out[(count - 1).to_u64()].dist(gota.math.vec3(1.0, 3.0, 2.0)) < 0.05
+
+    let unreach = find_path(
+        nav,
+        mut scratch,
+        gota.math.vec3(1.0, 0.0, 2.0),
+        gota.math.vec3(32.0, 0.0, 2.0),
+        mut out,
+    )
+    assert unreach == 0
+
+    let partial = find_path_partial(
+        nav,
+        mut scratch,
+        gota.math.vec3(1.0, 0.0, 2.0),
+        gota.math.vec3(32.0, 0.0, 2.0),
+        mut out,
+    )
+    assert partial >= 2
+    assert out[(partial - 1).to_u64()].x > 11.5
+
+    let cap_before = scratch.seen_stamp.len()
+    for _ in 0u32..50u32 {
+        let c2 = find_path(
+            nav,
+            mut scratch,
+            gota.math.vec3(1.0, 0.0, 2.0),
+            gota.math.vec3(10.0, 3.0, 16.0),
+            mut out,
+        )
+        assert c2 >= 2
+    }
+    assert scratch.seen_stamp.len() == cap_before
+}
+
+test "nav_raycast traverses ramps and stops cleanly at wall and catwalk edges" {
+    let nav = build_two_level_test_mesh()
+    let clear = nav_raycast(nav, gota.math.vec3(1.0, 0.0, 2.0), gota.math.vec3(11.0, 0.0, 2.0))
+    assert !clear.hit
+    assert gota.math.absf(clear.t - 1.0) < 1.0e-4
+    assert clear.end_poly == 2
+    assert gota.math.absf(clear.pos.y - 0.0) < 1.0e-3
+
+    let up_ramp = nav_raycast(nav, gota.math.vec3(10.0, 0.0, 2.0), gota.math.vec3(10.0, 3.0, 16.0))
+    assert !up_ramp.hit
+    assert up_ramp.end_poly == 5
+    assert gota.math.absf(up_ramp.pos.y - 3.0) < 0.05
+
+    let wall_hit = nav_raycast(nav, gota.math.vec3(2.0, 3.0, 2.0), gota.math.vec3(2.0, 3.0, 10.0))
+    assert wall_hit.hit
+    assert wall_hit.t > 0.2 && wall_hit.t < 0.3
+    assert gota.math.absf(wall_hit.pos.z - 4.0) < 0.05
+    assert gota.math.absf(wall_hit.pos.y - 3.0) < 0.05
+    assert wall_hit.hit_normal.z < -0.9
+}
+
+test "random_reachable_point is deterministic, seed-sensitive, and stays on reachable polys" {
+    let nav = build_two_level_test_mesh()
+    let scratch = NavQueryScratch.for_mesh(nav)
+    let origin = gota.math.vec3(2.0, 0.0, 2.0)
+
+    let .Some(a1) = random_reachable_point(nav, mut scratch, origin, 10.0, 12345u64) else { assert false; return }
+    let .Some(a2) = random_reachable_point(nav, mut scratch, origin, 10.0, 12345u64) else { assert false; return }
+    assert a1.poly == a2.poly
+    assert a1.pos.dist(a2.pos) < 1.0e-6
+
+    let varied = false
+    for s in 1u64..25u64 {
+        let .Some(p) = random_reachable_point(nav, mut scratch, origin, 10.0, 12345u64 + s) else { assert false; return }
+        assert p.poly != 9
+        assert p.pos.dist(origin) <= 10.05
+        if p.pos.dist(a1.pos) > 0.5 {
+            varied = true
+        }
+    }
+    assert varied
+}
+
+test "multi-target flow field routes 60 agents toward 2 goals across levels" {
+    let nav = build_two_level_test_mesh()
+    let field = NavFlowField.for_mesh(nav)
+    let goals = [
+        gota.math.vec3(1.0, 0.0, 2.0),
+        gota.math.vec3(1.0, 3.0, 2.0),
+    ]
+    build_flow_field(nav, goals, mut field)
+    assert field.goal_count == 2u32
+
+    let d_floor = sample_flow_direction(nav, field, gota.math.vec3(6.0, 0.0, 2.0))
+    assert d_floor.x < -0.5
+
+    let d_catwalk = sample_flow_direction(nav, field, gota.math.vec3(6.0, 3.0, 2.0))
+    assert d_catwalk.x < -0.5
+
+    let d_island = sample_flow_direction(nav, field, gota.math.vec3(32.0, 0.0, 2.0))
+    assert d_island.len_sq() < 1.0e-6
+
+    let agents = [gota.math.ZERO; 60]
+    for i in 0u64..60u64 {
+        if i < 30u64 {
+            let t = i.to_f32() / 30.0
+            agents[i] = gota.math.vec3(2.0 + t * 9.0, 0.0, 1.0 + (i % 3u64).to_f32())
+        } else {
+            let t = (i - 30u64).to_f32() / 30.0
+            agents[i] = gota.math.vec3(2.0 + t * 9.0, 3.0, 1.0 + (i % 3u64).to_f32())
+        }
+    }
+    let moved_closer: u32 = 0u32
+    for i in 0u64..60u64 {
+        let dir = sample_flow_direction(nav, field, agents[i])
+        if dir.len_sq() > 0.25 {
+            moved_closer += 1u32
+        }
+    }
+    assert moved_closer == 60u32
+}
+
+test "3D crowd steering separates co-planar agents, ignores vertical layers, and respects catwalk edges" {
+    let nav = build_two_level_test_mesh()
+    let positions = [
+        gota.math.vec3(2.0, 0.0, 2.0),
+        gota.math.vec3(2.3, 0.0, 2.0),
+        gota.math.vec3(2.0, 3.0, 2.0),
+    ]
+    let velocities = [gota.math.ZERO; 3]
+    let radii = [0.45f32, 0.45f32, 0.45f32]
+
+    let r0 = steer_crowd_agent(nav, gota.math.ZERO, 0, positions, velocities, radii, 2.0, 4.0, 1.0, 0.05)
+    let r1 = steer_crowd_agent(nav, gota.math.ZERO, 1, positions, velocities, radii, 2.0, 4.0, 1.0, 0.05)
+    let r2 = steer_crowd_agent(nav, gota.math.ZERO, 2, positions, velocities, radii, 2.0, 4.0, 1.0, 0.05)
+
+    assert r0.next_pos.x < positions[0u64].x - 0.01
+    assert r1.next_pos.x > positions[1u64].x + 0.01
+    assert r2.next_pos.dist(positions[2u64]) < 1.0e-4
+
+    let edge_pos = [
+        gota.math.vec3(2.0, 3.0, 3.9),
+        gota.math.vec3(2.0, 3.0, 3.6),
+    ]
+    let edge_vel = [gota.math.ZERO; 2]
+    let edge_rad = [0.45f32, 0.45f32]
+    let pushed = steer_crowd_agent(
+        nav,
+        gota.math.vec3(0.0, 0.0, 1.0),
+        0,
+        edge_pos,
+        edge_vel,
+        edge_rad,
+        2.0,
+        5.0,
+        1.5,
+        0.1,
+    )
+    assert pushed.hit_boundary
+    assert pushed.next_pos.z <= 4.01
+    assert gota.math.absf(pushed.next_pos.y - 3.0) < 0.05
+    assert pushed.poly == 8
+}
+
+test "empty navmesh and wall-sliding queries behave safely without trapping" {
+    let empty = NavMesh.empty()
+    let scratch = NavQueryScratch.new()
+    let out = [gota.math.ZERO; 8]
+    let field = NavFlowField.new()
+
+    assert find_nearest_point(empty, gota.math.ZERO, 10.0) is .None
+    assert find_path(empty, mut scratch, gota.math.ZERO, gota.math.vec3(1.0, 0.0, 1.0), mut out) == 0
+    assert random_reachable_point(empty, mut scratch, gota.math.ZERO, 5.0, 1u64) is .None
+    let ray = nav_raycast(empty, gota.math.ZERO, gota.math.vec3(1.0, 0.0, 0.0))
+    assert ray.hit && ray.end_poly == -1
+    build_flow_field(empty, [gota.math.ZERO], mut field)
+    assert sample_flow_direction(empty, field, gota.math.ZERO).len_sq() == 0.0
+
+    let nav = build_two_level_test_mesh()
+    let slide = constrain_to_nav(nav, gota.math.vec3(2.0, 3.0, 3.8), gota.math.vec3(4.0, 3.0, 5.0))
+    assert slide.pos.x > 3.5
+    assert slide.pos.z <= 4.01
+    assert gota.math.absf(slide.pos.y - 3.0) < 0.05
+}
+
+test "nav_raycast distinguishes collinear portal and wall sub-edges on T-junction polygons" {
+    let verts = [
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(0.0, 0.0, 6.0),
+        gota.math.vec3(4.0, 0.0, 6.0),
+        gota.math.vec3(4.0, 0.0, 3.0),
+        gota.math.vec3(4.0, 0.0, 0.0),
+        gota.math.vec3(8.0, 0.0, 6.0),
+        gota.math.vec3(8.0, 0.0, 3.0),
+    ]
+    let polys: Vec<NavPoly> = []
+    polys.push(NavPoly.new([0u32, 1u32, 2u32, 3u32, 4u32], [-1, -1, 1, -1, -1], 0u16, 1u16))
+    polys.push(NavPoly.new([3u32, 2u32, 5u32, 6u32], [0, -1, -1, -1], 0u16, 1u16))
+    let nav = NavMesh.build(verts, polys.view_of(), 2.0, 0.45, 2.0)
+
+    let hit_wall = nav_raycast(nav, gota.math.vec3(1.0, 0.0, 1.5), gota.math.vec3(7.0, 0.0, 1.5))
+    assert hit_wall.hit
+    assert gota.math.absf(hit_wall.pos.x - 4.0) < 0.05
+    assert hit_wall.end_poly == 0
+
+    let through_portal = nav_raycast(nav, gota.math.vec3(1.0, 0.0, 4.5), gota.math.vec3(7.0, 0.0, 4.5))
+    assert !through_portal.hit
+    assert through_portal.end_poly == 1
+    assert gota.math.absf(through_portal.pos.x - 7.0) < 0.05
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "gota.nav"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+    ]
+}

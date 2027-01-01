@@ -1,0 +1,145 @@
+namespace gota.nav
+
+pub fn constrain_to_nav(nav: NavMesh, prev_pos: gota.math.Vec3, next_pos: gota.math.Vec3) -> NavPoint {
+    if nav.polys.len() == 0u64 {
+        return NavPoint { poly: -1, pos: prev_pos, dist: 0.0 }
+    }
+    let ray = nav_raycast(nav, prev_pos, next_pos)
+    if ray.end_poly < 0 {
+        if find_nearest_point(nav, next_pos, 1.0e9) is .Some(np) {
+            return np
+        }
+        return NavPoint { poly: -1, pos: prev_pos, dist: 0.0 }
+    }
+    if !ray.hit {
+        return NavPoint { poly: ray.end_poly, pos: ray.pos, dist: 0.0 }
+    }
+    let rem_x = next_pos.x - ray.pos.x
+    let rem_z = next_pos.z - ray.pos.z
+    let nx = ray.hit_normal.x
+    let nz = ray.hit_normal.z
+    let dot_n = rem_x * nx + rem_z * nz
+    let slide_x = rem_x - nx * dot_n
+    let slide_z = rem_z - nz * dot_n
+    if slide_x * slide_x + slide_z * slide_z < 1.0e-8 {
+        let nudged = gota.math.vec3(
+            ray.pos.x + nx * 1.0e-3,
+            ray.pos.y,
+            ray.pos.z + nz * 1.0e-3,
+        )
+        let cp = closest_point_on_poly(nav, ray.end_poly, nudged)
+        return NavPoint { poly: ray.end_poly, pos: cp, dist: 0.0 }
+    }
+    let slide_start = gota.math.vec3(
+        ray.pos.x + nx * 1.0e-3,
+        ray.pos.y,
+        ray.pos.z + nz * 1.0e-3,
+    )
+    let slide_target = gota.math.vec3(
+        slide_start.x + slide_x,
+        next_pos.y,
+        slide_start.z + slide_z,
+    )
+    let ray2 = nav_raycast(nav, slide_start, slide_target)
+    if ray2.end_poly >= 0 {
+        return NavPoint { poly: ray2.end_poly, pos: ray2.pos, dist: 0.0 }
+    }
+    NavPoint { poly: ray.end_poly, pos: ray.pos, dist: 0.0 }
+}
+
+pub fn steer_crowd_agent(
+    nav: NavMesh,
+    desired_dir: gota.math.Vec3,
+    self_idx: i32,
+    positions: [gota.math.Vec3],
+    velocities: [gota.math.Vec3],
+    radii: [f32],
+    agent_height: f32,
+    max_speed: f32,
+    sep_weight: f32,
+    dt: f32,
+) -> CrowdSteerResult {
+    if self_idx < 0 || self_idx.to_u64() >= positions.len || !nav_is_finite(dt) || dt < 0.0 || !nav_is_finite(max_speed) {
+        return CrowdSteerResult {
+            velocity: gota.math.ZERO
+            next_pos: gota.math.ZERO
+            poly: -1
+            hit_boundary: false
+        }
+    }
+    let su = self_idx.to_u64()
+    let self_pos = positions[su]
+    let self_r = if su < radii.len && radii[su] > 0.0 { radii[su] } else { nav.agent_radius }
+    let height_lim = if nav_is_finite(agent_height) && agent_height > 0.0 { agent_height } else { nav.agent_height }
+    let speed = if max_speed > 0.0 { max_speed } else { 0.0 }
+    let sw = if nav_is_finite(sep_weight) && sep_weight > 0.0 { sep_weight } else { 0.0 }
+
+    let sep_x: f32 = 0.0
+    let sep_z: f32 = 0.0
+    if sw > 0.0 {
+        for j in 0u64..positions.len {
+            if j == su { continue }
+            let other = positions[j]
+            if gota.math.absf(self_pos.y - other.y) >= height_lim {
+                continue
+            }
+            let other_r = if j < radii.len && radii[j] > 0.0 { radii[j] } else { nav.agent_radius }
+            let min_sep = self_r + other_r
+            let sep_range = min_sep * 1.5
+            let dx = self_pos.x - other.x
+            let dz = self_pos.z - other.z
+            let d2 = dx * dx + dz * dz
+            if d2 >= sep_range * sep_range {
+                continue
+            }
+            let nx: f32 = 0.0
+            let nz: f32 = 0.0
+            let weight: f32 = 0.0
+            if d2 < 1.0e-8 {
+                let ang = ((su * 37u64 + j * 17u64) % 360u64).to_f32() * gota.math.DEG_TO_RAD
+                nx = gota.math.cosf(ang)
+                nz = gota.math.sinf(ang)
+                weight = 3.0
+            } else {
+                let dist = gota.math.sqrtf(d2)
+                nx = dx / dist
+                nz = dz / dist
+                if dist < min_sep {
+                    weight = 1.0 + (min_sep - dist) / gota.math.maxf(min_sep, 0.01) * 2.0
+                } else {
+                    let t = (sep_range - dist) / gota.math.maxf(sep_range - min_sep, 0.01)
+                    weight = t * t
+                }
+            }
+            sep_x += nx * weight
+            sep_z += nz * weight
+        }
+    }
+
+    let des = if nav_is_finite_vec3(desired_dir) { desired_dir.normalize_or(gota.math.ZERO) } else { gota.math.ZERO }
+    let vel = gota.math.vec3(
+        des.x * speed + sep_x * speed * sw,
+        des.y * speed,
+        des.z * speed + sep_z * speed * sw,
+    )
+    let _ = velocities
+    let vlen = vel.len()
+    if vlen > speed && vlen > 1.0e-6 {
+        vel = vel.scale(speed / vlen)
+    }
+
+    let raw_next = self_pos.add(vel.scale(dt))
+    let first_ray = nav_raycast(nav, self_pos, raw_next)
+    let constrained = constrain_to_nav(nav, self_pos, raw_next)
+    let actual_vel = if dt > 1.0e-6 {
+        constrained.pos.sub(self_pos).scale(1.0 / dt)
+    } else {
+        vel
+    }
+    CrowdSteerResult {
+        velocity: actual_vel
+        next_pos: constrained.pos
+        poly: constrained.poly
+        hit_boundary: first_ray.hit
+    }
+}

@@ -1,0 +1,505 @@
+namespace gota.nav
+
+pub const GNAV_MAGIC: u32 = 0x56414E47
+pub const GNAV_VERSION: u32 = 1
+pub const GNAV_HEADER_BYTES: u64 = 32
+pub const NAV_MAX_POLY_VERTS: u64 = 6
+pub const NAV_NO_NEIGHBOR: i32 = -1
+pub const NAV_MAX_FLOW_GOALS: u64 = 8
+pub const NAV_MAX_GRID_DIM: u32 = 256
+
+@derive(Copy, Eq, Show)
+pub enum NavError {
+    TruncatedBuffer
+    InvalidMagic
+    UnsupportedVersion
+    InvalidFloat
+    InvalidPolyVertCount
+    VertexIndexOutOfBounds
+    NeighborIndexOutOfBounds
+    InvalidGridParam
+    TrailingBytes
+}
+
+@repr(C)
+pub struct NavPoly {
+    pub vert_count: u8
+    pub layer_id: u16
+    pub flags: u16
+    pub verts: [u32; 6]
+    pub neighbors: [i32; 6]
+    pub center: gota.math.Vec3
+    pub bounds_min: gota.math.Vec3
+    pub bounds_max: gota.math.Vec3
+    pub normal: gota.math.Vec3
+    pub area: f32
+}
+
+pub fn empty_nav_poly() -> NavPoly {
+    NavPoly {
+        vert_count: 0u8
+        layer_id: 0u16
+        flags: 0u16
+        verts: [0u32; 6]
+        neighbors: [-1; 6]
+        center: gota.math.ZERO
+        bounds_min: gota.math.ZERO
+        bounds_max: gota.math.ZERO
+        normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+        area: 0.0
+    }
+}
+
+pub fn NavPoly.clone_poly(p: NavPoly) -> NavPoly {
+    NavPoly {
+        vert_count: p.vert_count
+        layer_id: p.layer_id
+        flags: p.flags
+        verts: p.verts
+        neighbors: p.neighbors
+        center: p.center
+        bounds_min: p.bounds_min
+        bounds_max: p.bounds_max
+        normal: p.normal
+        area: p.area
+    }
+}
+
+pub struct NavGrid {
+    pub origin_x: f32
+    pub origin_z: f32
+    pub cell_size: f32
+    pub cols: u32
+    pub rows: u32
+    pub cell_offsets: Vec<u32>
+    pub cell_polys: Vec<u32>
+}
+
+pub struct NavMesh {
+    pub verts: Vec<gota.math.Vec3>
+    pub polys: Vec<NavPoly>
+    pub grid: NavGrid
+    pub layer_count: u32
+    pub cell_size: f32
+    pub agent_radius: f32
+    pub agent_height: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct NavPoint {
+    pub poly: i32
+    pub pos: gota.math.Vec3
+    pub dist: f32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct NavRayHit {
+    pub hit: bool
+    pub t: f32
+    pub pos: gota.math.Vec3
+    pub hit_normal: gota.math.Vec3
+    pub end_poly: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CrowdSteerResult {
+    pub velocity: gota.math.Vec3
+    pub next_pos: gota.math.Vec3
+    pub poly: i32
+    pub hit_boundary: bool
+}
+
+pub struct NavQueryScratch {
+    pub stamp: u32
+    pub seen_stamp: Vec<u32>
+    pub closed_stamp: Vec<u32>
+    pub g_cost: Vec<f32>
+    pub f_cost: Vec<f32>
+    pub parent: Vec<i32>
+    pub parent_edge: Vec<i32>
+    pub entry_pos: Vec<gota.math.Vec3>
+    pub heap_poly: Vec<i32>
+    pub heap_f: Vec<f32>
+    pub heap_len: u64
+    pub corridor: Vec<i32>
+    pub corridor_edges: Vec<i32>
+    pub corridor_len: u64
+    pub portal_left: Vec<gota.math.Vec3>
+    pub portal_right: Vec<gota.math.Vec3>
+    pub portal_poly_a: Vec<i32>
+    pub portal_poly_b: Vec<i32>
+    pub portal_len: u64
+    pub bfs_queue: Vec<i32>
+    pub reach_polys: Vec<i32>
+    pub reach_cum_area: Vec<f32>
+}
+
+pub struct NavFlowField {
+    pub poly_count: u64
+    pub dist: Vec<f32>
+    pub next_poly: Vec<i32>
+    pub next_edge: Vec<i32>
+    pub goal_idx: Vec<i32>
+    pub goal_positions: [gota.math.Vec3; 8]
+    pub goal_polys: [i32; 8]
+    pub goal_count: u32
+    pub heap_poly: Vec<i32>
+    pub heap_dist: Vec<f32>
+    pub heap_len: u64
+}
+
+pub fn nav_is_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+pub fn nav_is_finite_vec3(v: gota.math.Vec3) -> bool {
+    nav_is_finite(v.x) && nav_is_finite(v.y) && nav_is_finite(v.z)
+}
+
+pub fn NavGrid.empty() -> NavGrid {
+    let offsets = Vec.with_capacity<u32>(1u64)
+    offsets.push(0u32)
+    NavGrid {
+        origin_x: 0.0
+        origin_z: 0.0
+        cell_size: 2.0
+        cols: 0u32
+        rows: 0u32
+        cell_offsets: move offsets
+        cell_polys: Vec.new<u32>()
+    }
+}
+
+pub fn NavMesh.empty() -> NavMesh {
+    NavMesh {
+        verts: Vec.new<gota.math.Vec3>()
+        polys: Vec.new<NavPoly>()
+        grid: NavGrid.empty()
+        layer_count: 0u32
+        cell_size: 2.0
+        agent_radius: 0.45
+        agent_height: 2.0
+    }
+}
+
+pub fn NavPoly.new(vert_indices: [u32], neighbor_indices: [i32], layer_id: u16, flags: u16) -> NavPoly {
+    let p = empty_nav_poly()
+    let vc = std.num.min(vert_indices.len, NAV_MAX_POLY_VERTS)
+    p.vert_count = vc.to_u8()
+    p.layer_id = layer_id
+    p.flags = flags
+    for i in 0u64..vc {
+        p.verts[i] = vert_indices[i]
+        p.neighbors[i] = if i < neighbor_indices.len { neighbor_indices[i] } else { NAV_NO_NEIGHBOR }
+    }
+    p
+}
+
+priv fn compute_poly_metrics(verts: [gota.math.Vec3], mut poly: NavPoly) {
+    let vc = poly.vert_count.to_u64()
+    if vc < 3u64 || vc > NAV_MAX_POLY_VERTS || verts.len == 0u64 {
+        poly.area = 0.0
+        return
+    }
+    let v0 = verts[poly.verts[0u64].to_u64()]
+    let bmin = v0
+    let bmax = v0
+    let sum = v0
+    for i in 1u64..vc {
+        let vi = verts[poly.verts[i].to_u64()]
+        bmin = gota.math.vec3(
+            gota.math.minf(bmin.x, vi.x),
+            gota.math.minf(bmin.y, vi.y),
+            gota.math.minf(bmin.z, vi.z),
+        )
+        bmax = gota.math.vec3(
+            gota.math.maxf(bmax.x, vi.x),
+            gota.math.maxf(bmax.y, vi.y),
+            gota.math.maxf(bmax.z, vi.z),
+        )
+        sum = sum.add(vi)
+    }
+    let area_sum: f32 = 0.0
+    let norm_sum = gota.math.ZERO
+    let weighted_center = gota.math.ZERO
+    for i in 1u64..(vc - 1u64) {
+        let va = verts[poly.verts[i].to_u64()]
+        let vb = verts[poly.verts[i + 1u64].to_u64()]
+        let cr = va.sub(v0).cross(vb.sub(v0))
+        let tri_area = cr.len() * 0.5
+        area_sum += tri_area
+        norm_sum = norm_sum.add(cr)
+        let tc = v0.add(va).add(vb).scale(1.0 / 3.0)
+        weighted_center = weighted_center.add(tc.scale(tri_area))
+    }
+    poly.bounds_min = bmin
+    poly.bounds_max = bmax
+    poly.area = area_sum
+    poly.normal = norm_sum.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    if area_sum > 1.0e-6 {
+        poly.center = weighted_center.scale(1.0 / area_sum)
+    } else {
+        poly.center = sum.scale(1.0 / vc.to_f32())
+    }
+}
+
+priv fn normalize_poly_winding(verts: [gota.math.Vec3], mut poly: NavPoly) {
+    let vc = poly.vert_count.to_u64()
+    if vc < 3u64 { return }
+    let v0 = verts[poly.verts[0u64].to_u64()]
+    let ny: f32 = 0.0
+    for i in 1u64..(vc - 1u64) {
+        let va = verts[poly.verts[i].to_u64()]
+        let vb = verts[poly.verts[i + 1u64].to_u64()]
+        ny += (va.z - v0.z) * (vb.x - v0.x) - (va.x - v0.x) * (vb.z - v0.z)
+    }
+    if ny < 0.0 {
+        let rev_v = [0u32; 6]
+        let rev_n = [-1i32; 6]
+        for i in 0u64..vc {
+            rev_v[i] = poly.verts[vc - 1u64 - i]
+        }
+        for i in 0u64..vc {
+            let old_edge = if i + 2u64 <= vc { vc - 2u64 - i } else { vc - 1u64 }
+            rev_n[i] = poly.neighbors[old_edge]
+        }
+        poly.verts = rev_v
+        poly.neighbors = rev_n
+    }
+}
+
+priv fn clamp_grid_coord(v: i32, lim: u32) -> u32 {
+    if v < 0 { 0u32 } else if v.to_u32() >= lim { lim - 1u32 } else { v.to_u32() }
+}
+
+pub fn build_nav_grid(polys: [NavPoly], requested_cell_size: f32) -> NavGrid {
+    if polys.len == 0u64 {
+        return NavGrid.empty()
+    }
+    let min_x = polys[0u64].bounds_min.x
+    let max_x = polys[0u64].bounds_max.x
+    let min_z = polys[0u64].bounds_min.z
+    let max_z = polys[0u64].bounds_max.z
+    for i in 1u64..polys.len {
+        let p = polys[i]
+        min_x = gota.math.minf(min_x, p.bounds_min.x)
+        max_x = gota.math.maxf(max_x, p.bounds_max.x)
+        min_z = gota.math.minf(min_z, p.bounds_min.z)
+        max_z = gota.math.maxf(max_z, p.bounds_max.z)
+    }
+    let span_x = gota.math.maxf(max_x - min_x, 0.01)
+    let span_z = gota.math.maxf(max_z - min_z, 0.01)
+    let cs = if nav_is_finite(requested_cell_size) && requested_cell_size > 0.05 {
+        requested_cell_size
+    } else {
+        2.0
+    }
+    let max_span = gota.math.maxf(span_x, span_z)
+    let min_cs = max_span / (NAV_MAX_GRID_DIM - 1u32).to_f32()
+    if cs < min_cs {
+        cs = min_cs
+    }
+    let cols_raw = gota.math.floorf(span_x / cs).to_i32() + 1
+    let rows_raw = gota.math.floorf(span_z / cs).to_i32() + 1
+    let cols = if cols_raw < 1 { 1u32 } else if cols_raw.to_u32() > NAV_MAX_GRID_DIM { NAV_MAX_GRID_DIM } else { cols_raw.to_u32() }
+    let rows = if rows_raw < 1 { 1u32 } else if rows_raw.to_u32() > NAV_MAX_GRID_DIM { NAV_MAX_GRID_DIM } else { rows_raw.to_u32() }
+    let total_cells = cols.to_u64() * rows.to_u64()
+    let counts = Vec.with_capacity<u32>(total_cells)
+    for _ in 0u64..total_cells {
+        counts.push(0u32)
+    }
+    let inv_cs = 1.0 / cs
+    for pi in 0u64..polys.len {
+        let p = polys[pi]
+        let cx0 = clamp_grid_coord(gota.math.floorf((p.bounds_min.x - min_x) * inv_cs).to_i32(), cols)
+        let cx1 = clamp_grid_coord(gota.math.floorf((p.bounds_max.x - min_x) * inv_cs).to_i32(), cols)
+        let cz0 = clamp_grid_coord(gota.math.floorf((p.bounds_min.z - min_z) * inv_cs).to_i32(), rows)
+        let cz1 = clamp_grid_coord(gota.math.floorf((p.bounds_max.z - min_z) * inv_cs).to_i32(), rows)
+        for cz in cz0..(cz1 + 1u32) {
+            let row_base = cz.to_u64() * cols.to_u64()
+            for cx in cx0..(cx1 + 1u32) {
+                let ci = row_base + cx.to_u64()
+                counts[ci] += 1u32
+            }
+        }
+    }
+    let offsets = Vec.with_capacity<u32>(total_cells + 1u64)
+    let accum: u32 = 0u32
+    for i in 0u64..total_cells {
+        offsets.push(accum)
+        accum += counts[i]
+    }
+    offsets.push(accum)
+    let cursor = Vec.with_capacity<u32>(total_cells)
+    for i in 0u64..total_cells {
+        cursor.push(offsets[i])
+    }
+    let cell_polys = Vec.with_capacity<u32>(accum.to_u64())
+    for _ in 0u64..accum.to_u64() {
+        cell_polys.push(0u32)
+    }
+    for pi in 0u64..polys.len {
+        let p = polys[pi]
+        let cx0 = clamp_grid_coord(gota.math.floorf((p.bounds_min.x - min_x) * inv_cs).to_i32(), cols)
+        let cx1 = clamp_grid_coord(gota.math.floorf((p.bounds_max.x - min_x) * inv_cs).to_i32(), cols)
+        let cz0 = clamp_grid_coord(gota.math.floorf((p.bounds_min.z - min_z) * inv_cs).to_i32(), rows)
+        let cz1 = clamp_grid_coord(gota.math.floorf((p.bounds_max.z - min_z) * inv_cs).to_i32(), rows)
+        for cz in cz0..(cz1 + 1u32) {
+            let row_base = cz.to_u64() * cols.to_u64()
+            for cx in cx0..(cx1 + 1u32) {
+                let ci = row_base + cx.to_u64()
+                let slot = cursor[ci].to_u64()
+                cell_polys[slot] = pi.to_u32()
+                cursor[ci] += 1u32
+            }
+        }
+    }
+    NavGrid {
+        origin_x: min_x
+        origin_z: min_z
+        cell_size: cs
+        cols
+        rows
+        cell_offsets: move offsets
+        cell_polys: move cell_polys
+    }
+}
+
+pub fn NavMesh.build(
+    src_verts: [gota.math.Vec3],
+    src_polys: [NavPoly],
+    cell_size: f32,
+    agent_radius: f32,
+    agent_height: f32,
+) -> NavMesh {
+    let verts = Vec.with_capacity<gota.math.Vec3>(src_verts.len)
+    for i in 0u64..src_verts.len {
+        verts.push(src_verts[i])
+    }
+    let polys = Vec.with_capacity<NavPoly>(src_polys.len)
+    let max_layer: u32 = 0u32
+    let has_polys = src_polys.len > 0u64
+    for i in 0u64..src_polys.len {
+        let p = src_polys[i].clone_poly()
+        normalize_poly_winding(verts.view_of(), mut p)
+        compute_poly_metrics(verts.view_of(), mut p)
+        if p.layer_id.to_u32() > max_layer {
+            max_layer = p.layer_id.to_u32()
+        }
+        polys.push(move p)
+    }
+    let grid = build_nav_grid(polys.view_of(), cell_size)
+    let cs = grid.cell_size
+    NavMesh {
+        verts: move verts
+        polys: move polys
+        grid: move grid
+        layer_count: if has_polys { max_layer + 1u32 } else { 0u32 }
+        cell_size: cs
+        agent_radius
+        agent_height
+    }
+}
+
+pub fn NavQueryScratch.with_capacity(poly_count: u64) -> NavQueryScratch {
+    let s = NavQueryScratch {
+        stamp: 0u32
+        seen_stamp: Vec.with_capacity<u32>(poly_count)
+        closed_stamp: Vec.with_capacity<u32>(poly_count)
+        g_cost: Vec.with_capacity<f32>(poly_count)
+        f_cost: Vec.with_capacity<f32>(poly_count)
+        parent: Vec.with_capacity<i32>(poly_count)
+        parent_edge: Vec.with_capacity<i32>(poly_count)
+        entry_pos: Vec.with_capacity<gota.math.Vec3>(poly_count)
+        heap_poly: Vec.with_capacity<i32>(poly_count)
+        heap_f: Vec.with_capacity<f32>(poly_count)
+        heap_len: 0u64
+        corridor: Vec.with_capacity<i32>(poly_count)
+        corridor_edges: Vec.with_capacity<i32>(poly_count)
+        corridor_len: 0u64
+        portal_left: Vec.with_capacity<gota.math.Vec3>(poly_count + 2u64)
+        portal_right: Vec.with_capacity<gota.math.Vec3>(poly_count + 2u64)
+        portal_poly_a: Vec.with_capacity<i32>(poly_count + 2u64)
+        portal_poly_b: Vec.with_capacity<i32>(poly_count + 2u64)
+        portal_len: 0u64
+        bfs_queue: Vec.with_capacity<i32>(poly_count)
+        reach_polys: Vec.with_capacity<i32>(poly_count)
+        reach_cum_area: Vec.with_capacity<f32>(poly_count)
+    }
+    scratch_ensure_capacity(mut s, poly_count)
+    s
+}
+
+pub fn NavQueryScratch.new() -> NavQueryScratch {
+    NavQueryScratch.with_capacity(0u64)
+}
+
+pub fn NavQueryScratch.for_mesh(nav: NavMesh) -> NavQueryScratch {
+    NavQueryScratch.with_capacity(nav.polys.len())
+}
+
+pub fn scratch_ensure_capacity(mut s: NavQueryScratch, poly_count: u64) {
+    while s.seen_stamp.len() < poly_count {
+        s.seen_stamp.push(0u32)
+        s.closed_stamp.push(0u32)
+        s.g_cost.push(0.0)
+        s.f_cost.push(0.0)
+        s.parent.push(-1)
+        s.parent_edge.push(-1)
+        s.entry_pos.push(gota.math.ZERO)
+        s.heap_poly.push(0)
+        s.heap_f.push(0.0)
+        s.corridor.push(0)
+        s.corridor_edges.push(-1)
+        s.bfs_queue.push(0)
+        s.reach_polys.push(0)
+        s.reach_cum_area.push(0.0)
+    }
+    let pneed = poly_count + 2u64
+    while s.portal_left.len() < pneed {
+        s.portal_left.push(gota.math.ZERO)
+        s.portal_right.push(gota.math.ZERO)
+        s.portal_poly_a.push(-1)
+        s.portal_poly_b.push(-1)
+    }
+}
+
+pub fn NavFlowField.with_capacity(poly_count: u64) -> NavFlowField {
+    let f = NavFlowField {
+        poly_count: 0u64
+        dist: Vec.with_capacity<f32>(poly_count)
+        next_poly: Vec.with_capacity<i32>(poly_count)
+        next_edge: Vec.with_capacity<i32>(poly_count)
+        goal_idx: Vec.with_capacity<i32>(poly_count)
+        goal_positions: [gota.math.ZERO; 8]
+        goal_polys: [-1; 8]
+        goal_count: 0u32
+        heap_poly: Vec.with_capacity<i32>(poly_count)
+        heap_dist: Vec.with_capacity<f32>(poly_count)
+        heap_len: 0u64
+    }
+    flow_ensure_capacity(mut f, poly_count)
+    f
+}
+
+pub fn NavFlowField.new() -> NavFlowField {
+    NavFlowField.with_capacity(0u64)
+}
+
+pub fn NavFlowField.for_mesh(nav: NavMesh) -> NavFlowField {
+    NavFlowField.with_capacity(nav.polys.len())
+}
+
+pub fn flow_ensure_capacity(mut f: NavFlowField, poly_count: u64) {
+    while f.dist.len() < poly_count {
+        f.dist.push(1.0e30)
+        f.next_poly.push(-1)
+        f.next_edge.push(-1)
+        f.goal_idx.push(-1)
+        f.heap_poly.push(0)
+        f.heap_dist.push(0.0)
+    }
+}
