@@ -117,12 +117,15 @@ pub fn extract_world_triangles(doc: GlbDocument, root_xform: [f32; 16]) -> Vec<G
         }
         return move out
     }
+    let visited = Vec.filled<bool>(doc.nodes.len(), false)
     while stack_idx.len() > 0u64 {
         let top = stack_idx.len() - 1u64
         let ni = stack_idx[top]
         let pm = stack_mat[top]
         stack_idx.truncate(top)
         stack_mat.truncate(top)
+        if visited[ni] { continue }
+        visited[ni] = true
         let node = doc.nodes[ni]
         let wm = mul_mat4(pm, node.local_matrix)
         if node.mesh >= 0 {

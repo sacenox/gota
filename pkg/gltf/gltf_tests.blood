@@ -221,3 +221,125 @@ test "parse_glb parses material occlusionTexture image index and strength" {
     assert doc.materials[0u64].occlusion_image == 0
     assert std.f32.abs(doc.materials[0u64].occlusion_strength - 0.75f32) < 1.0e-5f32
 }
+
+test "parse_glb rejects cyclic node graphs and extract_world_triangles terminates on cyclic documents" {
+    let empty: [u8; 0] = []
+    let json_cycle = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[0]}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb = build_test_glb(json_cycle, empty)
+    let res = match (try parse_glb(glb.view_of())) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert res
+
+    let json_cycle2 = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"children\":[1]},{\"children\":[0]}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb2 = build_test_glb(json_cycle2, empty)
+    let res2 = match (try parse_glb(glb2.view_of())) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert res2
+
+    let nodes: Vec<Node> = []
+    let children: Vec<u32> = []
+    children.push(0u32)
+    nodes.push(Node {
+        name: "cycle"
+        mesh: -1
+        skin: -1
+        children: move children
+        translation: [0.0f32, 0.0f32, 0.0f32]
+        rotation: [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+        scale: [1.0f32, 1.0f32, 1.0f32]
+        local_matrix: identity_mat4()
+        world_matrix: identity_mat4()
+    })
+    let roots: Vec<u32> = []
+    roots.push(0u32)
+    let doc = GlbDocument {
+        meshes: []
+        materials: []
+        images: []
+        nodes: move nodes
+        scene_roots: move roots
+        skins: []
+    }
+    let tris = extract_world_triangles(doc, identity_mat4())
+    assert tris.len() == 0u64
+}
+
+test "parse_glb rejects mismatched attribute accessor counts and component counts" {
+    let bin: Vec<u8> = []
+    let pos_vals: [f32; 9] = [
+        0.0f32, 0.0f32, 0.0f32,
+        1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, pos_vals[i]) }
+    let col_vals: [f32; 3] = [1.0f32, 0.0f32, 0.0f32]
+    for i in 0u64..3u64 { push_f32_le(mut bin, col_vals[i]) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"COLOR_0\":1}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb = build_test_glb(json, bin.view_of())
+    let res = match (try parse_glb(glb.view_of())) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert res
+
+    let bin2: Vec<u8> = []
+    for i in 0u64..9u64 { push_f32_le(mut bin2, pos_vals[i]) }
+    let nrm_vals: [f32; 6] = [0.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32]
+    for i in 0u64..6u64 { push_f32_le(mut bin2, nrm_vals[i]) }
+    let json2 = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb2 = build_test_glb(json2, bin2.view_of())
+    let res2 = match (try parse_glb(glb2.view_of())) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert res2
+}
+
+test "parse_glb applies sparse accessor overrides and allows omitted base bufferView" {
+    let bin: Vec<u8> = []
+    let base_vals: [f32; 9] = [
+        1.0f32, 0.0f32, 0.0f32,
+        1.0f32, 0.0f32, 0.0f32,
+        1.0f32, 0.0f32, 0.0f32,
+    ]
+    for i in 0u64..9u64 { push_f32_le(mut bin, base_vals[i]) }
+    bin.push(1u8)
+    bin.push(0u8)
+    bin.push(0u8)
+    bin.push(0u8)
+    let sparse_vals: [f32; 3] = [10.0f32, 20.0f32, 30.0f32]
+    for i in 0u64..3u64 { push_f32_le(mut bin, sparse_vals[i]) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":2},{\"buffer\":0,\"byteOffset\":40,\"byteLength\":12}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":1,\"componentType\":5123},\"values\":{\"bufferView\":2}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb = build_test_glb(json, bin.view_of())
+    let doc = parse_glb(glb.view_of())?
+    let prim = doc.meshes[0u64].primitives[0u64]
+    assert prim.vertex_count == 3u32
+    assert std.f32.abs(prim.positions[0u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.positions[3u64] - 10.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.positions[4u64] - 20.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.positions[5u64] - 30.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim.positions[6u64] - 1.0f32) < 1.0e-5f32
+
+    let bin2: Vec<u8> = []
+    bin2.push(0u8)
+    bin2.push(1u8)
+    bin2.push(0u8)
+    bin2.push(0u8)
+    let vals2: [f32; 6] = [4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32, 9.0f32]
+    for i in 0u64..6u64 { push_f32_le(mut bin2, vals2[i]) }
+    let json2 = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":2},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":24}],\"accessors\":[{\"componentType\":5126,\"count\":2,\"type\":\"VEC3\",\"sparse\":{\"count\":2,\"indices\":{\"bufferView\":0,\"componentType\":5121},\"values\":{\"bufferView\":1}}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb2 = build_test_glb(json2, bin2.view_of())
+    let doc2 = parse_glb(glb2.view_of())?
+    let prim2 = doc2.meshes[0u64].primitives[0u64]
+    assert prim2.vertex_count == 2u32
+    assert std.f32.abs(prim2.positions[0u64] - 4.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim2.positions[1u64] - 5.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim2.positions[2u64] - 6.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim2.positions[3u64] - 7.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim2.positions[4u64] - 8.0f32) < 1.0e-5f32
+    assert std.f32.abs(prim2.positions[5u64] - 9.0f32) < 1.0e-5f32
+}

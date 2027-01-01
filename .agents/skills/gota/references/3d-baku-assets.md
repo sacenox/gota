@@ -86,7 +86,7 @@ Every `gota.glb_tools` output writes atomically with `0644` permissions so stati
 
 ### 1. Collision Extraction (`collision` + `.gcol`)
 
-Extract world-space triangles from a single `.glb` or a JSON scene instance list (`[{"path": "prop.glb", "position": [x,y,z], "yaw": rad, "scale": [sx,sy,sz], "surface_id": 0}]`):
+Extract world-space triangles from a single `.glb` or a JSON scene instance list (`[{"glb": "prop.glb", "pos": [x,y,z], "rot_y": rad, "scale": [sx,sy,sz], "surface": 0}]`):
 
 ```bash
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --scale 1.0 --surface-id 0 --namespace my_game

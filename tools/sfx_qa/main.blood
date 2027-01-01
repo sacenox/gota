@@ -136,7 +136,7 @@ pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
     let clipped: u64 = 0
     let non_finite: u64 = 0
     let clicks: u64 = 0
-    let sum: f64 = 0.0
+    let ch_sums = Vec.filled<f64>(ch, 0.0)
 
     for i in 0u64..buf.samples.len() {
         let s = buf.samples[i]
@@ -147,7 +147,7 @@ pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
         let a = std.f32.abs(s)
         if a > peak { peak = a }
         if a >= 0.995 { clipped += 1 }
-        sum += s.to_f64()
+        ch_sums[i % ch] += s.to_f64()
     }
 
     if frames > 0 {
@@ -168,7 +168,13 @@ pub fn analyze_qa(buf: AudioBuf, max_peak_db: f32) -> QaReport {
         }
     }
 
-    let dc = if buf.samples.len() > 0 { std.f64.abs(sum / buf.samples.len().to_f64()).to_f32() } else { 0.0 }
+    let dc: f32 = 0.0
+    if frames > 0u64 {
+        for c in 0u64..ch {
+            let a = std.f64.abs(ch_sums[c] / frames.to_f64()).to_f32()
+            if a > dc { dc = a }
+        }
+    }
     let peak_db = lin_to_db(peak)
     let passed = non_finite == 0 && clipped == 0 && clicks == 0 && peak_db <= max_peak_db && dc < 0.02
     QaReport {

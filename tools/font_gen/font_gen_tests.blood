@@ -109,3 +109,39 @@ test "find_hairline_glyphs flags printable glyphs below peak 180 and ignores spa
     let clean = find_hairline_glyphs(pixels.view_of(), atlas_w, cell, cols, HAIRLINE_SDF_MIN_PEAK)
     assert clean.len() == 0u64
 }
+
+test "parse_tables rejects malformed TTF table directory offsets and lengths" {
+    let bad_offset = Vec.filled<u8>(28, 0u8)
+    bad_offset[5] = 1u8
+    bad_offset[12] = 104u8
+    bad_offset[13] = 101u8
+    bad_offset[14] = 97u8
+    bad_offset[15] = 100u8
+    bad_offset[20] = 0xFFu8
+    bad_offset[21] = 0xFFu8
+    bad_offset[27] = 54u8
+    let r1 = match (try parse_tables(bad_offset.view_of())) {
+        .Err(FontGenError { .. }) => true
+        _ => false
+    }
+    assert r1
+
+    let bad_len = Vec.filled<u8>(28, 0u8)
+    bad_len[5] = 1u8
+    bad_len[15] = 52u8
+    bad_len[22] = 12u8
+    bad_len[27] = 100u8
+    let r2 = match (try parse_tables(bad_len.view_of())) {
+        .Err(FontGenError { .. }) => true
+        _ => false
+    }
+    assert r2
+
+    let truncated_dir = Vec.filled<u8>(28, 0u8)
+    truncated_dir[5] = 2u8
+    let r3 = match (try parse_tables(truncated_dir.view_of())) {
+        .Err(FontGenError { .. }) => true
+        _ => false
+    }
+    assert r3
+}

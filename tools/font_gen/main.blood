@@ -54,37 +54,74 @@ priv fn parse_tables(b: [u8]) -> FontTables fails { FontGenError } {
         fail FontGenError { message: "TTF input shorter than 12-byte offset table." }
     }
     let num_tables = u16_be(b, 4).to_u64()
+    let dir_end = 12 + num_tables * 16
+    if dir_end > b.len {
+        fail FontGenError { message: "TTF table directory exceeds input bounds." }
+    }
     let head_off: u64 = 0
+    let head_len: u64 = 0
     let maxp_off: u64 = 0
+    let maxp_len: u64 = 0
     let hhea_off: u64 = 0
+    let hhea_len: u64 = 0
     let hmtx_off: u64 = 0
+    let hmtx_len: u64 = 0
     let cmap_off: u64 = 0
+    let cmap_len: u64 = 0
     let loca_off: u64 = 0
+    let loca_len: u64 = 0
     let glyf_off: u64 = 0
 
     for i in 0u64..num_tables {
         let rec = 12 + i * 16
-        if rec + 16 > b.len { break }
         let off = u32_be(b, rec + 8).to_u64()
-        if tag_eq(b, rec, "head") { head_off = off }
-        else if tag_eq(b, rec, "maxp") { maxp_off = off }
-        else if tag_eq(b, rec, "hhea") { hhea_off = off }
-        else if tag_eq(b, rec, "hmtx") { hmtx_off = off }
-        else if tag_eq(b, rec, "cmap") { cmap_off = off }
-        else if tag_eq(b, rec, "loca") { loca_off = off }
+        let len = u32_be(b, rec + 12).to_u64()
+        if off > b.len || len > b.len - off {
+            fail FontGenError { message: "TTF table record offset/length exceeds input bounds." }
+        }
+        if tag_eq(b, rec, "head") { head_off = off; head_len = len }
+        else if tag_eq(b, rec, "maxp") { maxp_off = off; maxp_len = len }
+        else if tag_eq(b, rec, "hhea") { hhea_off = off; hhea_len = len }
+        else if tag_eq(b, rec, "hmtx") { hmtx_off = off; hmtx_len = len }
+        else if tag_eq(b, rec, "cmap") { cmap_off = off; cmap_len = len }
+        else if tag_eq(b, rec, "loca") { loca_off = off; loca_len = len }
         else if tag_eq(b, rec, "glyf") { glyf_off = off }
     }
     if head_off == 0 || maxp_off == 0 || hhea_off == 0 || hmtx_off == 0 || cmap_off == 0 || loca_off == 0 || glyf_off == 0 {
         fail FontGenError { message: "TTF input misses required TrueType tables (head/maxp/hhea/hmtx/cmap/loca/glyf)." }
     }
+    if head_len < 54 || maxp_len < 6 || hhea_len < 36 || hmtx_len < 4 || cmap_len < 4 {
+        fail FontGenError { message: "TTF required table length too short for header fields." }
+    }
+
+    let units = u16_be(b, head_off + 18)
+    let index_to_loc = u16_be(b, head_off + 50)
+    let num_glyphs = u16_be(b, maxp_off + 4)
+    let num_hmetrics = u16_be(b, hhea_off + 34)
+    if units == 0 {
+        fail FontGenError { message: "TTF head table unitsPerEm must be non-zero." }
+    }
+    if num_glyphs == 0 || num_hmetrics == 0 {
+        fail FontGenError { message: "TTF glyph metric counts must be non-zero." }
+    }
+    if index_to_loc != 0 && index_to_loc != 1 {
+        fail FontGenError { message: "TTF head table indexToLocFormat unsupported." }
+    }
+    let loca_entry = if index_to_loc == 0 { 2u64 } else { 4u64 }
+    if loca_len < (num_glyphs.to_u64() + 1u64) * loca_entry {
+        fail FontGenError { message: "TTF loca table truncated for glyph count." }
+    }
+    if hmtx_len < num_hmetrics.to_u64() * 4u64 {
+        fail FontGenError { message: "TTF hmtx table truncated for horizontal metrics count." }
+    }
 
     FontTables {
-        units_per_em: u16_be(b, head_off + 18).to_f64()
+        units_per_em: units.to_f64()
         ascent: i16_be(b, hhea_off + 4).to_f64()
         descent: i16_be(b, hhea_off + 6).to_f64()
-        index_to_loc_fmt: u16_be(b, head_off + 50)
-        num_glyphs: u16_be(b, maxp_off + 4)
-        num_hmetrics: u16_be(b, hhea_off + 34)
+        index_to_loc_fmt: index_to_loc
+        num_glyphs
+        num_hmetrics
         cmap_off
         loca_off
         glyf_off
@@ -93,26 +130,30 @@ priv fn parse_tables(b: [u8]) -> FontTables fails { FontGenError } {
 }
 
 priv fn cmap_lookup(b: [u8], cmap_off: u64, ch: u16) -> u16 {
+    if cmap_off + 4 > b.len { return 0 }
     let sub_count = u16_be(b, cmap_off + 2).to_u64()
     let sub_off: u64 = 0
     for i in 0u64..sub_count {
         let rec = cmap_off + 4 + i * 8
+        if rec + 8 > b.len { break }
         let pid = u16_be(b, rec)
         let eid = u16_be(b, rec + 2)
         let off = cmap_off + u32_be(b, rec + 4).to_u64()
+        if off + 2 > b.len { continue }
         let fmt = u16_be(b, off)
         if fmt == 4 && ((pid == 3 && eid == 1) || pid == 0) {
             sub_off = off
             if pid == 3 && eid == 1 { break }
         }
     }
-    if sub_off == 0 { return 0 }
+    if sub_off == 0 || sub_off + 14 > b.len { return 0 }
     let seg_count_x2 = u16_be(b, sub_off + 6).to_u64()
     let seg_count = seg_count_x2 / 2
     let end_base = sub_off + 14
     let start_base = end_base + seg_count_x2 + 2
     let delta_base = start_base + seg_count_x2
     let range_base = delta_base + seg_count_x2
+    if range_base + seg_count_x2 > b.len { return 0 }
 
     for i in 0u64..seg_count {
         let end_c = u16_be(b, end_base + i * 2)
@@ -125,6 +166,7 @@ priv fn cmap_lookup(b: [u8], cmap_off: u64, ch: u16) -> u16 {
                 return ((ch.to_i32() + delta) & 65535).to_u16()
             } else {
                 let gpos = roff_pos + roff + (ch - start_c).to_u64() * 2
+                if gpos + 2 > b.len { return 0 }
                 let gid = u16_be(b, gpos)
                 if gid == 0 { return 0 }
                 return ((gid.to_i32() + delta) & 65535).to_u16()
@@ -136,20 +178,35 @@ priv fn cmap_lookup(b: [u8], cmap_off: u64, ch: u16) -> u16 {
 
 priv fn glyph_offset_len(b: [u8], ft: FontTables, gid: u16) -> (u64, u64) {
     let g = gid.to_u64()
+    if g >= ft.num_glyphs.to_u64() { return (0u64, 0u64) }
+    let o0: u64 = 0
+    let o1: u64 = 0
     if ft.index_to_loc_fmt == 0 {
-        let o0 = u16_be(b, ft.loca_off + g * 2).to_u64() * 2
-        let o1 = u16_be(b, ft.loca_off + (g + 1) * 2).to_u64() * 2
-        (ft.glyf_off + o0, if o1 > o0 { o1 - o0 } else { 0 })
+        let p0 = ft.loca_off + g * 2
+        let p1 = ft.loca_off + (g + 1) * 2
+        if p1 + 2 > b.len { return (0u64, 0u64) }
+        o0 = u16_be(b, p0).to_u64() * 2
+        o1 = u16_be(b, p1).to_u64() * 2
     } else {
-        let o0 = u32_be(b, ft.loca_off + g * 4).to_u64()
-        let o1 = u32_be(b, ft.loca_off + (g + 1) * 4).to_u64()
-        (ft.glyf_off + o0, if o1 > o0 { o1 - o0 } else { 0 })
+        let p0 = ft.loca_off + g * 4
+        let p1 = ft.loca_off + (g + 1) * 4
+        if p1 + 4 > b.len { return (0u64, 0u64) }
+        o0 = u32_be(b, p0).to_u64()
+        o1 = u32_be(b, p1).to_u64()
     }
+    if o1 <= o0 { return (0u64, 0u64) }
+    let goff = ft.glyf_off + o0
+    if goff >= b.len { return (0u64, 0u64) }
+    let mut_len = o1 - o0
+    if goff + mut_len > b.len { mut_len = b.len - goff }
+    (goff, mut_len)
 }
 
 priv fn glyph_advance(b: [u8], ft: FontTables, gid: u16) -> f64 {
     let idx = if gid < ft.num_hmetrics { gid.to_u64() } else { (ft.num_hmetrics - 1).to_u64() }
-    u16_be(b, ft.hmtx_off + idx * 4).to_f64()
+    let pos = ft.hmtx_off + idx * 4
+    if pos + 2 > b.len { return 1.0 }
+    u16_be(b, pos).to_f64()
 }
 
 priv fn push_quad_bezier(mut segs: Vec<Seg>, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
@@ -170,25 +227,29 @@ priv fn push_quad_bezier(mut segs: Vec<Seg>, x0: f64, y0: f64, cx: f64, cy: f64,
 priv fn collect_glyph_segs(b: [u8], ft: FontTables, gid: u16, tx: f64, ty: f64, mut segs: Vec<Seg>, depth: u32) {
     if depth > 4 { return }
     let (goff, glen) = glyph_offset_len(b, ft, gid)
-    if glen == 0 { return }
+    if glen < 10u64 { return }
     let num_contours = i16_be(b, goff)
     if num_contours == 0 { return }
 
     if num_contours < 0 {
         let pos = goff + 10
-        while true {
+        let guard: u64 = 0
+        while pos + 4 <= b.len && guard < 4096u64 {
+            guard += 1
             let flags = u16_be(b, pos)
             let comp_gid = u16_be(b, pos + 2)
             pos += 4
             let dx: f64 = 0.0
             let dy: f64 = 0.0
             if (flags & 1) != 0 {
+                if pos + 4 > b.len { return }
                 if (flags & 2) != 0 {
                     dx = i16_be(b, pos).to_f64()
                     dy = i16_be(b, pos + 2).to_f64()
                 }
                 pos += 4
             } else {
+                if pos + 2 > b.len { return }
                 if (flags & 2) != 0 {
                     let bx = b[pos].to_i32()
                     let by = b[pos + 1].to_i32()
@@ -206,7 +267,9 @@ priv fn collect_glyph_segs(b: [u8], ft: FontTables, gid: u16, tx: f64, ty: f64, 
         return
     }
 
+    let glyph_end = goff + glen
     let nc = num_contours.to_u64()
+    if nc == 0u64 || goff + 12 + nc * 2 > glyph_end { return }
     let end_pts: Vec<u64> = []
     for i in 0u64..nc {
         end_pts.push(u16_be(b, goff + 10 + i * 2).to_u64())
@@ -214,13 +277,16 @@ priv fn collect_glyph_segs(b: [u8], ft: FontTables, gid: u16, tx: f64, ty: f64, 
     let num_pts = end_pts[nc - 1] + 1
     let inst_len = u16_be(b, goff + 10 + nc * 2).to_u64()
     let pos = goff + 12 + nc * 2 + inst_len
+    if pos > glyph_end { return }
 
     let flags: Vec<u8> = []
     while flags.len() < num_pts {
+        if pos >= glyph_end { return }
         let f = b[pos]
         pos += 1
         flags.push(f)
         if (f & 8) != 0 {
+            if pos >= glyph_end { return }
             let rep = b[pos].to_u64()
             pos += 1
             for _ in 0u64..rep {
@@ -234,10 +300,12 @@ priv fn collect_glyph_segs(b: [u8], ft: FontTables, gid: u16, tx: f64, ty: f64, 
     for i in 0u64..num_pts {
         let f = flags[i]
         if (f & 2) != 0 {
+            if pos >= glyph_end { return }
             let d = b[pos].to_i32()
             pos += 1
             if (f & 16) != 0 { cx += d } else { cx -= d }
         } else if (f & 16) == 0 {
+            if pos + 2 > glyph_end { return }
             cx += i16_be(b, pos).to_i32()
             pos += 2
         }
@@ -249,10 +317,12 @@ priv fn collect_glyph_segs(b: [u8], ft: FontTables, gid: u16, tx: f64, ty: f64, 
     for i in 0u64..num_pts {
         let f = flags[i]
         if (f & 4) != 0 {
+            if pos >= glyph_end { return }
             let d = b[pos].to_i32()
             pos += 1
             if (f & 32) != 0 { cy += d } else { cy -= d }
         } else if (f & 32) == 0 {
+            if pos + 2 > glyph_end { return }
             cy += i16_be(b, pos).to_i32()
             pos += 2
         }
@@ -262,6 +332,7 @@ priv fn collect_glyph_segs(b: [u8], ft: FontTables, gid: u16, tx: f64, ty: f64, 
     let start: u64 = 0
     for c in 0u64..nc {
         let end_i = end_pts[c]
+        if end_i < start || end_i >= num_pts { return }
         let cnt = end_i - start + 1
         if cnt >= 2 {
             let pts_x: Vec<f64> = []

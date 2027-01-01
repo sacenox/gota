@@ -55,13 +55,49 @@ priv fn read_json_scale(c: std.json.Cursor) -> [f32; 3] fails { std.json.Bad } {
     }
 }
 
-priv fn parse_instance(item: std.json.Cursor, default_surface: u32) -> SceneInstance fails { std.json.Bad } {
-    let glb_path = item.field("glb")?.as_str()?
-    let pos = match item.opt_field("pos")? {
-        .Some(p) => read_json_vec3(p, [0.0f32, 0.0f32, 0.0f32])?
-        .None => [0.0f32, 0.0f32, 0.0f32]
+priv fn validate_instance_keys(item: std.json.Cursor) fails { std.json.Bad, ToolError } {
+    let cur = item
+    while cur.next_field()? is .Some(f) {
+        if f.key_eq("glb") || f.key_eq("path")
+            || f.key_eq("pos") || f.key_eq("position")
+            || f.key_eq("rot_y") || f.key_eq("yaw") || f.key_eq("rotation")
+            || f.key_eq("scale") || f.key_eq("surface") || f.key_eq("surface_id") {
+            continue
+        }
+        let key = f.key_str()?
+        fail ToolError { message: "Unknown collision scene instance key '$key'." }
     }
-    let rot_y = item.f64_or("rot_y", 0.0)?.to_f32()
+}
+
+priv fn parse_instance(item: std.json.Cursor, default_surface: u32) -> SceneInstance fails { std.json.Bad, ToolError } {
+    validate_instance_keys(item)?
+    let glb_path = if item.opt_str("glb")? is .Some(g) {
+        g
+    } else if item.opt_str("path")? is .Some(p) {
+        p
+    } else {
+        fail ToolError { message: "Collision scene instance misses required 'glb' (or 'path') field." }
+    }
+    let pos = if item.opt_field("pos")? is .Some(p) {
+        read_json_vec3(p, [0.0f32, 0.0f32, 0.0f32])?
+    } else if item.opt_field("position")? is .Some(p) {
+        read_json_vec3(p, [0.0f32, 0.0f32, 0.0f32])?
+    } else {
+        [0.0f32, 0.0f32, 0.0f32]
+    }
+    let rot_y = if item.opt_f64("rot_y")? is .Some(v) {
+        v.to_f32()
+    } else if item.opt_f64("yaw")? is .Some(v) {
+        v.to_f32()
+    } else if item.opt_field("rotation")? is .Some(r) {
+        let rv = read_json_vec3(r, [0.0f32, 0.0f32, 0.0f32])?
+        if std.f32.abs(rv[0u64]) > 1.0e-6f32 || std.f32.abs(rv[2u64]) > 1.0e-6f32 {
+            fail ToolError { message: "Collision scene instance 'rotation' supports Y-axis rotation only; use 'rot_y' or 'yaw'." }
+        }
+        rv[1u64]
+    } else {
+        0.0f32
+    }
     let scale = match item.opt_field("scale")? {
         .Some(sc) => read_json_scale(sc)?
         .None => [1.0f32, 1.0f32, 1.0f32]
@@ -142,8 +178,8 @@ pub fn run_collision(cfg: CollisionConfig) -> (u64, u64) needs { std.sys.Fs } fa
         let base_dir = parent_dir_of(cfg.input_path)
         let root = std.json.Cursor.new(raw)
         let instances: Vec<SceneInstance> = []
-
-        let try_obj: Result<bool, std.json.Bad> = try {
+        let root_kind = root.kind()?
+        if root_kind == .Object {
             match root.opt_field("namespace")? {
                 .Some(n) => {
                     if cfg.namespace_name.len() == 0u64 {
@@ -162,20 +198,18 @@ pub fn run_collision(cfg: CollisionConfig) -> (u64, u64) needs { std.sys.Fs } fa
                     while cur.next_elem()? is .Some(item) {
                         instances.push(parse_instance(item, cfg.surface_id)?)
                     }
-                    true
                 }
-                .None => false
+                .None => {
+                    fail ToolError { message: "Collision scene object misses 'instances' (or 'scene') array." }
+                }
             }
-        }
-        let parsed_obj = match try_obj {
-            .Ok(v) => v
-            .Err(_) => false
-        }
-        if !parsed_obj {
+        } else if root_kind == .Array {
             let cur = std.json.Cursor.new(raw)
             while cur.next_elem()? is .Some(item) {
                 instances.push(parse_instance(item, cfg.surface_id)?)
             }
+        } else {
+            fail ToolError { message: "Collision scene JSON must be an array or an object with an instances array." }
         }
 
         for i in 0u64..instances.len() {
