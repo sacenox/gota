@@ -506,3 +506,155 @@ test "skinned asset draw signals overflow on short bones and more than sixteen j
     assert w2.overflowed
     assert w2.cmd_len == 0 && w2.data_len == 0
 }
+
+@repr(C)
+@derive(Copy)
+priv struct EmbeddedSkinnedCrowd {
+    pub instances: [SkinnedInstance; 64]
+}
+
+test "cmd writer encodes 64 skinned instances with 64 unique poses cleanly" {
+    let _crowd = EmbeddedSkinnedCrowd { instances: [EMPTY_SKINNED_INSTANCE; 64] }
+    assert std.mem.size_of<SkinnedInstance>() == SKINNED_INSTANCE_STRIDE * 4
+    assert std.mem.size_of<EmbeddedSkinnedCrowd>() == 64 * SKINNED_INSTANCE_STRIDE * 4
+
+    let cmd = Vec.filled<u32>(CMD_CAPACITY.to_u64(), 0u32)
+    let data = Vec.filled<f32>(DATA_CAPACITY.to_u64(), 0.0f32)
+    let instances = [EMPTY_SKINNED_INSTANCE; 64]
+    let palettes = Vec.filled<f32>(64u64 * SKINNED_POSE_STRIDE, 0.0f32)
+
+    for i in 0u64..64u64 {
+        let model = gota.math.mat4_translation(i.to_f32() * 1.5, 0.0, -2.0)
+        let inst = SkinnedInstance.new(model, i.to_u32())
+        inst.tint_r = 0.25 + i.to_f32() * 0.01
+        inst.tint_g = 0.5
+        inst.tint_b = 0.75
+        inst.tint_a = 1.0
+        inst.em_boost = 0.15
+        inst.shading = SHADING_PBR
+        instances[i] = inst
+
+        let bones = [
+            gota.math.IDENTITY_MAT4,
+            gota.math.mat4_translation(0.0, i.to_f32() * 0.05, 0.0),
+        ]
+        assert write_skinned_pose(mut palettes.slice_mut(0u64, 64u64 * SKINNED_POSE_STRIDE), i.to_u32(), bones, 2)
+    }
+
+    let w = CmdWriter.new()
+    w.emit_draw_skinned_instanced_asset(
+        mut cmd.slice_mut(0u64, CMD_CAPACITY.to_u64()),
+        mut data.slice_mut(0u64, DATA_CAPACITY.to_u64()),
+        9,
+        0xffffffff,
+        FLAG_DOUBLE_SIDED,
+        instances,
+        64,
+        palettes.view_of(),
+        64,
+    )
+    assert !w.overflowed
+    assert w.cmd_len == 9
+    assert cmd[0] == CMD_DRAW_SKINNED_INSTANCED
+    assert cmd[1] == 7
+    assert cmd[2] == 9
+    assert cmd[3] == 0xffffffff
+    assert cmd[4] == FLAG_DOUBLE_SIDED
+    assert cmd[5] == 64
+    assert cmd[6] == 0
+    assert cmd[7] == 64
+    assert cmd[8] == (64u64 * SKINNED_INSTANCE_STRIDE).to_u32()
+    assert w.data_len == 64u64 * SKINNED_INSTANCE_STRIDE + 64u64 * SKINNED_POSE_STRIDE
+
+    let last_inst = 63u64 * SKINNED_INSTANCE_STRIDE
+    assert gota.math.absf(data[last_inst + 12] - 63.0 * 1.5) < 0.001
+    assert gota.math.absf(data[last_inst + 14] + 2.0) < 0.001
+    assert gota.math.absf(data[last_inst + 20] - 63.0) < 0.001
+    assert gota.math.absf(data[last_inst + 21] - 0.15) < 0.001
+    assert data[last_inst + 22] == SHADING_PBR
+
+    let pal_base = 64u64 * SKINNED_INSTANCE_STRIDE
+    let pose63_bone1 = pal_base + 63u64 * SKINNED_POSE_STRIDE + 16u64
+    assert gota.math.absf(data[pose63_bone1 + 13] - 63.0 * 0.05) < 0.001
+    let pose63_bone2 = pal_base + 63u64 * SKINNED_POSE_STRIDE + 32u64
+    assert data[pose63_bone2] == 1.0 && data[pose63_bone2 + 5] == 1.0 && data[pose63_bone2 + 15] == 1.0
+}
+
+test "cmd writer supports shared skinned pose slots and detects skinned instanced overflow" {
+    let cmd = [0u32; 64]
+    let data = Vec.filled<f32>(16384u64, 0.0f32)
+    let w = CmdWriter.new()
+
+    let pal_off = w.data_len.to_u32()
+    for p in 0u32..16u32 {
+        let bones = [gota.math.IDENTITY_MAT4, gota.math.mat4_translation(p.to_f32(), 0.0, 0.0)]
+        assert w.push_skinned_pose(mut data.slice_mut(0u64, 16384u64), bones, 2)
+    }
+    let inst_off = w.data_len.to_u32()
+    for i in 0u32..120u32 {
+        let inst = SkinnedInstance.new(gota.math.mat4_translation(i.to_f32(), 0.0, 0.0), i % 16u32)
+        assert w.push_skinned_instance(mut data.slice_mut(0u64, 16384u64), inst)
+    }
+    w.emit_draw_skinned_instanced(mut cmd, 3, 0xffffffff, 0, 120, inst_off, 16, pal_off)
+    w.emit_draw_skinned_instanced(mut cmd, 3, 0xffffffff, 0, 120, inst_off, 16, pal_off)
+    assert !w.overflowed
+    assert w.cmd_len == 18
+    assert cmd[0] == CMD_DRAW_SKINNED_INSTANCED && cmd[9] == CMD_DRAW_SKINNED_INSTANCED
+    assert cmd[6] == inst_off && cmd[8] == pal_off
+    assert cmd[15] == inst_off && cmd[17] == pal_off
+
+    let small_cmd = [0u32; 4]
+    let ok_data = Vec.filled<f32>(1024u64, 0.0f32)
+    let one_inst = [EMPTY_SKINNED_INSTANCE; 1]
+    let one_pal = [0.0f32; 256]
+
+    let w_cmd_ov = CmdWriter.new()
+    w_cmd_ov.emit_draw_skinned_instanced_asset(
+        mut small_cmd, mut ok_data.slice_mut(0u64, 1024u64), 1, 0xffffffff, 0, one_inst, 1, one_pal, 1,
+    )
+    assert w_cmd_ov.overflowed
+    assert w_cmd_ov.cmd_len == 0 && w_cmd_ov.data_len == 0
+
+    let small_data = [0.0f32; 128]
+    let w_data_ov = CmdWriter.new()
+    w_data_ov.emit_draw_skinned_instanced_asset(
+        mut cmd, mut small_data, 1, 0xffffffff, 0, one_inst, 1, one_pal, 1,
+    )
+    assert w_data_ov.overflowed
+    assert w_data_ov.cmd_len == 0 && w_data_ov.data_len == 0
+
+    let w_zero_pose = CmdWriter.new()
+    w_zero_pose.emit_draw_skinned_instanced_asset(
+        mut cmd, mut ok_data.slice_mut(0u64, 1024u64), 1, 0xffffffff, 0, one_inst, 1, one_pal, 0,
+    )
+    assert w_zero_pose.overflowed
+    assert w_zero_pose.cmd_len == 0 && w_zero_pose.data_len == 0
+
+    let w_short_inst = CmdWriter.new()
+    w_short_inst.emit_draw_skinned_instanced_asset(
+        mut cmd, mut ok_data.slice_mut(0u64, 1024u64), 1, 0xffffffff, 0, one_inst, 2, one_pal, 1,
+    )
+    assert w_short_inst.overflowed
+    assert w_short_inst.cmd_len == 0 && w_short_inst.data_len == 0
+
+    let w_short_pal = CmdWriter.new()
+    w_short_pal.emit_draw_skinned_instanced_asset(
+        mut cmd, mut ok_data.slice_mut(0u64, 1024u64), 1, 0xffffffff, 0, one_inst, 1, one_pal, 2,
+    )
+    assert w_short_pal.overflowed
+    assert w_short_pal.cmd_len == 0 && w_short_pal.data_len == 0
+
+    let w_noop = CmdWriter.new()
+    w_noop.emit_draw_skinned_instanced_asset(
+        mut cmd, mut ok_data.slice_mut(0u64, 1024u64), 1, 0xffffffff, 0, one_inst, 0, one_pal, 0,
+    )
+    assert !w_noop.overflowed
+    assert w_noop.cmd_len == 0 && w_noop.data_len == 0
+
+    let many_bones = [gota.math.IDENTITY_MAT4; 17]
+    let w_bones = CmdWriter.new()
+    assert !w_bones.push_skinned_pose(mut ok_data.slice_mut(0u64, 1024u64), many_bones, 17)
+    assert w_bones.overflowed
+    assert !write_skinned_pose(mut one_pal, 0, many_bones, 17)
+    assert !write_skinned_pose(mut one_pal, 1, [gota.math.IDENTITY_MAT4; 1], 1)
+}

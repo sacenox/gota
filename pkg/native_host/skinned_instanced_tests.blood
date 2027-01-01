@@ -1,0 +1,522 @@
+namespace gota.native_host
+
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(v.to_bits())
+}
+
+priv fn push_box_face(
+    mut pos: Vec<f32>,
+    mut nrm: Vec<f32>,
+    mut uv: Vec<f32>,
+    mut tan: Vec<f32>,
+    mut jnt: Vec<f32>,
+    mut wgt: Vec<f32>,
+    mut idx: Vec<u32>,
+    p0: [f32; 3],
+    p1: [f32; 3],
+    p2: [f32; 3],
+    p3: [f32; 3],
+    n: [f32; 3],
+    t: [f32; 4],
+    joint_idx: f32,
+) {
+    let base = (pos.len() / 3u64).to_u32()
+    let pts: [[f32; 3]; 4] = [p0, p1, p2, p3]
+    let uvs: [[f32; 2]; 4] = [[0.0f32, 0.0f32], [1.0f32, 0.0f32], [1.0f32, 1.0f32], [0.0f32, 1.0f32]]
+    for k in 0u64..4u64 {
+        pos.push(pts[k][0u64])
+        pos.push(pts[k][1u64])
+        pos.push(pts[k][2u64])
+        nrm.push(n[0u64])
+        nrm.push(n[1u64])
+        nrm.push(n[2u64])
+        uv.push(uvs[k][0u64])
+        uv.push(uvs[k][1u64])
+        tan.push(t[0u64])
+        tan.push(t[1u64])
+        tan.push(t[2u64])
+        tan.push(t[3u64])
+        jnt.push(joint_idx)
+        jnt.push(0.0f32)
+        jnt.push(0.0f32)
+        jnt.push(0.0f32)
+        wgt.push(1.0f32)
+        wgt.push(0.0f32)
+        wgt.push(0.0f32)
+        wgt.push(0.0f32)
+    }
+    idx.push(base)
+    idx.push(base + 1u32)
+    idx.push(base + 2u32)
+    idx.push(base)
+    idx.push(base + 2u32)
+    idx.push(base + 3u32)
+}
+
+priv fn push_skinned_box(
+    mut pos: Vec<f32>,
+    mut nrm: Vec<f32>,
+    mut uv: Vec<f32>,
+    mut tan: Vec<f32>,
+    mut jnt: Vec<f32>,
+    mut wgt: Vec<f32>,
+    mut idx: Vec<u32>,
+    hx: f32,
+    y0: f32,
+    y1: f32,
+    hz: f32,
+    joint_idx: f32,
+) {
+    push_box_face(
+        mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx,
+        [-hx, y0, hz], [hx, y0, hz], [hx, y1, hz], [-hx, y1, hz],
+        [0.0f32, 0.0f32, 1.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32], joint_idx,
+    )
+    push_box_face(
+        mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx,
+        [hx, y0, -hz], [-hx, y0, -hz], [-hx, y1, -hz], [hx, y1, -hz],
+        [0.0f32, 0.0f32, -1.0f32], [-1.0f32, 0.0f32, 0.0f32, 1.0f32], joint_idx,
+    )
+    push_box_face(
+        mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx,
+        [hx, y0, hz], [hx, y0, -hz], [hx, y1, -hz], [hx, y1, hz],
+        [1.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, -1.0f32, 1.0f32], joint_idx,
+    )
+    push_box_face(
+        mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx,
+        [-hx, y0, -hz], [-hx, y0, hz], [-hx, y1, hz], [-hx, y1, -hz],
+        [-1.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 1.0f32, 1.0f32], joint_idx,
+    )
+    push_box_face(
+        mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx,
+        [-hx, y1, hz], [hx, y1, hz], [hx, y1, -hz], [-hx, y1, -hz],
+        [0.0f32, 1.0f32, 0.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32], joint_idx,
+    )
+    push_box_face(
+        mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx,
+        [-hx, y0, -hz], [hx, y0, -hz], [hx, y0, hz], [-hx, y0, hz],
+        [0.0f32, -1.0f32, 0.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32], joint_idx,
+    )
+}
+
+priv fn build_rigged_test_glb() -> std.bytes.Bytes {
+    let pos: Vec<f32> = []
+    let nrm: Vec<f32> = []
+    let uv: Vec<f32> = []
+    let tan: Vec<f32> = []
+    let jnt: Vec<f32> = []
+    let wgt: Vec<f32> = []
+    let idx: Vec<u32> = []
+
+    push_skinned_box(mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx, 0.35f32, 0.0f32, 1.0f32, 0.35f32, 0.0f32)
+    push_skinned_box(mut pos, mut nrm, mut uv, mut tan, mut jnt, mut wgt, mut idx, 0.28f32, 1.0f32, 2.0f32, 0.28f32, 1.0f32)
+
+    let m_pos: Vec<f32> = []
+    let m_nrm: Vec<f32> = []
+    let m_uv: Vec<f32> = []
+    let m_tan: Vec<f32> = []
+    let m_jnt: Vec<f32> = []
+    let m_wgt: Vec<f32> = []
+    let m_idx: Vec<u32> = []
+    push_skinned_box(mut m_pos, mut m_nrm, mut m_uv, mut m_tan, mut m_jnt, mut m_wgt, mut m_idx, 0.18f32, 2.0f32, 2.35f32, 0.18f32, 1.0f32)
+
+    let bin = std.bytes.Bytes.with_capacity(16384u64)
+
+    let off_pos = bin.len()
+    for i in 0u64..pos.len() { push_f32_le(mut bin, pos[i]) }
+    let len_pos = bin.len() - off_pos
+
+    let off_nrm = bin.len()
+    for i in 0u64..nrm.len() { push_f32_le(mut bin, nrm[i]) }
+    let len_nrm = bin.len() - off_nrm
+
+    let off_uv = bin.len()
+    for i in 0u64..uv.len() { push_f32_le(mut bin, uv[i]) }
+    let len_uv = bin.len() - off_uv
+
+    let off_tan = bin.len()
+    for i in 0u64..tan.len() { push_f32_le(mut bin, tan[i]) }
+    let len_tan = bin.len() - off_tan
+
+    let off_jnt = bin.len()
+    for i in 0u64..jnt.len() { bin.push_byte(jnt[i].to_u32().to_u8()) }
+    let len_jnt = bin.len() - off_jnt
+
+    let off_wgt = bin.len()
+    for i in 0u64..wgt.len() { push_f32_le(mut bin, wgt[i]) }
+    let len_wgt = bin.len() - off_wgt
+
+    let off_idx = bin.len()
+    for i in 0u64..idx.len() { bin.push_u32_le(idx[i]) }
+    let len_idx = bin.len() - off_idx
+
+    let off_mpos = bin.len()
+    for i in 0u64..m_pos.len() { push_f32_le(mut bin, m_pos[i]) }
+    let len_mpos = bin.len() - off_mpos
+
+    let off_mnrm = bin.len()
+    for i in 0u64..m_nrm.len() { push_f32_le(mut bin, m_nrm[i]) }
+    let len_mnrm = bin.len() - off_mnrm
+
+    let off_muv = bin.len()
+    for i in 0u64..m_uv.len() { push_f32_le(mut bin, m_uv[i]) }
+    let len_muv = bin.len() - off_muv
+
+    let off_mtan = bin.len()
+    for i in 0u64..m_tan.len() { push_f32_le(mut bin, m_tan[i]) }
+    let len_mtan = bin.len() - off_mtan
+
+    let off_mjnt = bin.len()
+    for i in 0u64..m_jnt.len() { bin.push_byte(m_jnt[i].to_u32().to_u8()) }
+    let len_mjnt = bin.len() - off_mjnt
+
+    let off_mwgt = bin.len()
+    for i in 0u64..m_wgt.len() { push_f32_le(mut bin, m_wgt[i]) }
+    let len_mwgt = bin.len() - off_mwgt
+
+    let off_midx = bin.len()
+    for i in 0u64..m_idx.len() { bin.push_u32_le(m_idx[i]) }
+    let len_midx = bin.len() - off_midx
+
+    while (bin.len() & 3u64) != 0u64 {
+        bin.push_byte(0u8)
+    }
+
+    let vcount = pos.len() / 3u64
+    let icount = idx.len()
+    let mvcount = m_pos.len() / 3u64
+    let micount = m_idx.len()
+    let bin_len = bin.len()
+
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"name\":\"Root\",\"children\":[2]},{\"name\":\"Body\",\"mesh\":0,\"skin\":0},{\"name\":\"Upper\"}],\"skins\":[{\"joints\":[0,2]}],\"materials\":[{\"name\":\"OpaqueBody\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.92,0.92,0.92,1.0],\"metallicFactor\":0.1,\"roughnessFactor\":0.55}},{\"name\":\"MaskCrest\",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5,\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.95,0.95,0.95,1.0],\"metallicFactor\":0.15,\"roughnessFactor\":0.45}}],\"meshes\":[{\"name\":\"SkinnedEnemy\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"TANGENT\":3,\"JOINTS_0\":4,\"WEIGHTS_0\":5},\"indices\":6,\"material\":0},{\"attributes\":{\"POSITION\":7,\"NORMAL\":8,\"TEXCOORD_0\":9,\"TANGENT\":10,\"JOINTS_0\":11,\"WEIGHTS_0\":12},\"indices\":13,\"material\":1}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":${off_pos},\"byteLength\":${len_pos}},{\"buffer\":0,\"byteOffset\":${off_nrm},\"byteLength\":${len_nrm}},{\"buffer\":0,\"byteOffset\":${off_uv},\"byteLength\":${len_uv}},{\"buffer\":0,\"byteOffset\":${off_tan},\"byteLength\":${len_tan}},{\"buffer\":0,\"byteOffset\":${off_jnt},\"byteLength\":${len_jnt}},{\"buffer\":0,\"byteOffset\":${off_wgt},\"byteLength\":${len_wgt}},{\"buffer\":0,\"byteOffset\":${off_idx},\"byteLength\":${len_idx}},{\"buffer\":0,\"byteOffset\":${off_mpos},\"byteLength\":${len_mpos}},{\"buffer\":0,\"byteOffset\":${off_mnrm},\"byteLength\":${len_mnrm}},{\"buffer\":0,\"byteOffset\":${off_muv},\"byteLength\":${len_muv}},{\"buffer\":0,\"byteOffset\":${off_mtan},\"byteLength\":${len_mtan}},{\"buffer\":0,\"byteOffset\":${off_mjnt},\"byteLength\":${len_mjnt}},{\"buffer\":0,\"byteOffset\":${off_mwgt},\"byteLength\":${len_mwgt}},{\"buffer\":0,\"byteOffset\":${off_midx},\"byteLength\":${len_midx}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC4\"},{\"bufferView\":4,\"componentType\":5121,\"count\":${vcount},\"type\":\"VEC4\"},{\"bufferView\":5,\"componentType\":5126,\"count\":${vcount},\"type\":\"VEC4\"},{\"bufferView\":6,\"componentType\":5125,\"count\":${icount},\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5126,\"count\":${mvcount},\"type\":\"VEC3\"},{\"bufferView\":8,\"componentType\":5126,\"count\":${mvcount},\"type\":\"VEC3\"},{\"bufferView\":9,\"componentType\":5126,\"count\":${mvcount},\"type\":\"VEC2\"},{\"bufferView\":10,\"componentType\":5126,\"count\":${mvcount},\"type\":\"VEC4\"},{\"bufferView\":11,\"componentType\":5121,\"count\":${mvcount},\"type\":\"VEC4\"},{\"bufferView\":12,\"componentType\":5126,\"count\":${mvcount},\"type\":\"VEC4\"},{\"bufferView\":13,\"componentType\":5125,\"count\":${micount},\"type\":\"SCALAR\"}],\"buffers\":[{\"byteLength\":${bin_len}}]}"
+
+    let json_bytes = std.bytes.Bytes.with_capacity(json.len() + 8u64)
+    json_bytes.push_str(json)
+    while (json_bytes.len() & 3u64) != 0u64 {
+        json_bytes.push_byte(0x20u8)
+    }
+
+    let total_len = 12u64 + 8u64 + json_bytes.len() + 8u64 + bin.len()
+    let glb = std.bytes.Bytes.with_capacity(total_len)
+    glb.push_u32_le(0x46546C67u32)
+    glb.push_u32_le(2u32)
+    glb.push_u32_le(total_len.to_u32())
+    glb.push_u32_le(json_bytes.len().to_u32())
+    glb.push_u32_le(0x4E4F534Au32)
+    glb.push_bytes(json_bytes.view_of())
+    glb.push_u32_le(bin.len().to_u32())
+    glb.push_u32_le(0x004E4942u32)
+    glb.push_bytes(bin.view_of())
+    glb
+}
+
+test "translate_glsl_es300_to_330_core converts instanced GPU skinning shaders cleanly" {
+    let shaders: [str; 3] = [
+        SHADOW_SKIN_INST_VS,
+        SHADOW_MASK_SKIN_INST_VS,
+        GLB_SKIN_INST3D_VS,
+    ]
+    for i in 0u64..shaders.len {
+        let src = shaders[i]
+        let dst = gota.gl.translate_glsl_es300_to_330_core(src)
+        assert dst.starts_with("#version 330 core\n")
+        assert !dst.contains("#version 300 es")
+        assert !dst.contains("precision highp float;")
+        assert !dst.contains("precision highp sampler2D;")
+        assert dst.contains("texelFetch(uBoneTex")
+        assert dst.split("\n").len() == src.split("\n").len()
+    }
+}
+
+test "Renderer3D renders 64 skinned instanced characters with shadows, IBL, SSAO, AgX, and zero GL errors" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 320u32
+        let h_px: u32 = 240u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+
+        let out_fbo = ctx.gl.create_framebuffer()
+        let out_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, out_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), w_px.to_i32(), h_px.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, out_tex, 0)
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let glb = build_rigged_test_glb()
+        let asset = upload_glb_bytes(ctx.gl, glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        assert asset.parts.len() == 2u64
+        r3d.set_asset(ctx.gl, 1u32, move asset)
+
+        let cmd_cap: u64 = 4096u64
+        let data_cap: u64 = 65536u64
+        let idx_cap: u64 = 1024u64
+        let cmd = Vec.filled<u32>(cmd_cap, 0u32)
+        let data = Vec.filled<f32>(data_cap, 0.0f32)
+        let idx = Vec.filled<u32>(idx_cap, 0u32)
+
+        let key_dir = gota.math.vec3(-0.62f32, 0.72f32, -0.32f32).normalize()
+        let light_view = gota.math.mat4_look_at(
+            gota.math.vec3(-18.0f32, 22.0f32, -9.0f32),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+        )
+        let light_proj = gota.math.mat4_ortho(-20.0f32, 20.0f32, -20.0f32, 20.0f32, 1.0f32, 60.0f32)
+        let light_vp = gota.math.mat4_mul(light_proj, light_view)
+
+        let eye = gota.math.vec3(0.0f32, 16.0f32, 18.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.95f32, w_px.to_f32() / h_px.to_f32(), 0.2f32, 120.0f32),
+            gota.math.mat4_look_at(eye, gota.math.vec3(0.0f32, 0.5f32, 0.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+
+        let w0 = gota.render.CmdWriter.new()
+        let mb = gota.render.MeshBuilder.begin(w0)
+        mb.quad(
+            mut w0,
+            mut data.slice_mut(0u64, data_cap),
+            mut idx.slice_mut(0u64, idx_cap),
+            gota.math.vec3(-22.0f32, 0.0f32, -22.0f32),
+            gota.math.vec3(-22.0f32, 0.0f32, 22.0f32),
+            gota.math.vec3(22.0f32, 0.0f32, 22.0f32),
+            gota.math.vec3(22.0f32, 0.0f32, -22.0f32),
+            gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+            0.78f32, 0.78f32, 0.78f32,
+            gota.render.SHADING_PBR,
+        )
+        mb.finish(mut w0, mut cmd.slice_mut(0u64, cmd_cap), 1u32)
+        w0.emit_shadow_pass(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), light_vp, 0.0015f32, 0.85f32)
+        w0.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.08f32, 0.10f32, 0.14f32, 1.0f32)
+        w0.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.2f32, key_dir, 0.20f32, 0.0f32, 1.0f32)
+        w0.emit_environment(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            gota.math.vec3(1.1f32, 1.08f32, 1.02f32),
+            gota.math.vec3(0.32f32, 0.36f32, 0.44f32),
+            gota.math.vec3(0.14f32, 0.14f32, 0.16f32),
+            gota.math.vec3(0.4f32, 0.45f32, 0.52f32),
+            1.0f32,
+        )
+        w0.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            1u32, 0u32, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        w0.emit_ssao_default(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap))
+        w0.emit_tonemap(mut cmd.slice_mut(0u64, cmd_cap), gota.render.TONEMAP_AGX)
+        w0.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1.0f32, 0.15f32, 0.0f32, 1.0f32)
+        assert !w0.overflowed
+
+        r3d.execute(ctx.gl, cmd.view_of(), w0.cmd_len, data.view_of(), w0.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("skinned_instanced_baseline")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let base_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let w1 = gota.render.CmdWriter.new()
+        let pal_off = w1.data_len.to_u32()
+        for p in 0u32..64u32 {
+            let sway = std.f32.sin(p.to_f32() * 0.45f32) * 0.35f32
+            let lift = (p % 4u32).to_f32() * 0.08f32
+            let bones = [
+                gota.math.IDENTITY_MAT4,
+                gota.math.mat4_translation(sway, lift, 0.0f32),
+            ]
+            assert w1.push_skinned_pose(mut data.slice_mut(0u64, data_cap), bones, 2u32)
+        }
+        let inst_off = w1.data_len.to_u32()
+        for row in 0u32..8u32 {
+            for col in 0u32..8u32 {
+                let id = row * 8u32 + col
+                let gx = (col.to_f32() - 3.5f32) * 2.1f32
+                let gz = (row.to_f32() - 3.5f32) * 2.1f32
+                let model = gota.math.mat4_translation(gx, 0.0f32, gz)
+                let inst = gota.render.SkinnedInstance.new(model, id)
+                if col < 4u32 {
+                    inst.tint_r = 1.0f32
+                    inst.tint_g = 0.25f32
+                    inst.tint_b = 0.15f32
+                } else {
+                    inst.tint_r = 0.15f32
+                    inst.tint_g = 0.78f32
+                    inst.tint_b = 1.0f32
+                }
+                assert w1.push_skinned_instance(mut data.slice_mut(0u64, data_cap), inst)
+            }
+        }
+
+        w1.emit_shadow_pass(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), light_vp, 0.0015f32, 0.85f32)
+        w1.emit_draw_skinned_instanced(mut cmd.slice_mut(0u64, cmd_cap), 1u32, 0xffffffffu32, 0u32, 64u32, inst_off, 64u32, pal_off)
+        w1.emit_clear(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 0.08f32, 0.10f32, 0.14f32, 1.0f32)
+        w1.emit_camera(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), vp, eye, 0.2f32, key_dir, 0.20f32, 0.0f32, 1.0f32)
+        w1.emit_environment(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            gota.math.vec3(1.1f32, 1.08f32, 1.02f32),
+            gota.math.vec3(0.32f32, 0.36f32, 0.44f32),
+            gota.math.vec3(0.14f32, 0.14f32, 0.16f32),
+            gota.math.vec3(0.4f32, 0.45f32, 0.52f32),
+            1.0f32,
+        )
+        w1.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap),
+            1u32, 0u32, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        w1.emit_draw_skinned_instanced(mut cmd.slice_mut(0u64, cmd_cap), 1u32, 0xffffffffu32, 0u32, 64u32, inst_off, 64u32, pal_off)
+        w1.emit_ssao_default(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap))
+        w1.emit_tonemap(mut cmd.slice_mut(0u64, cmd_cap), gota.render.TONEMAP_AGX)
+        w1.emit_post_process(mut cmd.slice_mut(0u64, cmd_cap), mut data.slice_mut(0u64, data_cap), 1.0f32, 0.15f32, 0.0f32, 1.0f32)
+        assert !w1.overflowed
+
+        r3d.execute(ctx.gl, cmd.view_of(), w1.cmd_len, data.view_of(), w1.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("skinned_instanced_crowd_64")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let crowd_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let warm_left: u32 = 0u32
+        let cool_right: u32 = 0u32
+        let shadow_darkened: u32 = 0u32
+        for y in 0u64..h_px.to_u64() {
+            for x in 0u64..w_px.to_u64() {
+                let o = (y * w_px.to_u64() + x) * 4u64
+                let r = crowd_px[o].to_i32()
+                let g = crowd_px[o + 1u64].to_i32()
+                let b = crowd_px[o + 2u64].to_i32()
+                let br = base_px[o].to_i32()
+                let bg = base_px[o + 1u64].to_i32()
+                let bb = base_px[o + 2u64].to_i32()
+
+                if x < (w_px / 2u32).to_u64() && r > b + 40 && r > 90 {
+                    warm_left += 1u32
+                }
+                if x >= (w_px / 2u32).to_u64() && b > r + 40 && b > 90 {
+                    cool_right += 1u32
+                }
+                let drg = r - g
+                let dgb = g - b
+                let is_neutral_ground = drg > -12 && drg < 12 && dgb > -12 && dgb < 12
+                let base_lum = br + bg + bb
+                let cur_lum = r + g + b
+                if is_neutral_ground && base_lum > 240 && cur_lum + 50 < base_lum {
+                    shadow_darkened += 1u32
+                }
+            }
+        }
+        assert warm_left > 250u32
+        assert cool_right > 250u32
+        assert shadow_darkened > 150u32
+
+        ctx.gl.delete_framebuffer(out_fbo)
+        ctx.gl.delete_texture(out_tex)
+    }
+}
+
+test "Renderer3D skinned instancing applies bone palette pose_slot transforms and preserves part VAO for single draws" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 160u32
+        let h_px: u32 = 120u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+
+        let out_fbo = ctx.gl.create_framebuffer()
+        let out_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, out_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), w_px.to_i32(), h_px.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, out_tex, 0)
+        assert ctx.gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
+
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let glb = build_rigged_test_glb()
+        let asset = upload_glb_bytes(ctx.gl, glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, move asset)
+
+        let cmd = Vec.filled<u32>(512u64, 0u32)
+        let data = Vec.filled<f32>(4096u64, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+
+        let palettes = Vec.filled<f32>(2u64 * gota.render.SKINNED_POSE_STRIDE, 0.0f32)
+        let pose0 = [gota.math.IDENTITY_MAT4, gota.math.IDENTITY_MAT4]
+        let pose1 = [gota.math.IDENTITY_MAT4, gota.math.mat4_translation(2.6f32, 0.0f32, 0.0f32)]
+        assert gota.render.write_skinned_pose(mut palettes.slice_mut(0u64, 512u64), 0u32, pose0, 2u32)
+        assert gota.render.write_skinned_pose(mut palettes.slice_mut(0u64, 512u64), 1u32, pose1, 2u32)
+
+        let eye = gota.math.vec3(0.5f32, 1.4f32, 6.5f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.85f32, w_px.to_f32() / h_px.to_f32(), 0.1f32, 50.0f32),
+            gota.math.mat4_look_at(eye, gota.math.vec3(0.5f32, 1.2f32, 0.0f32), gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let key_dir = gota.math.vec3(0.2f32, 0.8f32, 0.6f32).normalize()
+
+        let inst0 = [gota.render.SkinnedInstance.new(gota.math.IDENTITY_MAT4, 0u32)]
+        inst0[0u64].tint_r = 1.0f32
+        inst0[0u64].tint_g = 0.2f32
+        inst0[0u64].tint_b = 0.2f32
+
+        let w0 = gota.render.CmdWriter.new()
+        w0.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.02f32, 0.02f32, 0.04f32, 1.0f32)
+        w0.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, key_dir, 0.35f32, 0.0f32, 1.0f32)
+        w0.emit_draw_skinned_instanced_asset(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            1u32, 0xffffffffu32, 0u32, inst0, 1u32, palettes.view_of(), 2u32,
+        )
+        w0.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w0.cmd_len, data.view_of(), w0.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("skinned_pose_0")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px0 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let inst1 = [gota.render.SkinnedInstance.new(gota.math.IDENTITY_MAT4, 1u32)]
+        inst1[0u64].tint_r = 1.0f32
+        inst1[0u64].tint_g = 0.2f32
+        inst1[0u64].tint_b = 0.2f32
+
+        let w1 = gota.render.CmdWriter.new()
+        w1.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.02f32, 0.02f32, 0.04f32, 1.0f32)
+        w1.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, key_dir, 0.35f32, 0.0f32, 1.0f32)
+        w1.emit_draw_skinned_instanced_asset(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            1u32, 0xffffffffu32, 0u32, inst1, 1u32, palettes.view_of(), 2u32,
+        )
+        w1.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w1.cmd_len, data.view_of(), w1.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("skinned_pose_1")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px1 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let right_red_0: u32 = 0u32
+        let right_red_1: u32 = 0u32
+        for y in 40u64..115u64 {
+            for x in 100u64..155u64 {
+                let o = (y * w_px.to_u64() + x) * 4u64
+                if px0[o].to_i32() > 100 && px0[o].to_i32() > px0[o + 2u64].to_i32() + 40 {
+                    right_red_0 += 1u32
+                }
+                if px1[o].to_i32() > 100 && px1[o].to_i32() > px1[o + 2u64].to_i32() + 40 {
+                    right_red_1 += 1u32
+                }
+            }
+        }
+        assert right_red_0 == 0u32
+        assert right_red_1 > 60u32
+
+        let w2 = gota.render.CmdWriter.new()
+        w2.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.02f32, 0.02f32, 0.04f32, 1.0f32)
+        w2.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, key_dir, 0.35f32, 0.0f32, 1.0f32)
+        w2.emit_draw_skinned_asset(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            1u32, 0xffffffffu32, 0u32, gota.math.IDENTITY_MAT4,
+            0.2f32, 1.0f32, 0.2f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+            pose0, 2u32,
+        )
+        w2.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w2.cmd_len, data.view_of(), w2.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("single_skinned_after_instanced")?
+
+        ctx.gl.delete_framebuffer(out_fbo)
+        ctx.gl.delete_texture(out_tex)
+    }
+}

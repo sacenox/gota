@@ -30,6 +30,11 @@ pub const CMD_ENVIRONMENT: u32 = 25
 pub const CMD_POST_GRADE: u32 = 26
 pub const CMD_SSAO: u32 = 27
 pub const CMD_TONEMAP: u32 = 28
+pub const CMD_DRAW_SKINNED_INSTANCED: u32 = 29
+
+pub const SKINNED_BONES_PER_POSE: u64 = 16
+pub const SKINNED_POSE_STRIDE: u64 = 256
+pub const SKINNED_INSTANCE_STRIDE: u64 = 24
 
 pub const TONEMAP_ACES: i32 = 0
 pub const TONEMAP_AGX: i32 = 1
@@ -125,6 +130,70 @@ pub const EMPTY_POINT_LIGHT_2D: PointLight2D = PointLight2D {
     g: 0.0
     b: 0.0
     intensity: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SkinnedInstance {
+    pub model: gota.math.Mat4
+    pub tint_r: f32
+    pub tint_g: f32
+    pub tint_b: f32
+    pub tint_a: f32
+    pub pose_slot: u32
+    pub em_boost: f32
+    pub shading: f32
+    pub pad: f32
+}
+
+pub const EMPTY_SKINNED_INSTANCE: SkinnedInstance = SkinnedInstance {
+    model: gota.math.IDENTITY_MAT4
+    tint_r: 1.0
+    tint_g: 1.0
+    tint_b: 1.0
+    tint_a: 1.0
+    pose_slot: 0
+    em_boost: 0.0
+    shading: SHADING_PBR
+    pad: 0.0
+}
+
+pub fn SkinnedInstance.new(model: gota.math.Mat4, pose_slot: u32) -> SkinnedInstance {
+    SkinnedInstance {
+        model
+        tint_r: 1.0
+        tint_g: 1.0
+        tint_b: 1.0
+        tint_a: 1.0
+        pose_slot
+        em_boost: 0.0
+        shading: SHADING_PBR
+        pad: 0.0
+    }
+}
+
+pub fn write_skinned_pose(
+    mut bone_palettes: [f32],
+    pose_slot: u32,
+    bones: [gota.math.Mat4],
+    bone_count: u32,
+) -> bool {
+    if bone_count.to_u64() > SKINNED_BONES_PER_POSE || bone_count.to_u64() > bones.len {
+        return false
+    }
+    let base = pose_slot.to_u64() * SKINNED_POSE_STRIDE
+    if base + SKINNED_POSE_STRIDE > bone_palettes.len {
+        return false
+    }
+    let bc = bone_count.to_u64()
+    for b in 0u64..SKINNED_BONES_PER_POSE {
+        let mat = if b < bc { bones[b] } else { gota.math.IDENTITY_MAT4 }
+        let at = base + b * 16
+        for i in 0u64..16u64 {
+            bone_palettes[at + i] = mat.m[i]
+        }
+    }
+    true
 }
 
 @derive(Copy)
@@ -227,6 +296,34 @@ pub fn CmdWriter.push_cmd6(mut w: CmdWriter, mut cmd: [u32], op: u32, a0: u32, a
     cmd[w.cmd_len + 6] = a4
     cmd[w.cmd_len + 7] = a5
     w.cmd_len += 8
+}
+
+pub fn CmdWriter.push_cmd7(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    op: u32,
+    a0: u32,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    a4: u32,
+    a5: u32,
+    a6: u32,
+) {
+    if w.cmd_len + 9 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    cmd[w.cmd_len] = op
+    cmd[w.cmd_len + 1] = 7
+    cmd[w.cmd_len + 2] = a0
+    cmd[w.cmd_len + 3] = a1
+    cmd[w.cmd_len + 4] = a2
+    cmd[w.cmd_len + 5] = a3
+    cmd[w.cmd_len + 6] = a4
+    cmd[w.cmd_len + 7] = a5
+    cmd[w.cmd_len + 8] = a6
+    w.cmd_len += 9
 }
 
 pub fn CmdWriter.emit_clear(mut w: CmdWriter, mut cmd: [u32], mut data: [f32], r: f32, g: f32, b: f32, a: f32) {
@@ -793,6 +890,135 @@ pub fn CmdWriter.emit_draw_asset_instanced(
 ) {
     if instance_count == 0 { return }
     w.push_cmd4(mut cmd, CMD_DRAW_ASSET_INSTANCED, asset_id, instance_count, flags, data_off)
+}
+
+pub fn CmdWriter.push_skinned_instance(
+    mut w: CmdWriter,
+    mut data: [f32],
+    inst: SkinnedInstance,
+) -> bool {
+    if w.data_len + SKINNED_INSTANCE_STRIDE > data.len {
+        w.overflowed = true
+        return false
+    }
+    let at = w.data_len
+    for i in 0u64..16u64 {
+        data[at + i] = inst.model.m[i]
+    }
+    data[at + 16] = inst.tint_r
+    data[at + 17] = inst.tint_g
+    data[at + 18] = inst.tint_b
+    data[at + 19] = inst.tint_a
+    data[at + 20] = inst.pose_slot.to_f32()
+    data[at + 21] = inst.em_boost
+    data[at + 22] = inst.shading
+    data[at + 23] = 0.0
+    w.data_len += SKINNED_INSTANCE_STRIDE
+    true
+}
+
+pub fn CmdWriter.push_skinned_pose(
+    mut w: CmdWriter,
+    mut data: [f32],
+    bones: [gota.math.Mat4],
+    bone_count: u32,
+) -> bool {
+    if bone_count.to_u64() > SKINNED_BONES_PER_POSE || bone_count.to_u64() > bones.len {
+        w.overflowed = true
+        return false
+    }
+    if w.data_len + SKINNED_POSE_STRIDE > data.len {
+        w.overflowed = true
+        return false
+    }
+    let bc = bone_count.to_u64()
+    for b in 0u64..SKINNED_BONES_PER_POSE {
+        let mat = if b < bc { bones[b] } else { gota.math.IDENTITY_MAT4 }
+        let at = w.data_len
+        for i in 0u64..16u64 {
+            data[at + i] = mat.m[i]
+        }
+        w.data_len += 16
+    }
+    true
+}
+
+pub fn CmdWriter.emit_draw_skinned_instanced(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    asset_id: u32,
+    part_mask: u32,
+    flags: u32,
+    instance_count: u32,
+    instance_off: u32,
+    pose_count: u32,
+    palette_off: u32,
+) {
+    if instance_count == 0 { return }
+    if pose_count == 0 {
+        w.overflowed = true
+        return
+    }
+    w.push_cmd7(
+        mut cmd,
+        CMD_DRAW_SKINNED_INSTANCED,
+        asset_id,
+        part_mask,
+        flags,
+        instance_count,
+        instance_off,
+        pose_count,
+        palette_off,
+    )
+}
+
+pub fn CmdWriter.emit_draw_skinned_instanced_asset(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    asset_id: u32,
+    part_mask: u32,
+    flags: u32,
+    instances: [SkinnedInstance],
+    instance_count: u32,
+    bone_palettes: [f32],
+    pose_count: u32,
+) {
+    if instance_count == 0 { return }
+    if pose_count == 0 || instance_count.to_u64() > instances.len {
+        w.overflowed = true
+        return
+    }
+    let ic = instance_count.to_u64()
+    let inst_floats = ic * SKINNED_INSTANCE_STRIDE
+    let pal_floats = pose_count.to_u64() * SKINNED_POSE_STRIDE
+    if pal_floats > bone_palettes.len {
+        w.overflowed = true
+        return
+    }
+    if w.data_len + inst_floats + pal_floats > data.len || w.cmd_len + 9 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let inst_off = w.data_len.to_u32()
+    for i in 0u64..ic {
+        let _ = w.push_skinned_instance(mut data, instances[i])
+    }
+    let pal_off = w.data_len.to_u32()
+    for i in 0u64..pal_floats {
+        data[w.data_len + i] = bone_palettes[i]
+    }
+    w.data_len += pal_floats
+    w.emit_draw_skinned_instanced(
+        mut cmd,
+        asset_id,
+        part_mask,
+        flags,
+        instance_count,
+        inst_off,
+        pose_count,
+        pal_off,
+    )
 }
 
 pub fn CmdWriter.push_ui_quad(
