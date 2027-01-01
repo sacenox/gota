@@ -43,7 +43,31 @@ const SCANCODE_BITS = {
   Digit8: 1 << 24,
   Digit9: 1 << 25,
   Digit0: 1 << 26,
+  ControlLeft: 1 << 27,
+  ControlRight: 1 << 27,
 };
+
+const BROWSER_CTRL_CODES = new Set([
+  'KeyR',
+  'KeyL',
+  'KeyT',
+  'KeyW',
+  'KeyN',
+  'KeyI',
+  'KeyJ',
+  'KeyK',
+  'KeyP',
+  'KeyF',
+  'KeyH',
+  'KeyU',
+]);
+
+const DEVTOOLS_CTRL_SHIFT_CODES = new Set([
+  'KeyI',
+  'KeyJ',
+  'KeyC',
+  'KeyK',
+]);
 
 const PREVENT_KEYS = new Set([
   'ArrowUp',
@@ -843,8 +867,21 @@ export async function bootGame(config) {
 
     window.addEventListener('keydown', e => {
       audio.unlock();
-      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.altKey || e.metaKey) return;
       const scanBit = SCANCODE_BITS[e.code] || 0;
+      if (e.ctrlKey) {
+        if (e.shiftKey && DEVTOOLS_CTRL_SHIFT_CODES.has(e.code)) return;
+        const locked = document.pointerLockElement === canvas;
+        const isCtrlKey = e.code === 'ControlLeft' || e.code === 'ControlRight';
+        if (!isCtrlKey && !locked && BROWSER_CTRL_CODES.has(e.code)) return;
+        if (scanBit) {
+          if (!isCtrlKey && (locked || PREVENT_KEYS.has(e.key) || e.code === 'Space')) {
+            e.preventDefault();
+          }
+          fnInputScancode?.(statePtr, scanBit, 1);
+        }
+        return;
+      }
       if (scanBit) {
         if (PREVENT_KEYS.has(e.key) || e.code === 'Space') e.preventDefault();
         fnInputScancode?.(statePtr, scanBit, 1);

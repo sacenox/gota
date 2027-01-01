@@ -977,9 +977,10 @@ priv fn wl_drain_inbox(mut s: WaylandState, mut out: Vec<Event>) needs { std.Uns
         for i in 0u64..raw_keys.len() {
             let rk = raw_keys[i]
             let sym: u32 = if s.xkb_state != 0u64 && s.procs.xkb_state_key_get_one_sym != 0u64 {
-                WindowSys.xkb_state_key_get_one_sym(s.procs.xkb_state_key_get_one_sym, s.xkb_state, rk.scancode + 8u32)
+                let xkb_sym = WindowSys.xkb_state_key_get_one_sym(s.procs.xkb_state_key_get_one_sym, s.xkb_state, rk.scancode + 8u32)
+                if xkb_sym != 0u32 { xkb_sym } else { evdev_scancode_to_keysym(rk.scancode) }
             } else {
-                rk.scancode
+                evdev_scancode_to_keysym(rk.scancode)
             }
             if rk.pressed {
                 out.push(Event.KeyDown { scancode: rk.scancode, keycode: sym, mods })

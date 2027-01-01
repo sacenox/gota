@@ -488,18 +488,46 @@ test "fix_alpha_edges_rgba bleeds opaque neighbor rgb into transparent pixels" {
     assert rgba[12u64] == 150u8 && rgba[13u64] == 150u8 && rgba[14u64] == 100u8 && rgba[15u64] == 0u8
 }
 
-test "InputBridge ignores ctrl/alt/super scancodes, tracks rmb/mmb, and maps keysym_to_ascii" {
+test "InputBridge ignores alt/super scancodes, forwards KEY_CTRL and ctrl-held movement, tracks rmb/mmb, and maps keysym_to_ascii" {
     let b = InputBridge.new(800u32, 600u32)
     b.begin_frame()
-    let blocked: [gota.window.Event; 3] = [
-        gota.window.Event.KeyDown { scancode: 17u32, keycode: 0x0077u32, mods: gota.window.MOD_CTRL },
+    let blocked: [gota.window.Event; 2] = [
         gota.window.Event.KeyDown { scancode: 30u32, keycode: 0x0061u32, mods: gota.window.MOD_ALT },
         gota.window.Event.KeyDown { scancode: 31u32, keycode: 0x0073u32, mods: gota.window.MOD_SUPER },
     ]
     b.apply_events(blocked)
-    assert !b.input.is_key_down(gota.input.KEY_W)
     assert !b.input.is_key_down(gota.input.KEY_A)
     assert !b.input.is_key_down(gota.input.KEY_S)
+
+    assert map_keysym_to_mask(gota.window.KEY_CONTROL_L) == gota.input.KEY_CTRL
+    assert map_keysym_to_mask(gota.window.KEY_CONTROL_R) == gota.input.KEY_CTRL
+
+    let ctrl_combo: [gota.window.Event; 2] = [
+        gota.window.Event.KeyDown { scancode: 29u32, keycode: gota.window.KEY_CONTROL_L, mods: gota.window.MOD_CTRL },
+        gota.window.Event.KeyDown { scancode: 17u32, keycode: 0x0077u32, mods: gota.window.MOD_CTRL },
+    ]
+    b.apply_events(ctrl_combo)
+    assert b.input.ctrl_down()
+    assert b.input.is_key_down(gota.input.KEY_W)
+    let game_in = gota.input.InputState.new()
+    b.sync_into(mut game_in)
+    assert game_in.ctrl_down()
+    assert game_in.ctrl_pressed()
+    assert !game_in.ctrl_pressed()
+    assert game_in.is_key_down(gota.input.KEY_W)
+
+    let ctrl_release: [gota.window.Event; 4] = [
+        gota.window.Event.KeyUp { scancode: 29u32, keycode: gota.window.KEY_CONTROL_L, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 17u32, keycode: 0x0077u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 97u32, keycode: gota.window.KEY_CONTROL_R, mods: gota.window.MOD_CTRL },
+        gota.window.Event.KeyUp { scancode: 97u32, keycode: gota.window.KEY_CONTROL_R, mods: 0u32 },
+    ]
+    b.apply_events(ctrl_release)
+    b.sync_into(mut game_in)
+    assert !game_in.ctrl_down()
+    assert game_in.ctrl_pressed()
+    assert !game_in.ctrl_pressed()
+    assert !game_in.is_key_down(gota.input.KEY_W)
 
     let btns: [gota.window.Event; 2] = [
         gota.window.Event.MouseButton { button: gota.window.MOUSE_RIGHT, down: true },
