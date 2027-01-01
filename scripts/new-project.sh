@@ -375,7 +375,6 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     std.Unsafe,
     std.sys.Env,
     std.sys.Fs,
-    std.sys.Stdio,
     std.tasks.Tasks,
     gota.window.Dl,
     gota.window.WindowSys,
@@ -784,7 +783,6 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     std.Unsafe,
     std.sys.Env,
     std.sys.Fs,
-    std.sys.Stdio,
     std.tasks.Tasks,
     gota.window.Dl,
     gota.window.WindowSys,
@@ -892,7 +890,7 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
                     mut data.slice_mut(0u64, data.len()),
                     mut idx.slice_mut(0u64, idx.len()),
                 )
-                r3d.execute_with_audio(ctx.gl, cmd.view_of(), written.to_u64(), data.view_of(), data.len(), idx.view_of(), idx.len(), offscreen_fbo, tx)
+                r3d.execute_with_audio(ctx.gl, cmd.view_of(), written.to_u64(), data.view_of(), data.len(), idx.view_of(), offscreen_fbo, tx)
 
                 rendered += 1u64
                 let is_final = cli.frames > 0u64 && rendered >= cli.frames
