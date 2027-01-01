@@ -93,6 +93,38 @@ const api = await bootGame({
 
 Games targeting both WebAssembly (`web/shell.js`) and native Linux or Windows 11 (`pkg/native_host`) define both `State.new() -> State` and `State.init(mut s: State)`. `${ffiPrefix}_init(mut s)` calls `s.init()` on zeroed WASM linear memory, while the native launcher constructs `State` on the stack with `State.new()`. See [docs/native-host.md](native-host.md) for the complete dual-target layout.
 
+## Startup Query Parameters (`onInit`) & Native Custom CLI Flags
+
+Forward browser URL query parameters into custom WASM exports inside `onInit({ blood, statePtr })` (pairs cleanly with `./scripts/shots.sh --query "view=plaza"`):
+
+```js
+import { bootGame } from './shell.js';
+
+const VIEWS = { overview: 0, gate: 1, plaza: 2, hall: 3 };
+
+bootGame({
+  wasmUrl: 'game.wasm',
+  ffiPrefix: 'game',
+  onInit({ blood, statePtr }) {
+    const params = new URLSearchParams(window.location.search);
+    const viewName = params.get('view');
+    if (viewName && Object.hasOwn(VIEWS, viewName) && blood.game_set_view) {
+      blood.game_set_view(statePtr, VIEWS[viewName]);
+    }
+  },
+});
+```
+
+On native desktop targets (`gota.native_host`), `parse_host_cli` stays strict and rejects unknown flags. Games needing custom startup flags (`--view plaza --shot 2 --debug`) alongside standard host flags (`--display headless --frames 30`) call `parse_host_cli_ext`, `extra_flag_value`, and `has_extra_flag`:
+
+```blood
+let ext = gota.native_host.parse_host_cli_ext(args.view_of())?
+let cli = ext.cli
+let extra = ext.extra_args.view_of()
+let view = gota.native_host.extra_flag_value(extra, "--view")
+let debug = gota.native_host.has_extra_flag(extra, "--debug")
+```
+
 ## Loading Progress (`onProgress`)
 
 Pass `onProgress(progress)` to drive a lightweight page loader during multi-MB WASM and GLB downloads without adding DOM overlays inside `web/shell.js`:

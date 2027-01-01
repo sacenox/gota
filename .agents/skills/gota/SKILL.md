@@ -8,6 +8,7 @@ description: Build, port, test, and ship 2D and 3D games with the Gota engine in
 Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm32-unknown-unknown`) and native Linux and Windows 11 desktops.
 
 - Delegate Blood syntax, ownership, effects, and `std` APIs to the `blood` skill or `blood guide`. Inspect exact Gota signatures with `blood map --sig 'gota.<pkg>.*'` instead of guessing.
+- In Blood `0.0.30`, slices (`[T]`) and fixed arrays (`[T; N]`) use `.len`, while `Vec` and `String` (`str`) use `.len()`.
 - Do not read all `references/*.md` upfront. Load only the 1 or 2 cookbooks needed for the active task from [Reference Cookbooks](#reference-cookbooks).
 
 ## Never Reach For -> Use Instead

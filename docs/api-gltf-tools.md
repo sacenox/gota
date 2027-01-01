@@ -18,18 +18,21 @@
 
 ## `.gcol` Binary Collision Format (`pkg/physics`)
 
-`pkg/physics/collision_io.blood` (`caps: []`) loads pre-extracted collision triangles into `gota.physics.Tri` vectors for `Bvh.build` and `Bvh.export_into`:
+`pkg/physics/collision_io.blood` (`caps: []`) loads pre-extracted collision triangles into `gota.physics.Tri` vectors or directly into flat `@repr(C)` BVH buffers:
 
 | Symbol | Role |
 | :--- | :--- |
 | `GCOL_MAGIC: u32 = 0x4C4F4347` | Little-endian `"GCOL"` header magic (`GCOL_VERSION = 1`, `GCOL_HEADER_BYTES = 16`, `GCOL_TRI_BYTES = 40`) |
+| `ColError` | Error enum (`TruncatedBuffer`, `InvalidMagic`, `UnsupportedVersion`, `InvalidFloat`, `TrailingBytes`, `BufferTooSmall { needed_tris, needed_nodes }`) |
 | `push_flat_triangles(coords, surface_id, body_id, mut tris) -> u32` | Appends non-degenerate `Tri` entries from flat `9 * N` coordinates |
 | `encode_collision_bin(tris) -> Vec<u8>` | Serializes a 16-byte header (`magic, version, count, reserved`) followed by 40 bytes per triangle (`v0, v1, v2` as 9 little-endian `f32` plus `surface_id: u32`) |
 | `load_collision_bin(bytes, mut tris) -> Option<u32>` | Validates header magic, version, and byte length, then appends all `Tri` entries with `body_id = -1` |
+| `load_col_bin_into(bytes, mut nodes_out, mut tris_out) -> (u64, u64) fails { ColError }` | Validates `.gcol` bytes, builds the BVH, and copies into fixed slices or fails with `ColError.BufferTooSmall { needed_tris, needed_nodes }` |
+| `Bvh.export_into_exact(bvh, mut nodes_out, mut tris_out) -> (u64, u64) fails { ColError }` | Copies all BVH nodes and triangles into fixed slices or fails with `ColError.BufferTooSmall { needed_tris, needed_nodes }` instead of silently truncating |
 
 ## `tools/glb_tools` CLI
 
-Build or run `tools/glb_tools` (`blood run gota.glb_tools.main -- <subcommand> ...`):
+Always run `blood run gota.glb_tools.main -- <subcommand> ...` from a `gota` checkout and pass paths to your game files. Running `blood run gota.glb_tools.main` inside an external game workspace fails with `expected exactly one build entry` because `gota.glb_tools` lives in the `gota` workspace rather than the game workspace:
 
 ### `collision`
 
