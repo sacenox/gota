@@ -452,3 +452,35 @@ test "cmd writer tracks overflowed flag and mesh builder finish_checked reports 
     assert !mb6.finish_checked(mut w6, mut tiny_cmd, 5)
     assert w6.overflowed
 }
+
+test "cmd writer encodes CMD_SSAO, emit_ssao_default, and CMD_TONEMAP modes" {
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 32]
+    let w = CmdWriter.new()
+
+    w.emit_ssao(mut cmd, mut data, 0.85, 0.60, 0.03)
+    assert cmd[0] == CMD_SSAO
+    assert cmd[1] == 1
+    assert cmd[2] == 0
+    assert gota.math.absf(data[0] - 0.85) < 0.0001
+    assert gota.math.absf(data[1] - 0.60) < 0.0001
+    assert gota.math.absf(data[2] - 0.03) < 0.0001
+    assert w.data_len == 4
+
+    let def_cmd = w.cmd_len
+    let def_off = w.data_len
+    w.emit_ssao_default(mut cmd, mut data)
+    assert cmd[def_cmd] == CMD_SSAO
+    assert cmd[def_cmd + 2] == def_off.to_u32()
+    assert data[def_off] > 0.5 && data[def_off + 1] > 0.2 && data[def_off + 2] > 0.005
+
+    let tm0 = w.cmd_len
+    w.emit_tonemap(mut cmd, TONEMAP_ACES)
+    w.emit_tonemap(mut cmd, TONEMAP_AGX)
+    w.emit_tonemap(mut cmd, TONEMAP_PBR_NEUTRAL)
+    w.emit_tonemap(mut cmd, 99)
+    assert cmd[tm0] == CMD_TONEMAP && cmd[tm0 + 1] == 1 && cmd[tm0 + 2] == 0
+    assert cmd[tm0 + 3] == CMD_TONEMAP && cmd[tm0 + 5] == 1
+    assert cmd[tm0 + 6] == CMD_TONEMAP && cmd[tm0 + 8] == 2
+    assert cmd[tm0 + 9] == CMD_TONEMAP && cmd[tm0 + 11] == 0
+}

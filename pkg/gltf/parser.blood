@@ -340,6 +340,14 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                             .None => {}
                         }
 
+                        match el.opt_field("occlusionTexture")? {
+                            .Some(ot) => {
+                                m.occlusion_image = tex_image_idx(tex_sources.view_of(), .Some(ot))?
+                                m.occlusion_strength = ot.f64_or("strength", 1.0)?.to_f32()
+                            }
+                            .None => {}
+                        }
+
                         m.emissive_image = tex_image_idx(tex_sources.view_of(), el.opt_field("emissiveTexture")?)?
                         match el.opt_field("emissiveFactor")? {
                             .Some(ef) => read_f32_array(ef, mut m.emissive_factor)?

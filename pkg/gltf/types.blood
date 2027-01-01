@@ -44,9 +44,11 @@ pub struct Material {
     pub double_sided: bool
     pub transmission_factor: f32
     pub normal_scale: f32
+    pub occlusion_strength: f32
     pub base_color_image: i32
     pub metallic_roughness_image: i32
     pub normal_image: i32
+    pub occlusion_image: i32
     pub emissive_image: i32
 }
 
@@ -63,9 +65,11 @@ pub fn default_material() -> Material {
         double_sided: false
         transmission_factor: 0.0f32
         normal_scale: 1.0f32
+        occlusion_strength: 1.0f32
         base_color_image: -1
         metallic_roughness_image: -1
         normal_image: -1
+        occlusion_image: -1
         emissive_image: -1
     }
 }

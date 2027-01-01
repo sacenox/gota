@@ -207,3 +207,17 @@ test "parse_glb computes exact POSITION min/max fallback when omitted from JSON"
     assert std.f32.abs(prim.max[1u64] - 1.0f32) < 1.0e-5f32
     assert std.f32.abs(prim.max[2u64] - 2.75f32) < 1.0e-5f32
 }
+
+test "parse_glb parses material occlusionTexture image index and strength" {
+    let bin: Vec<u8> = []
+    let pos: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    for i in 0u64..9u64 { push_f32_le(mut bin, pos[i]) }
+    let fake_png: [u8; 4] = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8]
+    for i in 0u64..4u64 { bin.push(fake_png[i]) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":4}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"images\":[{\"bufferView\":1,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0}],\"materials\":[{\"occlusionTexture\":{\"index\":0,\"strength\":0.75}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"
+    let glb = build_test_glb(json, bin.view_of())
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 1u64
+    assert doc.materials[0u64].occlusion_image == 0
+    assert std.f32.abs(doc.materials[0u64].occlusion_strength - 0.75f32) < 1.0e-5f32
+}

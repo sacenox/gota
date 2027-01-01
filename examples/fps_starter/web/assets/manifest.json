@@ -2,5 +2,6 @@
   {"id":1,"path":"assets/grate.glb","doubleSided":"gltf"},
   {"id":2,"path":"assets/decal_card.glb","doubleSided":"gltf"},
   {"id":3,"path":"assets/chrome_pillar.glb","doubleSided":false},
-  {"id":4,"path":"assets/viewmodel.glb","doubleSided":false}
+  {"id":4,"path":"assets/viewmodel.glb","doubleSided":false},
+  {"id":5,"path":"assets/lookdev_core.glb","doubleSided":false}
 ]

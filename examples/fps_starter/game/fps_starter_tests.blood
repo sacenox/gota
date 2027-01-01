@@ -1,24 +1,7 @@
 namespace gota_fps_starter
 
-test "fps starter emits shadows, environment, fog, dynamic lights, world-lit viewmodel, and post grade" {
-    let s = State {
-        cam: gota.camera.EMPTY_FPS_CAMERA
-        input: gota.input.EMPTY_INPUT_STATE
-        player_pos: gota.math.ZERO
-        player_vel: gota.math.ZERO
-        elapsed: 0.0
-        fog_density: 0.0
-        cam_exposure: 1.0
-        env_mode: 0
-        grade_enabled: 1
-        at_origin: 0
-        width: 1280
-        height: 720
-        uploaded: 0
-        health: 1.0
-        ammo: 24
-    }
-    s.init()
+test "fps starter emits shadows, environment, fog, dynamic lights, ssao, tonemap, world-lit viewmodel, and post grade" {
+    let s = State.new()
     assert gota.math.absf(s.player_pos.x - 20.0) < 0.001
 
     let cmd = [0u32; 4096]
@@ -32,6 +15,8 @@ test "fps starter emits shadows, environment, fog, dynamic lights, world-lit vie
     let saw_skybox = false
     let saw_env = false
     let saw_grade = false
+    let saw_ssao = false
+    let saw_tonemap = false
     let saw_point_lights = false
     let cam_count: u32 = 0
     let i: u64 = 0
@@ -42,11 +27,13 @@ test "fps starter emits shadows, environment, fog, dynamic lights, world-lit vie
         else if op == gota.render.CMD_SKYBOX { saw_skybox = true }
         else if op == gota.render.CMD_ENVIRONMENT { saw_env = true }
         else if op == gota.render.CMD_POST_GRADE { saw_grade = true }
+        else if op == gota.render.CMD_SSAO { saw_ssao = true }
+        else if op == gota.render.CMD_TONEMAP { saw_tonemap = true }
         else if op == gota.render.CMD_POINT_LIGHTS { saw_point_lights = true }
         else if op == gota.render.CMD_CAMERA { cam_count += 1 }
         i = i + 2 + argc
     }
-    assert saw_shadow && saw_skybox && saw_env && saw_grade && saw_point_lights
+    assert saw_shadow && saw_skybox && saw_env && saw_grade && saw_ssao && saw_tonemap && saw_point_lights
     assert cam_count == 2
 
     s.teleport(true)

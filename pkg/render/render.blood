@@ -28,6 +28,12 @@ pub const CMD_SPRITE_BATCH: u32 = 23
 pub const CMD_AUDIO_MUTE: u32 = 24
 pub const CMD_ENVIRONMENT: u32 = 25
 pub const CMD_POST_GRADE: u32 = 26
+pub const CMD_SSAO: u32 = 27
+pub const CMD_TONEMAP: u32 = 28
+
+pub const TONEMAP_ACES: i32 = 0
+pub const TONEMAP_AGX: i32 = 1
+pub const TONEMAP_PBR_NEUTRAL: i32 = 2
 
 pub const MAX_POINT_LIGHTS: u32 = 16
 pub const POINT_LIGHT_STRIDE: u64 = 8
@@ -302,6 +308,47 @@ pub fn CmdWriter.emit_post_grade(
     data[w.data_len + 7] = 0.0
     w.data_len += 8
     w.push_cmd1(mut cmd, CMD_POST_GRADE, off)
+}
+
+pub fn CmdWriter.emit_ssao(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    strength: f32,
+    radius: f32,
+    bias: f32,
+) {
+    if w.data_len + 4 > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = strength
+    data[w.data_len + 1] = radius
+    data[w.data_len + 2] = bias
+    data[w.data_len + 3] = 0.0
+    w.data_len += 4
+    w.push_cmd1(mut cmd, CMD_SSAO, off)
+}
+
+pub fn CmdWriter.emit_ssao_default(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+) {
+    w.emit_ssao(mut cmd, mut data, 0.72, 0.48, 0.025)
+}
+
+pub fn CmdWriter.emit_tonemap(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mode: i32,
+) {
+    let m: u32 = if mode == TONEMAP_AGX {
+        1u32
+    } else if mode == TONEMAP_PBR_NEUTRAL {
+        2u32
+    } else {
+        0u32
+    }
+    w.push_cmd1(mut cmd, CMD_TONEMAP, m)
 }
 
 pub fn CmdWriter.emit_environment(

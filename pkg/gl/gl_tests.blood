@@ -209,3 +209,25 @@ test "translate_glsl_es300_to_330_core rewrites #version 300 es, strips precisio
     let already = "#version 330 core\nin vec2 vUv;\nvoid main() {}\n"
     assert translate_glsl_es300_to_330_core(already) == already
 }
+
+test "headless GL queries extensions and anisotropy cleanly with zero GL errors" {
+    provide { std.Unsafe, GlSys } {
+        let ctx = GlContext.create(.Headless, 16u32, 16u32, false)?
+        defer ctx.destroy()
+
+        let max_aniso = ctx.gl.query_max_anisotropy()
+        assert max_aniso >= 1.0f32 && max_aniso <= 8.0f32
+        assert !ctx.gl.has_extension("GL_NONEXISTENT_GOTA_EXT_XYZ")
+        ctx.gl.check_error("query_anisotropy")?
+
+        let tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(GL_TEXTURE_2D, tex)
+        ctx.gl.tex_image_2d(GL_TEXTURE_2D, 0, GL_RGBA8.to_i32(), 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, .None)
+        ctx.gl.generate_mipmap(GL_TEXTURE_2D)
+        if max_aniso > 1.0f32 {
+            ctx.gl.tex_parameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, max_aniso)
+        }
+        ctx.gl.check_error("apply_anisotropy")?
+        ctx.gl.delete_texture(tex)
+    }
+}

@@ -12,7 +12,9 @@ pub struct Gl {
     pub is_desktop_gl: bool
     priv get_error_fp: u64
     priv get_string_fp: u64
+    priv get_stringi_fp: u64
     priv get_integerv_fp: u64
+    priv get_floatv_fp: u64
     priv enable_fp: u64
     priv disable_fp: u64
     priv viewport_fp: u64
@@ -171,11 +173,14 @@ priv fn load_gl_table(gpa: u64, lib: u64, is_wgl: bool, lib_name: str) -> Gl nee
     let tex_storage_2d_fp = load_proc_opt(gpa, lib, is_wgl, "glTexStorage2D")
     let tex_storage_3d_fp = load_proc_opt(gpa, lib, is_wgl, "glTexStorage3D")
     let invalidate_framebuffer_fp = load_proc_opt(gpa, lib, is_wgl, "glInvalidateFramebuffer")
+    let get_stringi_fp = load_proc_opt(gpa, lib, is_wgl, "glGetStringi")
     Gl {
         is_desktop_gl: is_wgl
         get_error_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetError")?
         get_string_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetString")?
+        get_stringi_fp
         get_integerv_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetIntegerv")?
+        get_floatv_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetFloatv")?
         enable_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glEnable")?
         disable_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDisable")?
         viewport_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glViewport")?
@@ -301,6 +306,44 @@ pub fn Gl.get_integer(gl: Gl, pname: u32) -> i32 needs { std.Unsafe, GlSys } {
     let out: i32 = 0
     GlSys.gl_get_integerv(gl.get_integerv_fp, pname, mut out)
     out
+}
+pub fn Gl.get_float(gl: Gl, pname: u32) -> f32 needs { std.Unsafe, GlSys } {
+    let out: f32 = 0.0f32
+    GlSys.gl_get_floatv(gl.get_floatv_fp, pname, mut out)
+    out
+}
+pub fn Gl.has_extension(gl: Gl, ext_name: str) -> bool needs { std.Unsafe, GlSys } {
+    if gl.get_stringi_fp != 0u64 {
+        let count = gl.get_integer(GL_NUM_EXTENSIONS)
+        if count > 0 {
+            let n = count.to_u32()
+            for i in 0u32..n {
+                let s = read_cstr(GlSys.gl_get_stringi(gl.get_stringi_fp, GL_EXTENSIONS, i))
+                if s == ext_name {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+    if gl.is_desktop_gl {
+        return false
+    }
+    let all = gl.get_gl_string(GL_EXTENSIONS)
+    let parts = all.split(" ")
+    for i in 0u64..parts.len() {
+        if parts[i] == ext_name {
+            return true
+        }
+    }
+    false
+}
+pub fn Gl.query_max_anisotropy(gl: Gl) -> f32 needs { std.Unsafe, GlSys } {
+    if !gl.has_extension("GL_EXT_texture_filter_anisotropic") && !gl.has_extension("GL_ARB_texture_filter_anisotropic") {
+        return 1.0f32
+    }
+    let raw = gl.get_float(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT)
+    std.f32.clamp(raw, 1.0f32, 8.0f32)
 }
 pub fn Gl.enable(gl: Gl, cap: u32) needs { std.Unsafe, GlSys } { GlSys.gl_enable(gl.enable_fp, cap) }
 pub fn Gl.disable(gl: Gl, cap: u32) needs { std.Unsafe, GlSys } { GlSys.gl_disable(gl.disable_fp, cap) }

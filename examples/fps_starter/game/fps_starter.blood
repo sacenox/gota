@@ -8,6 +8,7 @@ priv const ASSET_GRATE: u32 = 1
 priv const ASSET_DECAL: u32 = 2
 priv const ASSET_CHROME: u32 = 3
 priv const ASSET_VIEWMODEL: u32 = 4
+priv const ASSET_LOOKDEV: u32 = 5
 
 priv const ENV_OVERCAST: u32 = 0
 priv const ENV_SUNSET: u32 = 1
@@ -23,12 +24,38 @@ pub struct State {
     pub cam_exposure: f32
     pub env_mode: u32
     pub grade_enabled: u32
+    pub ssao_enabled: u32
+    pub tonemap_mode: i32
     pub at_origin: u32
     pub width: u32
     pub height: u32
     pub uploaded: u32
     pub health: f32
     pub ammo: u32
+}
+
+pub fn State.new() -> State {
+    let s = State {
+        cam: gota.camera.EMPTY_FPS_CAMERA
+        input: gota.input.EMPTY_INPUT_STATE
+        player_pos: gota.math.ZERO
+        player_vel: gota.math.ZERO
+        elapsed: 0.0
+        fog_density: 0.0
+        cam_exposure: 1.0
+        env_mode: ENV_OVERCAST
+        grade_enabled: 1
+        ssao_enabled: 1
+        tonemap_mode: gota.render.TONEMAP_AGX
+        at_origin: 0
+        width: 1280
+        height: 720
+        uploaded: 0
+        health: 0.85
+        ammo: 24
+    }
+    s.init()
+    s
 }
 
 priv fn build_floor_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: [f32], mut idx: [u32]) {
@@ -87,16 +114,18 @@ priv fn build_wall_mesh(mut w: gota.render.CmdWriter, mut cmd: [u32], mut data: 
 
 pub fn State.init(mut s: State) {
     let cfg = gota.camera.DEFAULT_FPS_CAMERA_CONFIG
-    s.player_pos = gota.math.vec3(20.0, 1.7, 5.2)
+    s.player_pos = gota.math.vec3(20.0, 1.65, 4.35)
     s.player_vel = gota.math.ZERO
     s.cam = gota.camera.FpsCamera.new(s.player_pos, 0.0, cfg)
-    s.cam.pitch = -0.10
+    s.cam.pitch = -0.11
     s.input = gota.input.EMPTY_INPUT_STATE
     s.elapsed = 0.0
-    s.fog_density = 0.028
+    s.fog_density = 0.014
     s.cam_exposure = 1.0
     s.env_mode = ENV_OVERCAST
     s.grade_enabled = 1
+    s.ssao_enabled = 1
+    s.tonemap_mode = gota.render.TONEMAP_AGX
     s.at_origin = 0
     s.width = 1280
     s.height = 720
@@ -123,6 +152,10 @@ pub fn State.handle_key(mut s: State, key_code: u32, _mods: u32, down: u32, repe
         s.fog_density = if s.fog_density > 0.001 { 0.0 } else { 0.045 }
     } else if key_code == 103 || key_code == 71 {
         s.grade_enabled = if s.grade_enabled != 0 { 0 } else { 1 }
+    } else if key_code == 111 || key_code == 79 {
+        s.ssao_enabled = if s.ssao_enabled != 0 { 0 } else { 1 }
+    } else if key_code == 109 || key_code == 77 {
+        s.tonemap_mode = (s.tonemap_mode + 1) % 3
     } else if key_code == 116 || key_code == 84 {
         s.teleport(s.at_origin == 0)
     } else if key_code == 49 {
@@ -191,17 +224,22 @@ pub fn State.step(
         2048.0,
     )
 
-    let grate_model = gota.math.mat4_translation(anchor_x - 1.15, 0.0, 0.8)
+    let grate_model = gota.math.mat4_translation(anchor_x - 2.35, 0.0, 0.6)
     let decal_model = gota.math.mat4_mul(
-        gota.math.mat4_translation(anchor_x + 1.85, 0.0, 1.2),
+        gota.math.mat4_translation(anchor_x + 2.55, 0.0, 1.0),
         gota.math.mat4_rotation_y(-0.68),
     )
-    let chrome_model = gota.math.mat4_translation(anchor_x + 0.35, 0.0, -1.8)
-    let wall_model = gota.math.mat4_translation(anchor_x + 2.35, 0.0, -0.4)
+    let chrome_model = gota.math.mat4_translation(anchor_x - 0.85, 0.0, 0.1)
+    let lookdev_model = gota.math.mat4_mul(
+        gota.math.mat4_translation(anchor_x + 0.82, 0.0, 0.15),
+        gota.math.mat4_rotation_y(-0.24),
+    )
+    let wall_model = gota.math.mat4_translation(anchor_x + 3.05, 0.0, -1.2)
 
-    w.emit_shadow_pass(mut cmd, mut data, light_vp, 0.0012, 0.85)
+    w.emit_shadow_pass(mut cmd, mut data, light_vp, 0.0012, 0.82)
     w.emit_draw_asset(mut cmd, mut data, ASSET_GRATE, 0xffffffff, 0, grate_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
     w.emit_draw_asset(mut cmd, mut data, ASSET_CHROME, 0xffffffff, 0, chrome_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_LOOKDEV, 0xffffffff, 0, lookdev_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
     w.emit_draw_mesh(mut cmd, mut data, MESH_WALL, 0, wall_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
 
     w.emit_clear(mut cmd, mut data, 0.14, 0.17, 0.21, 1.0)
@@ -228,20 +266,20 @@ pub fn State.step(
     } else {
         w.emit_skybox(
             mut cmd, mut data,
-            gota.math.vec3(0.38, 0.44, 0.52),
-            gota.math.vec3(0.66, 0.71, 0.76),
-            gota.math.vec3(0.24, 0.26, 0.29),
+            gota.math.vec3(0.20, 0.25, 0.34),
+            gota.math.vec3(0.42, 0.48, 0.56),
+            gota.math.vec3(0.14, 0.16, 0.19),
             key_dir,
-            gota.math.vec3(0.82, 0.86, 0.92),
+            gota.math.vec3(0.76, 0.82, 0.90),
             0.55,
         )
         w.emit_environment(
             mut cmd, mut data,
-            gota.math.vec3(0.74, 0.80, 0.88),
-            gota.math.vec3(0.46, 0.54, 0.64),
-            gota.math.vec3(0.20, 0.22, 0.24),
-            gota.math.vec3(0.66, 0.71, 0.76),
-            1.15,
+            gota.math.vec3(0.68, 0.74, 0.84),
+            gota.math.vec3(0.36, 0.44, 0.56),
+            gota.math.vec3(0.14, 0.16, 0.19),
+            gota.math.vec3(0.36, 0.42, 0.50),
+            1.25,
         )
     }
 
@@ -276,7 +314,12 @@ pub fn State.step(
 
     w.emit_draw_asset(mut cmd, mut data, ASSET_GRATE, 0xffffffff, 0, grate_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
     w.emit_draw_asset(mut cmd, mut data, ASSET_CHROME, 0xffffffff, 0, chrome_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+    w.emit_draw_asset(mut cmd, mut data, ASSET_LOOKDEV, 0xffffffff, 0, lookdev_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
     w.emit_draw_asset(mut cmd, mut data, ASSET_DECAL, 0xffffffff, 0, decal_model, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
+
+    if s.ssao_enabled != 0 {
+        w.emit_ssao_default(mut cmd, mut data)
+    }
 
     w.emit_clear_depth(mut cmd)
     let vm_cam = gota.camera.make_viewmodel_camera_world(world_cam, 1.15, aspect, 0.01, 10.0)
@@ -290,17 +333,18 @@ pub fn State.step(
     w.emit_draw_asset(mut cmd, mut data, ASSET_VIEWMODEL, 0xffffffff, 0, vm_world, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, gota.render.SHADING_PBR)
 
     if s.grade_enabled != 0 {
-        w.emit_post_grade(mut cmd, mut data, 0.028, 0.75, 0.94, 1.06, 0.98, 1.0, 1.02)
+        w.emit_post_grade(mut cmd, mut data, 0.020, 0.45, 1.04, 1.06, 0.99, 1.0, 1.01)
     }
-    w.emit_post_process(mut cmd, mut data, 1.05, 0.18, 0.22, 1.0)
+    w.emit_tonemap(mut cmd, s.tonemap_mode)
+    w.emit_post_process(mut cmd, mut data, 0.85, 0.48, 0.22, 1.05)
 
     let atlas = FONT_ATLAS
     let theme = gota.ui.DEFAULT_UI_THEME
-    let header_r = gota.ui.rect(20.0, 18.0, 410.0, 56.0)
+    let header_r = gota.ui.rect(20.0, 18.0, 480.0, 56.0)
     gota.ui.draw_banner_toast(
         mut w, mut cmd, mut data, atlas, header_r,
-        "GOTA FPS STARTER",
-        "V0.7.0  |  GLB + WORLD VIEWMODEL + FOG + UI",
+        "GOTA FPS LOOKDEV",
+        "V0.10.0  |  IBL + SSAO + TANGENT + AGX + 5-MIP BLOOM",
         18.0, 0.92, theme,
     )
 
@@ -322,7 +366,7 @@ pub fn State.step(
     quads += w.push_solid_quad(mut data, cx - 1.0, cy - 8.0, 2.0, 5.0, 0.96, 0.98, 1.0, 0.88)
     quads += w.push_solid_quad(mut data, cx - 1.0, cy + 3.0, 2.0, 5.0, 0.96, 0.98, 1.0, 0.88)
 
-    let hint = "WASD MOVE  |  CLICK LOOK  |  E SKY/ENV  |  F FOG  |  G GRADE  |  T TELEPORT  |  1/2/3 EXP"
+    let hint = "WASD MOVE  |  E SKY  |  O SSAO  |  M TONEMAP  |  F FOG  |  G GRADE  |  T TELEPORT"
     let hint_w = gota.font.text_width_str(atlas, hint, 12.0)
     let bar_w = hint_w + 24.0
     let bar_x = fw - bar_w - 20.0

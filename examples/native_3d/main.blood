@@ -102,31 +102,15 @@ priv fn resolve_fps_web_dir() -> str needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 priv fn new_fps_state() -> gota_fps_starter.State {
-    let s = gota_fps_starter.State {
-        cam: gota.camera.FpsCamera.new(gota.math.ZERO, 0.0f32, gota.camera.DEFAULT_FPS_CAMERA_CONFIG)
-        input: gota.input.EMPTY_INPUT_STATE
-        player_pos: gota.math.ZERO
-        player_vel: gota.math.ZERO
-        elapsed: 0.0f32
-        fog_density: 0.0f32
-        cam_exposure: 1.0f32
-        env_mode: 0u32
-        grade_enabled: 1u32
-        at_origin: 0u32
-        width: 1920u32
-        height: 1080u32
-        uploaded: 0u32
-        health: 0.85f32
-        ammo: 24u32
-    }
-    s.init()
-    s
+    gota_fps_starter.State.new()
 }
 
 priv fn is_toggle_key(keycode: u32) -> bool {
     keycode == 101u32 || keycode == 69u32
         || keycode == 102u32 || keycode == 70u32
         || keycode == 103u32 || keycode == 71u32
+        || keycode == 111u32 || keycode == 79u32
+        || keycode == 109u32 || keycode == 77u32
         || keycode == 116u32 || keycode == 84u32
         || keycode == 49u32 || keycode == 50u32 || keycode == 51u32
         || keycode == 114u32 || keycode == 82u32
