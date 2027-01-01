@@ -303,31 +303,71 @@ priv fn weld_corner_vertex(
     gx: i32,
     gz: i32,
     wy: f32,
+    is_flat: bool,
     origin_x: f32,
     origin_z: f32,
     cs: f32,
+    flat_tol: f32,
     weld_y_tol: f32,
     corner_w: u64,
     mut corner_head: Vec<i32>,
     mut vert_next: Vec<i32>,
     mut vert_y_sum: Vec<f32>,
     mut vert_y_cnt: Vec<u32>,
+    mut vert_flat: Vec<bool>,
     mut verts: Vec<gota.math.Vec3>,
 ) -> u32 {
     let cidx = gz.to_u64() * corner_w + gx.to_u64()
+    let best_idx: i32 = -1
+    let best_dy: f32 = 1.0e30f32
+    let best_is_flat = false
     let cur = corner_head[cidx]
     while cur >= 0 {
         let cu = cur.to_u64()
-        let avg_y = vert_y_sum[cu] / vert_y_cnt[cu].to_f32()
-        if gota.math.absf(avg_y - wy) <= weld_y_tol {
-            vert_y_sum[cu] += wy
-            vert_y_cnt[cu] += 1u32
-            let ny = vert_y_sum[cu] / vert_y_cnt[cu].to_f32()
-            let v = verts[cu]
-            verts[cu] = gota.math.vec3(v.x, ny, v.z)
-            return cur.to_u32()
+        let cur_flat = vert_flat[cu]
+        let cur_y = if cur_flat { verts[cu].y } else { vert_y_sum[cu] / vert_y_cnt[cu].to_f32() }
+        let dy = gota.math.absf(cur_y - wy)
+        let allowed = if is_flat && cur_flat {
+            dy <= flat_tol
+        } else {
+            dy <= weld_y_tol
+        }
+        if allowed {
+            let prefer = if best_idx < 0 {
+                true
+            } else if cur_flat && !best_is_flat {
+                dy <= best_dy + flat_tol
+            } else if !cur_flat && best_is_flat {
+                dy + flat_tol < best_dy
+            } else {
+                dy < best_dy
+            }
+            if prefer {
+                best_idx = cur
+                best_dy = dy
+                best_is_flat = cur_flat
+            }
         }
         cur = vert_next[cu]
+    }
+    if best_idx >= 0 {
+        let bu = best_idx.to_u64()
+        if is_flat {
+            if !vert_flat[bu] {
+                vert_flat[bu] = true
+                vert_y_sum[bu] = wy
+                vert_y_cnt[bu] = 1u32
+                let v = verts[bu]
+                verts[bu] = gota.math.vec3(v.x, wy, v.z)
+            }
+        } else if !vert_flat[bu] {
+            vert_y_sum[bu] += wy
+            vert_y_cnt[bu] += 1u32
+            let ny = vert_y_sum[bu] / vert_y_cnt[bu].to_f32()
+            let v = verts[bu]
+            verts[bu] = gota.math.vec3(v.x, ny, v.z)
+        }
+        return best_idx.to_u32()
     }
     let idx = verts.len().to_i32()
     let wx = origin_x + gx.to_f32() * cs
@@ -335,6 +375,7 @@ priv fn weld_corner_vertex(
     verts.push(gota.math.vec3(wx, wy, wz))
     vert_y_sum.push(wy)
     vert_y_cnt.push(1u32)
+    vert_flat.push(is_flat)
     vert_next.push(corner_head[cidx])
     corner_head[cidx] = idx
     idx.to_u32()
@@ -854,9 +895,11 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
     let vert_next = Vec.with_capacity<i32>(poly_count.to_u64() * 4u64)
     let vert_y_sum = Vec.with_capacity<f32>(poly_count.to_u64() * 4u64)
     let vert_y_cnt = Vec.with_capacity<u32>(poly_count.to_u64() * 4u64)
+    let vert_flat = Vec.with_capacity<bool>(poly_count.to_u64() * 4u64)
     let verts = Vec.with_capacity<gota.math.Vec3>(poly_count.to_u64() * 4u64)
     let polys = Vec.with_capacity<gota.nav.NavPoly>(poly_count.to_u64())
 
+    let flat_tol = gota.math.minf(ch * 0.5f32, 1.0e-3f32)
     let weld_tol = gota.math.maxf(step_h, ch * 1.5f32)
     for ri in 0u64..rects.len() {
         let r = rects[ri]
@@ -868,6 +911,7 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
         let _ = collect_rect_side_segs(r, 3u32, rect_spans.view_of(), open_spans.view_of(), span_rect.view_of(), mut segs_tmp)
 
         let vc = std.num.min(segs_tmp.len(), gota.nav.NAV_MAX_POLY_VERTS)
+        let is_flat = r.normal.y >= 0.9995f32
         let poly = gota.nav.empty_nav_poly()
         poly.vert_count = vc.to_u8()
         poly.layer_id = r.layer_id
@@ -876,20 +920,27 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
             let seg = segs_tmp[k]
             let wx = min_x + seg.gx.to_f32() * cs
             let wz = min_z + seg.gz.to_f32() * cs
-            let wy = r.ref_y - (r.normal.x * (wx - r.ref_x) + r.normal.z * (wz - r.ref_z)) / r.normal.y
+            let wy = if is_flat {
+                r.ref_y
+            } else {
+                r.ref_y - (r.normal.x * (wx - r.ref_x) + r.normal.z * (wz - r.ref_z)) / r.normal.y
+            }
             let vi = weld_corner_vertex(
                 seg.gx,
                 seg.gz,
                 wy,
+                is_flat,
                 min_x,
                 min_z,
                 cs,
+                flat_tol,
                 weld_tol,
                 corner_w,
                 mut corner_head,
                 mut vert_next,
                 mut vert_y_sum,
                 mut vert_y_cnt,
+                mut vert_flat,
                 mut verts,
             )
             poly.verts[k] = vi
@@ -977,7 +1028,11 @@ priv fn emit_nav_blood(ns: str, nav: gota.nav.NavMesh, bytes: [u8]) -> str {
     out.push("pub const NAV_POLY_COUNT: u32 = ${nav.polys.len()}\n")
     out.push("pub const NAV_VERT_COUNT: u32 = ${nav.verts.len()}\n")
     out.push("pub const NAV_LAYER_COUNT: u32 = ${nav.layer_count}\n")
-    out.push("pub const NAV_BIN_LEN: u64 = ${bytes.len}\n\n")
+    out.push("pub const NAV_BIN_LEN: u64 = ${bytes.len}\n")
+    out.push("pub const NAV_BIN_VERTS: u64 = ${nav.verts.len()}\n")
+    out.push("pub const NAV_BIN_POLYS: u64 = ${nav.polys.len()}\n")
+    out.push("pub const NAV_BIN_GRID_OFFSETS: u64 = ${nav.grid.cell_offsets.len()}\n")
+    out.push("pub const NAV_BIN_GRID_REFS: u64 = ${nav.grid.cell_polys.len()}\n\n")
     out.push("pub const NAV_BIN_BYTES: [u8; ${bytes.len}] = [\n")
     let i: u64 = 0u64
     while i < bytes.len {

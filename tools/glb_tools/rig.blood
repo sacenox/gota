@@ -104,6 +104,7 @@ priv fn emit_rig_blood(
     ns: str,
     const_name: str,
     joint_count: u64,
+    total_keys: u64,
     infos: [gota.rig.ClipInfo],
     bin: [u8],
 ) -> str {
@@ -115,6 +116,7 @@ priv fn emit_rig_blood(
     let out = "namespace $ns\n\n"
     out.push("pub const ${prefix}_JOINT_COUNT: u32 = ${joint_count}\n")
     out.push("pub const ${prefix}_CLIP_COUNT: u32 = ${infos.len}\n")
+    out.push("pub const ${prefix}_KEY_COUNT: u64 = ${total_keys}\n")
 
     if infos.len > 0u64 {
         out.push("\n")
@@ -149,18 +151,25 @@ priv fn emit_rig_blood(
     out
 }
 
-pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.rig.RigError, ToolError } {
+pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fails { std.sys.IoError, gota.rig.RigError, ToolError } {
     if cfg.out_bin.len() == 0u64 && cfg.out_blood.len() == 0u64 {
         fail ToolError { message: "Specify --out-bin <out.grig> and/or --out-blood <out.blood>." }
     }
     let ns = if cfg.namespace_name.len() > 0u64 { cfg.namespace_name.clone() } else { "game" }
     let bytes = std.sys.Fs.read(cfg.input_path)?
-    let skel = gota.rig.Skeleton.read_glb(bytes.view_of(), cfg.skin_index)?
+    let skel = try {
+        gota.rig.Skeleton.read_glb(bytes.view_of(), cfg.skin_index)?
+    } catch {
+        std.json.Bad { .. } => fail gota.rig.RigError { message: "Input GLB '${cfg.input_path}' misses skin ${cfg.skin_index} or holds malformed glTF JSON." }
+        _ => ?
+    }
     let infos = gota.rig.list_clips(bytes.view_of())?
     let clips: Vec<gota.rig.AnimClip> = []
     let names: Vec<str> = []
+    let total_keys: u64 = 0u64
     for i in 0u64..infos.len() {
         let clip = skel.read_clip_by_index(bytes.view_of(), i.to_i32())?
+        total_keys += clip.key_count * skel.joint_count
         clips.push(move clip)
         names.push(infos[i].name.clone())
     }
@@ -175,7 +184,7 @@ pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fa
     if cfg.out_blood.len() > 0u64 {
         let bdir = parent_dir_of(cfg.out_blood)
         if bdir.len() > 0u64 { std.sys.Fs.make_dir_all(bdir)? }
-        let code = emit_rig_blood(ns, cfg.const_name, skel.joint_count, infos.view_of(), bin.view_of())
+        let code = emit_rig_blood(ns, cfg.const_name, skel.joint_count, total_keys, infos.view_of(), bin.view_of())
         write_readable_text(cfg.out_blood, code)?
     }
 

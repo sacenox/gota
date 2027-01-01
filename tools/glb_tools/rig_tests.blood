@@ -89,6 +89,7 @@ test "glb_tools rig bakes .grig binary and .blood module with clip constants and
         assert blood_txt.contains("namespace demo_rig\n")
         assert blood_txt.contains("pub const RIG_JOINT_COUNT: u32 = 2\n")
         assert blood_txt.contains("pub const RIG_CLIP_COUNT: u32 = 2\n")
+        assert blood_txt.contains("pub const RIG_KEY_COUNT: u64 = ")
         assert blood_txt.contains("pub const CLIP_IDLE: u32 = 0\n")
         assert blood_txt.contains("pub const CLIP_IDLE_DURATION: f32 = 1.5f32\n")
         assert blood_txt.contains("pub const CLIP_WALK: u32 = 1\n")
@@ -108,6 +109,8 @@ test "glb_tools rig bakes .grig binary and .blood module with clip constants and
         assert res2.clips.len() == 2u64
         let custom_txt = std.sys.Fs.read_text(custom_blood)?
         assert custom_txt.contains("pub const KILN_HEAVY_JOINT_COUNT: u32 = 2\n")
+        assert custom_txt.contains("pub const KILN_HEAVY_CLIP_COUNT: u32 = 2\n")
+        assert custom_txt.contains("pub const KILN_HEAVY_KEY_COUNT: u64 = ")
         assert custom_txt.contains("pub const KILN_HEAVY_CLIP_IDLE: u32 = 0\n")
         assert custom_txt.contains("pub const KILN_HEAVY_CLIP_WALK: u32 = 1\n")
         assert custom_txt.contains("pub const KILN_HEAVY: [u8; ${res2.bin_bytes}] = [\n")

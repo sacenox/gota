@@ -1,7 +1,6 @@
 namespace gota.glb_tools
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, gota.rig.RigError, ToolError } {
-    let args = std.os.args()
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, gota.rig.RigError, ToolError } {
     if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
         std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|collision|rig|nav> [args...]\n")?
         return if args.len() < 1 { 1 } else { 0 }
@@ -213,4 +212,52 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
         return 0
     }
     fail ToolError { message: "Unknown subcommand '$sub'." }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    try {
+        run_cli(args)?
+    } catch {
+        ToolError { message } => {
+            std.sys.Stdio.write_err_bytes("glb_tools: $message\n")?
+            1u8
+        }
+        gota.rig.RigError { message } => {
+            std.sys.Stdio.write_err_bytes("glb_tools rig error: $message\n")?
+            1u8
+        }
+        gota.gltf.GltfError.MalformedGlb { detail } => {
+            std.sys.Stdio.write_err_bytes("glb_tools gltf error: malformed GLB: $detail\n")?
+            1u8
+        }
+        gota.gltf.GltfError.MalformedJson { detail } => {
+            std.sys.Stdio.write_err_bytes("glb_tools gltf error: malformed GLB JSON: $detail\n")?
+            1u8
+        }
+        gota.gltf.GltfError.UnsupportedFeature { detail } => {
+            std.sys.Stdio.write_err_bytes("glb_tools gltf error: unsupported glTF feature: $detail\n")?
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.write_err_bytes("glb_tools I/O error: failed to read or write file\n")?
+            1u8
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.write_err_bytes("glb_tools JSON error: malformed JSON input\n")?
+            1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.write_err_bytes("glb_tools error: malformed input\n")?
+            1u8
+        }
+        std.Overflow { .. } => {
+            std.sys.Stdio.write_err_bytes("glb_tools error: numeric overflow\n")?
+            1u8
+        }
+        std.sys.Nonzero { .. } => {
+            std.sys.Stdio.write_err_bytes("glb_tools error: subprocess exited nonzero\n")?
+            1u8
+        }
+    }
 }

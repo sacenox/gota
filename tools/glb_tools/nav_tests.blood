@@ -117,6 +117,10 @@ test "multi-level courtyard with parked car, bollards, 25-deg ramp, and catwalk 
 
         let blood_txt = std.sys.Fs.read_text(blood_path)?
         assert blood_txt.contains("namespace courtyard_nav")
+        assert blood_txt.contains("pub const NAV_BIN_VERTS: u64 = ${stats.vert_count}\n")
+        assert blood_txt.contains("pub const NAV_BIN_POLYS: u64 = ${stats.poly_count}\n")
+        assert blood_txt.contains("pub const NAV_BIN_GRID_OFFSETS: u64 = ")
+        assert blood_txt.contains("pub const NAV_BIN_GRID_REFS: u64 = ")
         assert blood_txt.contains("pub fn load_nav() -> gota.nav.NavMesh")
         assert !blood_txt.contains("//")
 
@@ -308,4 +312,55 @@ test "glb_tools nav bakes directly from GLB and scene JSON inputs" {
         assert pillar_hit.hit
         assert pillar_hit.pos.x < 0.0
     }
+}
+
+test "nav corner welding preserves exact flat catwalk elevation across ramp seam without agent drift" {
+    let tris: Vec<gota.physics.Tri> = []
+    push_quad_up(mut tris, 0.0f32, 0.0f32, 22.0f32, 16.0f32, 0.0f32)
+    push_ramp_x(mut tris, 11.1f32, 0.0f32, 18.0f32, 3.2f32, 1.5f32, 4.5f32)
+    push_box_solid(mut tris, 18.0f32, 3.0f32, 1.5f32, 21.0f32, 3.2f32, 13.5f32)
+    push_box_solid(mut tris, 11.0f32, 3.0f32, 10.0f32, 18.0f32, 3.2f32, 13.5f32)
+
+    let cfg = default_nav_bake_config()
+    let nav = bake_nav_from_tris(tris.view_of(), cfg)
+    assert nav.polys.len() > 4u64
+
+    let catwalk_polys: u32 = 0u32
+    for pi in 0u64..nav.polys.len() {
+        let p = nav.polys[pi]
+        if p.layer_id >= 1u16 && p.center.y > 2.9f32 && p.bounds_min.x >= 17.5f32 {
+            catwalk_polys += 1u32
+            assert p.normal.y > 0.9999f32
+            let vc = p.vert_count.to_u64()
+            for k in 0u64..vc {
+                let v = nav.verts[p.verts[k].to_u64()]
+                assert gota.math.absf(v.y - 3.2f32) < 0.001f32
+            }
+        }
+    }
+    assert catwalk_polys > 0u32
+
+    let scratch = gota.nav.NavQueryScratch.for_mesh(nav)
+    let waypoints = [gota.math.ZERO; 64]
+    let wp_count = gota.nav.find_path(
+        nav,
+        mut scratch,
+        gota.math.vec3(2.0f32, 0.0f32, 3.0f32),
+        gota.math.vec3(19.5f32, 3.2f32, 3.0f32),
+        mut waypoints,
+    )
+    assert wp_count >= 2
+
+    let .Some(seam_pt) = gota.nav.find_nearest_point(nav, gota.math.vec3(18.6f32, 3.2f32, 3.0f32), 1.0f32) else { assert false; return }
+    assert gota.math.absf(seam_pt.pos.y - 3.2f32) < 0.001f32
+    let start_pos = seam_pt.pos
+    let pos_arr = [start_pos]
+    let vel_arr = [gota.math.ZERO]
+    let rad_arr = [0.45f32]
+    for _ in 0u32..120u32 {
+        let res = gota.nav.steer_crowd_agent(nav, gota.math.ZERO, 0, pos_arr, vel_arr, rad_arr, 2.0f32, 4.0f32, 1.0f32, 0.016f32)
+        pos_arr[0u64] = res.next_pos
+        vel_arr[0u64] = res.velocity
+    }
+    assert pos_arr[0u64].dist(start_pos) < 1.0e-5f32
 }
