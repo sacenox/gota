@@ -18,13 +18,13 @@ The generated `.blood` file contains zero comments (`caps: []`) and exports `COL
 
 ### 2. Asset Manifest & Blood Bindings (`gen-manifest`)
 
-Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
+Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` using web-root-relative paths (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
 
 ```bash
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
-When the referenced `.glb` exists on disk, `gen-manifest` parses its mesh-bearing nodes via `gota.gltf` in exact GLB order and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants alongside each asset ID so `part_mask` toggles never rely on hand-guessing or Python inspection.
+`gen-manifest` resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order.
 
 ### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
 
@@ -44,7 +44,7 @@ blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 -
 
 ### 5. Rig Baking (`rig` -> `.grig` + `.blood`)
 
-Bake a GLB skin (`--skin 0`) and all embedded clips (auto-computed glTF durations) into a `.grig` binary (`GRIG_MAGIC`) and/or a zero-comment `caps: []` `.blood` module exporting clip index/duration constants and `<NAME>_DATA`:
+Bake a GLB skin (`--skin 0`) and all embedded clips (auto-computed glTF durations) into a `.grig` binary (`GRIG_MAGIC`) and/or a zero-comment `caps: []` `.blood` module exporting `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT`, clip index/duration constants, and embedded `RIG_GRIG` / `<NAME>` bytes:
 
 ```bash
 blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
@@ -52,7 +52,7 @@ blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --o
 
 ### 6. NavMesh Baking (`nav` -> `.gnav` + `.blood`)
 
-Voxelize a `.glb`, scene `.json`, or `.gcol` file into a multi-level convex-polygon `.gnav` binary and/or `caps: []` `.blood` module (`NAV_POLY_COUNT`, `NAV_LAYER_COUNT`, `NAV_BIN_BYTES`, `load_nav()`):
+Voxelize a `.glb`, scene `.json`, or `.gcol` file into a multi-level convex-polygon `.gnav` binary and/or `caps: []` `.blood` module (`NAV_POLY_COUNT`, `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`, `NAV_BIN_BYTES`, `load_nav()`):
 
 ```bash
 blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game --radius 0.45 --height 2.0 --max-slope 45.0 --step-height 0.45
@@ -78,16 +78,15 @@ Export MikkTSpace `TANGENT` attributes whenever a model carries a `normalTexture
 ## Skeletal Rigging (`gota.rig`) & Instanced GPU Skinning (`CMD_DRAW_SKINNED_INSTANCED`)
 
 - Hard skinning ceiling: `MAX_SKIN_JOINTS = 16` (`MAX_FK_JOINTS = 16`) bones per pose and `MAX_MORPH_TARGETS = 4` per primitive.
-- Auto-duration clips, looping, and `.grig`: inspect clips with `gota.rig.list_clips(glb_bytes)`, load clips directly without hand-specifying durations via `Skeleton.read_clip_auto(glb_bytes, name)` or `read_clip_by_index`, evaluate cyclic loops with `SampleWrap.Loop` (`eval_pose_slices_wrap`, `eval_pose_slices_loop`, `eval_pose_loop`, `blend_pose_loop`), and decode baked `.grig` binaries via `gota.rig.load_rig_bin(bytes) -> LoadedRig` (`clip_count()`, `find_clip(name)`).
-- Zero-alloc single draws: store fixed `[Mat4; 16]` palettes in `@repr(C)` `State` and call `eval_pose_slices` / `blend_pose_slices` into `emit_draw_skinned_asset`.
-- Instanced crowd skinning (`CMD_DRAW_SKINNED_INSTANCED`): pack up to `N` shared animated poses into a flat `[f32]` buffer (`N * 256` floats) via `gota.render.write_skinned_pose(mut bone_palettes, pose_slot, bones, bone_count)`, fill `[SkinnedInstance]` records (`SkinnedInstance.new(model, pose_slot)` with optional `tint_*`, `em_boost`, `shading`), and call `w.emit_draw_skinned_instanced_asset(mut cmd, mut data, asset_id, part_mask, flags, instances, count, bone_palettes, pose_count)`. Both WebGL2 and native `Renderer3D` sample an `RGBA32F` `uBoneTex` on texture unit `7` across PBR and shadow (`OPAQUE` + `MASK`) passes.
+- Auto-duration clips, looping, and `.grig`: inspect clips with `gota.rig.list_clips(glb_bytes)`, load clips directly via `Skeleton.read_clip_auto(glb_bytes, name)` or `read_clip_by_index`, evaluate cyclic loops with `SampleWrap.Loop`, and decode baked `.grig` binaries via `gota.rig.load_rig_bin(bytes)` (native `Vec`) or flat `@repr(C)` `load_rig_bin_into(bytes, mut skel, mut clips, mut keys)` once in `State.init()`.
+- Zero-alloc WASM skinning: store `Skeleton` (`EMPTY_SKELETON`), `[RigClipMeta; N]`, and `[TrsKey; K]` (sized with literals >= `<NAME>_CLIP_COUNT` and `<NAME>_KEY_COUNT`) in `@repr(C) State`, then evaluate per frame via `eval_flat_clip_loop` / `blend_flat_clips_loop` into `[Affine; 16]` -> `[Mat4; 16]`.
+- Instanced crowd skinning (`CMD_DRAW_SKINNED_INSTANCED`): pack up to `N` shared animated poses into a flat `[f32]` buffer (`N * 256` floats) via `gota.render.write_skinned_pose(mut bone_palettes, pose_slot, bones, bone_count)`, fill `[SkinnedInstance]` records (`em_boost = 0.0` preserves baked GLB `emissiveFactor`/`emissiveTexture`/`KHR_materials_emissive_strength`; `em_boost > 0.0` adds `albedo * em_boost`), and call `w.emit_draw_skinned_instanced_asset(...)`. Both WebGL2 and native `Renderer3D` sample `uBoneTex` on unit `7` across PBR and shadow (`OPAQUE` + `MASK`) passes.
 - Pure parser: `gota.gltf.parse_glb(bytes)` runs in `caps: []` code and exposes `GlbDocument`, `Primitive.tangents`, `Primitive.min`/`max`, `Primitive.morph_targets`, and `extract_world_triangles(doc, root_xform)`.
 
 ## Multi-Level 3D Navigation (`gota.nav`, `caps: []`)
 
-- Load baked `.gnav` binaries with `gota.nav.load_nav_bin(bytes)` (or embedded `load_nav()` from `glb_tools nav`), and allocate reusable scratch buffers once with `NavQueryScratch.for_mesh(nav)` and `NavFlowField.for_mesh(nav)` for zero-alloc queries.
-- Point & path queries: `find_nearest_point(nav, pos, max_dist)` resolves stacked floors/bridges by 3D distance; `find_path` and `find_path_partial` run polygon A* + funnel string-pulling into caller-owned `[Vec3]`; `nav_raycast` detects mesh boundary hits; `random_reachable_point` samples area-weighted reachable positions deterministically.
-- Crowd flow & steering: call `build_flow_field(nav, goals, mut field)` (up to `8` simultaneous goals), sample unit steering directions with `sample_flow_direction(nav, field, pos)`, and step agents with 3D-layered separation and navmesh clamping via `steer_crowd_agent(...)` or `constrain_to_nav(nav, prev_pos, next_pos)`.
+- Flat `@repr(C)` WASM pattern: size fixed arrays in `State` with literal bounds >= `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, and `NAV_BIN_GRID_REFS`, decode `.gnav` once in `State.init()` with `load_nav_bin_into(NAV_BIN_BYTES, mut s.verts, mut s.polys, mut s.grid_offsets, mut s.grid_polys) -> NavHeader`, and run zero-alloc `find_nearest_point_slices`, `find_path_slices`, `find_path_partial_slices`, `nav_raycast_slices`, `random_reachable_point_slices`, `build_flow_field_slices` (writing `dist`, `next_poly`, `heap` and returning `NavFlowHeader`), `sample_flow_direction_slices`, `constrain_to_nav_slices`, and `steer_crowd_agent_slices`.
+- Native `Vec` convenience: load `.gnav` with `gota.nav.load_nav_bin(bytes)` (or generated `load_nav()`), allocate `NavQueryScratch.for_mesh(nav)` and `NavFlowField.for_mesh(nav)` once, and call `find_nearest_point`, `find_path`, `find_path_partial`, `nav_raycast`, `random_reachable_point`, `build_flow_field`, `sample_flow_direction`, `steer_crowd_agent`, and `constrain_to_nav`.
 
 ## Optional Procedural 3D Authoring: `anomalyco/baku` (`ba`)
 

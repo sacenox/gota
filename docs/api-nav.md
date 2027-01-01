@@ -7,6 +7,7 @@
 `pkg/nav/nav_bin.blood` encodes and loads compact little-endian `.gnav` navmesh binaries (`GNAV_MAGIC = 0x56414E47`, `GNAV_VERSION = 1`, `GNAV_HEADER_BYTES = 32`):
 
 - `load_nav_bin(bytes: [u8]) -> NavMesh fails { NavError }`: validates magic, version, finite floats, polygon vertex counts (`3..=6`), vertex/neighbor indices, and spatial grid bounds before returning a ready `NavMesh`.
+- `load_nav_bin_into(bytes: [u8], mut verts: [Vec3], mut polys: [NavPoly], mut grid_offsets: [u32], mut grid_polys: [u32]) -> NavHeader fails { NavError }`: decodes `.gnav` once into caller-owned flat arrays inside `@repr(C) State` for zero-alloc WASM queries, failing with `NavError.BufferTooSmall` when any slice lacks capacity.
 - `encode_nav_bin(nav: NavMesh) -> Vec<u8>`: serializes a `NavMesh` to `.gnav` bytes.
 - `NavMesh.build(src_verts, src_polys, cell_size, agent_radius, agent_height) -> NavMesh`: constructs a `NavMesh` and XZ spatial acceleration grid directly in pure Blood without `.gnav` I/O.
 
@@ -14,8 +15,10 @@
 
 | Symbol | Role / Limit |
 | :--- | :--- |
-| `NavMesh` | Stores `verts`, `polys`, `grid` (`NavGrid`), `layer_count`, `cell_size`, `agent_radius`, and `agent_height` |
-| `NavPoly` | Convex polygon with `3..=NAV_MAX_POLY_VERTS` (`6`) vertex indices, `neighbors: [i32; 6]` (`NAV_NO_NEIGHBOR = -1`), `layer_id` (stacked floor/bridge/ramp layer), `flags`, `center`, AABB bounds, `normal`, and `area` |
+| `NavMesh` | Stores `verts`, `polys`, `grid` (`NavGrid`), `layer_count`, `cell_size`, `agent_radius`, and `agent_height` (`NavMesh.header()` extracts a flat `NavHeader`) |
+| `NavHeader` / `EMPTY_NAV_HEADER` | `@repr(C) @derive(Copy)` flat metadata (`vert_count`, `poly_count`, `layer_count`, `grid_cols`, `grid_rows`, `grid_origin_x`, `grid_origin_z`, `cell_size`, `agent_radius`, `agent_height`, `grid_ref_count`) for WASM `State` |
+| `NavPoly` / `EMPTY_NAV_POLY` | `@repr(C) @derive(Copy)` convex polygon with `3..=NAV_MAX_POLY_VERTS` (`6`) vertex indices, `neighbors: [i32; 6]` (`NAV_NO_NEIGHBOR = -1`), `layer_id` (stacked floor/bridge/ramp layer), `flags`, `center`, AABB bounds, `normal`, and `area` |
+| `NavFlowHeader` / `EMPTY_NAV_FLOW_HEADER` | `@repr(C) @derive(Copy)` flow-field header (`poly_count`, `goal_count`, `goal_positions: [Vec3; 8]`, `goal_polys: [i32; 8]`) for flat slice-backed flow fields |
 | `NavPoint` | `{ poly: i32, pos: Vec3, dist: f32 }` snapped surface point (`poly = -1` when invalid) |
 | `NavRayHit` | `{ hit: bool, t: f32, pos: Vec3, hit_normal: Vec3, end_poly: i32 }` boundary hit result |
 | `CrowdSteerResult` | `{ velocity: Vec3, next_pos: Vec3, poly: i32, hit_boundary: bool }` constrained agent step |
@@ -37,6 +40,36 @@
 | `steer_crowd_agent(nav, desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult` | Combines `desired_dir` with 3D-layered neighbor separation (filtering agents on other floors via `agent_height`), integrates velocity over `dt`, and constrains motion onto the navmesh |
 | `constrain_to_nav(nav, prev_pos, next_pos) -> NavPoint` | Slides or clamps an agent move from `prev_pos` to `next_pos` along mesh portals and boundaries, keeping stacked vertical layer continuity |
 
+## Flat `@repr(C)` Slice-Backed WASM APIs
+
+WASM `@export` functions require flat `@repr(C)` `State` structs with zero `Vec` fields. Decode `.gnav` once inside `State.init()` via `load_nav_bin_into` and call the `*_slices` equivalents per frame with zero allocations:
+
+- `find_nearest_point_slices(hdr, verts, polys, grid_offsets, grid_polys, pos, max_dist) -> Option<NavPoint>`
+- `find_path_slices` / `find_path_partial_slices(hdr, verts, polys, grid_offsets, grid_polys, start, goal, mut g_cost, mut f_cost, mut parent, mut state_arr, mut poly_chain, mut out_waypoints) -> i32`
+- `nav_raycast_slices(hdr, verts, polys, grid_offsets, grid_polys, start, target) -> NavRayHit`
+- `random_reachable_point_slices(hdr, verts, polys, grid_offsets, grid_polys, origin, max_radius, seed, mut visited, mut bfs_queue, mut reach_cum_area) -> Option<NavPoint>`
+- `build_flow_field_slices(hdr, verts, polys, grid_offsets, grid_polys, goals, mut dist, mut next_poly, mut heap) -> NavFlowHeader`
+- `sample_flow_direction_slices(hdr, verts, polys, grid_offsets, grid_polys, flow_hdr, next_poly, pos) -> Vec3`
+- `constrain_to_nav_slices(hdr, verts, polys, grid_offsets, grid_polys, prev_pos, next_pos) -> NavPoint`
+- `steer_crowd_agent_slices(hdr, verts, polys, grid_offsets, grid_polys, desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult`
+
+Size fixed-capacity arrays in `@repr(C) State` using literal bounds >= the sizing constants emitted by `glb_tools nav --out-blood` (`NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`):
+
+```blood
+@repr(C)
+pub struct State {
+    pub nav_hdr: gota.nav.NavHeader
+    pub nav_verts: [gota.math.Vec3; 256]
+    pub nav_polys: [gota.nav.NavPoly; 64]
+    pub nav_grid_offsets: [u32; 256]
+    pub nav_grid_polys: [u32; 512]
+    pub flow_hdr: gota.nav.NavFlowHeader
+    pub flow_dist: [f32; 64]
+    pub flow_next: [i32; 64]
+    pub flow_heap: [i32; 64]
+}
+```
+
 ## Baking NavMeshes (`glb_tools nav`)
 
 `gota.glb_tools nav` voxelizes world triangles into a multi-level heightfield, erodes by agent radius, connects steppable ramps and stairs across layers, merges walkable spans into convex polygons, and writes `.gnav` and/or zero-comment `caps: []` `.blood` output with `0644` permissions:
@@ -50,7 +83,7 @@ Accepted inputs: a binary glTF `.glb`, a scene instance `.json` (same schema as 
 | Flag | Default | Purpose |
 | :--- | :--- | :--- |
 | `--out-bin <path>` | none | Output `.gnav` binary path (at least one of `--out-bin` or `--out-blood` required) |
-| `--out-blood <path>` / `--out <path>` | none | Output `caps: []` Blood module embedding `NAV_POLY_COUNT`, `NAV_VERT_COUNT`, `NAV_LAYER_COUNT`, `NAV_BIN_LEN`, `NAV_BIN_BYTES`, and `load_nav() -> NavMesh fails { NavError }` |
+| `--out-blood <path>` / `--out <path>` | none | Output `caps: []` Blood module embedding `NAV_POLY_COUNT`, `NAV_VERT_COUNT`, `NAV_LAYER_COUNT`, `NAV_BIN_LEN`, `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`, `NAV_BIN_BYTES`, and `load_nav() -> NavMesh fails { NavError }` |
 | `--namespace <NS>` | none | Optional `namespace <NS>` header in generated `.blood` output |
 | `--radius <f32>` | `0.45` | Walkable agent clearance radius in world units |
 | `--height <f32>` | `2.0` | Walkable vertical headroom clearance in world units |

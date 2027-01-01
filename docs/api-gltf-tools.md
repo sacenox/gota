@@ -45,13 +45,13 @@ Scene JSON files accept an array (or an object with `instances: [...]`) of entri
 
 ### `gen-manifest`
 
-Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset, rig, and per-part visibility bitmask constants (`pub const ASSET_<NAME>_PART_<NODE>: u32 = 1u32 << <idx>`) matching exact GLB mesh-node order from a declarative `assets.json` specification:
+Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset, rig, and per-part visibility bitmask constants (`pub const ASSET_<NAME>_PART_<NODE>: u32 = 1u32 << <idx>`) matching exact GLB mesh-node order from a declarative `assets.json` specification using web-root-relative paths (`"path": "assets/crate.glb"`):
 
 ```bash
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
-Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset` and `emit_draw_skinned_asset` to toggle sub-meshes without hardcoding bit indices.
+To locate each `.glb` for `PART_*` extraction, `gen-manifest` checks in order: `path` directly (absolute or cwd-relative), `parent(parent(manifest.json)) / path` (web root, e.g. `web/` + `assets/crate.glb`), `parent(manifest.json) / path`, and `parent(assets.json) / path`. Missing `.glb` files print a stderr warning instead of silently omitting `PART_*` constants. Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset`, `emit_draw_skinned_asset`, and `emit_draw_skinned_instanced_asset` to toggle sub-meshes without hardcoding bit indices.
 
 ### `pivots` and `pivots-pack`
 
@@ -77,7 +77,7 @@ Extracts a GLB skin (`--skin 0` default) and all embedded animation clips with a
 blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
 ```
 
-Generated Blood modules export `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, per-clip index and duration constants (`<NAME>_CLIP_<CLIP>`, `<NAME>_CLIP_<CLIP>_DURATION`, `<NAME>_CLIP_DURATIONS`), and embedded `<NAME>_DATA: [u8; N]` bytes loadable with `gota.rig.load_rig_bin`.
+Generated Blood modules export `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT` (total `TrsKey` slots across all clips), per-clip index and duration constants (`<NAME>_CLIP_<CLIP>`, `<NAME>_CLIP_<CLIP>_DURATION`, `<NAME>_CLIP_DURATIONS`), and embedded `RIG_GRIG: [u8; N]` (or `<NAME>: [u8; N]` with `--const`) bytes loadable with `gota.rig.load_rig_bin` or zero-alloc `gota.rig.load_rig_bin_into`.
 
 ### `nav` (`.gnav` + `.blood`)
 
@@ -98,3 +98,5 @@ See [docs/api-nav.md](api-nav.md) for all voxelizer flags (`--radius`, `--height
 | `SampleWrap` (`Clamp`, `Loop`) | Controls pose evaluation at clip boundaries: `SampleWrap.Clamp` clamps `phase` to `[0, 1]`, while `SampleWrap.Loop` wraps `phase` modulo `1.0` and interpolates across the seam between last and first keys |
 | `eval_pose_slices_wrap` / `eval_pose_slices_loop` / `eval_pose_loop` / `blend_pose_slices_wrap` / `blend_pose_loop` | Zero-alloc skinning and cross-fade evaluators supporting `SampleWrap.Loop` for continuous cyclic walk/run/idle loops |
 | `load_rig_bin(bytes) -> LoadedRig fails { RigError }` / `encode_rig_bin(skel, clips, clip_names)` | Decodes or encodes `.grig` binaries into `LoadedRig { skeleton, clips, clip_names }` with `LoadedRig.clip_count()` and `LoadedRig.find_clip(name)` |
+| `load_rig_bin_into(bytes, mut skel, mut clips, mut keys) -> i32 fails { RigError }` | Decodes `.grig` once directly into flat `@repr(C)` `Skeleton`, `[RigClipMeta]`, and `[TrsKey]` arrays inside WASM `State` (`load_rig_bin_into_with_morphs` also fills `[f32]` morph weights) |
+| `Skeleton.eval_flat_clip` / `eval_flat_clip_loop` / `blend_flat_clips` / `blend_flat_clips_loop` | Zero-alloc evaluators reading `RigClipMeta` slices directly from flat `[TrsKey]` buffers stored in `@repr(C) State` |
