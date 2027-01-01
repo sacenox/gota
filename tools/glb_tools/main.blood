@@ -1,9 +1,9 @@
 namespace gota.glb_tools
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, ToolError } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, gota.rig.RigError, ToolError } {
     let args = std.os.args()
     if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
-        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|collision> [args...]\n")?
+        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|collision|rig> [args...]\n")?
         return if args.len() < 1 { 1 } else { 0 }
     }
     let sub = args[0]
@@ -103,6 +103,57 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
         }
         let (tc, nc) = run_collision(cfg)?
         std.sys.Stdio.write_out("Exported collision ($tc tris, $nc BVH nodes)\n")?
+        return 0
+    }
+    if sub == "rig" {
+        let input_path = ""
+        let out_bin = ""
+        let out_blood = ""
+        let ns_name = ""
+        let const_name = ""
+        let skin_index: u64 = 0u64
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--out-bin" && i + 1u64 < args.len() {
+                out_bin = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--out-blood" && i + 1u64 < args.len() {
+                out_blood = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--namespace" && i + 1u64 < args.len() {
+                ns_name = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--const" && i + 1u64 < args.len() {
+                const_name = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--skin" && i + 1u64 < args.len() {
+                skin_index = std.num.parse_u64(args[i + 1u64])?
+                i += 2u64
+            } else if input_path.len() == 0u64 {
+                input_path = a.clone()
+                i += 1u64
+            } else {
+                fail ToolError { message: "Unknown or duplicate rig argument '$a'." }
+            }
+        }
+        if input_path.len() == 0u64 || (out_bin.len() == 0u64 && out_blood.len() == 0u64) {
+            fail ToolError { message: "Usage: glb_tools rig <input.glb> --out-bin <out.grig> [--out-blood <out.blood>] [--namespace <ns>] [--const <NAME>] [--skin <N>]" }
+        }
+        let res = run_rig_bake(RigBakeConfig {
+            input_path: move input_path
+            out_bin: move out_bin
+            out_blood: move out_blood
+            namespace_name: move ns_name
+            const_name: move const_name
+            skin_index
+        })?
+        std.sys.Stdio.write_out("Baked rig (${res.joint_count} joints, ${res.clips.len()} clips, ${res.bin_bytes}B)\n")?
+        for ci in 0u64..res.clips.len() {
+            let c = res.clips[ci]
+            let cname = if c.name.len() > 0u64 { c.name } else { "<unnamed>" }
+            std.sys.Stdio.write_out("  [${ci}] ${cname}  duration=${fmt_f32_rig(c.duration)}s  channels=${c.channel_count}\n")?
+        }
         return 0
     }
     fail ToolError { message: "Unknown subcommand '$sub'." }

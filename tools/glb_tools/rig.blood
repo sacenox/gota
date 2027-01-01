@@ -1,0 +1,187 @@
+namespace gota.glb_tools
+
+pub struct RigBakeConfig {
+    pub input_path: str
+    pub out_bin: str
+    pub out_blood: str
+    pub namespace_name: str
+    pub const_name: str
+    pub skin_index: u64 = 0u64
+}
+
+pub struct RigBakeResult {
+    pub joint_count: u64
+    pub bin_bytes: u64
+    pub clips: Vec<gota.rig.ClipInfo>
+}
+
+priv fn sanitize_rig_ident(name: str, fallback: str) -> str {
+    let raw = std.bytes.of_str(name)
+    let out = std.bytes.Bytes.new()
+    let prev_us = true
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+            prev_us = false
+        } else if (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) {
+            out.push_byte(b)
+            prev_us = false
+        } else if !prev_us {
+            out.push_byte(95u8)
+            prev_us = true
+        }
+    }
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    while bytes.len() > 0u64 && bytes[bytes.len() - 1u64] == 95u8 {
+        match (try bytes.pop()) {
+            .Ok(_) => {}
+            .Err(_) => break
+        }
+    }
+    if bytes.len() == 0u64 {
+        return fallback.clone()
+    }
+    let s = match (try std.text.from_utf8(bytes)) {
+        .Ok(v) => v
+        .Err(_) => return fallback.clone()
+    }
+    let b0 = s.byte(0u64)
+    if b0 >= 48u8 && b0 <= 57u8 {
+        "N_${s}"
+    } else {
+        s
+    }
+}
+
+priv fn rig_ident_seen(seen: [str], cand: str) -> bool {
+    for i in 0u64..seen.len {
+        if seen[i] == cand {
+            return true
+        }
+    }
+    false
+}
+
+priv fn unique_rig_ident(mut seen: Vec<str>, base: str) -> str {
+    if !rig_ident_seen(seen.view_of(), base) {
+        seen.push(base.clone())
+        return base.clone()
+    }
+    let suffix: u64 = 2u64
+    while true {
+        let cand = "${base}_${suffix}"
+        if !rig_ident_seen(seen.view_of(), cand) {
+            seen.push(cand.clone())
+            return cand
+        }
+        suffix += 1u64
+    }
+    base.clone()
+}
+
+priv fn fmt_f32_rig(v: f32) -> str {
+    let clean = if v == 0.0f32 { 0.0f32 } else { v }
+    let s = ""
+    std.text.push_f32_shortest(mut s, clean)
+    if !s.contains(".") && !s.contains("e") && !s.contains("E") {
+        s.push(".0")
+    }
+    s
+}
+
+priv fn push_hex_byte(mut out: str, b: u8) {
+    let hex = "0123456789ABCDEF"
+    let hi = ((b >> 4) & 0x0Fu8).to_u64()
+    let lo = (b & 0x0Fu8).to_u64()
+    out.push("0x")
+    out.push(hex[hi..(hi + 1u64)])
+    out.push(hex[lo..(lo + 1u64)])
+    out.push("u8")
+}
+
+priv fn emit_rig_blood(
+    ns: str,
+    const_name: str,
+    joint_count: u64,
+    infos: [gota.rig.ClipInfo],
+    bin: [u8],
+) -> str {
+    let has_custom = const_name.len() > 0u64
+    let prefix = if has_custom { sanitize_rig_ident(const_name, "RIG") } else { "RIG" }
+    let data_const = if has_custom { prefix.clone() } else { "RIG_GRIG" }
+    let clip_prefix = if has_custom { "${prefix}_CLIP_" } else { "CLIP_" }
+
+    let out = "namespace $ns\n\n"
+    out.push("pub const ${prefix}_JOINT_COUNT: u32 = ${joint_count}\n")
+    out.push("pub const ${prefix}_CLIP_COUNT: u32 = ${infos.len}\n")
+
+    if infos.len > 0u64 {
+        out.push("\n")
+        let seen: Vec<str> = []
+        for i in 0u64..infos.len {
+            let info = infos[i]
+            let raw_ident = sanitize_rig_ident(info.name, "N_${i}")
+            let ident = unique_rig_ident(mut seen, raw_ident)
+            out.push("pub const ${clip_prefix}${ident}: u32 = ${i}\n")
+            out.push("pub const ${clip_prefix}${ident}_DURATION: f32 = ${fmt_f32_rig(info.duration)}f32\n")
+        }
+        out.push("\npub const ${clip_prefix}DURATIONS: [f32; ${infos.len}] = [\n")
+        for i in 0u64..infos.len {
+            out.push("    ${fmt_f32_rig(infos[i].duration)}f32,\n")
+        }
+        out.push("]\n")
+    }
+
+    out.push("\npub const ${data_const}: [u8; ${bin.len}] = [\n")
+    let i: u64 = 0u64
+    while i < bin.len {
+        out.push("    ")
+        let end = std.num.min(i + 16u64, bin.len)
+        for j in i..end {
+            if j > i { out.push(", ") }
+            push_hex_byte(mut out, bin[j])
+        }
+        out.push(",\n")
+        i = end
+    }
+    out.push("]\n")
+    out
+}
+
+pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.rig.RigError, ToolError } {
+    if cfg.out_bin.len() == 0u64 && cfg.out_blood.len() == 0u64 {
+        fail ToolError { message: "Specify --out-bin <out.grig> and/or --out-blood <out.blood>." }
+    }
+    let ns = if cfg.namespace_name.len() > 0u64 { cfg.namespace_name.clone() } else { "game" }
+    let bytes = std.sys.Fs.read(cfg.input_path)?
+    let skel = gota.rig.Skeleton.read_glb(bytes.view_of(), cfg.skin_index)?
+    let infos = gota.rig.list_clips(bytes.view_of())?
+    let clips: Vec<gota.rig.AnimClip> = []
+    let names: Vec<str> = []
+    for i in 0u64..infos.len() {
+        let clip = skel.read_clip_by_index(bytes.view_of(), i.to_i32())?
+        clips.push(move clip)
+        names.push(infos[i].name.clone())
+    }
+    let bin = gota.rig.encode_rig_bin(skel, clips.view_of(), names.view_of())
+    let bin_bytes = bin.len()
+
+    if cfg.out_bin.len() > 0u64 {
+        let odir = parent_dir_of(cfg.out_bin)
+        if odir.len() > 0u64 { std.sys.Fs.make_dir_all(odir)? }
+        write_readable_bytes(cfg.out_bin, bin.view_of())?
+    }
+    if cfg.out_blood.len() > 0u64 {
+        let bdir = parent_dir_of(cfg.out_blood)
+        if bdir.len() > 0u64 { std.sys.Fs.make_dir_all(bdir)? }
+        let code = emit_rig_blood(ns, cfg.const_name, skel.joint_count, infos.view_of(), bin.view_of())
+        write_readable_text(cfg.out_blood, code)?
+    }
+
+    RigBakeResult {
+        joint_count: skel.joint_count
+        bin_bytes
+        clips: move infos
+    }
+}

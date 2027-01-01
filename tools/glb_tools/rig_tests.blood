@@ -1,0 +1,116 @@
+namespace gota.glb_tools
+
+priv fn push_f32_le_rig(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(v.to_bits())
+}
+
+priv fn make_baked_rig_glb() -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    let ibms = [
+        1.0f32, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, -1.0, 0.0, 1.0,
+    ]
+    for v in ibms { push_f32_le_rig(mut bin, v) }
+
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 1.5)
+
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.4)
+    push_f32_le_rig(mut bin, 0.0)
+
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.8)
+
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 2.0)
+    push_f32_le_rig(mut bin, 0.0)
+    push_f32_le_rig(mut bin, 0.0)
+
+    let bin_bytes = std.bytes.Bytes.into_vec(move bin)
+    let json_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Root\",\"children\":[1]},{\"name\":\"Tip\"}],\"skins\":[{\"joints\":[0,1],\"inverseBindMatrices\":0}],\"animations\":[{\"name\":\"idle\",\"samplers\":[{\"input\":1,\"output\":2}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]},{\"name\":\"walk\",\"samplers\":[{\"input\":3,\"output\":4}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":128},{\"buffer\":0,\"byteOffset\":128,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":136,\"byteLength\":24},{\"buffer\":0,\"byteOffset\":160,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":168,\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},{\"bufferView\":3,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"buffers\":[{\"byteLength\":192}]}"
+    pack_glb(std.bytes.of_str(json_str), bin_bytes.view_of())
+}
+
+test "glb_tools rig bakes .grig binary and .blood module with clip constants and durations" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-rig-bake-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/kiln_heavy.glb"
+        let out_bin = "$dir/out/kiln_heavy.grig"
+        let out_blood = "$dir/out/kiln_heavy_rig.blood"
+        std.sys.Fs.write(glb_path, make_baked_rig_glb())?
+
+        let res = run_rig_bake(RigBakeConfig {
+            input_path: glb_path.clone()
+            out_bin: out_bin.clone()
+            out_blood: out_blood.clone()
+            namespace_name: "demo_rig"
+            const_name: ""
+        })?
+        assert res.joint_count == 2u64
+        assert res.clips.len() == 2u64
+        assert res.clips[0u64].name == "idle"
+        assert gota.math.absf(res.clips[0u64].duration - 1.5f32) < 0.0001f32
+        assert res.clips[1u64].name == "walk"
+        assert gota.math.absf(res.clips[1u64].duration - 0.8f32) < 0.0001f32
+        assert res.bin_bytes > gota.rig.GRIG_HEADER_BYTES
+
+        let bin_stat = std.sys.Fs.stat(out_bin)?
+        let blood_stat = std.sys.Fs.stat(out_blood)?
+        assert (bin_stat.mode & 0o777u16) == 0o644u16
+        assert (blood_stat.mode & 0o777u16) == 0o644u16
+
+        let grig_bytes = std.sys.Fs.read(out_bin)?
+        assert grig_bytes.len() == res.bin_bytes
+        let loaded = gota.rig.load_rig_bin(grig_bytes.view_of())?
+        assert loaded.skeleton.joint_count == 2u64
+        assert loaded.clip_count() == 2u64
+        assert loaded.find_clip("idle") is .Some(0u64)
+        assert loaded.find_clip("walk") is .Some(1u64)
+        let p_walk = loaded.skeleton.eval_pose(loaded.clips[1u64], 0.5f32, gota.math.ZERO, 1.0f32)
+        assert gota.math.absf(p_walk.joints[0].origin.x - 1.0f32) < 0.02f32
+
+        let blood_txt = std.sys.Fs.read_text(out_blood)?
+        assert blood_txt.contains("namespace demo_rig\n")
+        assert blood_txt.contains("pub const RIG_JOINT_COUNT: u32 = 2\n")
+        assert blood_txt.contains("pub const RIG_CLIP_COUNT: u32 = 2\n")
+        assert blood_txt.contains("pub const CLIP_IDLE: u32 = 0\n")
+        assert blood_txt.contains("pub const CLIP_IDLE_DURATION: f32 = 1.5f32\n")
+        assert blood_txt.contains("pub const CLIP_WALK: u32 = 1\n")
+        assert blood_txt.contains("pub const CLIP_WALK_DURATION: f32 = 0.8f32\n")
+        assert blood_txt.contains("pub const CLIP_DURATIONS: [f32; 2] = [\n")
+        assert blood_txt.contains("pub const RIG_GRIG: [u8; ${res.bin_bytes}] = [\n")
+        assert !blood_txt.contains("//")
+
+        let custom_blood = "$dir/out/custom_rig.blood"
+        let res2 = run_rig_bake(RigBakeConfig {
+            input_path: glb_path
+            out_bin: ""
+            out_blood: custom_blood.clone()
+            namespace_name: "game"
+            const_name: "kiln-heavy"
+        })?
+        assert res2.clips.len() == 2u64
+        let custom_txt = std.sys.Fs.read_text(custom_blood)?
+        assert custom_txt.contains("pub const KILN_HEAVY_JOINT_COUNT: u32 = 2\n")
+        assert custom_txt.contains("pub const KILN_HEAVY_CLIP_IDLE: u32 = 0\n")
+        assert custom_txt.contains("pub const KILN_HEAVY_CLIP_WALK: u32 = 1\n")
+        assert custom_txt.contains("pub const KILN_HEAVY: [u8; ${res2.bin_bytes}] = [\n")
+        assert !custom_txt.contains("//")
+    }
+}

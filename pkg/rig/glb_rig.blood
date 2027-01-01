@@ -4,6 +4,18 @@ pub struct RigError {
     pub message: str
 }
 
+pub struct ClipInfo {
+    pub name: str
+    pub duration: f32
+    pub channel_count: i32
+}
+
+@derive(Copy, Eq, Show)
+pub enum SampleWrap {
+    Clamp
+    Loop
+}
+
 priv const COMP_U8: u64 = 5121
 priv const COMP_U16: u64 = 5123
 priv const COMP_U32: u64 = 5125
@@ -82,6 +94,15 @@ priv struct Moment {
     pub before: u64
     pub after: u64
     pub blend: f32
+}
+
+@derive(Copy)
+priv struct AnimMeta {
+    pub duration: f32
+    pub channel_count: i32
+    pub max_keys: u64
+    pub morph_node: Option<u64>
+    pub morph_count: u64
 }
 
 pub fn read_u32_le(bytes: [u8], at: u64) -> u32 {
@@ -395,22 +416,120 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
     Skeleton { joints, rest, joint_count: jcount, node_to_joint }
 }
 
-pub fn Skeleton.read_clip_from(
+priv fn inspect_animation(
+    glb: Glb,
+    doc: std.json.Cursor,
+    bytes: [u8],
+    animation: std.json.Cursor,
+) -> AnimMeta fails { RigError, std.json.Bad } {
+    let max_time: f32 = 0.0f32
+    let channel_count: i32 = 0
+    let max_keys: u64 = 0u64
+    let morph_node: Option<u64> = .None
+    let morph_count: u64 = 0u64
+    if animation.opt_field("channels")? is .Some(found_channels) {
+        let channels = found_channels
+        while channels.next_elem()? is .Some(channel) {
+            channel_count += 1
+            let sampler = animation.field("samplers")?.index(channel.field("sampler")?.as_u64()?)?
+            let times = glb.accessor(doc, sampler.field("input")?.as_u64()?)?
+            if times.kind != COMP_F32 {
+                fail RigError { message: "Animation sampler input accessor must use F32 components." }
+            }
+            if times.count == 0u64 {
+                fail RigError { message: "Animation sampler input accessor holds zero keys." }
+            }
+            if times.count > max_keys {
+                max_keys = times.count
+            }
+            for k in 0u64..times.count {
+                let ts = times.real(bytes, k, 0)
+                if ts > max_time {
+                    max_time = ts
+                }
+            }
+            if channel.opt_field("target")? is .Some(target) {
+                if target.str_or("path", "")? == "weights" {
+                    if target.opt_field("node")? is .Some(nc) {
+                        let nid = nc.as_u64()?
+                        let values = glb.accessor(doc, sampler.field("output")?.as_u64()?)?
+                        if values.kind == COMP_F32 && values.count >= times.count {
+                            let stride = values.count / times.count
+                            let clamped = std.num.min(stride, MAX_MORPH_TARGETS)
+                            if clamped > morph_count {
+                                morph_node = .Some(nid)
+                                morph_count = clamped
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    AnimMeta { duration: max_time, channel_count, max_keys, morph_node, morph_count }
+}
+
+priv fn auto_key_count(duration: f32, max_sampler_keys: u64) -> u64 {
+    let from_dur = if duration > 0.0f32 && duration < 1000.0f32 {
+        std.f32.ceil(duration * 30.0f32).to_u64() + 1u64
+    } else {
+        2u64
+    }
+    let want = std.num.max(from_dur, max_sampler_keys)
+    if want < 2u64 {
+        2u64
+    } else if want > 1024u64 {
+        1024u64
+    } else {
+        want
+    }
+}
+
+pub fn list_clips(glb_bytes: [u8]) -> Vec<ClipInfo> fails { RigError } {
+    let glb = Glb.open(glb_bytes)?
+    let doc = std.json.Cursor.new(glb_bytes[glb.json_start..glb.json_end])
+    try {
+        let out: Vec<ClipInfo> = []
+        if doc.opt_field("animations")? is .Some(found_anims) {
+            let animations = found_anims
+            while animations.next_elem()? is .Some(animation) {
+                let name = animation.str_or("name", "")?
+                let meta = inspect_animation(glb, doc, glb_bytes, animation)?
+                out.push(ClipInfo {
+                    name: move name
+                    duration: meta.duration
+                    channel_count: meta.channel_count
+                })
+            }
+        }
+        move out
+    } catch {
+        std.json.Bad { .. } => fail RigError { message: "GLB JSON chunk holds malformed animation metadata." }
+        _ => ?
+    }
+}
+
+priv fn sample_animation(
     skel: Skeleton,
     glb: Glb,
     doc: std.json.Cursor,
     bytes: [u8],
-    clip_name: str,
+    animation: std.json.Cursor,
     key_count: u64,
     duration: f32,
-    morph_node_name: str,
+    morph_node: Option<u64>,
     morph_count: u64,
 ) -> AnimClip fails { RigError, std.json.Bad } {
     if key_count < 2 {
         fail RigError { message: "Clip sample count must equal at least 2." }
     }
+    let resolved_duration = if duration > 0.0f32 {
+        duration
+    } else {
+        let meta = inspect_animation(glb, doc, bytes, animation)?
+        meta.duration
+    }
     let mcount = if morph_count > MAX_MORPH_TARGETS { MAX_MORPH_TARGETS } else { morph_count }
-    let morph_node = find_node_index(doc, morph_node_name)?
     let keys = Vec.filled<TrsKey>(key_count * skel.joint_count, STILL_KEY)
     for k in 0u64..key_count {
         let base = k * skel.joint_count
@@ -419,12 +538,8 @@ pub fn Skeleton.read_clip_from(
         }
     }
     let morphs = Vec.filled<f32>(key_count * mcount, 0.0)
-    let matched = false
-    let animations = doc.field("animations")?
-    while animations.next_elem()? is .Some(animation) {
-        if animation.str_or("name", "")? != clip_name { continue }
-        matched = true
-        let channels = animation.field("channels")?
+    if animation.opt_field("channels")? is .Some(found_channels) {
+        let channels = found_channels
         while channels.next_elem()? is .Some(channel) {
             let sampler = animation.field("samplers")?.index(channel.field("sampler")?.as_u64()?)?
             let times = glb.accessor(doc, sampler.field("input")?.as_u64()?)?
@@ -442,15 +557,18 @@ pub fn Skeleton.read_clip_from(
             if target_stride == 0 {
                 fail RigError { message: "Animation sampler output stride resolves to zero." }
             }
-            let node = channel.field("target")?.field("node")?.as_u64()?
-            let path = channel.field("target")?.field("path")?.as_str()?
+            let target = channel.field("target")?
+            let node_opt = target.opt_field("node")?
+            let .Some(node_cur) = node_opt else { continue }
+            let node = node_cur.as_u64()?
+            let path = target.field("path")?.as_str()?
             let joint = if node < MAX_NODES { skel.node_to_joint[node] } else { NO_PARENT }
             let is_morph_target = match morph_node {
                 .Some(mn) => mn == node
                 .None => false
             }
             for k in 0u64..key_count {
-                let t = duration * k.to_f32() / (key_count - 1).to_f32()
+                let t = resolved_duration * k.to_f32() / (key_count - 1).to_f32()
                 let m = find_moment(times, bytes, t)
                 if path == "weights" && is_morph_target && mcount > 0 {
                     let lim = std.num.min(mcount, target_stride)
@@ -460,7 +578,7 @@ pub fn Skeleton.read_clip_from(
                         morphs[k * mcount + mi] = a + (b - a) * m.blend
                     }
                 } else if path == "rotation" && joint < skel.joint_count {
-                    keys[k * skel.joint_count + joint].turn = values.quat(bytes, m.before).mix(values.quat(bytes, m.after), m.blend)
+                    keys[k * skel.joint_count + joint].turn = gota.math.quat_slerp(values.quat(bytes, m.before), values.quat(bytes, m.after), m.blend)
                 } else if path == "translation" && joint < skel.joint_count {
                     keys[k * skel.joint_count + joint].offset = values.vec3(bytes, m.before).lerp(values.vec3(bytes, m.after), m.blend)
                 } else if path == "scale" && joint < skel.joint_count {
@@ -469,17 +587,37 @@ pub fn Skeleton.read_clip_from(
             }
         }
     }
-    if !matched {
-        fail RigError { message: "GLB holds no animation clip named $clip_name." }
-    }
     AnimClip {
         keys: move keys
         morphs: move morphs
         joint_count: skel.joint_count
         key_count
         morph_count: mcount
-        duration
+        duration: resolved_duration
     }
+}
+
+pub fn Skeleton.read_clip_from(
+    skel: Skeleton,
+    glb: Glb,
+    doc: std.json.Cursor,
+    bytes: [u8],
+    clip_name: str,
+    key_count: u64,
+    duration: f32,
+    morph_node_name: str,
+    morph_count: u64,
+) -> AnimClip fails { RigError, std.json.Bad } {
+    if key_count < 2 {
+        fail RigError { message: "Clip sample count must equal at least 2." }
+    }
+    let morph_node = find_node_index(doc, morph_node_name)?
+    let animations = doc.field("animations")?
+    while animations.next_elem()? is .Some(animation) {
+        if animation.str_or("name", "")? != clip_name { continue }
+        return sample_animation(skel, glb, doc, bytes, animation, key_count, duration, morph_node, morph_count)?
+    }
+    fail RigError { message: "GLB holds no animation clip named $clip_name." }
 }
 
 pub fn Skeleton.read_clip(
@@ -496,23 +634,99 @@ pub fn Skeleton.read_clip(
     skel.read_clip_from(glb, doc, bytes, clip_name, key_count, duration, morph_node_name, morph_count)?
 }
 
-priv fn sample_key_slice(keys: [TrsKey], joint_count: u64, before: u64, blend: f32, j: u64) -> TrsKey {
-    let a = keys[before * joint_count + j]
-    let b = keys[(before + 1) * joint_count + j]
-    TrsKey {
-        turn: a.turn.mix(b.turn, blend)
-        offset: a.offset.lerp(b.offset, blend)
-        scale: a.scale.lerp(b.scale, blend)
+pub fn Skeleton.read_clip_auto(skel: Skeleton, glb_bytes: [u8], name: str) -> AnimClip fails { RigError } {
+    let glb = Glb.open(glb_bytes)?
+    let doc = std.json.Cursor.new(glb_bytes[glb.json_start..glb.json_end])
+    try {
+        let animations = match doc.opt_field("animations")? {
+            .Some(a) => a
+            .None => fail RigError { message: "GLB holds no animations array." }
+        }
+        while animations.next_elem()? is .Some(animation) {
+            if animation.str_or("name", "")? != name { continue }
+            let meta = inspect_animation(glb, doc, glb_bytes, animation)?
+            let kcount = auto_key_count(meta.duration, meta.max_keys)
+            return sample_animation(skel, glb, doc, glb_bytes, animation, kcount, meta.duration, meta.morph_node, meta.morph_count)?
+        }
+        fail RigError { message: "GLB holds no animation clip named $name." }
+    } catch {
+        std.json.Bad { .. } => fail RigError { message: "GLB JSON chunk holds malformed animation data." }
+        _ => ?
     }
 }
 
-pub fn Skeleton.eval_pose_slices(
+pub fn Skeleton.read_clip_by_index(skel: Skeleton, glb_bytes: [u8], index: i32) -> AnimClip fails { RigError } {
+    if index < 0 {
+        fail RigError { message: "Animation clip index $index cannot be negative." }
+    }
+    let glb = Glb.open(glb_bytes)?
+    let doc = std.json.Cursor.new(glb_bytes[glb.json_start..glb.json_end])
+    try {
+        let animations = match doc.opt_field("animations")? {
+            .Some(a) => a
+            .None => fail RigError { message: "GLB holds no animations array." }
+        }
+        let cur: u64 = 0u64
+        let want = index.to_u64()
+        while animations.next_elem()? is .Some(animation) {
+            if cur == want {
+                let meta = inspect_animation(glb, doc, glb_bytes, animation)?
+                let kcount = auto_key_count(meta.duration, meta.max_keys)
+                return sample_animation(skel, glb, doc, glb_bytes, animation, kcount, meta.duration, meta.morph_node, meta.morph_count)?
+            }
+            cur += 1u64
+        }
+        fail RigError { message: "GLB animation index $index exceeds available clip count $cur." }
+    } catch {
+        std.json.Bad { .. } => fail RigError { message: "GLB JSON chunk holds malformed animation data." }
+        _ => ?
+    }
+}
+
+priv fn wrap_phase(phase: f32) -> f32 {
+    if phase != phase { return 0.0f32 }
+    let w = phase - gota.math.floorf(phase)
+    if w >= 1.0f32 || w < 0.0f32 { 0.0f32 } else { w }
+}
+
+priv fn resolve_sample(key_count: u64, phase: f32, wrap: SampleWrap) -> Moment {
+    match wrap {
+        .Clamp => {
+            let p = gota.math.clampf(phase, 0.0f32, 1.0f32)
+            let at = p * (key_count - 1u64).to_f32()
+            let before = std.num.min(gota.math.floorf(at).to_u64(), key_count - 2u64)
+            let blend = at - before.to_f32()
+            Moment { before, after: before + 1u64, blend }
+        }
+        .Loop => {
+            let p = wrap_phase(phase)
+            let at = p * key_count.to_f32()
+            let before = gota.math.floorf(at).to_u64() % key_count
+            let after = (before + 1u64) % key_count
+            let blend = at - before.to_f32()
+            Moment { before, after, blend }
+        }
+    }
+}
+
+priv fn sample_key_pair(keys: [TrsKey], joint_count: u64, m: Moment, j: u64) -> TrsKey {
+    let a = keys[m.before * joint_count + j]
+    let b = keys[m.after * joint_count + j]
+    TrsKey {
+        turn: gota.math.quat_slerp(a.turn, b.turn, m.blend)
+        offset: a.offset.lerp(b.offset, m.blend)
+        scale: a.scale.lerp(b.scale, m.blend)
+    }
+}
+
+pub fn Skeleton.eval_pose_slices_wrap(
     skel: Skeleton,
     keys: [TrsKey],
     key_count: u64,
     morphs: [f32],
     morph_count: u64,
     phase: f32,
+    wrap: SampleWrap,
     place: gota.math.Vec3,
     scale: f32,
     mut out_joints: [gota.math.Affine],
@@ -520,13 +734,10 @@ pub fn Skeleton.eval_pose_slices(
 ) {
     if key_count < 2 || skel.joint_count == 0 { return }
     if keys.len < key_count * skel.joint_count { return }
-    let p = gota.math.clampf(phase, 0.0, 1.0)
-    let at = p * (key_count - 1).to_f32()
-    let before = std.num.min(gota.math.floorf(at).to_u64(), key_count - 2)
-    let blend = at - before.to_f32()
+    let m = resolve_sample(key_count, phase, wrap)
     let jcount = std.num.min(skel.joint_count, out_joints.len)
     for j in 0u64..jcount {
-        let k = sample_key_slice(keys, skel.joint_count, before, blend, j)
+        let k = sample_key_pair(keys, skel.joint_count, m, j)
         let placed = gota.math.Affine.placed(k.turn, k.offset)
         let own = gota.math.Affine {
             x: placed.x.scale(k.scale.x)
@@ -552,11 +763,41 @@ pub fn Skeleton.eval_pose_slices(
     let mcount = std.num.min(morph_count, out_morphs.len)
     if mcount > 0 && morphs.len >= key_count * morph_count {
         for mi in 0u64..mcount {
-            let a = morphs[before * morph_count + mi]
-            let b = morphs[(before + 1) * morph_count + mi]
-            out_morphs[mi] = a + (b - a) * blend
+            let a = morphs[m.before * morph_count + mi]
+            let b = morphs[m.after * morph_count + mi]
+            out_morphs[mi] = a + (b - a) * m.blend
         }
     }
+}
+
+pub fn Skeleton.eval_pose_slices(
+    skel: Skeleton,
+    keys: [TrsKey],
+    key_count: u64,
+    morphs: [f32],
+    morph_count: u64,
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    skel.eval_pose_slices_wrap(keys, key_count, morphs, morph_count, phase, .Clamp, place, scale, mut out_joints, mut out_morphs)
+}
+
+pub fn Skeleton.eval_pose_slices_loop(
+    skel: Skeleton,
+    keys: [TrsKey],
+    key_count: u64,
+    morphs: [f32],
+    morph_count: u64,
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    skel.eval_pose_slices_wrap(keys, key_count, morphs, morph_count, phase, .Loop, place, scale, mut out_joints, mut out_morphs)
 }
 
 pub fn Skeleton.eval_pose_into(
@@ -568,12 +809,36 @@ pub fn Skeleton.eval_pose_into(
     mut out_joints: [gota.math.Affine],
     mut out_morphs: [f32],
 ) {
-    skel.eval_pose_slices(
+    skel.eval_pose_slices_wrap(
         clip.keys,
         clip.key_count,
         clip.morphs,
         clip.morph_count,
         phase,
+        .Clamp,
+        place,
+        scale,
+        mut out_joints,
+        mut out_morphs,
+    )
+}
+
+pub fn Skeleton.eval_pose_into_loop(
+    skel: Skeleton,
+    clip: AnimClip,
+    phase: f32,
+    place: gota.math.Vec3,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    skel.eval_pose_slices_wrap(
+        clip.keys,
+        clip.key_count,
+        clip.morphs,
+        clip.morph_count,
+        phase,
+        .Loop,
         place,
         scale,
         mut out_joints,
@@ -593,19 +858,33 @@ pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: got
     }
 }
 
-pub fn Skeleton.blend_pose_slices(
+pub fn Skeleton.eval_pose_loop(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
+    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let out_morphs = [0.0f32; 4]
+    skel.eval_pose_into_loop(clip, phase, place, scale, mut skin, mut out_morphs)
+    RigPose {
+        joints: skin
+        joint_count: skel.joint_count
+        morphs: out_morphs
+        morph_count: clip.morph_count
+    }
+}
+
+pub fn Skeleton.blend_pose_slices_wrap(
     skel: Skeleton,
     from_keys: [TrsKey],
     from_key_count: u64,
     from_morphs: [f32],
     from_morph_count: u64,
     from_phase: f32,
+    from_wrap: SampleWrap,
     from_place: gota.math.Vec3,
     to_keys: [TrsKey],
     to_key_count: u64,
     to_morphs: [f32],
     to_morph_count: u64,
     to_phase: f32,
+    to_wrap: SampleWrap,
     to_place: gota.math.Vec3,
     weight: f32,
     scale: f32,
@@ -613,34 +892,27 @@ pub fn Skeleton.blend_pose_slices(
     mut out_morphs: [f32],
 ) {
     if weight <= 0.0 {
-        skel.eval_pose_slices(from_keys, from_key_count, from_morphs, from_morph_count, from_phase, from_place, scale, mut out_joints, mut out_morphs)
+        skel.eval_pose_slices_wrap(from_keys, from_key_count, from_morphs, from_morph_count, from_phase, from_wrap, from_place, scale, mut out_joints, mut out_morphs)
         return
     }
     if weight >= 1.0 {
-        skel.eval_pose_slices(to_keys, to_key_count, to_morphs, to_morph_count, to_phase, to_place, scale, mut out_joints, mut out_morphs)
+        skel.eval_pose_slices_wrap(to_keys, to_key_count, to_morphs, to_morph_count, to_phase, to_wrap, to_place, scale, mut out_joints, mut out_morphs)
         return
     }
     if from_key_count < 2 || to_key_count < 2 || skel.joint_count == 0 { return }
     if from_keys.len < from_key_count * skel.joint_count || to_keys.len < to_key_count * skel.joint_count { return }
-    let pa = gota.math.clampf(from_phase, 0.0, 1.0)
-    let at_a = pa * (from_key_count - 1).to_f32()
-    let before_a = std.num.min(gota.math.floorf(at_a).to_u64(), from_key_count - 2)
-    let blend_a = at_a - before_a.to_f32()
-
-    let pb = gota.math.clampf(to_phase, 0.0, 1.0)
-    let at_b = pb * (to_key_count - 1).to_f32()
-    let before_b = std.num.min(gota.math.floorf(at_b).to_u64(), to_key_count - 2)
-    let blend_b = at_b - before_b.to_f32()
+    let ma = resolve_sample(from_key_count, from_phase, from_wrap)
+    let mb = resolve_sample(to_key_count, to_phase, to_wrap)
 
     let world = [gota.math.IDENTITY_AFFINE; 16]
     let jcount = std.num.min(skel.joint_count, out_joints.len)
     for j in 0u64..jcount {
-        let ka = sample_key_slice(from_keys, skel.joint_count, before_a, blend_a, j)
-        let kb = sample_key_slice(to_keys, skel.joint_count, before_b, blend_b, j)
+        let ka = sample_key_pair(from_keys, skel.joint_count, ma, j)
+        let kb = sample_key_pair(to_keys, skel.joint_count, mb, j)
         let parent = skel.joints[j].parent
         let off_a = if parent == NO_PARENT || parent >= jcount { ka.offset.scale(scale).add(from_place) } else { ka.offset }
         let off_b = if parent == NO_PARENT || parent >= jcount { kb.offset.scale(scale).add(to_place) } else { kb.offset }
-        let turn = ka.turn.mix(kb.turn, weight)
+        let turn = gota.math.quat_slerp(ka.turn, kb.turn, weight)
         let offset = off_a.lerp(off_b, weight)
         let s = ka.scale.lerp(kb.scale, weight)
         let placed = gota.math.Affine.placed(turn, offset)
@@ -665,15 +937,67 @@ pub fn Skeleton.blend_pose_slices(
     let mcount = std.num.min(std.num.min(from_morph_count, to_morph_count), out_morphs.len)
     if mcount > 0 && from_morphs.len >= from_key_count * from_morph_count && to_morphs.len >= to_key_count * to_morph_count {
         for mi in 0u64..mcount {
-            let ma = from_morphs[before_a * from_morph_count + mi]
-            let ma2 = from_morphs[(before_a + 1) * from_morph_count + mi]
-            let va = ma + (ma2 - ma) * blend_a
-            let mb = to_morphs[before_b * to_morph_count + mi]
-            let mb2 = to_morphs[(before_b + 1) * to_morph_count + mi]
-            let vb = mb + (mb2 - mb) * blend_b
+            let fa = from_morphs[ma.before * from_morph_count + mi]
+            let fa2 = from_morphs[ma.after * from_morph_count + mi]
+            let va = fa + (fa2 - fa) * ma.blend
+            let fb = to_morphs[mb.before * to_morph_count + mi]
+            let fb2 = to_morphs[mb.after * to_morph_count + mi]
+            let vb = fb + (fb2 - fb) * mb.blend
             out_morphs[mi] = va + (vb - va) * weight
         }
     }
+}
+
+pub fn Skeleton.blend_pose_slices(
+    skel: Skeleton,
+    from_keys: [TrsKey],
+    from_key_count: u64,
+    from_morphs: [f32],
+    from_morph_count: u64,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to_keys: [TrsKey],
+    to_key_count: u64,
+    to_morphs: [f32],
+    to_morph_count: u64,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    skel.blend_pose_slices_wrap(
+        from_keys, from_key_count, from_morphs, from_morph_count, from_phase, .Clamp, from_place,
+        to_keys, to_key_count, to_morphs, to_morph_count, to_phase, .Clamp, to_place,
+        weight, scale, mut out_joints, mut out_morphs,
+    )
+}
+
+pub fn Skeleton.blend_pose_slices_loop(
+    skel: Skeleton,
+    from_keys: [TrsKey],
+    from_key_count: u64,
+    from_morphs: [f32],
+    from_morph_count: u64,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to_keys: [TrsKey],
+    to_key_count: u64,
+    to_morphs: [f32],
+    to_morph_count: u64,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+    mut out_joints: [gota.math.Affine],
+    mut out_morphs: [f32],
+) {
+    skel.blend_pose_slices_wrap(
+        from_keys, from_key_count, from_morphs, from_morph_count, from_phase, .Loop, from_place,
+        to_keys, to_key_count, to_morphs, to_morph_count, to_phase, .Loop, to_place,
+        weight, scale, mut out_joints, mut out_morphs,
+    )
 }
 
 pub fn Skeleton.blend_pose(
@@ -690,9 +1014,36 @@ pub fn Skeleton.blend_pose(
     let skin = [gota.math.IDENTITY_AFFINE; 16]
     let out_morphs = [0.0f32; 4]
     let mcount = std.num.min(from.morph_count, to.morph_count)
-    skel.blend_pose_slices(
-        from.keys, from.key_count, from.morphs, from.morph_count, from_phase, from_place,
-        to.keys, to.key_count, to.morphs, to.morph_count, to_phase, to_place,
+    skel.blend_pose_slices_wrap(
+        from.keys, from.key_count, from.morphs, from.morph_count, from_phase, .Clamp, from_place,
+        to.keys, to.key_count, to.morphs, to.morph_count, to_phase, .Clamp, to_place,
+        weight, scale, mut skin, mut out_morphs,
+    )
+    RigPose {
+        joints: skin
+        joint_count: skel.joint_count
+        morphs: out_morphs
+        morph_count: mcount
+    }
+}
+
+pub fn Skeleton.blend_pose_loop(
+    skel: Skeleton,
+    from: AnimClip,
+    from_phase: f32,
+    from_place: gota.math.Vec3,
+    to: AnimClip,
+    to_phase: f32,
+    to_place: gota.math.Vec3,
+    weight: f32,
+    scale: f32,
+) -> RigPose {
+    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let out_morphs = [0.0f32; 4]
+    let mcount = std.num.min(from.morph_count, to.morph_count)
+    skel.blend_pose_slices_wrap(
+        from.keys, from.key_count, from.morphs, from.morph_count, from_phase, .Loop, from_place,
+        to.keys, to.key_count, to.morphs, to.morph_count, to_phase, .Loop, to_place,
         weight, scale, mut skin, mut out_morphs,
     )
     RigPose {

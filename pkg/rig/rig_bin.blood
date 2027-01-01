@@ -1,0 +1,284 @@
+namespace gota.rig
+
+pub const GRIG_MAGIC: u32 = 0x47495247
+pub const GRIG_VERSION: u32 = 1
+pub const GRIG_HEADER_BYTES: u64 = 16
+
+priv const GRIG_JOINT_BYTES: u64 = 92
+priv const GRIG_CLIP_HEADER_BYTES: u64 = 20
+priv const GRIG_KEY_BYTES: u64 = 40
+priv const GRIG_MAX_CLIPS: u64 = 4096
+priv const GRIG_MAX_NAME_BYTES: u64 = 1024
+
+pub struct LoadedRig {
+    pub skeleton: Skeleton
+    pub clips: Vec<AnimClip>
+    pub clip_names: Vec<str>
+}
+
+pub fn LoadedRig.clip_count(rig: LoadedRig) -> u64 {
+    rig.clips.len()
+}
+
+pub fn LoadedRig.find_clip(rig: LoadedRig, name: str) -> Option<u64> {
+    for i in 0u64..rig.clip_names.len() {
+        if rig.clip_names[i] == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn grig_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8) & 0xFFu32).to_u8())
+    out.push(((v >> 16) & 0xFFu32).to_u8())
+    out.push(((v >> 24) & 0xFFu32).to_u8())
+}
+
+priv fn grig_push_f32_le(mut out: Vec<u8>, v: f32) {
+    grig_push_u32_le(mut out, v.to_bits())
+}
+
+priv fn grig_push_vec3(mut out: Vec<u8>, v: gota.math.Vec3) {
+    grig_push_f32_le(mut out, v.x)
+    grig_push_f32_le(mut out, v.y)
+    grig_push_f32_le(mut out, v.z)
+}
+
+priv fn grig_push_trs(mut out: Vec<u8>, k: TrsKey) {
+    grig_push_f32_le(mut out, k.turn.x)
+    grig_push_f32_le(mut out, k.turn.y)
+    grig_push_f32_le(mut out, k.turn.z)
+    grig_push_f32_le(mut out, k.turn.w)
+    grig_push_vec3(mut out, k.offset)
+    grig_push_vec3(mut out, k.scale)
+}
+
+priv fn grig_need(len: u64, off: u64, need: u64) fails { RigError } {
+    if off > len || need > len - off {
+        fail RigError { message: "GRIG buffer ended unexpectedly at byte offset $off." }
+    }
+}
+
+priv fn grig_read_u32(bytes: [u8], mut off: u64) -> u32 fails { RigError } {
+    grig_need(bytes.len, off, 4u64)?
+    let v = read_u32_le(bytes, off)
+    off += 4u64
+    v
+}
+
+priv fn grig_read_f32(bytes: [u8], mut off: u64) -> f32 fails { RigError } {
+    let bits = grig_read_u32(bytes, mut off)?
+    let v = std.f32.from_bits(bits)
+    if v - v != 0.0f32 {
+        fail RigError { message: "GRIG buffer contains non-finite float before byte offset $off." }
+    }
+    v
+}
+
+priv fn grig_read_vec3(bytes: [u8], mut off: u64) -> gota.math.Vec3 fails { RigError } {
+    let x = grig_read_f32(bytes, mut off)?
+    let y = grig_read_f32(bytes, mut off)?
+    let z = grig_read_f32(bytes, mut off)?
+    gota.math.vec3(x, y, z)
+}
+
+priv fn grig_read_trs(bytes: [u8], mut off: u64) -> TrsKey fails { RigError } {
+    let qx = grig_read_f32(bytes, mut off)?
+    let qy = grig_read_f32(bytes, mut off)?
+    let qz = grig_read_f32(bytes, mut off)?
+    let qw = grig_read_f32(bytes, mut off)?
+    let offset = grig_read_vec3(bytes, mut off)?
+    let scale = grig_read_vec3(bytes, mut off)?
+    TrsKey {
+        turn: gota.math.Quat { x: qx, y: qy, z: qz, w: qw }
+        offset
+        scale
+    }
+}
+
+pub fn encode_rig_bin(skel: Skeleton, clips: [AnimClip], clip_names: [str]) -> Vec<u8> {
+    let jcount = std.num.min(skel.joint_count, MAX_SKIN_JOINTS)
+    let est = GRIG_HEADER_BYTES + jcount * GRIG_JOINT_BYTES
+    for c in 0u64..clips.len {
+        let clip = clips[c]
+        let name_len = if c < clip_names.len { std.bytes.of_str(clip_names[c]).len() } else { 0u64 }
+        let mcount = std.num.min(clip.morph_count, MAX_MORPH_TARGETS)
+        est += GRIG_CLIP_HEADER_BYTES + name_len + clip.key_count * jcount * GRIG_KEY_BYTES + clip.key_count * mcount * 4u64
+    }
+    let out = Vec.with_capacity<u8>(est)
+    grig_push_u32_le(mut out, GRIG_MAGIC)
+    grig_push_u32_le(mut out, GRIG_VERSION)
+    grig_push_u32_le(mut out, jcount.to_u32())
+    grig_push_u32_le(mut out, clips.len.to_u32())
+
+    for j in 0u64..jcount {
+        let joint = skel.joints[j]
+        grig_push_u32_le(mut out, joint.parent.to_u32())
+        grig_push_vec3(mut out, joint.unbind.x)
+        grig_push_vec3(mut out, joint.unbind.y)
+        grig_push_vec3(mut out, joint.unbind.z)
+        grig_push_vec3(mut out, joint.unbind.origin)
+        grig_push_trs(mut out, skel.rest[j])
+    }
+
+    for c in 0u64..clips.len {
+        let clip = clips[c]
+        let name_bytes = if c < clip_names.len { std.bytes.of_str(clip_names[c]) } else { std.bytes.of_str("") }
+        let mcount = std.num.min(clip.morph_count, MAX_MORPH_TARGETS)
+        grig_push_u32_le(mut out, name_bytes.len().to_u32())
+        grig_push_u32_le(mut out, clip.key_count.to_u32())
+        grig_push_u32_le(mut out, mcount.to_u32())
+        grig_push_f32_le(mut out, clip.duration)
+        grig_push_u32_le(mut out, 0u32)
+
+        for i in 0u64..name_bytes.len() {
+            out.push(name_bytes[i])
+        }
+
+        for k in 0u64..clip.key_count {
+            for j in 0u64..jcount {
+                let idx = k * clip.joint_count + j
+                let key = if j < clip.joint_count && idx < clip.keys.len() {
+                    clip.keys[idx]
+                } else {
+                    skel.rest[j]
+                }
+                grig_push_trs(mut out, key)
+            }
+        }
+
+        for k in 0u64..clip.key_count {
+            for mi in 0u64..mcount {
+                let idx = k * clip.morph_count + mi
+                let mv = if idx < clip.morphs.len() { clip.morphs[idx] } else { 0.0f32 }
+                grig_push_f32_le(mut out, mv)
+            }
+        }
+    }
+
+    move out
+}
+
+pub fn load_rig_bin(bytes: [u8]) -> LoadedRig fails { RigError } {
+    let off: u64 = 0u64
+    grig_need(bytes.len, off, GRIG_HEADER_BYTES)?
+    let magic = grig_read_u32(bytes, mut off)?
+    if magic != GRIG_MAGIC {
+        fail RigError { message: "GRIG buffer misses magic header." }
+    }
+    let version = grig_read_u32(bytes, mut off)?
+    if version != GRIG_VERSION {
+        fail RigError { message: "GRIG version $version exceeds supported version $GRIG_VERSION." }
+    }
+    let jcount = grig_read_u32(bytes, mut off)?.to_u64()
+    if jcount == 0u64 || jcount > MAX_SKIN_JOINTS {
+        fail RigError { message: "GRIG joint count $jcount lies outside 1..$MAX_SKIN_JOINTS." }
+    }
+    let clip_count = grig_read_u32(bytes, mut off)?.to_u64()
+    if clip_count > GRIG_MAX_CLIPS {
+        fail RigError { message: "GRIG clip count $clip_count exceeds limit $GRIG_MAX_CLIPS." }
+    }
+
+    grig_need(bytes.len, off, jcount * GRIG_JOINT_BYTES)?
+    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 16]
+    let rest = [STILL_KEY; 16]
+    let node_to_joint = [NO_PARENT; 128]
+    for j in 0u64..jcount {
+        let parent = grig_read_u32(bytes, mut off)?.to_u64()
+        if parent != NO_PARENT && parent >= j {
+            fail RigError { message: "GRIG joint $j references invalid parent $parent." }
+        }
+        let ux = grig_read_vec3(bytes, mut off)?
+        let uy = grig_read_vec3(bytes, mut off)?
+        let uz = grig_read_vec3(bytes, mut off)?
+        let uo = grig_read_vec3(bytes, mut off)?
+        joints[j] = SkinJoint {
+            parent
+            unbind: gota.math.Affine { x: ux, y: uy, z: uz, origin: uo }
+        }
+        rest[j] = grig_read_trs(bytes, mut off)?
+        node_to_joint[j] = j
+    }
+
+    let clips = Vec.with_capacity<AnimClip>(clip_count)
+    let clip_names = Vec.with_capacity<str>(clip_count)
+    for c in 0u64..clip_count {
+        grig_need(bytes.len, off, GRIG_CLIP_HEADER_BYTES)?
+        let name_len = grig_read_u32(bytes, mut off)?.to_u64()
+        let key_count = grig_read_u32(bytes, mut off)?.to_u64()
+        let morph_count = grig_read_u32(bytes, mut off)?.to_u64()
+        let duration = grig_read_f32(bytes, mut off)?
+        let flags = grig_read_u32(bytes, mut off)?
+
+        if name_len > GRIG_MAX_NAME_BYTES {
+            fail RigError { message: "GRIG clip $c name length $name_len exceeds limit." }
+        }
+        if key_count < 2u64 {
+            fail RigError { message: "GRIG clip $c holds fewer than 2 keys." }
+        }
+        if morph_count > MAX_MORPH_TARGETS {
+            fail RigError { message: "GRIG clip $c morph count $morph_count exceeds $MAX_MORPH_TARGETS." }
+        }
+        if duration < 0.0f32 {
+            fail RigError { message: "GRIG clip $c holds negative duration." }
+        }
+        if flags != 0u32 {
+            fail RigError { message: "GRIG clip $c uses unsupported flags $flags." }
+        }
+
+        grig_need(bytes.len, off, name_len)?
+        let name = try {
+            std.text.from_utf8_slice(bytes[off..(off + name_len)])?
+        } catch {
+            std.Malformed { .. } => fail RigError { message: "GRIG clip $c name holds invalid UTF-8." }
+        }
+        off += name_len
+
+        let avail_keys = bytes.len - off
+        let row_bytes = jcount * GRIG_KEY_BYTES
+        if key_count > avail_keys / row_bytes {
+            fail RigError { message: "GRIG clip $c key payload exceeds buffer bounds." }
+        }
+        let key_entries = key_count * jcount
+        let keys = Vec.with_capacity<TrsKey>(key_entries)
+        for _ in 0u64..key_entries {
+            keys.push(grig_read_trs(bytes, mut off)?)
+        }
+
+        let morphs: Vec<f32> = []
+        if morph_count > 0u64 {
+            let avail_morphs = bytes.len - off
+            let mrow_bytes = morph_count * 4u64
+            if key_count > avail_morphs / mrow_bytes {
+                fail RigError { message: "GRIG clip $c morph payload exceeds buffer bounds." }
+            }
+            let morph_entries = key_count * morph_count
+            morphs = Vec.with_capacity<f32>(morph_entries)
+            for _ in 0u64..morph_entries {
+                morphs.push(grig_read_f32(bytes, mut off)?)
+            }
+        }
+
+        clip_names.push(move name)
+        clips.push(AnimClip {
+            keys: move keys
+            morphs: move morphs
+            joint_count: jcount
+            key_count
+            morph_count
+            duration
+        })
+    }
+
+    if off != bytes.len {
+        fail RigError { message: "GRIG buffer holds unexpected trailing bytes after offset $off." }
+    }
+
+    LoadedRig {
+        skeleton: Skeleton { joints, rest, joint_count: jcount, node_to_joint }
+        clips: move clips
+        clip_names: move clip_names
+    }
+}
