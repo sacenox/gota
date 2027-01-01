@@ -56,6 +56,16 @@ pub fn map_keysym_to_mask(keycode: u32) -> u32 {
     else if keycode == gota.window.KEY_ESCAPE { gota.input.KEY_ESC }
     else if keycode == gota.window.KEY_RETURN { gota.input.KEY_ENTER }
     else if keycode == 0x006du32 || keycode == 0x004du32 { gota.input.KEY_M }
+    else if keycode == 0x0031u32 { gota.input.KEY_1 }
+    else if keycode == 0x0032u32 { gota.input.KEY_2 }
+    else if keycode == 0x0033u32 { gota.input.KEY_3 }
+    else if keycode == 0x0034u32 { gota.input.KEY_4 }
+    else if keycode == 0x0035u32 { gota.input.KEY_5 }
+    else if keycode == 0x0036u32 { gota.input.KEY_6 }
+    else if keycode == 0x0037u32 { gota.input.KEY_7 }
+    else if keycode == 0x0038u32 { gota.input.KEY_8 }
+    else if keycode == 0x0039u32 { gota.input.KEY_9 }
+    else if keycode == 0x0030u32 { gota.input.KEY_0 }
     else { 0u32 }
 }
 

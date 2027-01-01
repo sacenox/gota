@@ -181,6 +181,8 @@ EOF
   emit_dep "gota.render" "render"
   emit_dep "gota.input" "input"
   emit_dep "gota.ui" "ui"
+  emit_dep "gota.audio" "audio"
+  emit_dep "gota.font" "font"
   if [ "$MODE" = "2d" ]; then
     emit_dep "gota.sprite" "sprite"
   else
@@ -210,6 +212,8 @@ EOF
   emit_dep "gota.render" "render"
   emit_dep "gota.input" "input"
   emit_dep "gota.ui" "ui"
+  emit_dep "gota.audio" "audio"
+  emit_dep "gota.font" "font"
   cat <<'EOF'
     ]
 }
@@ -413,8 +417,16 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     }
     defer r2d.destroy(ctx.gl)
 
+    let asset_dir = if cli.asset_dir.len() > 0u64 {
+        cli.asset_dir.clone()
+    } else {
+        match (try gota.native_host.resolve_asset_dir("index.html", ["web", "../web"])) {
+            .Ok(dir) => dir
+            .Err(_) => "web"
+        }
+    }
     let empty_cues: [str; 0] = []
-    let clips = gota.native_host.preload_wav_cues(cli.asset_dir, empty_cues)?
+    let clips = gota.native_host.preload_wav_cues(asset_dir, empty_cues)?
 
     let offscreen_fbo: u32 = 0u32
     let offscreen_tex: u32 = 0u32
@@ -821,8 +833,16 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     }
     defer r3d.destroy(ctx.gl)
 
+    let asset_dir = if cli.asset_dir.len() > 0u64 {
+        cli.asset_dir.clone()
+    } else {
+        match (try gota.native_host.resolve_asset_dir("index.html", ["web", "../web"])) {
+            .Ok(dir) => dir
+            .Err(_) => "web"
+        }
+    }
     let empty_cues: [str; 0] = []
-    let clips = gota.native_host.preload_wav_cues(cli.asset_dir, empty_cues)?
+    let clips = gota.native_host.preload_wav_cues(asset_dir, empty_cues)?
 
     let offscreen_fbo: u32 = 0u32
     let offscreen_tex: u32 = 0u32
@@ -994,7 +1014,18 @@ cat <<EOF > "$DEST/web/index.html"
 </html>
 EOF
 
-cat <<EOF > "$DEST/web/main.js"
+if [ "$MODE" = "2d" ]; then
+  cat <<EOF > "$DEST/web/main.js"
+import { bootGame } from './shell.js';
+
+bootGame({
+  wasmUrl: '${PROJ_NAME}.wasm',
+  ffiPrefix: 'game',
+  mode2d: true,
+});
+EOF
+else
+  cat <<EOF > "$DEST/web/main.js"
 import { bootGame } from './shell.js';
 
 bootGame({
@@ -1002,6 +1033,7 @@ bootGame({
   ffiPrefix: 'game',
 });
 EOF
+fi
 
 cat <<EOF > "$DEST/scripts/build.sh"
 #!/bin/sh

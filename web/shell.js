@@ -33,6 +33,16 @@ const SCANCODE_BITS = {
   Escape: 1 << 14,
   Enter: 1 << 15,
   KeyM: 1 << 16,
+  Digit1: 1 << 17,
+  Digit2: 1 << 18,
+  Digit3: 1 << 19,
+  Digit4: 1 << 20,
+  Digit5: 1 << 21,
+  Digit6: 1 << 22,
+  Digit7: 1 << 23,
+  Digit8: 1 << 24,
+  Digit9: 1 << 25,
+  Digit0: 1 << 26,
 };
 
 const PREVENT_KEYS = new Set([

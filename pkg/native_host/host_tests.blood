@@ -525,6 +525,26 @@ test "InputBridge ignores ctrl/alt/super scancodes, tracks rmb/mmb, and maps key
     assert keysym_to_ascii(0xffb5u32, 0u32) == 53u8
     assert keysym_to_ascii(0x0061u32, gota.window.MOD_CTRL) == 0u8
     assert keysym_to_ascii(gota.window.KEY_ESCAPE, 0u32) == 0u8
+
+    assert map_keysym_to_mask(0x0031u32) == gota.input.KEY_1
+    assert map_keysym_to_mask(0x0032u32) == gota.input.KEY_2
+    assert map_keysym_to_mask(0x0033u32) == gota.input.KEY_3
+    assert map_keysym_to_mask(0x0034u32) == gota.input.KEY_4
+    assert map_keysym_to_mask(0x0035u32) == gota.input.KEY_5
+    assert map_keysym_to_mask(0x0036u32) == gota.input.KEY_6
+    assert map_keysym_to_mask(0x0037u32) == gota.input.KEY_7
+    assert map_keysym_to_mask(0x0038u32) == gota.input.KEY_8
+    assert map_keysym_to_mask(0x0039u32) == gota.input.KEY_9
+    assert map_keysym_to_mask(0x0030u32) == gota.input.KEY_0
+
+    let dig_ev: [gota.window.Event; 3] = [
+        gota.window.Event.KeyDown { scancode: 2u32, keycode: 0x0031u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 10u32, keycode: 0x0039u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 2u32, keycode: 0x0031u32, mods: 0u32 },
+    ]
+    b.apply_events(dig_ev)
+    assert !b.input.is_key_down(gota.input.KEY_1)
+    assert b.input.is_key_down(gota.input.KEY_9)
 }
 
 test "ShaderHooks.load_dir and validate_shader_hooks_3d/2d verify custom GLSL on headless EGL" {

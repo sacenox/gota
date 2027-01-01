@@ -145,3 +145,25 @@ test "consume_jump_pressed fires directly without coyote arming and clears queue
     assert s.consume_jump_pressed()
     assert !s.consume_jump_pressed()
 }
+
+test "digit scancode masks KEY_1..KEY_9 and KEY_0 occupy distinct bits and track held state" {
+    let digits: [u32; 10] = [
+        KEY_1, KEY_2, KEY_3, KEY_4, KEY_5,
+        KEY_6, KEY_7, KEY_8, KEY_9, KEY_0,
+    ]
+    let all_mask: u32 = 0
+    let s = InputState.new()
+    for i in 0u64..10u64 {
+        let bit = digits[i]
+        assert bit != 0
+        assert (all_mask & bit) == 0
+        assert (bit & KEY_M) == 0
+        all_mask = all_mask | bit
+        s.on_scancode(bit, true)
+        assert s.is_key_down(bit)
+    }
+    assert s.keys == all_mask
+    s.on_scancode(KEY_5, false)
+    assert !s.is_key_down(KEY_5)
+    assert s.is_key_down(KEY_1) && s.is_key_down(KEY_0)
+}
