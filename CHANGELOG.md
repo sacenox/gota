@@ -2,6 +2,18 @@
 
 All notable changes to `sacenox/gota` appear in this file.
 
+## [0.10.3] - 2027-01-01
+
+### Added
+- `pkg/audio`, `pkg/audio_out`, `web/audio.js`, and `scripts/sync-native.sh`: moved `encode_wav_pcm16` and `encode_wav_ima_adpcm` into pure `caps: []` `pkg/audio/wav.blood`, added `encode_wav_ima_adpcm_mono(sample_rate, mono_samples)` for direct 1-channel mono IMA-ADPCM encoding, and added a built-in mono and stereo IMA-ADPCM (`0x0011`) decoder in `web/audio.js` alongside native `gota.audio_out.decode_wav`.
+- `tools/sfx_qa`: decoded PCM16, PCM24, IEEE float32, and IMA-ADPCM (`0x0011`) WAVs directly and added `check --loop` cyclic wrap-seam click verification.
+- `pkg/input`, `pkg/native_host`, and `web/shell.js`: added physical digit scancodes `KEY_1..KEY_9` and `KEY_0` across browser and native hosts, added sub-frame key tap latching (`InputState.pressed_mask`, `consume_pressed`, `take_pressed`, `clear_pressed`), and propagated `pressed_mask` through `InputBridge.sync_into` and `commit_from` without double-fires.
+- `scripts/shots.sh`: added `--dir <web-dir>`, `--port <port>`, and `--out <out-png>` flags for external projects while keeping positional in-repo usage backwards-compatible, and failed loudly when the chosen port already has a listener on `127.0.0.1`.
+
+### Changed
+- `scripts/new-project.sh`: enriched `--2d` and `--3d` dual-target scaffolds with asset directory resolution (`Option` unwrapping), complete input/audio wiring, and release build helpers.
+- `docs/boot-game.md`, `docs/api-render.md`, `docs/native-host.md`, `README.md`, `examples/fps_starter`, and `.agents/skills/gota/`: documented the optional `anomalyco/blood-sound` offline workflow (including `100.0` LUFS tolerance for short one-shots), `encode_wav_ima_adpcm_mono`, `sfx_qa --loop`, `consume_pressed`, `window.__gota.audioStats()` function usage, 2D and 3D `emit_post_grade` support, and `v0.10.3` tags.
+
 ## [0.10.2] - 2027-01-01
 
 ### Changed

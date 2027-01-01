@@ -29,10 +29,11 @@ Never rely on Python `scipy`/`numpy` scripts to build or check SFX. Write determ
 
 ### ~4:1 IMA-ADPCM Compression
 
-For larger SFX banks or looping beds, encode mono or stereo WAVs with pure `caps: []` `gota.audio.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)` (no `gota.audio_out` or `.Scheduler` needed in offline generator tools):
+For larger SFX banks or looping beds, encode WAVs with pure `caps: []` `gota.audio` helpers (no `gota.audio_out` or `.Scheduler` needed in offline generator tools). Pass stereo-interleaved L/R pairs to `encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)`, or pass plain 1-channel mono `[f32]` samples directly to `encode_wav_ima_adpcm_mono(sample_rate, mono_samples)`:
 
 ```blood
 let wav_bytes = gota.audio.encode_wav_ima_adpcm(48000u32, interleaved_stereo.view_of(), true)
+let mono_bytes = gota.audio.encode_wav_ima_adpcm_mono(48000u32, mono_samples.view_of())
 std.sys.Fs.write("web/audio/ambience.wav", wav_bytes)?
 ```
 
@@ -70,7 +71,7 @@ deps: [
 ]
 ```
 
-Use an offline workflow: synthesize WAVs inside a native tool package (`tools/gen_audio/`), inspect loops/music beds with `sounds.verify.analyze_qa_loop` (integrated LUFS targets sustained loops and music beds; short one-shots verify peak, true peak, clicks, and DC offset), render 1440x900 PNG contact sheets via `render_single_sheet`, compress 4:1 via `gota.audio.encode_wav_ima_adpcm`, and play them at runtime through `gota.audio`, `gota.audio_out`, and `web/audio.js`. `blood-sound` includes no Linux/Windows output driver or IMA-ADPCM codec.
+Use an offline workflow: synthesize WAVs inside a native tool package (`tools/gen_audio/`), inspect loops/music beds with `sounds.verify.analyze_qa_loop`, render 1440x900 PNG contact sheets via `render_single_sheet`, compress 4:1 via `gota.audio.encode_wav_ima_adpcm` or `encode_wav_ima_adpcm_mono`, and play them at runtime through `gota.audio`, `gota.audio_out`, and `web/audio.js`. For short one-shots, pass a wide LUFS tolerance (`100.0`) to `sounds.verify.analyze_qa(buf, -18.0, 100.0, -1.0, 0.02)` so peak, true peak, clicks, and DC offset still gate cleanly. `blood-sound` includes no Linux/Windows output driver or IMA-ADPCM codec.
 
 ```blood
 let qa = sounds.verify.analyze_qa_loop(buf, -18.0, 2.0, -1.0, 0.02)
@@ -95,6 +96,7 @@ Never declare a rendering or gameplay task done without inspecting real rendered
 
 ```bash
 ./scripts/shots.sh examples/sandbox/web/ build/shot.png
+./scripts/shots.sh --dir /path/to/my_game/web --port 4195 build/shot.png
 WIDTH=1920 HEIGHT=1080 ./scripts/shots.sh web/ build/shot-1080p.png
 ```
 

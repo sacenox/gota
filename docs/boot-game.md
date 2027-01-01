@@ -66,7 +66,7 @@ const api = await bootGame({
 | `persistence` | `null` | `{ load?(blood, statePtr), isDirty?(blood, statePtr) => bool, save?(blood, statePtr) }` |
 | `debugHooks` | `null` | `({ blood, statePtr, gpu, audio, canvas }) => object` merged onto `window[globalName]` |
 | `canvasId` / `problemId` | `'view'` / `'problem'` | DOM element IDs for the WebGL2 `<canvas>` and error alert element |
-| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, audioStats, key, scancode, look, gamepad, pointer, requestPointerLock }` |
+| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, audioStats(), key, scancode, look, gamepad, pointer, requestPointerLock }` (`audioStats()` runs as a function, not a property) |
 
 ## WASM FFI Exports
 
@@ -79,14 +79,14 @@ const api = await bootGame({
 
 ### Optional Exports
 
-- `${ffiPrefix}_reset_gpu_uploads(state_ptr)` — called automatically after `webglcontextrestored` so Blood re-uploads procedural meshes on the next frame.
-- `${ffiPrefix}_input_key(state_ptr, key_code, mods, down, repeat)` — printable ASCII (`32..126`) + arrows (`256..259`), Enter (`260`), Escape (`261`), Tab (`262`), Backspace (`263`).
-- `${ffiPrefix}_input_scancode(state_ptr, mask, down)` — physical `e.code` bitmask matching `gota.input.KEY_*`; `window.blur` clears all bits (`0xffffffff, 0`).
-- `${ffiPrefix}_input_pointer(state_ptr, kind, x, y, button, wheel)` — `kind`: `1` move, `2` down, `3` up, `4` wheel; coordinates match framebuffer pixels (`canvas.width × canvas.height`).
-- `${ffiPrefix}_input_look(state_ptr, dx, dy)` — raw `movementX`/`movementY` deltas while Pointer Lock stays active.
-- `${ffiPrefix}_input_pointer_lock(state_ptr, locked)` — `1` locked, `0` unlocked.
-- `${ffiPrefix}_input_gamepad(state_ptr, lx, ly, rx, ry, lt, rt, buttons, connected)` — polled each frame from `navigator.getGamepads()`.
-- `${ffiPrefix}_wants_pointer_lock(state_ptr) -> u32` (or `gota_wants_pointer_lock`) — controls dynamic Pointer Lock acquisition and automatic `document.exitPointerLock()` release.
+- `${ffiPrefix}_reset_gpu_uploads(state_ptr)`: called automatically after `webglcontextrestored` so Blood re-uploads procedural meshes on the next frame.
+- `${ffiPrefix}_input_key(state_ptr, key_code, mods, down, repeat)`: printable ASCII (`32..126`) + arrows (`256..259`), Enter (`260`), Escape (`261`), Tab (`262`), Backspace (`263`).
+- `${ffiPrefix}_input_scancode(state_ptr, mask, down)`: physical `e.code` bitmask matching `gota.input.KEY_*`; `window.blur` clears all bits (`0xffffffff, 0`).
+- `${ffiPrefix}_input_pointer(state_ptr, kind, x, y, button, wheel)`: `kind`: `1` move, `2` down, `3` up, `4` wheel; coordinates match framebuffer pixels (`canvas.width x canvas.height`).
+- `${ffiPrefix}_input_look(state_ptr, dx, dy)`: raw `movementX`/`movementY` deltas while Pointer Lock stays active.
+- `${ffiPrefix}_input_pointer_lock(state_ptr, locked)`: `1` locked, `0` unlocked.
+- `${ffiPrefix}_input_gamepad(state_ptr, lx, ly, rx, ry, lt, rt, buttons, connected)`: polled each frame from `navigator.getGamepads()`.
+- `${ffiPrefix}_wants_pointer_lock(state_ptr) -> u32` (or `gota_wants_pointer_lock`): controls dynamic Pointer Lock acquisition and automatic `document.exitPointerLock()` release.
 - `${ffiPrefix}_net_in_capacity() -> u32`, `${ffiPrefix}_net_out_capacity() -> u32`, `${ffiPrefix}_net_apply(state_ptr, in_ptr, in_len)`, `${ffiPrefix}_net_drain(state_ptr, out_ptr, out_cap) -> u32`: optional multiplayer binary bus bridged to `web/net.js` (`?join=CODE` startup invite, clipboard, WebRTC DataChannels, WebSocket relay, and `BroadcastChannel` local tabs). See [docs/api-net.md](api-net.md).
 
 ## Dual-Target `State.new()` and `State.init()` Convention

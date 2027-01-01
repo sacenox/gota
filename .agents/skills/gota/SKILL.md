@@ -33,11 +33,11 @@ my_game/
   workspace.blood          # game, native/vendor/gota/{window,gl,audio_out,native_host}, native
   game/                    # pure caps: [] simulation + WASM @export FFI
   native/                  # Linux & Windows 11 launcher
-    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.2
+    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.10.3
   web/                     # index.html, main.js, synced {audio,glb,gpu,net,shell}.js, assets/, shaders/
 ```
 
-Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.2 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
+Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.10.3 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
 
 ### `State.new()` and `State.init()` Contract
 
@@ -66,9 +66,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/math" }, caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.2", path: "pkg/camera" }, caps: [] }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.3", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.3", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.10.3", path: "pkg/camera" }, caps: [] }
     ]
 }
 ```
@@ -92,7 +92,7 @@ bootGame({
 Export these symbols with your `ffiPrefix` (default `"game"` in `bootGame({ wasmUrl, ffiPrefix })`):
 
 - Required: `${ffiPrefix}_state_bytes() -> u32`, `${ffiPrefix}_cmd_capacity() -> u32`, `${ffiPrefix}_data_capacity() -> u32`, `${ffiPrefix}_idx_capacity() -> u32`, `${ffiPrefix}_init(mut s: State)`, `${ffiPrefix}_step(mut s: State, dt: f32, w: u32, h: u32, mut cmd: [u32], mut data: [f32], mut idx: [u32]) -> u32`
-- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
+- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`; read latched sub-frame taps via `consume_pressed(KEY_1)` or `take_pressed()`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
 - Networking: `_net_in_capacity`, `_net_out_capacity`, `_net_apply`, `_net_drain`
 
 ### `CmdWriter` Per-Frame Emit Order
@@ -131,7 +131,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization, `LoopBank`, pure `caps: []` PCM16/IMA-ADPCM WAV encoders |
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, sphere and FPS capsule |
 | `gota.vfx` | Fixed-capacity `ParticlePool`, `RibbonTrail`, `DecalPool` |
-| `gota.input` | Physical scancode bitmask, gamepad deadzone, Pointer Lock deltas, coyote/jump timers |
+| `gota.input` | Physical scancode bitmask, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
 | `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials) and world-triangle extractor |
 | `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, bit/byte/quantized codecs, `SnapshotRing`, `LoopbackNet` |
 
@@ -179,9 +179,9 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 
 ```bash
 ./scripts/test-all.sh && ./scripts/build.sh
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.2
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.2
-./scripts/sync-native.sh /path/to/my_game --tag v0.10.2
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.3
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.3
+./scripts/sync-native.sh /path/to/my_game --tag v0.10.3
 ./scripts/baku.sh run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb && chmod 0644 web/assets/asset.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood

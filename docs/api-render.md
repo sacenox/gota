@@ -67,7 +67,7 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 - `push_light(mut data, x, y, z, radius, r, g, b, intensity) -> bool` + `emit_lights(mut cmd, count, data_off)`: persistent scene point lights (up to `16`).
 - `emit_point_lights(mut cmd, mut data, lights: [PointLight], count: u32)`: per-frame transient dynamic point lights (up to `16`, auto-reset each frame). `PointLight` holds `{ pos: Vec3, radius, r, g, b, intensity }`.
 - `emit_outline_config(mut cmd, mut data, strength: f32, depth_thresh: f32, r, g, b)`: screen-space depth-discontinuity ink outline (`strength = 0.0` disables).
-- `emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)`: 3D full-screen grade/grain (`0, 0, 1, 1, 1, 1, 1` = identity; auto-reset each frame).
+- `emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)`: full-screen grade and grain across both 2D and 3D render paths (`0, 0, 1, 1, 1, 1, 1` = identity; auto-reset each frame).
 - `emit_ssao(mut cmd, mut data, strength: f32, radius: f32, bias: f32)`: opt-in half-res depth SSAO and short-range ground contact shadows with separable bilateral blur (`strength = 0.0` default off per frame; protects HDR emissives and skips viewmodels drawn after `emit_clear_depth`).
 - `emit_ssao_default(mut cmd, mut data)`: one-line convenience wrapper calling `emit_ssao(..., 0.72, 0.48, 0.025)`.
 - `emit_tonemap(mut cmd, mode: i32)`: selects `TONEMAP_ACES` (`0`, default), `TONEMAP_AGX` (`1`, Blender AgX), or `TONEMAP_PBR_NEUTRAL` (`2`, Khronos PBR Neutral) for the current frame.
