@@ -154,3 +154,100 @@ test "quat_axis_angle zero axis returns identity and spring rejects bad omega or
     assert !spring.step(14.0, nan)
     assert spring.value == 0.0 && spring.vel == 0.0
 }
+
+test "project_screen_checked projects front points and rejects behind-camera or on-plane points" {
+    let view = mat4_look_at(vec3(0.0, 2.0, 6.0), vec3(0.0, 2.0, 0.0), vec3(0.0, 1.0, 0.0))
+    let proj = mat4_perspective(60.0 * DEG_TO_RAD, 16.0 / 9.0, 0.1, 100.0)
+    let vp = mat4_mul(proj, view)
+
+    let .Some(front) = project_screen_checked(vp, vec3(0.0, 2.0, 0.0), 1280.0, 720.0) else { assert false; return }
+    assert absf(front.x - 640.0) < 0.5
+    assert absf(front.y - 360.0) < 0.5
+    assert front.z > -1.0 && front.z < 1.0
+
+    let .Some(right_pt) = project_screen_checked(vp, vec3(2.0, 2.0, 0.0), 1280.0, 720.0) else { assert false; return }
+    assert right_pt.x > 640.0 && absf(right_pt.y - 360.0) < 0.5
+
+    assert project_screen_checked(vp, vec3(0.0, 2.0, 6.0), 1280.0, 720.0) is .None
+    assert project_screen_checked(vp, vec3(1.0, 2.0, 6.0), 1280.0, 720.0) is .None
+    assert project_screen_checked(vp, vec3(0.0, 2.0, 12.0), 1280.0, 720.0) is .None
+    assert project_screen_checked(vp, vec3(2.0, 4.0, 10.0), 1280.0, 720.0) is .None
+
+    let z = 0.0f32
+    let nan = z / z
+    assert project_screen_checked(vp, vec3(nan, 0.0, 0.0), 1280.0, 720.0) is .None
+}
+
+test "ray_hit_sphere handles direct hits, non-unit dir, tangent, inside, behind, max_t, and misses" {
+    let .Some(h) = ray_hit_sphere(vec3(0.0, 0.0, 5.0), vec3(0.0, 0.0, -3.0), ZERO, 1.0, 10.0) else { assert false; return }
+    assert near(h.t, 4.0)
+    assert near(h.point.x, 0.0) && near(h.point.y, 0.0) && near(h.point.z, 1.0)
+    assert near(h.normal.x, 0.0) && near(h.normal.y, 0.0) && near(h.normal.z, 1.0)
+
+    assert ray_hit_sphere(vec3(0.0, 0.0, 5.0), vec3(0.0, 0.0, -1.0), ZERO, 1.0, 3.5) is .None
+    assert ray_hit_sphere(vec3(0.0, 0.0, 5.0), vec3(0.0, 0.0, 1.0), ZERO, 1.0, 10.0) is .None
+    assert ray_hit_sphere(vec3(0.0, 2.0, 5.0), vec3(0.0, 0.0, -1.0), ZERO, 1.0, 10.0) is .None
+
+    let .Some(tan_hit) = ray_hit_sphere(vec3(-5.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), ZERO, 1.0, 10.0) else { assert false; return }
+    assert near(tan_hit.t, 5.0)
+    assert near(tan_hit.point.x, 0.0) && near(tan_hit.point.y, 1.0) && near(tan_hit.point.z, 0.0)
+    assert near(tan_hit.normal.x, 0.0) && near(tan_hit.normal.y, 1.0) && near(tan_hit.normal.z, 0.0)
+
+    let .Some(inside) = ray_hit_sphere(vec3(0.4, 0.0, 0.0), vec3(1.0, 0.0, 0.0), ZERO, 1.0, 10.0) else { assert false; return }
+    assert near(inside.t, 0.0)
+    assert near(inside.point.x, 0.4)
+    assert near(inside.normal.x, 1.0) && near(inside.normal.y, 0.0) && near(inside.normal.z, 0.0)
+
+    let .Some(at_center) = ray_hit_sphere(ZERO, vec3(0.0, 1.0, 0.0), ZERO, 1.0, 10.0) else { assert false; return }
+    assert near(at_center.t, 0.0)
+    assert near(at_center.normal.len(), 1.0)
+    assert near(at_center.normal.y, -1.0)
+
+    let z = 0.0f32
+    let nan = z / z
+    assert ray_hit_sphere(vec3(0.0, 0.0, 5.0), ZERO, ZERO, 1.0, 10.0) is .None
+    assert ray_hit_sphere(vec3(0.0, 0.0, 5.0), vec3(0.0, 0.0, -1.0), ZERO, 0.0, 10.0) is .None
+    assert ray_hit_sphere(vec3(nan, 0.0, 5.0), vec3(0.0, 0.0, -1.0), ZERO, 1.0, 10.0) is .None
+}
+
+test "ray_hit_capsule hits cylinder body, top cap, bottom cap, inside, degenerate sphere, and misses" {
+    let a = vec3(0.0, 0.0, 0.0)
+    let b = vec3(0.0, 2.0, 0.0)
+    let r: f32 = 0.5
+
+    let .Some(body) = ray_hit_capsule(vec3(3.0, 1.0, 0.0), vec3(-1.0, 0.0, 0.0), a, b, r, 10.0) else { assert false; return }
+    assert near(body.t, 2.5)
+    assert near(body.point.x, 0.5) && near(body.point.y, 1.0) && near(body.point.z, 0.0)
+    assert near(body.normal.x, 1.0) && near(body.normal.y, 0.0) && near(body.normal.z, 0.0)
+
+    let .Some(top_cap) = ray_hit_capsule(vec3(0.0, 5.0, 0.0), vec3(0.0, -1.0, 0.0), a, b, r, 10.0) else { assert false; return }
+    assert near(top_cap.t, 2.5)
+    assert near(top_cap.point.x, 0.0) && near(top_cap.point.y, 2.5) && near(top_cap.point.z, 0.0)
+    assert near(top_cap.normal.x, 0.0) && near(top_cap.normal.y, 1.0) && near(top_cap.normal.z, 0.0)
+
+    let .Some(bot_cap) = ray_hit_capsule(vec3(0.0, -4.0, 0.0), vec3(0.0, 1.0, 0.0), a, b, r, 10.0) else { assert false; return }
+    assert near(bot_cap.t, 3.5)
+    assert near(bot_cap.point.x, 0.0) && near(bot_cap.point.y, -0.5) && near(bot_cap.point.z, 0.0)
+    assert near(bot_cap.normal.x, 0.0) && near(bot_cap.normal.y, -1.0) && near(bot_cap.normal.z, 0.0)
+
+    let .Some(diag_cap) = ray_hit_capsule(vec3(2.0, 4.0, 0.0), vec3(-1.0, -1.0, 0.0), a, b, r, 10.0) else { assert false; return }
+    assert diag_cap.t > 0.0 && diag_cap.point.y > 2.0
+    assert near(diag_cap.normal.len(), 1.0)
+    assert near(diag_cap.point.dist(b), r)
+
+    let .Some(inside) = ray_hit_capsule(vec3(0.2, 1.0, 0.0), vec3(1.0, 0.0, 0.0), a, b, r, 10.0) else { assert false; return }
+    assert near(inside.t, 0.0)
+    assert near(inside.normal.x, 1.0) && near(inside.normal.y, 0.0) && near(inside.normal.z, 0.0)
+
+    let .Some(degen) = ray_hit_capsule(vec3(0.0, 0.0, 4.0), vec3(0.0, 0.0, -1.0), a, a, 1.0, 10.0) else { assert false; return }
+    assert near(degen.t, 3.0)
+    assert near(degen.point.z, 1.0)
+    assert near(degen.normal.z, 1.0)
+
+    assert ray_hit_capsule(vec3(3.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), a, b, r, 10.0) is .None
+    assert ray_hit_capsule(vec3(3.0, 3.5, 0.0), vec3(-1.0, 0.0, 0.0), a, b, r, 10.0) is .None
+    assert ray_hit_capsule(vec3(3.0, 1.0, 0.0), vec3(-1.0, 0.0, 0.0), a, b, r, 2.0) is .None
+    let z = 0.0f32
+    let nan = z / z
+    assert ray_hit_capsule(vec3(3.0, 1.0, 0.0), vec3(nan, 0.0, 0.0), a, b, r, 10.0) is .None
+}
