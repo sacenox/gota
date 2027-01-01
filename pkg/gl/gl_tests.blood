@@ -261,3 +261,36 @@ test "headless GL queries extensions and anisotropy cleanly with zero GL errors"
         ctx.gl.delete_texture(tex)
     }
 }
+
+test "GlContext.save_current, SavedGlContext.restore, and GlContext.make_current preserve active context across temporary headless contexts" {
+    provide { std.Unsafe, GlSys } {
+        let empty = GlContext.save_current()
+        assert !empty.has_context()
+        SavedGlContext.restore(move empty)
+
+        let ctx1 = GlContext.create(.Headless, 32u32, 32u32, false)?
+        defer ctx1.destroy()
+
+        {
+            let saved = GlContext.save_current()
+            defer SavedGlContext.restore(move saved)
+            assert saved.has_context()
+            assert saved.display == ctx1.display
+            assert saved.context == ctx1.context
+
+            let ctx2 = GlContext.create(.Headless, 16u32, 16u32, false)?
+            ctx2.destroy()
+        }
+
+        let vs = "#version 300 es\nprecision highp float;\nvoid main() { gl_Position = vec4(0.0); }\n"
+        let fs = "#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(1.0); }\n"
+        let prog = ctx1.gl.link_program(vs, fs)?
+        ctx1.gl.delete_program(prog)
+        ctx1.gl.check_error("after_saved_restore")?
+
+        ctx1.make_current()?
+        let prog2 = ctx1.gl.link_program(vs, fs)?
+        ctx1.gl.delete_program(prog2)
+        ctx1.gl.check_error("after_make_current")?
+    }
+}

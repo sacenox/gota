@@ -13,6 +13,9 @@ priv struct EglProcs {
     pub create_pbuffer_surface: u64
     pub destroy_surface: u64
     pub make_current: u64
+    pub get_current_display: u64
+    pub get_current_surface: u64
+    pub get_current_context: u64
     pub swap_buffers: u64
     pub swap_interval: u64
     pub get_proc_address: u64
@@ -22,6 +25,7 @@ priv struct EglProcs {
 
 pub struct GlContext {
     priv is_wgl: bool
+    priv owns_display: bool
     priv wgl: WglState
     priv egl_lib: u64
     priv gles_lib: u64
@@ -55,6 +59,9 @@ priv fn zero_egl_procs() -> EglProcs {
         create_pbuffer_surface: 0u64
         destroy_surface: 0u64
         make_current: 0u64
+        get_current_display: 0u64
+        get_current_surface: 0u64
+        get_current_context: 0u64
         swap_buffers: 0u64
         swap_interval: 0u64
         get_proc_address: 0u64
@@ -77,6 +84,9 @@ priv fn load_egl_procs(lib: u64) -> EglProcs needs { std.Unsafe, GlSys } fails {
         create_pbuffer_surface: dl_sym(lib, "libEGL.so.1", "eglCreatePbufferSurface")?
         destroy_surface: dl_sym(lib, "libEGL.so.1", "eglDestroySurface")?
         make_current: dl_sym(lib, "libEGL.so.1", "eglMakeCurrent")?
+        get_current_display: dl_sym(lib, "libEGL.so.1", "eglGetCurrentDisplay")?
+        get_current_surface: dl_sym(lib, "libEGL.so.1", "eglGetCurrentSurface")?
+        get_current_context: dl_sym(lib, "libEGL.so.1", "eglGetCurrentContext")?
         swap_buffers: dl_sym(lib, "libEGL.so.1", "eglSwapBuffers")?
         swap_interval: dl_sym(lib, "libEGL.so.1", "eglSwapInterval")?
         get_proc_address: dl_sym(lib, "libEGL.so.1", "eglGetProcAddress")?
@@ -120,6 +130,98 @@ priv fn acquire_display(egl: EglProcs, target: gota.window.NativeSurface) -> u64
         .Win32 { .. } => {}
     }
     dpy
+}
+
+pub linear struct SavedGlContext {
+    priv is_wgl: bool
+    priv lib_handle: u64
+    priv make_current_fp: u64
+    pub display: u64
+    pub draw_surface: u64
+    pub read_surface: u64
+    pub context: u64
+}
+
+priv fn empty_saved_context() -> SavedGlContext {
+    SavedGlContext {
+        is_wgl: false
+        lib_handle: 0u64
+        make_current_fp: 0u64
+        display: 0u64
+        draw_surface: 0u64
+        read_surface: 0u64
+        context: 0u64
+    }
+}
+
+priv fn egl_save_current_impl() -> SavedGlContext needs { std.Unsafe, GlSys } {
+    let egl_lib = try { dl_open("libEGL.so.1")? } catch {
+        GlError.LibraryLoadFailed { .. } | GlError.SymbolMissing { .. } | GlError.EglFailed { .. } | GlError.ShaderCompileFailed { .. } | GlError.ProgramLinkFailed { .. } | GlError.FramebufferIncomplete { .. } | GlError.GlRuntimeError { .. } | GlError.InvalidState { .. } => return empty_saved_context()
+    }
+    let get_dpy = dl_sym_opt(egl_lib, "eglGetCurrentDisplay")
+    let get_surf = dl_sym_opt(egl_lib, "eglGetCurrentSurface")
+    let get_ctx = dl_sym_opt(egl_lib, "eglGetCurrentContext")
+    let make_cur = dl_sym_opt(egl_lib, "eglMakeCurrent")
+    if get_dpy == 0u64 || get_surf == 0u64 || get_ctx == 0u64 || make_cur == 0u64 {
+        dl_close(egl_lib)
+        return empty_saved_context()
+    }
+    let dpy = GlSys.egl_get_current_display(get_dpy)
+    let ctx = GlSys.egl_get_current_context(get_ctx)
+    if dpy == 0u64 || ctx == 0u64 {
+        dl_close(egl_lib)
+        return empty_saved_context()
+    }
+    let draw = GlSys.egl_get_current_surface(get_surf, EGL_DRAW)
+    let read = GlSys.egl_get_current_surface(get_surf, EGL_READ)
+    SavedGlContext {
+        is_wgl: false
+        lib_handle: egl_lib
+        make_current_fp: make_cur
+        display: dpy
+        draw_surface: draw
+        read_surface: read
+        context: ctx
+    }
+}
+
+pub fn GlContext.save_current() -> SavedGlContext needs { std.Unsafe, GlSys } {
+    match std.os.target() {
+        .Windows => wgl_save_current_impl()
+        .Linux => egl_save_current_impl()
+        _ => empty_saved_context()
+    }
+}
+
+pub fn SavedGlContext.has_context(saved: SavedGlContext) -> bool {
+    saved.display != 0u64 && saved.context != 0u64
+}
+
+pub fn SavedGlContext.restore(move saved: SavedGlContext) needs { std.Unsafe, GlSys } {
+    let SavedGlContext { is_wgl, lib_handle, make_current_fp, display, draw_surface, read_surface, context } = move saved
+    if make_current_fp != 0u64 && display != 0u64 && context != 0u64 {
+        if is_wgl {
+            let _ = GlSys.wgl_make_current(make_current_fp, display, context)
+        } else {
+            let _ = GlSys.egl_make_current(make_current_fp, display, draw_surface, read_surface, context)
+        }
+    }
+    if lib_handle != 0u64 {
+        dl_close(lib_handle)
+    }
+}
+
+pub fn GlContext.make_current(ctx: GlContext) needs { std.Unsafe, GlSys } fails { GlError } {
+    if ctx.display == 0u64 || ctx.context == 0u64 {
+        fail GlError.InvalidState { detail: "cannot make destroyed GlContext current" }
+    }
+    if ctx.is_wgl {
+        wgl_make_current_impl(ctx.wgl)?
+        return
+    }
+    if GlSys.egl_make_current(ctx.egl.make_current, ctx.display, ctx.surface, ctx.surface, ctx.context) == EGL_FALSE {
+        fail egl_err(ctx.egl, "eglMakeCurrent")
+    }
 }
 
 pub fn GlContext.create(
@@ -168,6 +270,7 @@ priv fn egl_create_context_impl(
         }
     }
 
+    let prev_dpy = GlSys.egl_get_current_display(egl.get_current_display)
     let dpy = acquire_display(egl, target)
     if dpy == 0u64 {
         let err = egl_err(egl, "eglGetPlatformDisplay")
@@ -176,6 +279,7 @@ priv fn egl_create_context_impl(
         dl_close(egl_lib)
         fail err
     }
+    let owns_display = prev_dpy == 0u64 || prev_dpy != dpy
 
     let major: i32 = 0
     let minor: i32 = 0
@@ -189,7 +293,7 @@ priv fn egl_create_context_impl(
 
     if GlSys.egl_bind_api(egl.bind_api, EGL_OPENGL_ES_API) == EGL_FALSE {
         let err = egl_err(egl, "eglBindAPI(EGL_OPENGL_ES_API)")
-        let _ = GlSys.egl_terminate(egl.terminate, dpy)
+        if owns_display { let _ = GlSys.egl_terminate(egl.terminate, dpy) }
         if wl_egl_lib != 0u64 { dl_close(wl_egl_lib) }
         dl_close(gles_lib)
         dl_close(egl_lib)
@@ -276,7 +380,7 @@ priv fn egl_create_context_impl(
 
     if config == 0u64 {
         let err = egl_err(egl, "eglChooseConfig/eglCreateWindowSurface")
-        let _ = GlSys.egl_terminate(egl.terminate, dpy)
+        if owns_display { let _ = GlSys.egl_terminate(egl.terminate, dpy) }
         if wl_egl_lib != 0u64 { dl_close(wl_egl_lib) }
         dl_close(gles_lib)
         dl_close(egl_lib)
@@ -292,7 +396,7 @@ priv fn egl_create_context_impl(
     if context == 0u64 {
         let err = egl_err(egl, "eglCreateContext(GLES 3.0)")
         if surface != 0u64 { let _ = GlSys.egl_destroy_surface(egl.destroy_surface, dpy, surface) }
-        let _ = GlSys.egl_terminate(egl.terminate, dpy)
+        if owns_display { let _ = GlSys.egl_terminate(egl.terminate, dpy) }
         if wl_egl_lib != 0u64 { dl_close(wl_egl_lib) }
         dl_close(gles_lib)
         dl_close(egl_lib)
@@ -303,7 +407,7 @@ priv fn egl_create_context_impl(
         let err = egl_err(egl, "eglMakeCurrent")
         if surface != 0u64 { let _ = GlSys.egl_destroy_surface(egl.destroy_surface, dpy, surface) }
         let _ = GlSys.egl_destroy_context(egl.destroy_context, dpy, context)
-        let _ = GlSys.egl_terminate(egl.terminate, dpy)
+        if owns_display { let _ = GlSys.egl_terminate(egl.terminate, dpy) }
         if wl_egl_lib != 0u64 { dl_close(wl_egl_lib) }
         dl_close(gles_lib)
         dl_close(egl_lib)
@@ -320,7 +424,7 @@ priv fn egl_create_context_impl(
             let _ = GlSys.egl_make_current(egl.make_current, dpy, 0u64, 0u64, 0u64)
             if surface != 0u64 { let _ = GlSys.egl_destroy_surface(egl.destroy_surface, dpy, surface) }
             let _ = GlSys.egl_destroy_context(egl.destroy_context, dpy, context)
-            let _ = GlSys.egl_terminate(egl.terminate, dpy)
+            if owns_display { let _ = GlSys.egl_terminate(egl.terminate, dpy) }
             if wl_egl_lib != 0u64 { dl_close(wl_egl_lib) }
             dl_close(gles_lib)
             dl_close(egl_lib)
@@ -330,6 +434,7 @@ priv fn egl_create_context_impl(
 
     GlContext {
         is_wgl: false
+        owns_display
         wgl: zero_wgl_state()
         egl_lib
         gles_lib
@@ -443,7 +548,14 @@ pub fn GlContext.destroy(mut ctx: GlContext) needs { std.Unsafe, GlSys } {
         return
     }
     if ctx.display != 0u64 {
-        let _ = GlSys.egl_make_current(ctx.egl.make_current, ctx.display, 0u64, 0u64, 0u64)
+        let cur_ctx = if ctx.egl.get_current_context != 0u64 {
+            GlSys.egl_get_current_context(ctx.egl.get_current_context)
+        } else {
+            ctx.context
+        }
+        if cur_ctx == ctx.context {
+            let _ = GlSys.egl_make_current(ctx.egl.make_current, ctx.display, 0u64, 0u64, 0u64)
+        }
         if ctx.surface != 0u64 {
             let _ = GlSys.egl_destroy_surface(ctx.egl.destroy_surface, ctx.display, ctx.surface)
             ctx.surface = 0u64
@@ -452,8 +564,11 @@ pub fn GlContext.destroy(mut ctx: GlContext) needs { std.Unsafe, GlSys } {
             let _ = GlSys.egl_destroy_context(ctx.egl.destroy_context, ctx.display, ctx.context)
             ctx.context = 0u64
         }
-        let _ = GlSys.egl_terminate(ctx.egl.terminate, ctx.display)
+        if ctx.owns_display {
+            let _ = GlSys.egl_terminate(ctx.egl.terminate, ctx.display)
+        }
         ctx.display = 0u64
+        ctx.owns_display = false
     }
     if ctx.wl_egl_lib != 0u64 {
         dl_close(ctx.wl_egl_lib)

@@ -21,6 +21,8 @@ priv struct WglProcs {
     pub create_context: u64
     pub delete_context: u64
     pub make_current: u64
+    pub get_current_dc: u64
+    pub get_current_context: u64
     pub get_proc_address: u64
     pub create_context_attribs_arb: u64
     pub swap_interval_ext: u64
@@ -55,6 +57,8 @@ priv fn zero_wgl_state() -> WglState {
             create_context: 0u64
             delete_context: 0u64
             make_current: 0u64
+            get_current_dc: 0u64
+            get_current_context: 0u64
             get_proc_address: 0u64
             create_context_attribs_arb: 0u64
             swap_interval_ext: 0u64
@@ -269,6 +273,8 @@ priv fn wgl_create_context_impl(
         }
     }
 
+    let wgl_get_cur_dc = dl_sym_opt(opengl_lib, "wglGetCurrentDC")
+    let wgl_get_cur_ctx = dl_sym_opt(opengl_lib, "wglGetCurrentContext")
     let destroy_win_fp = dl_sym_opt(user32_lib, "DestroyWindow")
     let release_dc_fp = dl_sym_opt(user32_lib, "ReleaseDC")
 
@@ -465,6 +471,8 @@ priv fn wgl_create_context_impl(
             create_context: wgl_create
             delete_context: wgl_delete
             make_current: wgl_make
+            get_current_dc: wgl_get_cur_dc
+            get_current_context: wgl_get_cur_ctx
             get_proc_address: wgl_gpa
             create_context_attribs_arb: if is_valid_wgl_proc(create_attribs_fp) { create_attribs_fp } else { 0u64 }
             swap_interval_ext: if is_valid_wgl_proc(swap_interval_fp) { swap_interval_fp } else { 0u64 }
@@ -475,6 +483,7 @@ priv fn wgl_create_context_impl(
 
     GlContext {
         is_wgl: true
+        owns_display: false
         wgl: move wgl
         egl_lib: 0u64
         gles_lib: 0u64
@@ -513,9 +522,50 @@ priv fn wgl_swap_buffers(wgl: WglState, gl: Gl, target: gota.window.NativeSurfac
     }
 }
 
+priv fn wgl_save_current_impl() -> SavedGlContext needs { std.Unsafe, GlSys } {
+    let opengl_lib = try { open_wgl_opengl32()? } catch {
+        GlError.LibraryLoadFailed { .. } | GlError.SymbolMissing { .. } | GlError.EglFailed { .. } | GlError.ShaderCompileFailed { .. } | GlError.ProgramLinkFailed { .. } | GlError.FramebufferIncomplete { .. } | GlError.GlRuntimeError { .. } | GlError.InvalidState { .. } => return empty_saved_context()
+    }
+    let get_dc = dl_sym_opt(opengl_lib, "wglGetCurrentDC")
+    let get_ctx = dl_sym_opt(opengl_lib, "wglGetCurrentContext")
+    let make_cur = dl_sym_opt(opengl_lib, "wglMakeCurrent")
+    if get_dc == 0u64 || get_ctx == 0u64 || make_cur == 0u64 {
+        dl_close(opengl_lib)
+        return empty_saved_context()
+    }
+    let hdc = GlSys.wgl_get_current_dc(get_dc)
+    let hglrc = GlSys.wgl_get_current_context(get_ctx)
+    if hdc == 0u64 || hglrc == 0u64 {
+        dl_close(opengl_lib)
+        return empty_saved_context()
+    }
+    SavedGlContext {
+        is_wgl: true
+        lib_handle: opengl_lib
+        make_current_fp: make_cur
+        display: hdc
+        draw_surface: hdc
+        read_surface: hdc
+        context: hglrc
+    }
+}
+
+priv fn wgl_make_current_impl(wgl: WglState) needs { std.Unsafe, GlSys } fails { GlError } {
+    if GlSys.wgl_make_current(wgl.procs.make_current, wgl.hdc, wgl.hglrc) == 0 {
+        fail GlError.EglFailed { step: "wglMakeCurrent", code: wgl_last_err() }
+    }
+}
+
 priv fn wgl_destroy(mut wgl: WglState) needs { std.Unsafe, GlSys } {
     if wgl.hglrc != 0u64 {
-        let _ = GlSys.wgl_make_current(wgl.procs.make_current, 0u64, 0u64)
+        let cur = if wgl.procs.get_current_context != 0u64 {
+            GlSys.wgl_get_current_context(wgl.procs.get_current_context)
+        } else {
+            wgl.hglrc
+        }
+        if cur == wgl.hglrc {
+            let _ = GlSys.wgl_make_current(wgl.procs.make_current, 0u64, 0u64)
+        }
         let _ = GlSys.wgl_delete_context(wgl.procs.delete_context, wgl.hglrc)
         wgl.hglrc = 0u64
     }

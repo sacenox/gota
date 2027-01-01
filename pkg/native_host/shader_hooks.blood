@@ -33,6 +33,8 @@ pub fn ShaderHooks.load_dir(dir: str) -> ShaderHooks needs { std.sys.Fs } fails 
 }
 
 pub fn validate_shader_hooks_3d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
+    let saved = gota.gl.GlContext.save_current()
+    defer gota.gl.SavedGlContext.restore(move saved)
     let ctx = gota.gl.GlContext.create(.Headless, 16u32, 16u32, false)?
     defer ctx.destroy()
 
@@ -53,6 +55,8 @@ pub fn validate_shader_hooks_3d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.
 }
 
 pub fn validate_shader_hooks_2d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
+    let saved = gota.gl.GlContext.save_current()
+    defer gota.gl.SavedGlContext.restore(move saved)
     let ctx = gota.gl.GlContext.create(.Headless, 16u32, 16u32, false)?
     defer ctx.destroy()
 

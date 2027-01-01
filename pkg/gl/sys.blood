@@ -83,6 +83,8 @@ pub shareable extern service GlSys {
     @indirect fn wgl_create_context(fp: u64, hdc: u64) -> u64
     @indirect fn wgl_delete_context(fp: u64, hglrc: u64) -> i32
     @indirect fn wgl_make_current(fp: u64, hdc: u64, hglrc: u64) -> i32
+    @indirect fn wgl_get_current_dc(fp: u64) -> u64
+    @indirect fn wgl_get_current_context(fp: u64) -> u64
     @indirect fn wgl_get_proc_address(fp: u64, name: std.ffi.CStr) -> u64
     @indirect fn wgl_create_context_attribs_arb(fp: u64, hdc: u64, share: u64, @ptr attribs: [i32]) -> u64
     @indirect fn wgl_swap_interval_ext(fp: u64, interval: i32) -> i32
@@ -106,6 +108,9 @@ pub shareable extern service GlSys {
     @indirect fn egl_create_pbuffer_surface(fp: u64, dpy: u64, config: u64, @ptr attribs: [i32]) -> u64
     @indirect fn egl_destroy_surface(fp: u64, dpy: u64, surface: u64) -> u32
     @indirect fn egl_make_current(fp: u64, dpy: u64, draw: u64, read: u64, ctx: u64) -> u32
+    @indirect fn egl_get_current_display(fp: u64) -> u64
+    @indirect fn egl_get_current_surface(fp: u64, readdraw: i32) -> u64
+    @indirect fn egl_get_current_context(fp: u64) -> u64
     @indirect fn egl_swap_buffers(fp: u64, dpy: u64, surface: u64) -> u32
     @indirect fn egl_swap_interval(fp: u64, dpy: u64, interval: i32) -> u32
     @indirect fn egl_get_proc_address(fp: u64, name: std.ffi.CStr) -> u64

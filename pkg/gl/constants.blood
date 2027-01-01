@@ -19,6 +19,8 @@ pub const EGL_VERSION: i32 = 0x3054
 pub const EGL_EXTENSIONS: i32 = 0x3055
 pub const EGL_HEIGHT: i32 = 0x3056
 pub const EGL_WIDTH: i32 = 0x3057
+pub const EGL_DRAW: i32 = 0x3059
+pub const EGL_READ: i32 = 0x305A
 pub const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098
 pub const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB
 

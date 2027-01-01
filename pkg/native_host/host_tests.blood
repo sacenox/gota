@@ -1527,3 +1527,50 @@ test "gota.audio IMA-ADPCM mono and stereo WAV roundtrip cleanly through gota.au
     }
     assert mono_err / 800.0 < 0.03
 }
+
+test "validate_shader_hooks_3d and validate_shader_hooks_2d preserve active GlContext for subsequent Renderer3D.create_with_shaders" {
+    provide { std.sys.Host, std.Unsafe, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys } {
+        let win = gota.window.Window.open(gota.window.WindowDesc {
+            title: "issue-46-repro"
+            width: 64u32
+            height: 64u32
+            resizable: false
+            vsync: false
+            backend: .Headless
+            display_mode: .Windowed
+        })?
+        defer win.close()
+
+        let ctx = gota.gl.GlContext.create(win.native_surface(), win.fb_width(), win.fb_height(), false)?
+        defer ctx.destroy()
+
+        let hooks = ShaderHooks {
+            world_custom_fs: "bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec4 color, vec3 emissive, float time, out vec4 result) { result = vec4(0.0); return false; }\n"
+            post_process_fs: "vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { return color; }\n"
+            sprite2d_custom_fs: "vec4 evalCustomSprite2D(vec4 color, vec2 uv, vec3 worldPos, int flags, float flash) { return color; }\n"
+        }
+
+        validate_shader_hooks_3d(hooks)?
+        validate_shader_hooks_2d(hooks)?
+
+        let bad_3d = ShaderHooks { world_custom_fs: "bool evalCustomWorldShading( { broken_syntax" }
+        let err_3d = match (try validate_shader_hooks_3d(bad_3d)) {
+            .Err(gota.gl.GlError.ShaderCompileFailed { .. }) => true
+            .Err(gota.gl.GlError.ProgramLinkFailed { .. }) => true
+            _ => false
+        }
+        assert err_3d
+
+        let bad_2d = ShaderHooks { sprite2d_custom_fs: "vec4 evalCustomSprite2D( { broken_syntax" }
+        let err_2d = match (try validate_shader_hooks_2d(bad_2d)) {
+            .Err(gota.gl.GlError.ShaderCompileFailed { .. }) => true
+            .Err(gota.gl.GlError.ProgramLinkFailed { .. }) => true
+            _ => false
+        }
+        assert err_2d
+
+        let r3d = Renderer3D.create_with_shaders(ctx.gl, win.fb_width(), win.fb_height(), hooks)?
+        defer r3d.destroy(ctx.gl)
+        ctx.gl.check_error("issue_46_after_validate_hooks")?
+    }
+}
