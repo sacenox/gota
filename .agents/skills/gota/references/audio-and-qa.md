@@ -54,6 +54,30 @@ blood run gota.sfx_qa.main -- check web/audio/*.wav
 - `0` boundary or step clicks (`|first| > 0.05`, `|last| > 0.05`, or `|cur - prev| > 0.92`)
 - DC offset `< 0.02` and peak `<= -0.2 dBFS`
 
+## Optional Procedural Audio: anomalyco/blood-sound
+
+When a game needs procedural SFX, music beds, or ITU loudness QA without adding `blood-sound` to Gota itself, pull [`anomalyco/blood-sound`](https://github.com/anomalyco/blood-sound) as an optional `.Git` dependency in the game workspace. Both packages compile as pure Blood (`caps: []`, MIT, Blood `0.0.30`):
+
+- `sounds` (`path: "pkg/sounds"`): 197 procedural SFX and foley presets, drum kits, synths, and `Piece`/`Score`/`CueSheet`/MIDI rendering.
+- `sounds.verify` (`path: "pkg/sounds/verify"`): ITU-R BS.1770-4 LUFS metering, 4x true peak, cyclic loop-seam click detection, and 1440x900 PNG waveform/spectrogram contact sheets.
+
+Pin an immutable commit `rev` in the offline audio generator's `package.blood` because `blood-sound` remains pre-`1.0` (run `blood pkg lock` after updating):
+
+```blood
+deps: [
+    Dep { name: "sounds",        source: .Git { url: "https://github.com/anomalyco/blood-sound.git", rev: "6aa9c7143fa824753802e5dc3336aed1a1f29d91", path: "pkg/sounds" }, caps: [] }
+    Dep { name: "sounds.verify", source: .Git { url: "https://github.com/anomalyco/blood-sound.git", rev: "6aa9c7143fa824753802e5dc3336aed1a1f29d91", path: "pkg/sounds/verify" }, caps: [] }
+]
+```
+
+Use an offline workflow: synthesize WAVs inside a native tool package (`tools/gen_audio/`), check LUFS, loop seams, and PNG spectrograms with `sounds.verify`, optionally compress 4:1 via `gota.audio_out.encode_wav_ima_adpcm`, and play them at runtime through `gota.audio`, `gota.audio_out`, and `web/audio.js`. `blood-sound` includes no Linux/Windows output driver or IMA-ADPCM codec.
+
+### WASM Size and Notice Guardrails
+
+- Never call `Piece.render` or `catalog_render` inside a browser WASM or native game binary; those entry points pull ~20 MB of fitted tables into the executable.
+- Direct foley and DSP primitives strip cleanly under `--release --opt 3 --lto full`.
+- Redistributed builds embedding `blood-sound` fitted tables or impulse responses must carry `blood-sound`'s `THIRD-PARTY-NOTICES.md`.
+
 ## Live Visual Verification & Profiling
 
 Never declare a rendering or gameplay task done without inspecting real rendered frames and measuring live frame times.

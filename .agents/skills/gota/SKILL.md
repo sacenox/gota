@@ -19,6 +19,7 @@ Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm3
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
 | Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shadersDir })` and `ShaderHooks.load_dir` |
 | External Python or Node glTF/font/WAV scripts | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio_out.encode_wav_ima_adpcm` |
+| Python/`scipy` scripts for procedural SFX, music, or LUFS checks | Optional `anomalyco/blood-sound` `.Git` dependency (see [references/audio-and-qa.md](references/audio-and-qa.md)) |
 | `#00FF00` chroma-green sprite backgrounds or binary alpha erosion | Pure `#FFFFFF` white background, smooth analytical AA, `2048x2048` atlases, and `fix_alpha_edges` |
 | `//` or `/* */` comments in `.blood`, `.js`, or `.sh` | Zero comments in code and scripts (required shebangs only) |
 | Mocking graphics or networking to claim completion | Live high-res screenshot inspection, `LoopbackNet` `blood test`, and `scripts/bench.sh` |
@@ -210,4 +211,4 @@ Run every gate before tagging or publishing a Gota game:
 | 2D `#FFFFFF` smooth-AA sprites, `fix_alpha_edges`, `gota.sprite`, `font_gen --strict`, `gota.ui` | [references/2d-sprites-ui.md](references/2d-sprites-ui.md) |
 | Native Linux/Windows 11 vendoring, `HostCli`, `DisplayMode`, WGL 330 Core, shared `shaders/*.glsl` | [references/native-desktop.md](references/native-desktop.md) |
 | Multiplayer `gota.net` bus, codecs, `LoopbackNet` tests, `web/net.js`, LAN codes, Steam seam | [references/multiplayer-net.md](references/multiplayer-net.md) |
-| `SoundQueue`/`LoopBank`, WAV/IMA-ADPCM, `sfx_qa`, `shots.sh`/`bench.sh`, release checklist | [references/audio-and-qa.md](references/audio-and-qa.md) |
+| `SoundQueue`/`LoopBank`, WAV/IMA-ADPCM, `sfx_qa`, `blood-sound`, `shots.sh`/`bench.sh`, release checklist | [references/audio-and-qa.md](references/audio-and-qa.md) |
