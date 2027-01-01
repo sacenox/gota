@@ -262,7 +262,7 @@ pub struct PreloadedClip {
 pub fn preload_wav_cues(
     base_dir: str,
     rel_paths: [str],
-) -> Vec<PreloadedClip> needs { std.sys.Fs } fails { std.sys.IoError, gota.audio_out.AudioError } {
+) -> Vec<PreloadedClip> needs { std.sys.Fs } fails { HostUtilError } {
     let out: Vec<PreloadedClip> = []
     for i in 0u64..rel_paths.len {
         let rel = rel_paths[i]
@@ -270,7 +270,12 @@ pub fn preload_wav_cues(
             continue
         }
         let full = if base_dir.len() > 0u64 { std.path.join(base_dir, rel) } else { rel.clone() }
-        let clip = gota.audio_out.load_audio_file(full)?
+        let clip = try {
+            gota.audio_out.load_audio_file(full)?
+        } catch {
+            std.sys.IoError { path, kind } => fail HostUtilError { message: "audio IO '$path': $kind" }
+            e => fail HostUtilError { message: format_audio_error(e) }
+        }
         out.push(PreloadedClip {
             cue_id: (i + 1u64).to_u32()
             clip: move clip

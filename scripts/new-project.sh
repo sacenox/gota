@@ -199,6 +199,7 @@ Package {
     src: "."
     entry: "${PROJ_NAME}_native.main"
     caps: [.Env, .Fs, .Net, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
         Dep { name: "$PROJ_NAME", caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
@@ -287,19 +288,19 @@ pub fn State.step(
     let fh = s.height.to_f32()
     let w = gota.render.CmdWriter.new()
     w.emit_clear(mut cmd, mut data, 0.06, 0.08, 0.12, 1.0)
-    w.emit_camera_2d(mut cmd, mut data, s.player_x * 0.25, s.player_y * 0.25, 1.0, 0.0, fw, fh, s.elapsed, 1.0)
-    w.emit_light2d_ambient(mut cmd, mut data, 0.72, 0.76, 0.84, 1.0)
+    w.emit_camera_2d(mut cmd, mut data, s.player_x * 0.25, s.player_y * 0.25, 1.0, 0.0, fw, fh)
+    w.emit_light2d_ambient(mut cmd, mut data, 0.72, 0.76, 0.84, 1.0, 0.16, 0.02, 0.0)
     w.emit_post_process(mut cmd, mut data, 0.85, 0.35, 0.18, 1.0)
 
     let ui_off = w.data_len.to_u32()
+    let qcount: u32 = 0
     let cx = fw * 0.5 + s.player_x
     let cy = fh * 0.5 - s.player_y
     let half = 28.0 + s.pulse * 12.0
-    gota.ui.push_solid_quad(mut w, mut data, gota.ui.rect(cx - half, cy - half, half * 2.0, half * 2.0), gota.ui.rgba(0.95, 0.48, 0.22, 1.0))
-    gota.ui.push_solid_quad(mut w, mut data, gota.ui.rect(24.0, 24.0, 220.0, 18.0), gota.ui.rgba(0.14, 0.18, 0.26, 0.92))
-    gota.ui.push_solid_quad(mut w, mut data, gota.ui.rect(28.0, 28.0, 212.0 * (0.4 + 0.6 * s.pulse), 10.0), gota.ui.rgba(0.28, 0.78, 0.62, 1.0))
-    let qcount = (w.data_len.to_u32() - ui_off) / gota.render.UI_QUAD_FLOATS.to_u32()
-    w.emit_ui_quads(mut cmd, ui_off, qcount, 0)
+    qcount += w.push_solid_quad(mut data, cx - half, cy - half, half * 2.0, half * 2.0, 0.95, 0.48, 0.22, 1.0)
+    qcount += w.push_solid_quad(mut data, 24.0, 24.0, 220.0, 18.0, 0.14, 0.18, 0.26, 0.92)
+    qcount += w.push_solid_quad(mut data, 28.0, 28.0, 212.0 * (0.4 + 0.6 * s.pulse), 10.0, 0.28, 0.78, 0.62, 1.0)
+    w.emit_ui_quads(mut cmd, 0, qcount, ui_off)
     w.cmd_len.to_u32()
 }
 
@@ -414,11 +415,7 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     defer r2d.destroy(ctx.gl)
 
     let empty_cues: [str; 0] = []
-    let clips = try {
-        gota.native_host.preload_wav_cues(cli.asset_dir, empty_cues)?
-    } catch {
-        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_audio_error(e) }
-    }
+    let clips = gota.native_host.preload_wav_cues(cli.asset_dir, empty_cues)?
 
     let offscreen_fbo: u32 = 0u32
     let offscreen_tex: u32 = 0u32
@@ -720,9 +717,8 @@ pub fn State.step(
     w.emit_post_process(mut cmd, mut data, 0.85, 0.42, 0.20, 1.05)
 
     let ui_off = w.data_len.to_u32()
-    gota.ui.push_solid_quad(mut w, mut data, gota.ui.rect(fw * 0.5 - 2.0, fh * 0.5 - 2.0, 4.0, 4.0), gota.ui.rgba(1.0, 1.0, 1.0, 0.85))
-    let qcount = (w.data_len.to_u32() - ui_off) / gota.render.UI_QUAD_FLOATS.to_u32()
-    w.emit_ui_quads(mut cmd, ui_off, qcount, 0)
+    let qcount = w.push_solid_quad(mut data, fw * 0.5 - 2.0, fh * 0.5 - 2.0, 4.0, 4.0, 1.0, 1.0, 1.0, 0.85)
+    w.emit_ui_quads(mut cmd, 0, qcount, ui_off)
     w.cmd_len.to_u32()
 }
 
@@ -828,11 +824,7 @@ priv fn run_app(cli: gota.native_host.HostCli) -> u8 needs {
     defer r3d.destroy(ctx.gl)
 
     let empty_cues: [str; 0] = []
-    let clips = try {
-        gota.native_host.preload_wav_cues(cli.asset_dir, empty_cues)?
-    } catch {
-        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_audio_error(e) }
-    }
+    let clips = gota.native_host.preload_wav_cues(cli.asset_dir, empty_cues)?
 
     let offscreen_fbo: u32 = 0u32
     let offscreen_tex: u32 = 0u32
