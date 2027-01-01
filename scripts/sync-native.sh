@@ -229,6 +229,41 @@ emit_pure_dep() {
   esac
 }
 
+if grep -q '"gota.audio"' "$VENDOR_DIR/audio_out/package.blood" 2>/dev/null; then
+  {
+    cat <<'EOF'
+Package {
+    name: "gota.audio_out"
+    src: "."
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Env, .Fs, .Scheduler]
+    deps: [
+EOF
+    emit_pure_dep "gota.audio" "audio"
+    cat <<'EOF'
+    ]
+    ffi: Ffi {
+        symbols: [
+            "dlopen"
+            "dlsym"
+            "dlclose"
+            "dlerror"
+            "LoadLibraryA"
+            "GetProcAddress"
+            "FreeLibrary"
+            "GetLastError"
+            "@indirect"
+        ]
+        windows: Link {
+            libs: ["kernel32"]
+        }
+    }
+}
+EOF
+  } > "$VENDOR_DIR/audio_out/package.blood"
+  chmod 0644 "$VENDOR_DIR/audio_out/package.blood"
+fi
+
 {
   cat <<'EOF'
 Package {

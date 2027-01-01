@@ -81,43 +81,6 @@ priv fn ima_decode_nibble(code: u8, mut pred: i32, mut idx: i32) -> i32 {
     pred
 }
 
-priv fn ima_encode_nibble(sample: i32, mut pred: i32, mut idx: i32) -> u8 {
-    let step = IMA_STEP_TABLE[idx.to_u64()]
-    let diff = sample - pred
-    let code: i32 = 0
-    if diff < 0 {
-        code = 8
-        diff = -diff
-    }
-    let vpdiff = step >> 3
-    if diff >= step {
-        code |= 4
-        diff -= step
-        vpdiff += step
-    }
-    let step2 = step >> 1
-    if diff >= step2 {
-        code |= 2
-        diff -= step2
-        vpdiff += step2
-    }
-    let step4 = step >> 2
-    if diff >= step4 {
-        code |= 1
-        vpdiff += step4
-    }
-    if (code & 8) != 0 { pred -= vpdiff } else { pred += vpdiff }
-    pred = std.num.clamp(pred, -32768, 32767)
-    idx = std.num.clamp(idx + IMA_INDEX_TABLE[code.to_u64()], 0, 88)
-    code.to_u8()
-}
-
-priv fn f32_to_i16_sample(v: f32) -> i32 {
-    let s = std.f32.clamp(v, -1.0f32, 1.0f32)
-    let q = std.f64.round((s * 32767.0f32).to_f64()).to_i32()
-    std.num.clamp(q, -32768, 32767)
-}
-
 priv fn decode_ima_adpcm_stereo(
     bytes: [u8],
     data_off: u64,
@@ -320,99 +283,7 @@ pub fn decode_wav(bytes: [u8], target_sample_rate: u32) -> AudioClip fails { Aud
 }
 
 pub fn encode_wav_ima_adpcm(sample_rate: u32, stereo_samples: [f32], stereo: bool) -> Vec<u8> {
-    let frames = stereo_samples.len / 2u64
-    let ch: u16 = if stereo { 2u16 } else { 1u16 }
-    let block_align: u16 = if stereo { 512u16 } else { 256u16 }
-    let spb: u64 = 505u64
-    let num_blocks = if frames == 0u64 { 0u64 } else { (frames + spb - 1u64) / spb }
-    let data_bytes = (num_blocks * block_align.to_u64()).to_u32()
-    let byte_rate = if spb > 0u64 { ((sample_rate.to_u64() * block_align.to_u64()) / spb).to_u32() } else { 0u32 }
-    let riff_size = 52u32 + data_bytes
-
-    let out = std.bytes.Bytes.with_capacity((60u32 + data_bytes).to_u64())
-    out.push_str("RIFF")
-    out.push_u32_le(riff_size)
-    out.push_str("WAVE")
-    out.push_str("fmt ")
-    out.push_u32_le(20u32)
-    out.push_u16_le(0x0011u16)
-    out.push_u16_le(ch)
-    out.push_u32_le(sample_rate)
-    out.push_u32_le(byte_rate)
-    out.push_u16_le(block_align)
-    out.push_u16_le(4u16)
-    out.push_u16_le(2u16)
-    out.push_u16_le(spb.to_u16())
-    out.push_str("fact")
-    out.push_u32_le(4u32)
-    out.push_u32_le(frames.to_u32())
-    out.push_str("data")
-    out.push_u32_le(data_bytes)
-
-    let idx_l: i32 = 0
-    let idx_r: i32 = 0
-    for b in 0u64..num_blocks {
-        let f0 = b * spb
-        if !stereo {
-            let s0 = if f0 < frames {
-                f32_to_i16_sample((stereo_samples[f0 * 2u64] + stereo_samples[f0 * 2u64 + 1u64]) * 0.5f32)
-            } else {
-                0
-            }
-            let pred = s0
-            out.push_u16_le((pred & 0xFFFF).to_u16())
-            out.push_byte(idx_l.to_u8())
-            out.push_byte(0u8)
-            for k in 0u64..252u64 {
-                let fa = f0 + 1u64 + k * 2u64
-                let fb = fa + 1u64
-                let sa = if fa < frames {
-                    f32_to_i16_sample((stereo_samples[fa * 2u64] + stereo_samples[fa * 2u64 + 1u64]) * 0.5f32)
-                } else {
-                    0
-                }
-                let sb = if fb < frames {
-                    f32_to_i16_sample((stereo_samples[fb * 2u64] + stereo_samples[fb * 2u64 + 1u64]) * 0.5f32)
-                } else {
-                    0
-                }
-                let lo = ima_encode_nibble(sa, mut pred, mut idx_l)
-                let hi = ima_encode_nibble(sb, mut pred, mut idx_l)
-                out.push_byte(lo | (hi << 4))
-            }
-        } else {
-            let pred_l = if f0 < frames { f32_to_i16_sample(stereo_samples[f0 * 2u64]) } else { 0 }
-            let pred_r = if f0 < frames { f32_to_i16_sample(stereo_samples[f0 * 2u64 + 1u64]) } else { 0 }
-            out.push_u16_le((pred_l & 0xFFFF).to_u16())
-            out.push_byte(idx_l.to_u8())
-            out.push_byte(0u8)
-            out.push_u16_le((pred_r & 0xFFFF).to_u16())
-            out.push_byte(idx_r.to_u8())
-            out.push_byte(0u8)
-            for grp in 0u64..63u64 {
-                let base_f = f0 + 1u64 + grp * 8u64
-                for j in 0u64..4u64 {
-                    let fa = base_f + j * 2u64
-                    let fb = fa + 1u64
-                    let sa = if fa < frames { f32_to_i16_sample(stereo_samples[fa * 2u64]) } else { 0 }
-                    let sb = if fb < frames { f32_to_i16_sample(stereo_samples[fb * 2u64]) } else { 0 }
-                    let lo = ima_encode_nibble(sa, mut pred_l, mut idx_l)
-                    let hi = ima_encode_nibble(sb, mut pred_l, mut idx_l)
-                    out.push_byte(lo | (hi << 4))
-                }
-                for j in 0u64..4u64 {
-                    let fa = base_f + j * 2u64
-                    let fb = fa + 1u64
-                    let sa = if fa < frames { f32_to_i16_sample(stereo_samples[fa * 2u64 + 1u64]) } else { 0 }
-                    let sb = if fb < frames { f32_to_i16_sample(stereo_samples[fb * 2u64 + 1u64]) } else { 0 }
-                    let lo = ima_encode_nibble(sa, mut pred_r, mut idx_r)
-                    let hi = ima_encode_nibble(sb, mut pred_r, mut idx_r)
-                    out.push_byte(lo | (hi << 4))
-                }
-            }
-        }
-    }
-    std.bytes.Bytes.into_vec(move out)
+    gota.audio.encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)
 }
 
 priv fn sibling_wav_for_mp3(path: str) -> Option<str> {
@@ -462,29 +333,5 @@ pub fn load_audio_file(path: str) -> AudioClip needs { std.sys.Fs } fails { std.
 }
 
 pub fn encode_wav_pcm16(sample_rate: u32, stereo_samples: [f32]) -> Vec<u8> {
-    let frames = stereo_samples.len / 2u64
-    let data_bytes = (frames * 4u64).to_u32()
-    let riff_size = 36u32 + data_bytes
-    let out = std.bytes.Bytes.with_capacity((44u32 + data_bytes).to_u64())
-    out.push_str("RIFF")
-    out.push_u32_le(riff_size)
-    out.push_str("WAVE")
-    out.push_str("fmt ")
-    out.push_u32_le(16u32)
-    out.push_u16_le(1u16)
-    out.push_u16_le(2u16)
-    out.push_u32_le(sample_rate)
-    out.push_u32_le(sample_rate * 4u32)
-    out.push_u16_le(4u16)
-    out.push_u16_le(16u16)
-    out.push_str("data")
-    out.push_u32_le(data_bytes)
-    for i in 0u64..(frames * 2u64) {
-        let s = std.f32.clamp(stereo_samples[i], -1.0f32, 1.0f32)
-        let q = std.f64.round((s * 32767.0f32).to_f64()).to_i32()
-        let clamped = std.num.clamp(q, -32768, 32767)
-        let u = (clamped & 0xFFFF).to_u16()
-        out.push_u16_le(u)
-    }
-    std.bytes.Bytes.into_vec(move out)
+    gota.audio.encode_wav_pcm16(sample_rate, stereo_samples)
 }

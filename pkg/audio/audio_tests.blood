@@ -176,3 +176,23 @@ test "audio queues and loop bank reject non-finite gain pitch pan and dt" {
     assert q.write_out(mut out2) == 1
     assert out2[1] - out2[1] == 0.0
 }
+
+test "pure caps-empty encode_wav_ima_adpcm and encode_wav_pcm16 emit valid headers and 4x compression" {
+    let frames: u64 = 1010u64
+    let stereo = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let ph = i.to_f64() * 0.09
+        stereo.push((std.f64.sin(ph) * 0.6).to_f32())
+        stereo.push((std.f64.cos(ph * 0.5) * 0.45).to_f32())
+    }
+    let pcm = encode_wav_pcm16(48000u32, stereo.view_of())
+    let ima_s = encode_wav_ima_adpcm(48000u32, stereo.view_of(), true)
+    let ima_m = encode_wav_ima_adpcm(48000u32, stereo.view_of(), false)
+    assert pcm.len() == 44u64 + frames * 4u64
+    assert ima_s.len() == 60u64 + 2u64 * 512u64
+    assert ima_m.len() == 60u64 + 2u64 * 256u64
+    assert ima_s.len() * 3u64 < pcm.len()
+    assert ima_s[20u64] == 0x11u8 && ima_s[21u64] == 0x00u8
+    assert ima_s[22u64] == 2u8
+    assert ima_m[22u64] == 1u8
+}
