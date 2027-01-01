@@ -4,8 +4,8 @@
 
 | Version | Security Updates |
 | :--- | :--- |
-| `0.2.x` | Supported |
-| `< 0.2.0` | Unsupported |
+| `0.10.x` | Supported |
+| `< 0.10.0` | Unsupported |
 
 ## Reporting a Vulnerability
 
@@ -14,8 +14,8 @@ Please report security vulnerabilities privately through [GitHub Security Adviso
 Include in your report:
 
 - Affected package, tool, or shell file (`pkg/*`, `tools/*`, `web/*`, or `scripts/*`).
-- Exact reproduction steps or a minimal proof-of-concept input (for example, a crafted GLB, TTF, WAV, or command buffer).
-- Impact assessment (memory safety, out-of-bounds read/write, browser script injection, arbitrary file access in CLI tools).
+- Exact reproduction steps or a minimal proof-of-concept input (for example, a crafted GLB, TTF, PNG, JPEG, WAV, network frame, or command buffer).
+- Impact assessment (memory safety, out-of-bounds read/write, browser script injection, network denial of service, arbitrary file access in CLI tools).
 
 ## Response Timeline
 
@@ -26,6 +26,7 @@ Include in your report:
 
 In scope:
 
-- Binary parsers and serializers (`pkg/rig`, `tools/font_gen`, `tools/glb_tools`, `tools/sfx_qa`).
-- WASM linear-memory command buffer decoding and WebGL2/Web Audio shell handling (`web/shell.js`, `web/gpu.js`, `web/glb.js`, `web/audio.js`).
-- Automation scripts (`scripts/*.sh`) when processing untrusted paths or arguments.
+- Binary parsers, codecs, and serializers (`pkg/gltf`, `pkg/net`, `pkg/rig`, `pkg/audio_out`, `pkg/native_host`, `tools/font_gen`, `tools/glb_tools`, `tools/sfx_qa`).
+- WASM linear-memory command buffer decoding and WebGL2, Web Audio, and WebRTC/WebSocket shell handling (`web/shell.js`, `web/gpu.js`, `web/glb.js`, `web/audio.js`, `web/net.js`).
+- Native desktop host windowing, GL loading, audio output, and LAN TCP/UDP transport (`pkg/window`, `pkg/gl`, `pkg/audio_out`, `pkg/native_host`).
+- Automation scripts (`scripts/*.sh`, `scripts/build-windows.ps1`) when processing untrusted paths or arguments.

@@ -45,11 +45,13 @@ Scene JSON files accept an array (or an object with `instances: [...]`) of entri
 
 ### `gen-manifest`
 
-Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset/rig constants from a declarative `assets.json` specification:
+Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset, rig, and per-part visibility bitmask constants (`pub const ASSET_<NAME>_PART_<NODE>: u32 = 1u32 << <idx>`) matching exact GLB mesh-node order from a declarative `assets.json` specification:
 
 ```bash
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 ```
+
+Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset` and `emit_draw_skinned_asset` to toggle sub-meshes without hardcoding bit indices.
 
 ### `pivots` and `pivots-pack`
 

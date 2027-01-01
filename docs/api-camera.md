@@ -4,20 +4,20 @@
 
 ## Shared Output Types
 
-- `CameraOutput`: `{ view_proj: Mat4, view: Mat4, proj: Mat4, position: Vec3, forward: Vec3 }` — returned by all 3D cameras and consumed by `CmdWriter.emit_camera`.
-- `CameraPose`: `{ eye: Vec3, target: Vec3, focal: f32, shift_y: f32 }` — lens-based pose used by `OrbitCamera`, `camera_output_from_pose(...)`, and `lerp_camera_pose(a, b, t, crane_arc_y)`.
+- `CameraOutput`: `{ view_proj: Mat4, view: Mat4, proj: Mat4, position: Vec3, forward: Vec3 }`, returned by all 3D cameras and consumed by `CmdWriter.emit_camera`.
+- `CameraPose`: `{ eye: Vec3, target: Vec3, focal: f32, shift_y: f32 }`, lens-based pose used by `OrbitCamera`, `camera_output_from_pose(...)`, and `lerp_camera_pose(a, b, t, crane_arc_y)`.
 
 ## `FpsCamera` & World-Lit Viewmodels
 
 `FpsCamera` (`DEFAULT_FPS_CAMERA_CONFIG`, `EMPTY_FPS_CAMERA`) tracks yaw/pitch, strafe roll tilt, walk bob, weapon recoil kick, and landing dip.
 
 - `FpsCamera.new(eye_pos: Vec3, yaw: f32, cfg: FpsCameraConfig) -> FpsCamera`
-- `cam.look(dx: f32, dy: f32, cfg)` — `NaN`-safe raw mouse delta update; clamps pitch to `[FPS_MIN_PITCH, FPS_MAX_PITCH]` (`±1.52 rad`).
-- `cam.kick(pitch_kick: f32, back_kick: f32)` — adds recoil impulse.
-- `cam.land_punch(impact_speed: f32)` — adds landing dip.
-- `cam.step(eye_pos: Vec3, vel: Vec3, grounded: bool, cfg, dt: f32)` — decays recoil/dip, updates strafe roll and walk bob.
-- `cam.basis() -> (fwd: Vec3, right: Vec3, up: Vec3)` — orthonormal world basis including roll tilt.
-- `cam.pose(aspect: f32, near: f32, far: f32) -> CameraOutput` — computes main 3D world view/projection.
+- `cam.look(dx: f32, dy: f32, cfg)`: `NaN`-safe raw mouse delta update; clamps pitch to `[FPS_MIN_PITCH, FPS_MAX_PITCH]` (`±1.52 rad`).
+- `cam.kick(pitch_kick: f32, back_kick: f32)`: adds recoil impulse.
+- `cam.land_punch(impact_speed: f32)`: adds landing dip.
+- `cam.step(eye_pos: Vec3, vel: Vec3, grounded: bool, cfg, dt: f32)`: decays recoil/dip, updates strafe roll and walk bob.
+- `cam.basis() -> (fwd: Vec3, right: Vec3, up: Vec3)`: orthonormal world basis including roll tilt.
+- `cam.pose(aspect: f32, near: f32, far: f32) -> CameraOutput`: computes main 3D world view/projection.
 
 ### World-Lit Viewmodel Recipe (`v0.7.0`, Recommended)
 
@@ -98,10 +98,10 @@ Constructs a texel-snapped orthographic shadow view-projection matrix (`shadow_m
 Top-down / side-scrolling 2D camera (`DEFAULT_CAMERA_2D_CONFIG`, `EMPTY_CAMERA_2D`):
 
 - `Camera2D.new(x, y, cfg)`
-- `cam.step(target_x, target_y, aim_world_x, aim_world_y, vp_w, vp_h, cfg, dt)` — exponential follow, bounded look-ahead, player-in-bounds padding clamp, trauma shake decay, recoil/zoom decay.
+- `cam.step(target_x, target_y, aim_world_x, aim_world_y, vp_w, vp_h, cfg, dt)`: exponential follow, bounded look-ahead, player-in-bounds padding clamp, trauma shake decay, recoil/zoom decay.
 - `cam.add_trauma(amount)`, `cam.push(angle_rad, force)`, `cam.zoom_punch(delta)`
 - `cam.world_to_screen(wx, wy, vp_w, vp_h) -> (f32, f32)`
 - `cam.screen_to_world(sx, sy, vp_w, vp_h) -> (f32, f32)`
-- `cam.screen_to_world_virtual(sx, sy, vp_w, vp_h, virt_w, virt_h) -> (f32, f32)` — maps physical canvas pointer coords into virtual 2D viewports with zero drift.
+- `cam.screen_to_world_virtual(sx, sy, vp_w, vp_h, virt_w, virt_h) -> (f32, f32)`: maps physical canvas pointer coords into virtual 2D viewports with zero drift.
 - `cam.visible_aabb(vp_w, vp_h) -> Aabb2D`
-- `cam.emit(mut w, mut cmd, mut data, virtual_w, virtual_h)` — emits `CMD_CAMERA_2D`.
+- `cam.emit(mut w, mut cmd, mut data, virtual_w, virtual_h)`: emits `CMD_CAMERA_2D`.

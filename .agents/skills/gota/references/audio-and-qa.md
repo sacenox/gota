@@ -1,6 +1,6 @@
 # Audio Synthesis, `gota.sfx_qa`, Visual QA, and Anti-Slop Release Gate
 
-Keep audio scheduling in pure `caps: []` Blood (`gota.audio`), synthesize and compress WAVs in Blood (`gota.sfx_qa`, `gota.audio_out`), and verify every build with live visual and frame-time measurements.
+Keep audio scheduling in pure `caps: []` Blood (`gota.audio`), synthesize and compress WAVs in Blood (`gota.sfx_qa`, `gota.audio`), and verify every build with live visual and frame-time measurements.
 
 ## Runtime Audio (`gota.audio` + `web/audio.js` + `gota.audio_out`)
 
@@ -10,7 +10,7 @@ Cue IDs start at 1 (`0` means silence). Embed `@repr(C)` `SoundQueue` and `LoopB
 - `LoopBank` (`MAX_LOOP_VOICES = 8`): drive continuous engine hums, wind, or music beds via `set_slot`, `set_cue`, `stop_cue`, and `set_muted`.
 - Command emission: emit `w.emit_audio_mute(mut cmd, muted)`, `w.emit_sound_queue(mut cmd, mut data, mut q)`, and `w.emit_loop_bank(mut cmd, mut data, bank)`. `[M]` mute works immediately across both browser Web Audio and native backends with zero JS glue.
 - Browser loading: pass 1-indexed `audioCues: [null, 'audio/click.wav', ...]` to `bootGame`. `web/audio.js` pre-decodes cues upfront via `OfflineAudioContext` (with a built-in mono/stereo IMA-ADPCM `0x0011` decoder) and unlocks `AudioContext` on the first real DOM `keydown` or `pointerdown`. Synthetic `window.__gota.key()` or `scancode()` calls do not satisfy browser autoplay policy.
-- Native loading: run `gota.audio_out.run_audio_worker(cfg, rx)` on `std.tasks.PoolTasks` and load cues via `gota.native_host.load_wav_cues(base_dir, rel_paths, tx)`. `.Auto` picks PipeWire/PulseAudio then ALSA on Linux, WASAPI on Windows, and `.Null` headless.
+- Native loading: decode cues before entering `Channel.with_receiver` via `gota.native_host.preload_wav_cues(base_dir, rel_paths)?`, then start `gota.audio_out.run_audio_worker(cfg, rx)` on `std.tasks.PoolTasks` and dispatch them via non-failing `gota.native_host.send_preloaded_cues(tx, move clips)`. `.Auto` picks PipeWire/PulseAudio then ALSA on Linux, WASAPI on Windows, and `.Null` headless.
 
 ```blood
 s.sfx.advance(dt)
@@ -25,7 +25,7 @@ let _ = w.emit_loop_bank(mut cmd, mut data, s.loops)
 
 ## Pure-Blood WAV Synthesis, IMA-ADPCM, and `gota.sfx_qa`
 
-Never rely on Python `scipy`/`numpy` scripts to build or check SFX. Write deterministic Blood generators using `AudioBuf`, `finalize_oneshot(mut buf, target_peak_db)` (DC removal, cosine fade-in/out, tanh soft-limiter, peak normalization), and `encode_wav_i16`.
+Never rely on Python `scipy`/`numpy` scripts to build or check SFX. Write deterministic Blood generators using `gota.sfx_qa.AudioBuf`, `gota.sfx_qa.finalize_oneshot(mut buf, target_peak_db)` (DC removal, cosine fade-in/out, tanh soft-limiter, peak normalization), and `gota.sfx_qa.encode_wav_i16`.
 
 ### ~4:1 IMA-ADPCM Compression
 

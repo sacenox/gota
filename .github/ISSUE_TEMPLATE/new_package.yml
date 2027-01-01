@@ -1,12 +1,12 @@
 name: New Package Proposal
-description: Propose a new pure-Blood `gota.*` package (e.g., physics, vfx, input, audio3d, nav, net)
+description: Propose a new pure-Blood `gota.*` package (e.g., nav, terrain, dialogue, save)
 labels: ["package", "roadmap"]
 body:
   - type: input
     id: package_name
     attributes:
       label: Proposed Package Namespace
-      placeholder: "gota.physics"
+      placeholder: "gota.nav"
     validations:
       required: true
   - type: textarea
@@ -27,7 +27,7 @@ body:
     id: deps
     attributes:
       label: Dependencies & Shell Boundary
-      description: List any `gota.*` package dependencies and whether `web/` needs new command opcodes.
+      description: List any `gota.*` package dependencies and whether `web/` or `pkg/native_host` needs new command opcodes.
     validations:
       required: true
   - type: checkboxes
@@ -37,7 +37,7 @@ body:
       options:
         - label: Declares `caps: []` and runs deterministically under `blood test`
           required: true
-        - label: Compiles cleanly for `wasm32-unknown-unknown` with zero frame-loop heap churn
+        - label: Compiles cleanly for `wasm32-unknown-unknown` and native targets with zero frame-loop heap churn
           required: true
         - label: Includes unit tests and an example or integration test
           required: true

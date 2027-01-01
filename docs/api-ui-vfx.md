@@ -6,7 +6,7 @@ All runtime packages under `pkg/*` declare pure `caps: []` and `@repr(C)` fixed-
 
 Immediate-mode screen-space layout and widgets (pixel coordinates, origin top-left).
 
-- Types: `UiColor` (`rgba(r, g, b, a)`), `UiRect` (`rect(x, y, w, h)`), `UiPointer` (`EMPTY_UI_POINTER`), `UiTheme` (`DEFAULT_UI_THEME`, `DEFAULT_TOGGLE_OFF_TEXT`), `UiDragState` (`EMPTY_UI_DRAG_STATE`, `new`, `clear`, `is_active`, `update`).
+- Types: `UiColor` (`rgba(r, g, b, a)`), `UiRect` (`rect(x, y, w, h)`), `UiPointer` (`EMPTY_UI_POINTER`), `UiTheme` (`DEFAULT_UI_THEME`, `DEFAULT_TOGGLE_OFF_TEXT`), `UiDragState` (`EMPTY_UI_DRAG_STATE`, `new`, `clear`, `is_active`, `update`), `TextInputState` (`for_room_code`, `handle_key`, `paste_str`, `paste_bytes`).
 - Pointer edge contract: `UiPointer.pressed` and `UiPointer.released` represent one-frame edges; the game owns and clears both (`ptr.pressed = false; ptr.released = false`) at the end of `step`.
 - Rect layout combinators: `inset(pad)`, `inset_xy(pad_x, pad_y)`, `split_top(h, gap)`, `split_bottom(h, gap)`, `split_left(w, gap)`, `split_right(w, gap)`, `grid_cell(cols, rows, col, row, gap_x, gap_y)`, `align_center(w, h)`, `contains(px, py)`.
 - Widgets (note that compound widgets emit `CMD_UI_QUADS` internally; finish and emit any open manual `push_solid_quad`/`emit_text` batch before calling them, or open manual batches afterward):
@@ -18,6 +18,7 @@ Immediate-mode screen-space layout and widgets (pixel coordinates, origin top-le
   - `draw_segmented_bar(mut w, mut cmd, mut data, r, ratio, segments, fill, bg, border)`
   - `draw_minimap_grid(mut w, mut cmd, mut data, r, cells: [u8], cols, rows, gap)` (`ROOM_HIDDEN`/`ROOM_SEEN`/`ROOM_CURRENT`/`ROOM_BOSS`/`ROOM_SHOP`/`ROOM_TREASURE`)
   - `draw_banner_toast(mut w, mut cmd, mut data, atlas, r, title, subtitle, font_size, alpha, theme)`
+  - `render_text_input(mut w, mut cmd, mut data, atlas, r, state, font_size, elapsed, ptr, theme) -> TextInputResult`
 
 ## `gota.font` (`pkg/font`)
 
@@ -32,32 +33,36 @@ SDF font measurement and quad emission (`FONT_TEX_ID = 0`, ASCII `32..126`).
 
 Zero-allocation 3D particle, ribbon, and decal pools emitting stride-12 UV meshes into `gota.render`.
 
-- **`ParticlePool` (`MAX_PARTICLES = 256`):** `EMPTY_PARTICLE_POOL`, `new`, `clear`, `spawn`, `spawn_uv`, `spawn_burst`, `spawn_burst_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id) -> u32`.
-- **`RibbonTrail` (`MAX_RIBBON_POINTS = 64`):** `EMPTY_RIBBON_TRAIL`, `new(min_spacing)`, `clear`, `push_point`, `push_point_normal`, `step(dt) -> u32`, `emit_mesh(...)`, `emit_surface_mesh(mut w, mut cmd, mut data, mut idx, mesh_id, up_dir, u_scale, v0, v1, flags, shading) -> u32`.
-- **`DecalPool` (`MAX_DECALS = 64`):** `EMPTY_DECAL_POOL`, `new`, `clear`, `spawn`, `spawn_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, mesh_id) -> u32`.
-- **Batch helper:** `emit_to_render(particles, ribbon, decals, mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id_particles, mesh_id_ribbon, mesh_id_decals) -> VfxEmitStats`.
+- `ParticlePool` (`MAX_PARTICLES = 256`): `EMPTY_PARTICLE_POOL`, `new`, `clear`, `spawn`, `spawn_uv`, `spawn_burst`, `spawn_burst_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id) -> u32`.
+- `RibbonTrail` (`MAX_RIBBON_POINTS = 64`): `EMPTY_RIBBON_TRAIL`, `new(min_spacing)`, `clear`, `push_point`, `push_point_normal`, `step(dt) -> u32`, `emit_mesh(...)`, `emit_surface_mesh(mut w, mut cmd, mut data, mut idx, mesh_id, up_dir, u_scale, v0, v1, flags, shading) -> u32`.
+- `DecalPool` (`MAX_DECALS = 64`): `EMPTY_DECAL_POOL`, `new`, `clear`, `spawn`, `spawn_uv`, `step(dt) -> u32`, `emit_mesh(mut w, mut cmd, mut data, mut idx, mesh_id) -> u32`.
+- Batch helper: `emit_to_render(particles, ribbon, decals, mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id_particles, mesh_id_ribbon, mesh_id_decals) -> VfxEmitStats`.
 
 ## `gota.sprite` (`pkg/sprite`)
 
 Zero-heap 2D sprite batching, tilemaps, animation, and decals.
 
-- **`SpriteBatch` (`MAX_SPRITES = 2048`):** `EMPTY_SPRITE_BATCH`, `clear`, `push(item)`, `sort`, `flush(mut w, mut cmd, mut data) -> u32`, `flush_unsorted(...)`. Use `sort_key_layer_y(layer, y)` and `SpriteItem.with_flip(flip_h, flip_v)`.
-- **`Tilemap2D` (`MAX_TILEMAP_CELLS = 4096`):** `EMPTY_TILEMAP_2D`, `new`, `reset`, `get`, `set`, `emit_visible(mut batch, min_x, min_y, max_x, max_y, atlas: TileAtlasDesc)`. Supports packed transforms (`tile_pack`, `tile_id`, `tile_flags`, `TILE_FLIP_*`, `TILE_ROT_*`), `autotile_mask4`/`autotile_mask8`, `autotile4_shape_xform`, and `half_texel_inset`.
-- **`Anim2D`:** `new(frame_count, fps, mode)` (`ANIM_LOOP` / `ANIM_ONESHOT` / `ANIM_PINGPONG`), `reset`, `step(dt) -> u32`, `uv_rect(cols, rows, first_cell) -> (u0, v0, u1, v1)`.
-- **`DecalRing2D` (`MAX_DECALS_2D = 256`):** `new`, `clear`, `push`, `emit(mut batch, sort_key) -> u32`.
+- `SpriteBatch` (`MAX_SPRITES = 2048`): `EMPTY_SPRITE_BATCH`, `clear`, `push(item)`, `sort`, `flush(mut w, mut cmd, mut data) -> u32`, `flush_unsorted(...)`. Use `sort_key_layer_y(layer, y)` and `SpriteItem.with_flip(flip_h, flip_v)`.
+- `Tilemap2D` (`MAX_TILEMAP_CELLS = 4096`): `EMPTY_TILEMAP_2D`, `new`, `reset`, `get`, `set`, `emit_visible(mut batch, min_x, min_y, max_x, max_y, atlas: TileAtlasDesc)`. Supports packed transforms (`tile_pack`, `tile_id`, `tile_flags`, `TILE_FLIP_*`, `TILE_ROT_*`), `autotile_mask4`/`autotile_mask8`, `autotile4_shape_xform`, and `half_texel_inset`.
+- `Anim2D`: `new(frame_count, fps, mode)` (`ANIM_LOOP` / `ANIM_ONESHOT` / `ANIM_PINGPONG`), `reset`, `step(dt) -> u32`, `uv_rect(cols, rows, first_cell) -> (u0, v0, u1, v1)`.
+- `DecalRing2D` (`MAX_DECALS_2D = 256`): `new`, `clear`, `push`, `emit(mut batch, sort_key) -> u32`.
 
 ## `gota.audio` (`pkg/audio`)
 
-Deterministic sound event queue and continuous loop bank.
+Deterministic sound event queue, continuous loop bank, and pure `caps: []` WAV encoders.
 
-- **`SoundQueue` (`MAX_SOUND_EVENTS = 32`, `MAX_SOUND_CUES = 64`):** `EMPTY_SOUND_QUEUE`, `configure(cue_id, min_interval, pitch_jitter, gain_jitter)`, `advance(dt)`, `set_muted`, `toggle_mute`, `push(cue_id, vol, pitch, pan)`, `push_world(cue_id, world_x, half_span, vol, pitch)`, `push_3d(cue_id, source_pos, listener_pos, listener_right, listener_fwd, ref_dist, max_dist, vol_scale, pitch_scale)`, `spatialize_3d(...) -> SpatialParams`, `merge_into(mut dst)`. Emit via `CmdWriter.emit_sound_queue`.
-- **`LoopBank` (`MAX_LOOP_VOICES = 8`):** `EMPTY_LOOP_BANK`, `set_muted`, `clear`, `set_slot`, `set_cue`, `stop_cue`. Emit via `CmdWriter.emit_loop_bank`.
+- `SoundQueue` (`MAX_SOUND_EVENTS = 32`, `MAX_SOUND_CUES = 64`): `EMPTY_SOUND_QUEUE`, `configure(cue_id, min_interval, pitch_jitter, gain_jitter)`, `advance(dt)`, `set_muted`, `toggle_mute`, `push(cue_id, vol, pitch, pan)`, `push_world(cue_id, world_x, half_span, vol, pitch)`, `push_3d(cue_id, source_pos, listener_pos, listener_right, listener_fwd, ref_dist, max_dist, vol_scale, pitch_scale)`, `spatialize_3d(...) -> SpatialParams`, `merge_into(mut dst)`. Emit via `CmdWriter.emit_sound_queue`.
+- `LoopBank` (`MAX_LOOP_VOICES = 8`): `EMPTY_LOOP_BANK`, `set_muted`, `clear`, `set_slot`, `set_cue`, `stop_cue`. Emit via `CmdWriter.emit_loop_bank`.
+- Pure WAV encoders (`wav.blood`):
+  - `encode_wav_pcm16(sample_rate: u32, stereo_samples: [f32]) -> Vec<u8>`: encodes interleaved stereo float samples `[-1..1]` as a 16-bit PCM WAV file.
+  - `encode_wav_ima_adpcm(sample_rate: u32, stereo_samples: [f32], stereo: bool) -> Vec<u8>`: encodes interleaved stereo samples into 4-bit IMA-ADPCM (`0x0011`, ~4:1 smaller than PCM16); pass `stereo: false` to downmix to mono.
+  - `encode_wav_ima_adpcm_mono(sample_rate: u32, mono_samples: [f32]) -> Vec<u8>`: encodes 1-channel mono float samples directly into mono IMA-ADPCM (`0x0011`) WAV bytes.
 
 ## `gota.physics` (`pkg/physics`)
 
 - Fixed-timestep clock: `FixedClock` (`FIXED_HZ = 120.0`, `with_hz`, `advance(frame_dt) -> u32`).
 - 3D BVH and geometry: `Bvh.build(src_tris)`, `export_into` / `export_into_checked`, slice-backed `bvh_query_aabb_slices`, `bvh_raycast_slices`, `bvh_cast_sphere_slices`.
-- GLB collision extraction and binary I/O (`v0.8.1`):
+- GLB collision extraction and binary I/O:
   - `gota.gltf.extract_world_triangles(doc, root_xform) -> Vec<GltfTriangle>` and `gota.gltf.extract_world_triangle_coords(doc, root_xform) -> Vec<f32>` (`caps: []`, zero `gota.*` dependencies) apply node world hierarchy transforms and `root_xform`, flipping winding when `det(world) < 0` and skipping degenerate faces.
   - `gota.physics.push_flat_triangles(coords: [f32], surface_id: u32, body_id: i32, mut tris: Vec<Tri>) -> u32` appends flat coordinate triplets into a `Vec<Tri>` ready for `Bvh.build` and `Bvh.export_into`.
   - `gota.physics.encode_collision_bin(tris: [Tri]) -> Vec<u8>` and `gota.physics.load_collision_bin(bytes: [u8], mut tris: Vec<Tri>) -> Option<u32>` serialize and load compact `.gcol` binary collision files (`GCOL_MAGIC`, 16-byte header + 40 bytes per triangle).
@@ -68,8 +73,9 @@ Deterministic sound event queue and continuous loop bank.
 
 ## `gota.input` (`pkg/input`)
 
-Physical scancode bitmask (`KEY_W`..`KEY_M`), gamepad deadzone handling, and Pointer Lock raw mouse look with spike rejection.
+Physical scancode bitmask (`KEY_W`..`KEY_M`, `KEY_1`..`KEY_9`, `KEY_0`), sub-frame tap latching (`pressed_mask`), gamepad deadzone handling, and Pointer Lock raw mouse look with spike rejection.
 
-- `InputState` (`EMPTY_INPUT_STATE`): `on_scancode(mask, down)`, `on_look(dx, dy)`, `consume_look() -> (f32, f32)`, `on_gamepad(lx, ly, rx, ry, lt, rt, buttons, connected)`, `step_timers(dt, grounded)`, `is_key_down(mask)`, `move_axes() -> (f32, f32)`, `look_axes() -> (f32, f32)`, `jump_held()`, `consume_jump()`, `consume_jump_pressed()`, `consume_use()`, `consume_restart()`, `consume_pause()`, `consume_mute()`, `clear_all()`.
+- `InputState` (`EMPTY_INPUT_STATE`): `on_scancode(mask, down)`, `on_look(dx, dy)`, `consume_look() -> (f32, f32)`, `on_gamepad(lx, ly, rx, ry, lt, rt, buttons, connected)`, `step_timers(dt, grounded)`, `is_key_down(mask)`, `consume_pressed(mask) -> bool`, `take_pressed() -> u32`, `clear_pressed()`, `move_axes() -> (f32, f32)`, `look_axes() -> (f32, f32)`, `jump_held()`, `consume_jump()`, `consume_jump_pressed()`, `consume_use()`, `consume_restart()`, `consume_pause()`, `consume_mute()`, `clear_all()`.
+- Sub-frame tap latching: `on_scancode(mask, true)` sets rising-edge bits on `pressed_mask` even when the matching keyup arrives before `step` runs. Query and clear one bit via `consume_pressed(KEY_1)`, drain the entire bitmask via `take_pressed()`, or clear it with `clear_pressed()`.
 - Jump consumption: `consume_jump()` requires `step_timers(dt, grounded)` to arm coyote time (ideal for platformers and FPS). Call `consume_jump_pressed()` to consume `jump_queued` directly without coyote timers.
 - Pointer lock status lives in `input.pointer_locked: bool` (updated from your `${ffiPrefix}_input_pointer_lock` export).

@@ -1,36 +1,43 @@
 # Gota Roadmap
 
-Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` and native). Runtime packages under `pkg/*` declare `caps: []` with zero frame-loop heap allocation, while `web/*.js` stays a thin zero-dependency WebGL2 and Web Audio shell.
+Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` and native Linux and Windows 11). Runtime packages under `pkg/*` declare `caps: []` with zero frame-loop heap allocation, while `web/*.js` stays a thin zero-dependency WebGL2, Web Audio, and networking shell.
 
-## Shipped (`v0.1.0` through `v0.9.0`)
+## Shipped (`v0.1.0` through `v0.10.3`)
 
-`v0.9.0` targets Blood `0.0.29` and ships 13 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`, `net`), 4 native Linux platform and host packages (`window`, `gl`, `audio_out`, `native_host`) with runtime `dlopen` loading and zero link-time OS `.so` dependencies, invite-based 2 to 4 player co-op networking across WebRTC/WebSocket/BroadcastChannel (`web/net.js`) and native TCP/UDP sockets (`NetTransport`), three native CLI tools (`font_gen`, `glb_tools`, `sfx_qa`), a 2D and 3D WebGL2 + Web Audio browser shell, `sync-web.sh` and `sync-native.sh` vendor sync scripts, single-source `shaders/*.glsl` loading with headless EGL validation, IMA-ADPCM WAV audio, Wayland HiDPI scaling, API reference docs (`docs/`), and runnable browser and native examples (`sandbox`, `fps_starter`, `coop_lobby`). Five live WebGL2 games run on Gota: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
+`v0.10.3` targets Blood `0.0.30` and ships:
 
-See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.9.0`.
+- 13 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`, `net`), including pure-Blood PCM16 and mono/stereo IMA-ADPCM (`0x0011`) WAV encoders, physical digit scancodes `KEY_0..KEY_9`, and sub-frame `InputState.pressed_mask` tap latching.
+- 4 standalone runtime-loaded native desktop packages (`window`, `gl`, `audio_out`, `native_host`) covering Linux (Wayland HiDPI, X11, EGL 1.5, GLES 3.0, PipeWire/PulseAudio, ALSA) and Windows 11 (Win32, WGL OpenGL 3.3 Core with automatic GLSL ES 3.00 to 330 Core translation, WASAPI, Winsock2 TCP/UDP, `scripts/build-windows.ps1`), with zero third-party link-time dependencies.
+- WebGL2 and native PBR rendering parity: 128px 5-mip GGX-prefiltered procedural IBL cubemaps, Lagarde/de Rousiers specular AO, opt-in half-res depth SSAO (`CMD_SSAO`), glTF `TANGENT` attributes with up to 8x anisotropic filtering, 5-mip Jimenez progressive bloom, selectable ACES / Blender AgX / Khronos PBR Neutral tonemapping (`CMD_TONEMAP`), and single-source `shaders/*.glsl` loading with headless validation.
+- Invite-based 2 to 4 player co-op networking across WebRTC/WebSocket/BroadcastChannel (`web/net.js`) and native TCP/UDP sockets (`NetTransport`), plus `DisplayMode` (`Windowed`, `Borderless`, `Fullscreen`) and clipboard access.
+- Native CLI tools (`font_gen --strict`, `glb_tools` pivots/manifests/part-bitmasks/textures/collision, `sfx_qa` multi-codec + `--loop`), browser IMA-ADPCM decoding (`web/audio.js`), dual-target workspace scaffolding (`scripts/new-project.sh`), vendor sync (`sync-web.sh`, `sync-native.sh`), and screenshot/profiling scripts (`shots.sh --dir/--port`, `bench.sh`).
+- Runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `native_triangle`, `native_2d`, `native_3d`) and five live showcase games shipping across Web, Linux, and Windows 11: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
 
-## v0.10 - Native Windows Desktop & Advanced Lighting
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.10.3`.
 
-Next desktop and rendering milestones expand native distribution to Windows and lift current GPU ceilings across both `web/gpu.js` and `pkg/native_host`:
+## Upcoming Rendering & Scale Milestones
+
+Next rendering and platform milestones lift current GPU ceilings across `web/gpu.js` and `pkg/native_host`:
 
 | Initiative | Scope | Target Outcome |
 | :--- | :--- | :--- |
-| Native Windows Desktop | `pkg/window`, `pkg/gl`, `pkg/audio_out` | `@target(os: "windows")` Win32, WGL/ANGLE, and WASAPI backends so all five games ship as native Windows `.exe` builds (Steam ready) |
-| Advanced Lighting | `pkg/render`, `web/gpu.js`, `pkg/native_host` | Split/cascaded directional shadows, spot lights, contact/ambient occlusion, IBL/probe bounce, and lifted point-light ceilings |
+| Advanced Lighting & Shadows | `pkg/render`, `web/gpu.js`, `pkg/native_host` | Split/cascaded directional shadows, spot lights, and lifted point-light ceilings beyond 16 3D / 32 2D lights |
 | Instanced skinning and morphs | `pkg/render`, `pkg/rig`, `web/gpu.js`, `pkg/native_host` | Pack animated skeletons and morph weights into `RGBA32F` textures to draw 100+ skinned characters in one instanced call per mesh |
 | CPU frustum and AABB culling | `pkg/math`, `pkg/render` | Extract six frustum planes from `CameraOutput`, cull GLB local bounds before encoding draw commands, and expose counters |
+| Steam Lobbies & Sockets backend | `pkg/native_host` | Implement a `SteamTransport` peer behind `gota.net`'s existing `NetInbox`/`NetOutbox` boundary without altering `caps: []` game code |
 
 ## Planned `caps: []` Packages & Extensions
 
+- `gota.nav`: zero-allocation 2D/3D grid A*, multi-agent flow fields, convex polygon NavMesh pathfinding with funnel string-pulling, and local steering avoidance.
 - `gota.physics` extensions: oriented boxes, convex hulls, and multi-body contact graphs on top of existing 2D grid/CCD and 3D BVH/sphere/capsule solvers.
 - `gota.audio` extensions: HRTF pan profiles, voice priority culling, Doppler pitch shifts, and looping ambient zones.
-- `gota.nav`: zero-allocation 2D/3D grid A*, multi-agent flow fields, convex polygon NavMesh pathfinding with funnel string-pulling, and local steering avoidance.
 - `gota.vfx` slice pools and `InputState.max_frame_delta` spike capping.
 
 ## Tooling & Examples
 
-- Additional runnable examples in `examples/`: 2D starter, physics testbed, instanced skinning benchmark, and spatial audio demo.
+- Additional runnable examples in `examples/`: 2D web starter, physics testbed, instanced skinning benchmark, and spatial audio demo.
 - `tools/glb_tools` QA checks: triangle-budget linter, UV/normal validator, and LOD generator.
 
 ## Proposing Work
 
-Check open issues labeled [`roadmap`](https://github.com/sacenox/gota/labels/roadmap) or [`package`](https://github.com/sacenox/gota/labels/package), open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml), or start a thread in [GitHub Discussions](https://github.com/sacenox/gota/discussions). Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) so new packages ship with `caps: []`, unit tests, and verified browser output.
+Check open issues labeled [`roadmap`](https://github.com/sacenox/gota/labels/roadmap) or [`package`](https://github.com/sacenox/gota/labels/package), open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml), or start a thread in [GitHub Discussions](https://github.com/sacenox/gota/discussions). Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) so new packages ship with `caps: []`, unit tests, and verified browser and native output.

@@ -35,15 +35,15 @@
 
 `web/gpu.js` executes commands strictly in emitted order within each `step(...)` call:
 
-1. **Optional mesh uploads (`MeshBuilder.finish` / `finish_uv`):** Upload static meshes once (`s.uploaded == 0`), or dynamic VFX meshes each frame. Re-upload after `reset_gpu_uploads` on `webglcontextrestored`.
-2. **Optional shadow pass (`emit_shadow_pass`):** Binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_asset` / `emit_draw_asset_instanced` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
-3. **Main scene clear (`emit_clear`):** Ends any active shadow pass, binds the HDR `sceneFbo`, and clears color + depth.
+1. Optional mesh uploads (`MeshBuilder.finish` / `finish_uv`): upload static meshes once (`s.uploaded == 0`), or dynamic VFX meshes each frame. Re-upload after `reset_gpu_uploads` on `webglcontextrestored`.
+2. Optional shadow pass (`emit_shadow_pass`): binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_asset` / `emit_draw_asset_instanced` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
+3. Main scene clear (`emit_clear`): ends any active shadow pass, binds the HDR `sceneFbo`, and clears color + depth.
 4. Camera and environment (`emit_camera`, `emit_skybox`, `emit_environment`, `emit_lights`, `emit_point_lights`): emit `emit_camera` before `emit_skybox` and 3D draws so `uViewProj` and `uInvViewProj` match the active view. `emit_skybox` and `emit_environment` compose independently of order and automatically drive the 5-mip prefiltered IBL cubemap plus Lagarde/de Rousiers AO specular occlusion.
 5. Opaque and alpha-blended 3D draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`): draw opaque geometry before transparent/VFX meshes.
 6. Optional SSAO and world-lit viewmodel pass: emit `emit_ssao_default` or `emit_ssao` before `emit_clear_depth` so ground contact shadows capture world depth before depth clear; then emit `emit_clear_depth`, `emit_camera` with `make_viewmodel_camera_world(...)`, and `emit_draw_asset` with `viewmodel_local_to_world(...)`.
 7. Post-process configuration and composite (`emit_outline_config`, `emit_post_grade`, `emit_tonemap`, `emit_post_process`): emit `emit_outline_config`, `emit_post_grade`, and `emit_tonemap` before `emit_post_process` (or before the first `emit_ui_quads`/`emit_ui_sprites`, which auto-triggers `postComposite` if `emit_post_process` did not run yet).
-8. **2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`):** Executes directly on the swapchain after 3D/2D post-processing in exact emitted order.
-9. **Audio (`emit_audio_mute`, `emit_sound_queue`, `emit_loop_bank`):** Can appear anywhere in the frame; executes on `web/audio.js`.
+8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`): executes directly on the swapchain after 3D/2D post-processing in exact emitted order.
+9. Audio (`emit_audio_mute`, `emit_sound_queue`, `emit_loop_bank`): can appear anywhere in the frame; executes on `web/audio.js` or `gota.audio_out`.
 
 ## Command Reference (`CmdWriter`)
 
@@ -67,7 +67,7 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 - `push_light(mut data, x, y, z, radius, r, g, b, intensity) -> bool` + `emit_lights(mut cmd, count, data_off)`: persistent scene point lights (up to `16`).
 - `emit_point_lights(mut cmd, mut data, lights: [PointLight], count: u32)`: per-frame transient dynamic point lights (up to `16`, auto-reset each frame). `PointLight` holds `{ pos: Vec3, radius, r, g, b, intensity }`.
 - `emit_outline_config(mut cmd, mut data, strength: f32, depth_thresh: f32, r, g, b)`: screen-space depth-discontinuity ink outline (`strength = 0.0` disables).
-- `emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)`: full-screen grade and grain across both 2D and 3D render paths (`0, 0, 1, 1, 1, 1, 1` = identity; auto-reset each frame).
+- `emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)`: full-screen grade and grain in `postComposite` (`0, 0, 1, 1, 1, 1, 1` = identity; auto-reset each frame). Applies on 3D frames and on 2D frames when `emit_post_process` runs; 2D frames that omit `emit_post_process` use `CMD_LIGHT2D_AMBIENT` vignette, grain, and chromatic split via `POST_2D_FS`.
 - `emit_ssao(mut cmd, mut data, strength: f32, radius: f32, bias: f32)`: opt-in half-res depth SSAO and short-range ground contact shadows with separable bilateral blur (`strength = 0.0` default off per frame; protects HDR emissives and skips viewmodels drawn after `emit_clear_depth`).
 - `emit_ssao_default(mut cmd, mut data)`: one-line convenience wrapper calling `emit_ssao(..., 0.72, 0.48, 0.025)`.
 - `emit_tonemap(mut cmd, mode: i32)`: selects `TONEMAP_ACES` (`0`, default), `TONEMAP_AGX` (`1`, Blender AgX), or `TONEMAP_PBR_NEUTRAL` (`2`, Khronos PBR Neutral) for the current frame.

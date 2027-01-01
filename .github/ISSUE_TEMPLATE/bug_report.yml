@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in a Gota runtime package, CLI tool, web shell, or script
+description: Report a bug in a Gota runtime package, native host package, CLI tool, web shell, or script
 labels: ["bug"]
 body:
   - type: dropdown
@@ -9,16 +9,32 @@ body:
       options:
         - pkg/math (gota.math)
         - pkg/render (gota.render)
+        - pkg/sprite (gota.sprite)
         - pkg/font (gota.font)
+        - pkg/ui (gota.ui)
         - pkg/rig (gota.rig)
         - pkg/camera (gota.camera)
         - pkg/audio (gota.audio)
+        - pkg/physics (gota.physics)
+        - pkg/vfx (gota.vfx)
+        - pkg/input (gota.input)
+        - pkg/gltf (gota.gltf)
+        - pkg/net (gota.net)
+        - pkg/window (gota.window)
+        - pkg/gl (gota.gl)
+        - pkg/audio_out (gota.audio_out)
+        - pkg/native_host (gota.native_host)
         - tools/font_gen
         - tools/glb_tools
         - tools/sfx_qa
-        - web/ (WebGL2 / GLB / Audio shell)
-        - scripts/ (bench / shots / sync-web / test-all)
+        - web/ (WebGL2 / GLB / Audio / Net shell)
+        - scripts/ (new-project / sync-web / sync-native / shots / bench / test-all / build-windows)
         - examples/sandbox
+        - examples/fps_starter
+        - examples/coop_lobby
+        - examples/native_triangle
+        - examples/native_2d
+        - examples/native_3d
     validations:
       required: true
   - type: textarea
@@ -41,8 +57,8 @@ body:
       label: Environment
       placeholder: |
         - Blood version (`blood --version`):
-        - OS & GPU:
-        - Browser & version (for WebGL2 / Web Audio issues):
+        - OS & GPU (Linux Wayland/X11/Headless or Windows 11):
+        - Browser & version (for WebGL2 / Web Audio / WebRTC issues):
         - Gota commit or release tag:
     validations:
       required: true

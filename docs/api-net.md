@@ -1,6 +1,6 @@
 # Networking & Co-op Lobby Reference (`pkg/net`, `web/net.js`, `pkg/native_host`)
 
-`gota.net` provides a pure `caps: []` Blood multiplayer boundary for 2 to 4 player invite-based co-op sessions (up to 8 peers per room) with zero socket, OS, or heap-churn assumptions. Pure simulation code reads `NetInbox` and writes `NetOutbox` identically across browser WebAssembly (`web/net.js`), native Linux sockets (`pkg/native_host/net_transport.blood`), headless `LoopbackNet` unit tests, and future Steam Lobbies / Steam Networking Sockets backends.
+`gota.net` provides a pure `caps: []` Blood multiplayer boundary for 2 to 4 player invite-based co-op sessions (up to 8 peers per room) with zero socket, OS, or heap-churn assumptions. Pure simulation code reads `NetInbox` and writes `NetOutbox` identically across browser WebAssembly (`web/net.js`), native Linux and Windows 11 sockets (`pkg/native_host/net_transport.blood`), headless `LoopbackNet` unit tests, and future Steam Lobbies / Steam Networking Sockets backends.
 
 ## Transport-Agnostic Binary Bus (`pkg/net/bus.blood`)
 
@@ -57,7 +57,7 @@ let sim = gota.net.LoopbackNet.new(cfg)
 ## Room-Code UI & Clipboard (`pkg/ui`, `pkg/window`)
 
 - `gota.ui.TextInputState` (`@repr(C)` fixed `[u8; 64]`, `TextInputState.for_room_code()`, `handle_key`, `paste_str`, `paste_bytes`, `render_text_input`) renders a focusable ASCII room-code field with blinking caret in three lines of game code.
-- `gota.window.Window.get_clipboard()` and `Window.set_clipboard(text)` support native X11 `CLIPBOARD` selection via runtime-loaded `libX11.so.6` and deterministic in-memory buffers on Headless and Wayland with zero link-time OS `.so` dependencies.
+- `gota.window.Window.get_clipboard()` and `Window.set_clipboard(text)` support native Win32 `CF_UNICODETEXT` on Windows 11, native X11 `CLIPBOARD` selection via runtime-loaded `libX11.so.6` on Linux, and deterministic in-memory buffers on Headless and Wayland with zero link-time OS display dependencies.
 
 ## Browser Transport (`web/net.js` + `web/shell.js`)
 
@@ -85,9 +85,9 @@ Three browser modes share the identical wire protocol:
 
 At boot, `web/net.js` parses `?join=CODE` from `window.location.search` into `NetInbox.startup_invite` and wires `CopyToClipboard` / `RequestClipboard` through `navigator.clipboard` with in-memory fallback.
 
-## Native Linux LAN Transport (`pkg/native_host/net_transport.blood`)
+## Native Linux & Windows 11 LAN Transport (`pkg/native_host/net_transport.blood`)
 
-`gota.native_host.NetTransport.new_lan(LanConfig)` runs purely on Blood `std.sys.Net` (zero C libraries):
+`gota.native_host.NetTransport.new_lan(LanConfig)` runs purely on Blood `std.sys.Net` (zero C libraries; POSIX sockets on Linux and Winsock2 on Windows 11):
 
 - Host binds non-blocking TCP + UDP sockets and produces both a compact base32 room code (`GOTA-XXXXXXXXXX` via `encode_lan_code`) and a direct `IP:PORT` endpoint. `decode_lan_code` accepts `GOTA-...`, `gota://join/...`, `?join=...`, or `HOST:PORT`.
 - Reliable messages and lobby control travel over length-framed TCP; unreliable datagrams travel over UDP with automatic endpoint discovery; periodic ping/pong frames measure real per-peer `rtt_ms`.
@@ -109,4 +109,4 @@ Implement a sibling `SteamTransport` inside `pkg/native_host` exposing the same 
 
 ## Runnable Reference Example
 
-See `examples/coop_lobby/` for a complete 2 to 4 player Hub starter sharing one `caps: []` Blood package across WebGL2 (`examples/coop_lobby/web/`) and native Linux (`examples/coop_lobby/native/`).
+See `examples/coop_lobby/` for a complete 2 to 4 player Hub starter sharing one `caps: []` Blood package across WebGL2 (`examples/coop_lobby/web/`) and native Linux and Windows 11 (`examples/coop_lobby/native/`).

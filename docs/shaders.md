@@ -1,10 +1,10 @@
 # Gota Custom Shader & Rendering Contract
 
-`web/gpu.js` accepts optional GLSL ES 3.00 hook snippets through `bootGame({ shaders })`. Games inject custom material and full-screen post-processing logic without editing or forking `web/gpu.js`.
+`web/gpu.js` and `pkg/native_host` accept optional GLSL ES 3.00 hook snippets through `bootGame({ shadersDir })` / `bootGame({ shaders })` and `ShaderHooks.load_dir(dir)`. Games inject custom material, sprite, and full-screen post-processing logic without editing or forking `web/gpu.js` or `pkg/native_host`.
 
 ## Hook Points
 
-Pass any subset of these keys inside `shaders`:
+Pass any subset of these keys inside `shaders` (or place matching `.glsl` files inside `shadersDir`):
 
 | Key | Target Program | Runs When |
 | :--- | :--- | :--- |
@@ -12,7 +12,8 @@ Pass any subset of these keys inside `shaders`:
 | `glbPreSampleFs` | `glb3d`, `glbInst3d`, `glbSkin3d` | Start of `main()`, before texture sampling |
 | `glbCustomFs` | `glb3d`, `glbInst3d`, `glbSkin3d` | After texture/normal sampling when `shadingId >= 16` |
 | `postPbrHook` | `glb3d`, `glbInst3d`, `glbSkin3d` | End of built-in `SHADING_PBR` before atmospheric fog and `fragColor` output |
-| `postProcessFs` | `postComposite` (3D full-screen composite) | Final 3D composite pass over the full frame (skybox + world + GLB + bloom + outlines + vignette + `CMD_POST_GRADE`) |
+| `postProcessFs` | `postComposite` (3D and 2D full-screen composite) | Final composite pass over the full frame (skybox + world + GLB + bloom + outlines + vignette + `CMD_POST_GRADE`) |
+| `sprite2dCustomFs` | `sprite2d` (2D instanced sprites) | End of 2D sprite lighting/flash pass before `fragColor` output |
 
 ## Hook Signatures
 
@@ -98,7 +99,7 @@ vec3 evalPostPbr(
 
 Return the adjusted linear HDR RGB color. Built-in `SHADING_PBR` applies `max(lit, vec3(0.0))`, atmospheric distance fog (`applyFog`), and attaches `alpha` afterward.
 
-### `postProcessFs` (`v0.7.0`)
+### `postProcessFs`
 
 ```glsl
 vec3 evalPostProcess(
@@ -109,7 +110,7 @@ vec3 evalPostProcess(
 )
 ```
 
-Runs at the end of `postComposite` after FXAA, chromatic aberration, ACES tonemapping, sRGB gamma, depth outlines, vignette, and built-in `CMD_POST_GRADE`. `color` holds display-referred sRGB `[0..1]`; return the graded RGB value (clamped to `[0..1]` on output).
+Runs at the end of `postComposite` after FXAA, chromatic aberration, selectable tonemapping (ACES, Blender AgX, or Khronos PBR Neutral via `CMD_TONEMAP`), sRGB gamma, depth outlines, vignette, and built-in `CMD_POST_GRADE`. `color` holds display-referred sRGB `[0..1]`; return the graded RGB value (clamped to `[0..1]` on output).
 
 Inside `postProcessFs`, these uniforms and varyings stay in scope:
 
@@ -123,7 +124,21 @@ Inside `postProcessFs`, these uniforms and varyings stay in scope:
 - `vec4 uPostAnalog`: `x` grain strength, `y` chromatic split px, `z` saturation, `w` frame seed
 - `sampler2D uSceneTex`, `uBloomTex`, `uDepthTex`: raw HDR scene, half-res bloom, and `DEPTH_COMPONENT24` depth textures
 
-If `postProcessFs` omits an explicit `evalPostProcess` function declaration, `web/gpu.js` wraps the snippet body inside `vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { ... return color; }`.
+If `postProcessFs` omits an explicit `evalPostProcess` function declaration, `web/gpu.js` and `pkg/native_host` wrap the snippet body inside `vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { ... return color; }`.
+
+### `sprite2dCustomFs`
+
+```glsl
+vec4 evalCustomSprite2D(
+  vec4 color,
+  vec2 uv,
+  vec3 worldPos,
+  int flags,
+  float flash
+)
+```
+
+Runs at the end of `sprite2d` after 2D normal-mapped lighting and hit-flash blending. Return the modified premultiplied `vec4` color. If `sprite2dCustomFs` omits an explicit `evalCustomSprite2D` function declaration, `web/gpu.js` and `pkg/native_host` wrap the snippet body inside `vec4 evalCustomSprite2D(vec4 color, vec2 uv, vec3 worldPos, int flags, float flash) { ... return color; }`.
 
 ## Stable Built-In Helpers
 
@@ -182,7 +197,7 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 
 - Prefiltered IBL + specular AO: `CMD_SKYBOX` and `CMD_ENVIRONMENT` lazily bake a 128px 5-mip GGX-prefiltered procedural cubemap (`uEnvMap`) with sky panels, horizon silhouette variation, sun lobe, and ground bounce. GLB PBR evaluates Karis/Lazarov split-sum BRDF (`envBrdfApprox`) attenuated by Lagarde/de Rousiers `specAO = clamp(pow(max(ndv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0)`.
 - Opt-in SSAO (`CMD_SSAO = 27`): `emit_ssao(strength, radius, bias)` or `emit_ssao_default()` runs a half-res 12-tap world-space horizon occlusion pass plus separable 7-tap depth-aware bilateral blur, protecting HDR emissives (`hdrPeak > 0.85`) and skipping viewmodel pixels drawn after `emit_clear_depth`.
-- Exported `TANGENT` attributes and anisotropy: `web/glb.js` and `pkg/native_host` bind glTF `TANGENT` (`VEC4`) at attribute location `9`, transform it through world, instanced, and skinning matrices, and fall back seamlessly to `dFdx`/`dFdy` cotangent frames when omitted. Both WebGL2 and native GLES/WGL apply up to 8x anisotropic filtering to mipmapped GLB textures.
+- Exported `TANGENT` attributes and anisotropy: `web/glb.js` and `pkg/native_host` bind glTF `TANGENT` (`VEC4`) at attribute location `9`, transform it through world, instanced, and skinning matrices, and fall back automatically to `dFdx`/`dFdy` cotangent frames when omitted. Both WebGL2 and native GLES/WGL apply up to 8x anisotropic filtering to mipmapped GLB textures.
 - 5-mip bloom pyramid and tonemappers (`CMD_TONEMAP = 28`): `postComposite` runs a 5-mip Jimenez progressive downsample (13-tap Karis prefilter on mip 0) and 9-tap additive tent upsample chain, then applies `TONEMAP_ACES` (`0`, default), `TONEMAP_AGX` (`1`, Blender AgX inset + 6th-order sigmoid + outset), or `TONEMAP_PBR_NEUTRAL` (`2`, Khronos PBR Neutral).
 
 ### World3D Texture Uniforms
@@ -191,34 +206,37 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform float uHasWorldTex`: `1.0` when `uWorldTex` binds a user texture, `0.0` for untextured draws.
 - `uniform float uWorldTexPremul`: `1.0` when the bound texture uses premultiplied alpha storage (unpremultiplied before linear albedo tinting).
 
-## 3D Environment, Atmospheric Fog, Exposure & Grading (`v0.7.0`)
+## 3D Environment, Atmospheric Fog, Exposure & Grading
 
 ### Atmospheric Distance Fog & Camera Exposure (`CMD_CAMERA`)
 
 - `CmdWriter.emit_camera(..., fog_density, exposure)` drives both `uFogColorDensity.w` and camera exposure:
-  - When `fog_density <= 0.0`, `applyFog` leaves linear color untouched (identical to `v0.6.1`).
+  - When `fog_density <= 0.0`, `applyFog` leaves linear color untouched.
   - When `fog_density > 0.0`, `world3d` and `glb*` apply smooth exponential distance fog `1.0 - exp(-fog_density * dist)` across `5m..80m` (values around `0.015..0.15` produce clear atmospheric depth).
   - Effective post-tonemap exposure equals `camExposure * postExposure`. When `emit_camera` passes `exposure <= 0.0`, `camExposure` defaults to `1.0`; when `emit_post_process` passes `exposure <= 0.001`, `postExposure` defaults to `1.0`.
 
 ### Environment Lighting Precedence (`CMD_ENVIRONMENT` & `CMD_SKYBOX`)
 
-Every frame resets lighting uniforms to the `v0.6.1` neutral defaults. Commands override them with order-independent precedence:
+Every frame resets lighting uniforms to neutral defaults. Commands override them with order-independent precedence:
 
-1. **`CMD_SKYBOX` alone:** Converts sRGB `zenith_rgb`, `horizon_rgb`, and `nadir_rgb` to linear (`pow(c, 2.2)`), drives GLB `envRadiance` sky reflections (`uEnvZenith`, `uEnvHorizon`, `uEnvNadir`), and sets the default fog RGB to linear `horizon_rgb` so distant fog blends seamlessly into the horizon.
-2. **`CMD_ENVIRONMENT` (`25`):** `CmdWriter.emit_environment(mut cmd, mut data, key_rgb, sky_ambient_rgb, ground_ambient_rgb, fog_rgb, env_spec_strength)` explicitly sets directional `uKeyColor`, hemisphere `uSkyAmbientColor` / `uGroundAmbientColor` (and bounce/rim tint), sRGB-to-linear `uFogColorDensity.rgb`, and `uEnvSpecStrength`. When `CMD_SKYBOX` does not run in the same frame, `CMD_ENVIRONMENT` also derives `uEnvZenith`/`uEnvHorizon`/`uEnvNadir` from `sky_ambient_rgb` and `ground_ambient_rgb`.
-3. **Both `CMD_SKYBOX` and `CMD_ENVIRONMENT`:** `CMD_SKYBOX` supplies the directional sky reflection dome (`zenith`/`horizon`/`nadir`), while `CMD_ENVIRONMENT` controls key light RGB, hemisphere ambient RGB, fog RGB, and reflection intensity (`env_spec_strength`).
+1. `CMD_SKYBOX` alone converts sRGB `zenith_rgb`, `horizon_rgb`, and `nadir_rgb` to linear (`pow(c, 2.2)`), drives GLB `envRadiance` sky reflections (`uEnvZenith`, `uEnvHorizon`, `uEnvNadir`), and sets the default fog RGB to linear `horizon_rgb` so distant fog blends into the horizon.
+2. `CMD_ENVIRONMENT` (`25`) via `CmdWriter.emit_environment(mut cmd, mut data, key_rgb, sky_ambient_rgb, ground_ambient_rgb, fog_rgb, env_spec_strength)` sets directional `uKeyColor`, hemisphere `uSkyAmbientColor` / `uGroundAmbientColor` (and bounce/rim tint), sRGB-to-linear `uFogColorDensity.rgb`, and `uEnvSpecStrength`. When `CMD_SKYBOX` does not run in the same frame, `CMD_ENVIRONMENT` also derives `uEnvZenith`/`uEnvHorizon`/`uEnvNadir` from `sky_ambient_rgb` and `ground_ambient_rgb`.
+3. Both `CMD_SKYBOX` and `CMD_ENVIRONMENT`: `CMD_SKYBOX` supplies the directional sky reflection dome (`zenith`/`horizon`/`nadir`), while `CMD_ENVIRONMENT` controls key light RGB, hemisphere ambient RGB, fog RGB, and reflection intensity (`env_spec_strength`).
 
-### Built-In 3D Post-Process Grading (`CMD_POST_GRADE = 26`)
+### Built-In Post-Process Grading (`CMD_POST_GRADE = 26`)
 
-- `CmdWriter.emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)` applies film grain, radial chromatic aberration (pixel offset), saturation, contrast, and RGB color-grade tint across the final 3D composite pass without custom GLSL.
+- `CmdWriter.emit_post_grade(mut cmd, mut data, grain_strength, chromatic_strength, saturation, contrast, tint_r, tint_g, tint_b)` applies film grain, radial chromatic aberration (pixel offset), saturation, contrast, and RGB color-grade tint in `postComposite` without custom GLSL.
+- On 3D frames, `postComposite` runs automatically before UI or on `emit_post_process`. On 2D frames, `CMD_POST_GRADE` applies when `emit_post_process` runs; when a 2D frame omits `emit_post_process`, `POST_2D_FS` uses `CMD_LIGHT2D_AMBIENT` vignette, grain, and chromatic split instead.
 - Defaults to identity (`0, 0, 1, 1, 1, 1, 1`) at the start of every frame, skipping grain, chromatic, saturation, and contrast work when omitted.
 
-## GLB Alpha Modes & Shadows (`v0.7.0`)
+## GLB Alpha Modes & Shadows
 
-- **`alphaMode: "OPAQUE"`:** Standard PBR, writes depth, casts fast unmasked directional shadows (`shadowStatic`/`shadowInst`/`shadowSkin`).
-- **`alphaMode: "MASK"`:** Discards fragments with `texAlpha * baseAlpha < alphaCutoff` in both the main PBR pass and the directional shadow pass (`shadowMaskStatic`/`shadowMaskInst`/`shadowMaskSkin`), producing crisp perforated cutout shadows for grates, fences, and foliage. Respects `doubleSided` in shadows.
-- **`alphaMode: "BLEND"` (standard glTF 2.0 PBR):** Renders with alpha blending (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, `depthMask(false)`) through the full Cook-Torrance GGX PBR pipeline, honoring `metallicFactor`, `roughnessFactor`, and `baseColorFactor.a` with zero forced Fresnel glass rim.
-- **`KHR_materials_transmission` (`transmissionFactor > 0.0`):** Enables transmissive glass Fresnel specular highlights scaled by `transmissionFactor` (`uMatPbr.z`).
+| Mode / Extension | Rendering & Shadow Behavior |
+| :--- | :--- |
+| `alphaMode: "OPAQUE"` | Standard PBR, writes depth, casts fast unmasked directional shadows (`shadowStatic`/`shadowInst`/`shadowSkin`) |
+| `alphaMode: "MASK"` | Discards fragments with `texAlpha * baseAlpha < alphaCutoff` in both main PBR and directional shadow passes (`shadowMaskStatic`/`shadowMaskInst`/`shadowMaskSkin`), respecting `doubleSided` |
+| `alphaMode: "BLEND"` | Standard glTF 2.0 alpha blending (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, `depthMask(false)`) through Cook-Torrance GGX PBR honoring `metallicFactor`, `roughnessFactor`, and `baseColorFactor.a` with zero forced Fresnel rim |
+| `KHR_materials_transmission` | Enables transmissive glass Fresnel specular highlights scaled by `transmissionFactor` (`uMatPbr.z > 0.0`) |
 
 ## Multi-Texture Registry, Premultiplied Alpha & 2D/3D Blending
 
@@ -227,11 +245,11 @@ Every frame resets lighting uniforms to the `v0.6.1` neutral defaults. Commands 
 - `texId = 0` stays reserved for untextured solid quads and the dedicated R8 SDF font atlas (`fontUrl`).
 - User textures occupy `texId = 1..31` (`MAX_TEXTURES = 32`) via `textures`: either an array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or an object map `{ [id]: url | { url, ... } }`.
 - `web/shell.js` fetches and decodes `fontUrl`, `textures`, and `manifestUrl` assets in parallel during boot and on `webglcontextrestored`.
-- **Alpha decoding & premultiplied compositing (`v0.6.1+` default):**
+- Alpha decoding & premultiplied compositing:
   - By default, RGBA user textures decode with premultiplied alpha (`createImageBitmap({ premultiplyAlpha: 'premultiply' })`) and composite with `ONE, ONE_MINUS_SRC_ALPHA` in `SPRITE2D_FS` and `UI2D_FS`, preventing dark or colored bilinear/mipmap halos along cutout edges. In `world3d`, `uWorldTexPremul` unpremultiplies before multiplying linear albedo.
   - Set `premultiplyAlpha: false` to keep straight-alpha texture storage (`createImageBitmap({ premultiplyAlpha: 'none' })`). When straight alpha runs, `web/gpu.js` applies transparent-pixel neighbor bleed (`fixAlphaEdgesPixels`) by default unless `fixAlphaEdges: false` disables it.
   - Set `normal: true` for tangent-space 2D normal atlases: forces straight-alpha decode (`premultiplyAlpha: 'none'`) and marks the slot non-premultiplied so normal XYZ channels stay intact.
-- **Color space & sampling defaults:**
+- Color space & sampling defaults:
   - `srgb: false` (default) uploads as linear `gl.RGBA8`. Set `srgb: true` to upload as `gl.SRGB8_ALPHA8` for hardware sRGB-to-linear decoding in linear HDR world shading.
   - `filter: "linear"` (default) generates full WebGL2 mipmaps (`LINEAR_MIPMAP_LINEAR` / `LINEAR`); `filter: "nearest"` disables mipmaps (`NEAREST` / `NEAREST`).
   - `wrap: "clamp"` (default) sets `CLAMP_TO_EDGE`; `wrap: "repeat"` sets `REPEAT` for tileable textures.
@@ -252,17 +270,17 @@ Every frame resets lighting uniforms to the `v0.6.1` neutral defaults. Commands 
 - `CmdWriter.emit_point_lights(mut cmd, mut data, lights, count)` (`CMD_POINT_LIGHTS = 18`) uploads up to `16` transient `@repr(C)` `PointLight` entries (reset to `0` at the start of every frame) evaluated by `evalDynamicLights` in `world3d` and `glb*`.
 - `CmdWriter.emit_outline_config(mut cmd, mut data, strength, depth_thresh, r, g, b)` (`CMD_OUTLINE_CONFIG = 19`) draws screen-space depth-discontinuity ink outlines from `sceneDepthTex` (`strength = 0.0` default off per frame).
 
-## Native Host `ShaderHooks` Parity (`pkg/native_host`, `v0.8.1`)
+## Native Host `ShaderHooks` Parity (`pkg/native_host`)
 
-`gota.native_host` mirrors `bootGame({ shaders })` 1:1 through `ShaderHooks`, `Renderer3D.create_with_shaders(gl, width, height, hooks)`, and `Renderer2D.create_with_shaders(gl, width, height, hooks)`. Pass the exact same GLSL ES 3.00 hook snippets on Web and native Linux:
+`gota.native_host` mirrors `bootGame({ shaders })` 1:1 through `ShaderHooks`, `Renderer3D.create_with_shaders(gl, width, height, hooks)`, and `Renderer2D.create_with_shaders(gl, width, height, hooks)`. Pass the exact same GLSL ES 3.00 hook snippets on Web, native Linux, and Windows 11 (`gota.gl` translates `#version 300 es` to `#version 330 core` automatically on Windows WGL):
 
-| `ShaderHooks` Field | Web Key (`web/gpu.js`) | Target Programs |
-| :--- | :--- | :--- |
-| `world_custom_fs` | `worldCustomFs` | `world3d` (`Renderer3D`) |
-| `glb_pre_sample_fs` | `glbPreSampleFs` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
-| `glb_custom_fs` | `glbCustomFs` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
-| `post_pbr_hook` | `postPbrHook` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
-| `post_process_fs` | `postProcessFs` | `postComposite` (`Renderer3D` and `Renderer2D`) |
-| `sprite2d_custom_fs` | native extension | `sprite2d` (`Renderer2D`, `evalCustomSprite2D(vec4 color, vec2 uv, vec3 worldPos, int flags, float flash)`) |
+| `ShaderHooks` Field | Web Key (`web/gpu.js`) | Shared File (`shaders/`) | Target Programs |
+| :--- | :--- | :--- | :--- |
+| `world_custom_fs` | `worldCustomFs` | `world_custom.glsl` | `world3d` (`Renderer3D`) |
+| `glb_pre_sample_fs` | `glbPreSampleFs` | `glb_pre_sample.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `glb_custom_fs` | `glbCustomFs` | `glb_custom.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `post_pbr_hook` | `postPbrHook` | `post_pbr.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `post_process_fs` | `postProcessFs` | `post_process.glsl` | `postComposite` (`Renderer3D` and `Renderer2D`) |
+| `sprite2d_custom_fs` | `sprite2dCustomFs` | `sprite2d_custom.glsl` | `sprite2d` (`Renderer2D` and `web/gpu.js`) |
 
-`Renderer3D` binds `vIsSkinned` across static, instanced, and skinned GLB vertex shaders and supplies `uResolution`, `uTime`, `uExposure`, and `uVignette` inside `postComposite`, matching `web/gpu.js`. `examples/sandbox/native/` runs `examples/sandbox/game` with the exact same `world_custom_fs` droplet shader hook used in `examples/sandbox/web/main.js`.
+`Renderer3D` binds `vIsSkinned` across static, instanced, and skinned GLB vertex shaders and supplies `uResolution`, `uTime`, `uExposure`, and `uVignette` inside `postComposite`, matching `web/gpu.js`. `examples/sandbox/` shares one `examples/sandbox/web/shaders/world_custom.glsl` file across both `examples/sandbox/web/main.js` (`shadersDir: 'shaders'`) and `examples/sandbox/native/main.blood` (`ShaderHooks.load_dir`).

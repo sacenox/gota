@@ -6,9 +6,9 @@ Thanks for helping build Gota, a code-first 2D and 3D game engine in Blood.
 
 - Blood `0.0.30` (`blood --version`) from [anomalyco/blood/releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30).
 - `wasm-ld` (`lld`) for linking `wasm32-unknown-unknown` builds (`apt install lld` / `pacman -S lld` / `brew install lld`).
-- Node.js 20+ for `scripts/bench.sh` and JS syntax checks (`node --check`).
+- Node.js 22+ for `scripts/bench.sh` and JS syntax checks (`node --check`).
 - Chromium or Firefox for GPU/CPU pass profiling and screenshots (`scripts/bench.sh --shots build/shots`). `scripts/shots.sh` also uses `agent-browser` and `caddy`.
-- A static HTTP server (`python3 -m http.server`, `npx serve`, or `caddy`) to serve `examples/sandbox/web/` and `examples/fps_starter/web/`.
+- A static HTTP server (`python3 -m http.server`, `npx serve`, or `caddy`) to serve `examples/sandbox/web/`, `examples/fps_starter/web/`, and `examples/coop_lobby/web/`.
 
 ## Development Workflow
 
@@ -19,7 +19,7 @@ Thanks for helping build Gota, a code-first 2D and 3D game engine in Blood.
 ./scripts/test-all.sh
 ```
 
-3. Build both example WASM targets and verify zero console or WebGL errors in a browser:
+3. Build all three example WASM targets (`sandbox`, `fps_starter`, `coop_lobby`) and verify zero console or WebGL errors in a browser:
 
 ```bash
 ./scripts/build.sh
@@ -34,7 +34,7 @@ Thanks for helping build Gota, a code-first 2D and 3D game engine in Blood.
 
 ## Adding a New `gota.*` Package
 
-Before opening a large PR for a new package (such as `gota.nav` or `gota.net`), check [ROADMAP.md](ROADMAP.md) and open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml) or [Discussion](https://github.com/sacenox/gota/discussions) to align on the API surface.
+Before opening a large PR for a new package (such as `gota.nav`), check [ROADMAP.md](ROADMAP.md) and open a [New Package proposal](.github/ISSUE_TEMPLATE/new_package.yml) or [Discussion](https://github.com/sacenox/gota/discussions) to align on the API surface.
 
 Every runtime package under `pkg/<name>/` follows five rules:
 
@@ -42,7 +42,7 @@ Every runtime package under `pkg/<name>/` follows five rules:
 2. Avoid frame-loop heap allocation; use value types, `@repr(C)` layouts, fixed-capacity buffers, and caller-provided output slices.
 3. Depend only on Blood's standard library and existing `gota.*` packages.
 4. Ship deterministic unit tests in `pkg/<name>/<name>_tests.blood` runnable via `./scripts/test-all.sh`.
-5. Keep simulation, math, animation, and UI layout out of `web/*.js`; expose custom shaders via `bootGame({ shaders })` ([docs/shaders.md](docs/shaders.md)).
+5. Keep simulation, math, animation, and UI layout out of `web/*.js`; expose custom shaders via `bootGame({ shadersDir })` or `bootGame({ shaders })` ([docs/shaders.md](docs/shaders.md)).
 
 ## Working with AI Coding Agents
 
@@ -57,7 +57,7 @@ Gota welcomes PRs authored with or by coding agents. Point agents at [AGENTS.md]
 
 Before pushing any commit or opening a PR, run this pass over your diff:
 
-- [ ] Prose reads in plain human engineering voice: zero contrast rhetoric ("Traditional X; we flip the stack"), zero bold-lead bullet walls, at most 5 em dashes per doc, and zero buzzwords (`artisanal`, `handcrafted`, `snappy`, `seamless`, `pillars`, `high-impact`, `verbatim`, `flagship`, `comprehensive`).
+- [ ] Prose reads in plain human engineering voice: zero contrast rhetoric ("Traditional X; we flip the stack"), zero bold-lead bullet walls, zero em dashes (`U+2014`), and zero hype buzzwords (`artisanal`, `handcrafted`, `snappy`, `seamless`, `pillars`, `high-impact`, `verbatim`, `flagship`, `comprehensive`).
 - [ ] Every quoted version, test count, FPS number, and `.wasm` size matches the current build.
 - [ ] Public docs lead with real in-engine screenshots (never AI concept art at the top) and real-gameplay `1280x640` social previews.
 - [ ] Dead helpers, redundant wrappers, and code comments (beyond required shebangs) stay out of the diff.

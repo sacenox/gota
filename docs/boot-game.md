@@ -91,7 +91,7 @@ const api = await bootGame({
 
 ## Dual-Target `State.new()` and `State.init()` Convention
 
-Games targeting both WebAssembly (`web/shell.js`) and Linux native (`pkg/native_host`) define both `State.new() -> State` and `State.init(mut s: State)`. `${ffiPrefix}_init(mut s)` calls `s.init()` on zeroed WASM linear memory, while the native launcher constructs `State` on the stack with `State.new()`. See [docs/native-host.md](native-host.md) for the complete dual-target layout.
+Games targeting both WebAssembly (`web/shell.js`) and native Linux or Windows 11 (`pkg/native_host`) define both `State.new() -> State` and `State.init(mut s: State)`. `${ffiPrefix}_init(mut s)` calls `s.init()` on zeroed WASM linear memory, while the native launcher constructs `State` on the stack with `State.new()`. See [docs/native-host.md](native-host.md) for the complete dual-target layout.
 
 ## Lifecycle & Context Loss
 

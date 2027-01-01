@@ -2,8 +2,8 @@
 
 `gota.native_host` executes the binary `CmdWriter` command stream (`cmd`, `data`, `idx`) produced by pure `caps: []` Blood games on Linux and Windows through `gota.window`, `gota.gl`, `gota.gltf`, and `gota.audio_out`.
 
-- **Linux:** Native binaries link only `libc.so.6`, `libm`, and `ld-linux` at build time and load Wayland, X11, EGL, GLES 3.0, PipeWire/PulseAudio, and ALSA shared libraries through `dlopen` at runtime.
-- **Windows (`x86_64-pc-windows-msvc`):** Native binaries link only standard Windows `kernel32` at build time and load `user32.dll`, `gdi32.dll`, `opengl32.dll`, and `ole32.dll` at runtime through `LoadLibraryA` and `GetProcAddress`. Zero third-party DLLs or ANGLE binaries ship alongside the `.exe`.
+- Linux: native binaries link only `libc.so.6`, `libm`, and `ld-linux` at build time and load Wayland, X11, EGL, GLES 3.0, PipeWire/PulseAudio, and ALSA shared libraries through `dlopen` at runtime.
+- Windows (`x86_64-pc-windows-msvc`): native binaries link only standard Windows `kernel32` at build time and load `user32.dll`, `gdi32.dll`, `opengl32.dll`, and `ole32.dll` at runtime through `LoadLibraryA` and `GetProcAddress`. Zero third-party DLLs or ANGLE binaries ship alongside the `.exe`.
 
 ## Dual-Target Workspace Layout
 
@@ -176,9 +176,9 @@ gota.native_host.validate_shader_hooks_2d(hooks)?
 
 - Set `WindowDesc { display_mode: .Windowed, .. }` on open (defaults to `.Windowed`).
 - Query or toggle modes at runtime with `win.display_mode()` and `win.set_display_mode(mode)`.
-- **Wayland:** Binds `zxdg_decoration_manager_v1` and requests `SERVER_SIDE` decorations for `.Windowed`, `CLIENT_SIDE` for `.Borderless`, and `xdg_toplevel.set_fullscreen` / `unset_fullscreen` for `.Fullscreen`. Binds `wl_output.scale`, `wl_surface.preferred_buffer_scale`, and optional `wp_fractional_scale_v1` + `wp_viewporter` for HiDPI scaling.
-- **X11:** Uses standard WM borders for `.Windowed`, `_MOTIF_WM_HINTS` borderless (`flags = 2, decorations = 0`) for `.Borderless`, and `_NET_WM_STATE_FULLSCREEN` client messages for `.Fullscreen`.
-- **Win32:** Uses `WS_OVERLAPPEDWINDOW` for `.Windowed`, `WS_POPUP` for `.Borderless`, and monitor-rect `WS_POPUP` (`GetMonitorInfoW`) for `.Fullscreen`. Enables `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` with `WM_DPICHANGED`, `WM_INPUT` raw relative mouse capture (`RegisterRawInputDevices` + `ClipCursor` + `ShowCursor`), `IDC_ARROW`/`IDC_HAND`/`IDC_SIZEALL` cursors, and UTF-16 clipboard access.
+- Wayland: binds `zxdg_decoration_manager_v1` and requests `SERVER_SIDE` decorations for `.Windowed`, `CLIENT_SIDE` for `.Borderless`, and `xdg_toplevel.set_fullscreen` / `unset_fullscreen` for `.Fullscreen`. Binds `wl_output.scale`, `wl_surface.preferred_buffer_scale`, and optional `wp_fractional_scale_v1` + `wp_viewporter` for HiDPI scaling.
+- X11: uses standard WM borders for `.Windowed`, `_MOTIF_WM_HINTS` borderless (`flags = 2, decorations = 0`) for `.Borderless`, and `_NET_WM_STATE_FULLSCREEN` client messages for `.Fullscreen`.
+- Win32: uses `WS_OVERLAPPEDWINDOW` for `.Windowed`, `WS_POPUP` for `.Borderless`, and monitor-rect `WS_POPUP` (`GetMonitorInfoW`) for `.Fullscreen`. Enables `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` with `WM_DPICHANGED`, `WM_INPUT` raw relative mouse capture (`RegisterRawInputDevices` + `ClipCursor` + `ShowCursor`), `IDC_ARROW`/`IDC_HAND`/`IDC_SIZEALL` cursors, and UTF-16 clipboard access.
 
 `InputBridge` maps `gota.window.Event` slices into `gota.input.InputState` and `gota.ui.UiPointer`:
 
@@ -192,8 +192,8 @@ gota.native_host.validate_shader_hooks_2d(hooks)?
 Run `gota.audio_out.run_audio_worker(cfg, rx)` on a background `std.tasks` task and send `AudioCmd.LoadClip` messages over a channel sink. On Linux, `.Auto` selects PulseAudio/PipeWire then ALSA; on Windows, `.Auto` selects shared-mode event-driven WASAPI via `ole32.dll` (`IAudioClient` + `IAudioRenderClient`); both fall back cleanly to `.Null`.
 
 - `decode_wav(bytes, target_sample_rate)` decodes PCM8, PCM16, IEEE float32, and IMA-ADPCM (`0x0011`, mono and stereo, ~4:1 smaller than PCM16) and resamples cleanly to `target_sample_rate`.
-- `encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)` and `encode_wav_ima_adpcm_mono(sample_rate, mono_samples)` encode IMA-ADPCM WAV files that play natively in browsers and `gota.audio_out`.
-- `load_audio_file(path)` decodes `.wav` files directly at `DEFAULT_SAMPLE_RATE` (`48000`) and automatically falls back to a sibling `.wav` when handed a `.mp3` path.
+- For offline WAV synthesis and compression, use pure `caps: []` `gota.audio.{encode_wav_pcm16, encode_wav_ima_adpcm, encode_wav_ima_adpcm_mono}` (no `gota.audio_out` or `.Scheduler` needed); generated IMA-ADPCM WAVs decode identically in `web/audio.js` and `gota.audio_out.decode_wav`.
+- `load_audio_file(path)` decodes `.wav` files directly at their native sample rate (the `Mixer` resamples to the active device rate at playback) and falls back automatically to a sibling `.wav` when handed a `.mp3` path.
 
 ## Recommended Launcher Pattern & Utilities (`host_util.blood`)
 
