@@ -1,0 +1,425 @@
+namespace gota.gltf
+
+priv fn read_u32_le_test(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8)
+        | (b[off + 2u64].to_u32() << 16)
+        | (b[off + 3u64].to_u32() << 24)
+}
+
+priv fn read_f32_le_test(b: [u8], off: u64) -> f32 {
+    std.f32.from_bits(read_u32_le_test(b, off))
+}
+
+priv fn make_minimal_png_bytes() -> Vec<u8> {
+    let raw: [u8; 67] = [
+        0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8,
+        0x00u8, 0x00u8, 0x00u8, 0x0Du8, 0x49u8, 0x48u8, 0x44u8, 0x52u8,
+        0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x08u8, 0x06u8, 0x00u8, 0x00u8, 0x00u8, 0x1Fu8, 0x15u8, 0xC4u8,
+        0x89u8, 0x00u8, 0x00u8, 0x00u8, 0x0Au8, 0x49u8, 0x44u8, 0x41u8,
+        0x54u8, 0x78u8, 0x9Cu8, 0x63u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8,
+        0x05u8, 0x00u8, 0x01u8, 0x0Du8, 0x0Au8, 0x2Du8, 0xB4u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x49u8, 0x45u8, 0x4Eu8, 0x44u8, 0xAEu8,
+        0x42u8, 0x60u8, 0x82u8,
+    ]
+    let out = Vec.with_capacity<u8>(67u64)
+    for i in 0u64..67u64 {
+        out.push(raw[i])
+    }
+    move out
+}
+
+test "GlbWriter writes valid 4-byte aligned multi-material static GLB with COLOR_0, MASK, emissive strength, and PNG" {
+    let w = GlbWriter.new()
+    let png = make_minimal_png_bytes()
+    let tex0 = w.add_png_texture(png.view_of())?
+
+    let mat_cutout = w.add_material(MaterialSpec {
+        name: "foliage_mask"
+        base_color_factor: [0.9f32, 0.95f32, 0.85f32, 1.0f32]
+        metallic_factor: 0.05f32
+        roughness_factor: 0.72f32
+        alpha_mode: .Mask
+        alpha_cutoff: 0.35f32
+        double_sided: true
+        base_color_texture: tex0.to_i32()
+    })?
+
+    let mat_ember = w.add_material(MaterialSpec {
+        name: "brazier_ember"
+        base_color_factor: [1.0f32, 0.45f32, 0.1f32, 0.85f32]
+        metallic_factor: 0.2f32
+        roughness_factor: 0.3f32
+        emissive_factor: [1.0f32, 0.5f32, 0.15f32]
+        emissive_strength: 4.5f32
+        alpha_mode: .Blend
+        double_sided: true
+    })?
+
+    let mesh_id = w.add_mesh("shrine_prop")
+
+    let p0 = PrimitiveData.new(mat_cutout.to_i32())
+    let p0_pos: [f32; 12] = [
+        -1.0f32, 0.0f32, 0.0f32,
+         1.0f32, 0.0f32, 0.0f32,
+         1.0f32, 2.0f32, 0.0f32,
+        -1.0f32, 2.0f32, 0.0f32,
+    ]
+    for i in 0u64..12u64 { p0.positions.push(p0_pos[i]) }
+    let p0_nrm: [f32; 12] = [
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+    ]
+    for i in 0u64..12u64 { p0.normals.push(p0_nrm[i]) }
+    let p0_uv: [f32; 8] = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32]
+    for i in 0u64..8u64 { p0.uvs.push(p0_uv[i]) }
+    let p0_col: [f32; 16] = [
+        0.8f32, 0.9f32, 0.7f32, 1.0f32,
+        0.7f32, 0.8f32, 0.6f32, 1.0f32,
+        0.6f32, 0.7f32, 0.5f32, 0.9f32,
+        0.5f32, 0.6f32, 0.4f32, 0.8f32,
+    ]
+    for i in 0u64..16u64 { p0.colors.push(p0_col[i]) }
+    p0.color_components = 4u32
+    let p0_idx: [u16; 6] = [0u16, 1u16, 2u16, 0u16, 2u16, 3u16]
+    for i in 0u64..6u64 { p0.indices_u16.push(p0_idx[i]) }
+    w.add_primitive(mesh_id, p0)?
+
+    let p1 = PrimitiveData.new(mat_ember.to_i32())
+    let p1_pos: [f32; 9] = [
+        0.0f32, 2.0f32, -0.5f32,
+        0.5f32, 2.0f32,  0.5f32,
+        0.0f32, 3.0f32,  0.0f32,
+    ]
+    for i in 0u64..9u64 { p1.positions.push(p1_pos[i]) }
+    let p1_nrm: [f32; 9] = [
+        0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32,
+    ]
+    for i in 0u64..9u64 { p1.normals.push(p1_nrm[i]) }
+    let p1_col3: [f32; 9] = [
+        1.0f32, 0.6f32, 0.2f32,
+        1.0f32, 0.5f32, 0.1f32,
+        1.0f32, 0.9f32, 0.4f32,
+    ]
+    for i in 0u64..9u64 { p1.colors.push(p1_col3[i]) }
+    p1.color_components = 3u32
+    p1.indices_u32.push(0u32)
+    p1.indices_u32.push(1u32)
+    p1.indices_u32.push(2u32)
+    w.add_primitive(mesh_id, p1)?
+
+    let root_node = w.add_node(NodeSpec {
+        name: "root"
+        translation: [10.0f32, 1.0f32, -4.0f32]
+    })?
+    let prop_node = w.add_node(NodeSpec {
+        name: "prop"
+        mesh: mesh_id.to_i32()
+        parent: root_node.to_i32()
+        translation: [0.0f32, 0.5f32, 0.0f32]
+    })?
+    assert prop_node == 1u32
+
+    let glb = w.finish_glb()
+    assert glb.len() >= 28u64
+    assert (glb.len() % 4u64) == 0u64
+    assert read_u32_le_test(glb.view_of(), 0u64) == GLB_MAGIC
+    assert read_u32_le_test(glb.view_of(), 4u64) == 2u32
+    assert read_u32_le_test(glb.view_of(), 8u64).to_u64() == glb.len()
+
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    assert (json_len % 4u64) == 0u64
+    assert read_u32_le_test(glb.view_of(), 16u64) == CHUNK_JSON
+    let bin_hdr = 20u64 + json_len
+    let bin_len = read_u32_le_test(glb.view_of(), bin_hdr).to_u64()
+    assert (bin_len % 4u64) == 0u64
+    assert read_u32_le_test(glb.view_of(), bin_hdr + 4u64) == CHUNK_BIN
+    assert bin_hdr + 8u64 + bin_len == glb.len()
+
+    let doc = parse_glb(glb.view_of())?
+    assert doc.meshes.len() == 1u64
+    assert doc.meshes[0u64].name == "shrine_prop"
+    assert doc.meshes[0u64].primitives.len() == 2u64
+
+    let rp0 = doc.meshes[0u64].primitives[0u64]
+    assert rp0.vertex_count == 4u32
+    assert rp0.indices.len() == 6u64
+    assert rp0.material_index == 0
+    assert rp0.has_normals
+    assert rp0.has_uvs
+    assert rp0.has_colors
+    assert rp0.has_bounds
+    assert std.f32.abs(rp0.min[0u64] + 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(rp0.max[1u64] - 2.0f32) < 1.0e-5f32
+    assert std.f32.abs(rp0.colors[15u64] - 0.8f32) < 1.0e-5f32
+
+    let rp1 = doc.meshes[0u64].primitives[1u64]
+    assert rp1.vertex_count == 3u32
+    assert rp1.indices.len() == 3u64
+    assert rp1.material_index == 1
+    assert rp1.has_colors
+    assert rp1.colors.len() == 12u64
+    assert std.f32.abs(rp1.colors[0u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(rp1.colors[1u64] - 0.6f32) < 1.0e-5f32
+    assert std.f32.abs(rp1.colors[3u64] - 1.0f32) < 1.0e-5f32
+
+    assert doc.materials.len() == 2u64
+    let m0 = doc.materials[0u64]
+    assert m0.name == "foliage_mask"
+    assert m0.alpha_mode == .Mask
+    assert std.f32.abs(m0.alpha_cutoff - 0.35f32) < 1.0e-5f32
+    assert m0.double_sided
+    assert m0.base_color_image == 0
+    assert std.f32.abs(m0.roughness_factor - 0.72f32) < 1.0e-5f32
+
+    let m1 = doc.materials[1u64]
+    assert m1.name == "brazier_ember"
+    assert m1.alpha_mode == .Blend
+    assert m1.double_sided
+    assert std.f32.abs(m1.emissive_factor[0u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(m1.emissive_factor[1u64] - 0.5f32) < 1.0e-5f32
+    assert std.f32.abs(m1.emissive_strength - 4.5f32) < 1.0e-5f32
+
+    assert doc.images.len() == 1u64
+    assert doc.images[0u64].mime_type == "image/png"
+    assert doc.images[0u64].bytes.len() == png.len()
+    for i in 0u64..png.len() {
+        assert doc.images[0u64].bytes[i] == png[i]
+    }
+
+    assert doc.nodes.len() == 2u64
+    assert doc.scene_roots.len() == 1u64
+    assert doc.scene_roots[0u64] == 0u32
+    assert std.f32.abs(doc.nodes[1u64].world_matrix[12u64] - 10.0f32) < 1.0e-5f32
+    assert std.f32.abs(doc.nodes[1u64].world_matrix[13u64] - 1.5f32) < 1.0e-5f32
+    assert std.f32.abs(doc.nodes[1u64].world_matrix[14u64] + 4.0f32) < 1.0e-5f32
+
+    let tris = extract_world_triangles(doc, identity_mat4())
+    assert tris.len() == 3u64
+    assert std.f32.abs(tris[0u64].v0[0u64] - 9.0f32) < 1.0e-4f32
+    assert std.f32.abs(tris[0u64].v0[1u64] - 1.5f32) < 1.0e-4f32
+}
+
+priv fn translation_ibm(tx: f32, ty: f32, tz: f32) -> [f32; 16] {
+    [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        -tx,    -ty,    -tz,    1.0f32,
+    ]
+}
+
+test "GlbWriter writes skinned animated GLB with joint hierarchy, IBM, and idle/walk TRS clips" {
+    let w = GlbWriter.new()
+    let mat_guard = w.add_material(MaterialSpec {
+        name: "guard_tunic"
+        base_color_factor: [0.85f32, 0.72f32, 0.25f32, 1.0f32]
+        metallic_factor: 0.1f32
+        roughness_factor: 0.65f32
+    })?
+
+    let mesh_id = w.add_mesh("guard_body")
+    let prim = PrimitiveData.new(mat_guard.to_i32())
+    let pos: [f32; 12] = [
+        -0.25f32, 0.0f32, 0.0f32,
+         0.25f32, 0.0f32, 0.0f32,
+         0.25f32, 1.6f32, 0.0f32,
+        -0.25f32, 1.6f32, 0.0f32,
+    ]
+    for i in 0u64..12u64 { prim.positions.push(pos[i]) }
+    let nrm: [f32; 12] = [
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+    ]
+    for i in 0u64..12u64 { prim.normals.push(nrm[i]) }
+    let jts: [u16; 16] = [
+        0u16, 0u16, 0u16, 0u16,
+        0u16, 0u16, 0u16, 0u16,
+        1u16, 2u16, 0u16, 0u16,
+        1u16, 2u16, 0u16, 0u16,
+    ]
+    for i in 0u64..16u64 { prim.joints.push(jts[i]) }
+    let wts: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.6f32, 0.4f32, 0.0f32, 0.0f32,
+        0.6f32, 0.4f32, 0.0f32, 0.0f32,
+    ]
+    for i in 0u64..16u64 { prim.weights.push(wts[i]) }
+    let idx: [u16; 6] = [0u16, 1u16, 2u16, 0u16, 2u16, 3u16]
+    for i in 0u64..6u64 { prim.indices_u16.push(idx[i]) }
+    w.add_primitive(mesh_id, prim)?
+
+    let j_root = w.add_node(NodeSpec {
+        name: "hips"
+        translation: [0.0f32, 0.8f32, 0.0f32]
+    })?
+    let j_spine = w.add_node(NodeSpec {
+        name: "spine"
+        parent: j_root.to_i32()
+        translation: [0.0f32, 0.5f32, 0.0f32]
+    })?
+    let j_head = w.add_node(NodeSpec {
+        name: "head"
+        parent: j_spine.to_i32()
+        translation: [0.0f32, 0.35f32, 0.0f32]
+    })?
+
+    let ibms = Vec.with_capacity<f32>(48u64)
+    let m0 = translation_ibm(0.0f32, 0.8f32, 0.0f32)
+    let m1 = translation_ibm(0.0f32, 1.3f32, 0.0f32)
+    let m2 = translation_ibm(0.0f32, 1.65f32, 0.0f32)
+    for i in 0u64..16u64 { ibms.push(m0[i]) }
+    for i in 0u64..16u64 { ibms.push(m1[i]) }
+    for i in 0u64..16u64 { ibms.push(m2[i]) }
+
+    let skin_id = w.add_skin("guard_skin", [j_root, j_spine, j_head], ibms.view_of())?
+    let mesh_node = w.add_node(NodeSpec {
+        name: "guard_mesh"
+        mesh: mesh_id.to_i32()
+        skin: skin_id.to_i32()
+    })?
+    assert mesh_node == 3u32
+
+    let idle = w.add_animation("idle")
+    w.add_anim_channel(
+        idle,
+        j_root,
+        .Translation,
+        [0.0f32, 0.5f32, 1.0f32],
+        [
+            0.0f32, 0.8f32, 0.0f32,
+            0.0f32, 0.84f32, 0.0f32,
+            0.0f32, 0.8f32, 0.0f32,
+        ],
+        .Linear,
+    )?
+    w.add_anim_channel(
+        idle,
+        j_head,
+        .Scale,
+        [0.0f32, 1.0f32],
+        [
+            1.0f32, 1.0f32, 1.0f32,
+            1.02f32, 1.02f32, 1.02f32,
+        ],
+        .Linear,
+    )?
+
+    let walk = w.add_animation("walk")
+    w.add_anim_channel(
+        walk,
+        j_spine,
+        .Rotation,
+        [0.0f32, 0.4f32, 0.8f32],
+        [
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 0.17364818f32, 0.0f32, 0.98480775f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+        .Linear,
+    )?
+
+    let glb = w.finish_glb()
+    let doc = parse_glb(glb.view_of())?
+
+    assert doc.skins.len() == 1u64
+    assert doc.skins[0u64].name == "guard_skin"
+    assert doc.skins[0u64].joints.len() == 3u64
+    assert doc.skins[0u64].joints[0u64] == j_root
+    assert doc.skins[0u64].joints[1u64] == j_spine
+    assert doc.skins[0u64].joints[2u64] == j_head
+    assert doc.skins[0u64].inverse_bind_matrices.len() == 48u64
+    assert std.f32.abs(doc.skins[0u64].inverse_bind_matrices[13u64] + 0.8f32) < 1.0e-5f32
+    assert std.f32.abs(doc.skins[0u64].inverse_bind_matrices[29u64] + 1.3f32) < 1.0e-5f32
+    assert std.f32.abs(doc.skins[0u64].inverse_bind_matrices[45u64] + 1.65f32) < 1.0e-5f32
+
+    let rprim = doc.meshes[0u64].primitives[0u64]
+    assert rprim.has_skin
+    assert rprim.joints.len() == 16u64
+    assert rprim.weights.len() == 16u64
+    assert std.f32.abs(rprim.joints[8u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(rprim.joints[9u64] - 2.0f32) < 1.0e-5f32
+    assert std.f32.abs(rprim.weights[8u64] - 0.6f32) < 1.0e-5f32
+    assert std.f32.abs(rprim.weights[9u64] - 0.4f32) < 1.0e-5f32
+
+    assert doc.nodes[mesh_node.to_u64()].skin == 0
+    assert std.f32.abs(doc.nodes[j_head.to_u64()].world_matrix[13u64] - 1.65f32) < 1.0e-5f32
+
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    let json_slice = glb.view_of()[20u64..(20u64 + json_len)]
+    let bin_start = 20u64 + json_len + 8u64
+    let root = std.json.Cursor.new(json_slice)
+    let anims = root.field("animations")?
+    let a0 = anims.index(0u64)?
+    assert a0.field("name")?.as_str()? == "idle"
+    let a0_ch0 = a0.field("channels")?.index(0u64)?
+    assert a0_ch0.field("target")?.field("node")?.as_u64()? == j_root.to_u64()
+    assert a0_ch0.field("target")?.field("path")?.as_str()? == "translation"
+    let a0_ch1 = a0.field("channels")?.index(1u64)?
+    assert a0_ch1.field("target")?.field("path")?.as_str()? == "scale"
+
+    let a1 = anims.index(1u64)?
+    assert a1.field("name")?.as_str()? == "walk"
+    let a1_ch0 = a1.field("channels")?.index(0u64)?
+    assert a1_ch0.field("target")?.field("node")?.as_u64()? == j_spine.to_u64()
+    assert a1_ch0.field("target")?.field("path")?.as_str()? == "rotation"
+    let sm0 = a1.field("samplers")?.index(0u64)?
+    assert sm0.field("interpolation")?.as_str()? == "LINEAR"
+    let in_acc_i = sm0.field("input")?.as_u64()?
+    let out_acc_i = sm0.field("output")?.as_u64()?
+    let in_acc = root.field("accessors")?.index(in_acc_i)?
+    assert in_acc.field("count")?.as_u64()? == 3u64
+    assert std.f64.abs(in_acc.field("max")?.index(0u64)?.as_f64()? - 0.8) < 1.0e-5
+    let out_acc = root.field("accessors")?.index(out_acc_i)?
+    let out_bv_i = out_acc.field("bufferView")?.as_u64()?
+    let out_bv = root.field("bufferViews")?.index(out_bv_i)?
+    let out_off = bin_start + out_bv.u64_or("byteOffset", 0u64)?
+    assert std.f32.abs(read_f32_le_test(glb.view_of(), out_off + 20u64) - 0.17364818f32) < 1.0e-5f32
+    assert std.f32.abs(read_f32_le_test(glb.view_of(), out_off + 28u64) - 0.98480775f32) < 1.0e-5f32
+}
+
+test "GlbWriter enforces parent-before-child joint topological order and input invariants" {
+    let w = GlbWriter.new()
+    let root = w.add_node(NodeSpec { name: "root" })?
+    let child = w.add_node(NodeSpec { name: "child", parent: root.to_i32() })?
+    let grand = w.add_node(NodeSpec { name: "grand", parent: child.to_i32() })?
+
+    let bad_direct = match (try w.add_skin("bad1", [child, root], [])) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_direct
+
+    let bad_indirect = match (try w.add_skin("bad2", [grand, root], [])) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_indirect
+
+    let bad_dup = match (try w.add_skin("bad3", [root, root], [])) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_dup
+
+    let bad_ibm = match (try w.add_skin("bad4", [root, child], [1.0f32, 0.0f32])) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_ibm
+
+    let anim = w.add_animation("bad_anim")
+    let bad_times = match (try w.add_anim_channel(anim, root, .Translation, [1.0f32, 0.5f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32], .Linear)) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_times
+}
