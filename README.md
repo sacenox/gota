@@ -58,7 +58,7 @@ blood build gota_native_coop_lobby.main --release -o build/coop_lobby
 
 ## Agent Skill
 
-Gota ships a built-in Agent Skill at [`.agents/skills/gota/`](.agents/skills/gota/SKILL.md) with five self-contained cookbooks under [`.agents/skills/gota/references/`](.agents/skills/gota/references/) covering Baku (`ba`) 3D assets, 2D sprites and `gota.ui`, native Linux and Windows 11 desktop builds, `gota.net` co-op lobbies, and audio/visual QA.
+Gota ships a built-in Agent Skill at [`.agents/skills/gota/`](.agents/skills/gota/SKILL.md) with five self-contained cookbooks under [`.agents/skills/gota/references/`](.agents/skills/gota/references/) covering 3D GLB assets, 2D sprites and `gota.ui`, native Linux and Windows 11 desktop builds, `gota.net` co-op lobbies, and audio/visual QA.
 
 Install the skill into any external game repository (Codex, Antigravity, Claude Code, OpenCode, Cursor):
 
@@ -66,7 +66,7 @@ Install the skill into any external game repository (Codex, Antigravity, Claude 
 npx skills add sacenox/gota --skill gota
 ```
 
-Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood toolchain) and the Baku (`ba`) skill/guide (`ba guide`) when authoring 3D assets.
+Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood toolchain). When authoring procedural 3D assets or procedural audio in Blood, pair it with the optional [`anomalyco/baku`](https://github.com/anomalyco/baku) (`ba guide`) and [`anomalyco/blood-sound`](https://github.com/anomalyco/blood-sound) ecosystem companions.
 
 ## Packages & Documentation
 
@@ -91,7 +91,7 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 | [`pkg/native_host`](pkg/native_host) | `gota.native_host` | Native Linux and Windows 11 2D/3D PBR, IBL, SSAO, 5-mip bloom, AgX/PBR Neutral, `ShaderHooks`, `HostCli`, `NetTransport`, and audio executor ([docs/native-host.md](docs/native-host.md)) |
 | [`tools/`](tools/) | `font_gen`, `glb_tools`, `sfx_qa` | Native Blood CLIs for TTF-to-SDF atlases, GLB pivots/manifests/textures/collision export ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)), and WAV mastering/QA |
 | [`web/`](web/) | `shell.js`, `gpu.js`, `glb.js`, `audio.js`, `net.js` | Zero-dependency WebGL2 PBR/2D renderer, glTF 2.0 loader, Web Audio (with IMA-ADPCM decoder), and WebRTC/WebSocket/BroadcastChannel net shell ([docs/boot-game.md](docs/boot-game.md), [docs/api-net.md](docs/api-net.md), [docs/shaders.md](docs/shaders.md)) |
-| [`scripts/`](scripts/) | `test-all.sh`, `build.sh`, `build-windows.ps1`, `new-project.sh`, `sync-web.sh`, `sync-native.sh`, `baku.sh`, `shots.sh`, `bench.sh` | Workspace tests, WASM and Windows 11 `.exe` builds, dual-target project scaffolding, web/native vendor sync, Baku wrapper, headless Chromium screenshots, and GPU/CPU pass profiling |
+| [`scripts/`](scripts/) | `test-all.sh`, `build.sh`, `build-windows.ps1`, `new-project.sh`, `sync-web.sh`, `sync-native.sh`, `shots.sh`, `bench.sh` | Workspace tests, WASM and Windows 11 `.exe` builds, dual-target project scaffolding, web/native vendor sync, headless Chromium screenshots, and GPU/CPU pass profiling |
 
 ## Project Links & License
 

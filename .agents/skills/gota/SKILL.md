@@ -1,6 +1,6 @@
 ---
 name: gota
-description: Build, port, test, and ship 2D and 3D games with the Gota engine in Blood 0.0.30 for WebAssembly (WebGL2, Web Audio, WebRTC) and native Linux/Windows 11 desktop. Use when creating or editing Gota game projects, Baku (`ba`) 3D assets, 2D sprite atlases, SDF fonts, `gota.*` packages, `shaders/*.glsl`, `web/*.js` shells, or multiplayer co-op lobbies. Do not use for non-game Blood apps or Blood compiler work.
+description: Build, port, test, and ship 2D and 3D games with the Gota engine in Blood 0.0.30 for WebAssembly (WebGL2, Web Audio, WebRTC) and native Linux/Windows 11 desktop. Use when creating or editing Gota game projects, 3D GLB assets, 2D sprite atlases, SDF fonts, `gota.*` packages, `shaders/*.glsl`, `web/*.js` shells, or multiplayer co-op lobbies. Do not use for non-game Blood apps or Blood compiler work.
 ---
 
 # Gota
@@ -14,12 +14,11 @@ Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm3
 
 | Never reach for | Use instead |
 | :--- | :--- |
-| Blender GUI or Python (`bpy`, `PIL`, `numpy`, `scipy`) | Baku (`ba`) in Blood for 3D modeling/rigging/baking and Blood `0.0.30` tools |
 | Node, npm, Vite, Three.js, Pixi, React | Zero-dependency `web/{shell,gpu,glb,audio,net}.js` via `scripts/sync-web.sh` |
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
 | Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shadersDir })` and `ShaderHooks.load_dir` |
-| External Python or Node glTF/font/WAV scripts | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
-| Python/`scipy` scripts for procedural SFX, music, or LUFS checks | Optional `anomalyco/blood-sound` `.Git` dependency (see [references/audio-and-qa.md](references/audio-and-qa.md)) |
+| Python or Node scripts for glTF manifests/collision/pivots/textures, fonts, or WAV QA | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
+| Python (`bpy`, `scipy`, `numpy`) scripts for procedural 3D or audio pipelines | Optional `anomalyco/baku` (`ba`, [references/3d-assets.md](references/3d-assets.md)) or `anomalyco/blood-sound` ([references/audio-and-qa.md](references/audio-and-qa.md)) |
 | `#00FF00` chroma-green sprite backgrounds or binary alpha erosion | Pure `#FFFFFF` white background, smooth analytical AA, `2048x2048` atlases, and `fix_alpha_edges` |
 | `//` or `/* */` comments in `.blood`, `.js`, or `.sh` | Zero comments in code and scripts (required shebangs only) |
 | Mocking graphics or networking to claim completion | Live high-res screenshot inspection, `LoopbackNet` `blood test`, and `scripts/bench.sh` |
@@ -109,12 +108,6 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`) after post-processing.
 9. Audio (`emit_audio_mute`, `emit_sound_queue`, `emit_loop_bank`) anywhere in the frame.
 
-### Baku (`ba`) Toolchain & Fork Notes
-
-- Current `ba` (`0.0.0-dev-151` and `sacenox/baku`) compiles scenes with Blood `0.0.28` (`BLOOD=$HOME/.blood/toolchains/v0.0.28/blood`). Invoke `./scripts/baku.sh` inside a `gota` checkout to auto-detect the Blood version `ba` expects, or set `BLOOD` explicitly when calling `ba` directly.
-- `ba run --out` writes `.glb` files with `0600` permissions and exports materials with `doubleSided: true` by default; run `chmod 644 web/assets/*.glb` and control culling via `manifest.json` (`doubleSided`) or `DoubleSidedMode`.
-- Upstream `anomalyco/baku` carries open bugs affecting rigged and morph-target GLBs (`#712` multi-target morph animations, `#713` bone roll, `#714` `MeshVertexLookup` on same-count evaluated meshes). Build `ba` from `https://github.com/sacenox/baku` whenever authoring rigged or multi-morph assets; see [references/3d-baku-assets.md](references/3d-baku-assets.md).
-
 ## Package Map, Tools & Ceilings
 
 ### 13 Pure Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
@@ -182,7 +175,6 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 ./scripts/new-project.sh /path/to/my_game --3d --tag v0.10.4
 ./scripts/sync-web.sh /path/to/my_game/web --tag v0.10.4
 ./scripts/sync-native.sh /path/to/my_game --tag v0.10.4
-./scripts/baku.sh run asset.blood --session s01 --views four_angles --rulers --render build/sheet.png --device GPU --out web/assets/asset.glb && chmod 0644 web/assets/asset.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
@@ -208,7 +200,7 @@ Run every gate before tagging or publishing a Gota game:
 
 | Task | Cookbook |
 | :--- | :--- |
-| 3D Baku modeling/baking, `sacenox/baku` morphs, `glb_tools`, GLB materials, 16-bone rigs | [references/3d-baku-assets.md](references/3d-baku-assets.md) |
+| 3D GLB assets, `glb_tools`, glTF 2.0 materials, 16-bone rigs, optional `anomalyco/baku` | [references/3d-assets.md](references/3d-assets.md) |
 | 2D `#FFFFFF` smooth-AA sprites, `fix_alpha_edges`, `gota.sprite`, `font_gen --strict`, `gota.ui` | [references/2d-sprites-ui.md](references/2d-sprites-ui.md) |
 | Native Linux/Windows 11 vendoring, `HostCli`, `DisplayMode`, WGL 330 Core, shared `shaders/*.glsl` | [references/native-desktop.md](references/native-desktop.md) |
 | Multiplayer `gota.net` bus, codecs, `LoopbackNet` tests, `web/net.js`, LAN codes, Steam seam | [references/multiplayer-net.md](references/multiplayer-net.md) |

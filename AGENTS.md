@@ -8,7 +8,7 @@ Gota provides a code-first, agent-native 2D and 3D game engine framework written
 - `pkg/`: 13 pure Blood runtime packages (`caps: []`, WASM32 + native): `gota.math`, `gota.render`, `gota.sprite`, `gota.font`, `gota.ui`, `gota.rig`, `gota.camera`, `gota.audio`, `gota.physics`, `gota.vfx`, `gota.input`, `gota.gltf`, `gota.net`, plus 4 runtime-loaded native desktop host packages: `gota.window`, `gota.gl`, `gota.audio_out`, `gota.native_host`.
 - `tools/`: three native Blood CLI tools (`caps: [.Fs, .Env, .Process, .Stdio]`): `gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`.
 - `web/`: thin, zero-dependency WebGL2 + Web Audio + networking shell (`shell.js`, `gpu.js`, `glb.js`, `audio.js`, `net.js`).
-- `scripts/`: workspace tests (`test-all.sh`), WASM builds (`build.sh`), Windows native build (`build-windows.ps1`), web and native vendor sync (`sync-web.sh`, `sync-native.sh`), Baku wrapper (`baku.sh`), benchmark (`bench.sh`), and screenshot (`shots.sh`) scripts.
+- `scripts/`: workspace tests (`test-all.sh`), WASM builds (`build.sh`), Windows native build (`build-windows.ps1`), web and native vendor sync (`sync-web.sh`, `sync-native.sh`), benchmark (`bench.sh`), and screenshot (`shots.sh`) scripts.
 - `examples/`: runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `native_triangle`, `native_2d`, `native_3d`).
 - `.agents/skills/gota/`: built-in Agent Skill (`SKILL.md` + five self-contained cookbooks under `references/`).
 
@@ -24,7 +24,7 @@ Gota provides a code-first, agent-native 2D and 3D game engine framework written
 
 ## Engine Guardrails
 
-- Blood for everything: implement simulation, math, camera, rigs, render command encoding, font layout, audio scheduling, 3D modeling/rigging/baking (via Baku), font generation, GLB processing, and audio QA in Blood (`.blood`). Never introduce Python or direct Blender scripts for 3D art or asset pipelines.
+- Blood for engine and asset pipelines: implement simulation, math, camera, rigs, render command encoding, font layout, audio scheduling, font generation, GLB processing (`gota.glb_tools`), and audio QA in Blood (`.blood`). Load standard binary glTF 2.0 (`.glb`) 3D assets from any authoring tool and never introduce Python or Node scripts for asset processing or game runtime.
 - Pure runtime packages: keep all 13 core runtime packages under `pkg/*` at `caps: []` compiling cleanly to native and `wasm32-unknown-unknown` with zero heap churn in frame loops; isolate runtime-loaded OS FFI inside `pkg/{window,gl,audio_out,native_host}`.
 - Thin zero-dependency browser shell: keep `web/*.js` limited to WebGL2 command execution, glTF/GLB buffer upload, WASM linear-memory FFI bridging, raw DOM input forwarding, context-loss recovery, Web Audio playback, and WebRTC/WebSocket/BroadcastChannel bridging. Never put game rules, camera math, picking, animation, or UI layout in JS, and never bake game-specific material hacks into `web/gpu.js` (inject game shaders through shared `shaders/*.glsl` via `bootGame({ shadersDir })`).
 - Visual and hardware verification: visually inspect live Chromium WebGL2 screenshots from `scripts/shots.sh` (or native `--display headless --dump-png`) via `read_file`, verify zero console/WebGL errors, and profile 60 FPS at 1080p with `scripts/bench.sh`.
