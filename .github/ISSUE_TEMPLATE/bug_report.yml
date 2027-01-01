@@ -20,6 +20,7 @@ body:
         - pkg/input (gota.input)
         - pkg/gltf (gota.gltf)
         - pkg/net (gota.net)
+        - pkg/nav (gota.nav)
         - pkg/window (gota.window)
         - pkg/gl (gota.gl)
         - pkg/audio_out (gota.audio_out)

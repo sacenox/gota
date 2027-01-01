@@ -78,7 +78,7 @@ Linux binaries link only `libc.so.6`, `libm`, and `ld-linux`, loading Wayland, X
 
 Windows binaries link only `kernel32` and runtime-load `user32.dll`, `gdi32.dll`, `opengl32.dll`, and `ole32.dll` (zero third-party DLLs or ANGLE binaries).
 
-- WGL OpenGL 3.3 Core: `GlContext.create` upgrades to 3.3 Core via `wglCreateContextAttribsARB`, controls vsync via `wglSwapIntervalEXT`, enables seamless cubemap filtering (`GL_TEXTURE_CUBE_MAP_SEAMLESS`), queries up to 8x anisotropic filtering (`Gl.query_max_anisotropy`), and supports `NativeSurface.Headless` via a hidden Win32 window.
+- WGL OpenGL 3.3 Core: `GlContext.create` upgrades to 3.3 Core via `wglCreateContextAttribsARB`, controls vsync via `wglSwapIntervalEXT`, enables cubemap edge filtering (`GL_TEXTURE_CUBE_MAP_SEAMLESS`), queries up to 8x anisotropic filtering (`Gl.query_max_anisotropy`), and supports `NativeSurface.Headless` via a hidden Win32 window.
 - Automatic shader translation: `Gl.compile_shader` runs `translate_glsl_es300_to_330_core` on desktop GL, rewriting `#version 300 es` to `#version 330 core` and stripping `precision` qualifiers while preserving line numbers. Engine shaders and custom `ShaderHooks` compile unchanged.
 - OpenGL ICD lookup: hardware NVIDIA/AMD/Intel machines load system `opengl32.dll` directly. On headless VMs or CI runners without a hardware ICD, drop Mesa `opengl32.dll` next to the `.exe`, add its directory to `PATH`, or set `GOTA_OPENGL_DLL=C:\path\to\opengl32.dll` (`LoadLibraryExA` with `LOAD_WITH_ALTERED_SEARCH_PATH`).
 - Win32 windowing and audio: supports `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, `WM_INPUT` raw mouse capture, UTF-16 clipboard, and shared-mode event-driven WASAPI (`--audio wasapi` or `auto`).
@@ -116,7 +116,7 @@ Author custom GLSL ES 3.00 snippets once under `web/shaders/` and load them on W
 
 Load on browser with `bootGame({ shadersDir: 'shaders' })` (parallel fetch, skips `404`) and on native with `ShaderHooks.load_dir(dir)?` passed to `Renderer3D.create_with_shaders` or `Renderer2D.create_with_shaders`.
 
-Validate custom GLSL inside `blood test` without opening a window:
+Validate custom GLSL inside `blood test` without opening a window (saves and restores any active EGL/WGL context via `GlContext.save_current()` / `SavedGlContext.restore()`):
 
 ```blood
 let hooks = gota.native_host.ShaderHooks.load_dir("web/shaders")?

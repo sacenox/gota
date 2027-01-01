@@ -1,6 +1,6 @@
-# glTF 2.0, Collision Binary, and `glb_tools` Reference
+# glTF 2.0, `gota.rig`, Collision Binary, and `glb_tools` Reference
 
-`pkg/gltf` (`caps: []`), `pkg/physics/collision_io.blood` (`caps: []`), and `tools/glb_tools` form a shared pure-Blood asset pipeline used across WASM games, native hosts, and offline build tools.
+`pkg/gltf` (`caps: []`), `pkg/rig` (`caps: []`), `pkg/physics/collision_io.blood` (`caps: []`), `pkg/nav` (`caps: []`), and `tools/glb_tools` form a shared pure-Blood asset pipeline across WASM games, native hosts, and offline build tools.
 
 ## `gota.gltf` Parser (`pkg/gltf`, `caps: []`)
 
@@ -68,3 +68,33 @@ Resizes and re-encodes embedded GLB textures to power-of-two bounds to shrink do
 ```bash
 blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
 ```
+
+### `rig` (`.grig` + `.blood`)
+
+Extracts a GLB skin (`--skin 0` default) and all embedded animation clips with automatic glTF durations into a compact `.grig` binary (`GRIG_MAGIC = 0x47495247`, `GRIG_VERSION = 1`) and/or a zero-comment `caps: []` Blood module:
+
+```bash
+blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
+```
+
+Generated Blood modules export `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, per-clip index and duration constants (`<NAME>_CLIP_<CLIP>`, `<NAME>_CLIP_<CLIP>_DURATION`, `<NAME>_CLIP_DURATIONS`), and embedded `<NAME>_DATA: [u8; N]` bytes loadable with `gota.rig.load_rig_bin`.
+
+### `nav` (`.gnav` + `.blood`)
+
+Bakes a multi-level convex-polygon `gota.nav` navigation mesh from a `.glb`, scene `.json`, or `.gcol` file into `.gnav` and/or zero-comment `caps: []` `.blood`:
+
+```bash
+blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game
+```
+
+See [docs/api-nav.md](api-nav.md) for all voxelizer flags (`--radius`, `--height`, `--max-slope`, `--step-height`, `--cell-size`, `--cell-height`, `--scale`) and runtime `gota.nav` query APIs.
+
+## `gota.rig` Clip Auto-Duration, Looping & `.grig` Loading (`pkg/rig`, `caps: []`)
+
+| Symbol | Behavior |
+| :--- | :--- |
+| `list_clips(glb_bytes) -> Vec<ClipInfo> fails { RigError }` | Lists every animation clip in a `.glb` with its `name`, computed `duration` (from glTF sampler input timestamps), and `channel_count` |
+| `Skeleton.read_clip_auto(glb_bytes, name) -> AnimClip fails { RigError }` | Reads a named clip directly from a `.glb` without hand-specifying `duration` or `key_count` (`read_clip_by_index` selects by 0-based animation index) |
+| `SampleWrap` (`Clamp`, `Loop`) | Controls pose evaluation at clip boundaries: `SampleWrap.Clamp` clamps `phase` to `[0, 1]`, while `SampleWrap.Loop` wraps `phase` modulo `1.0` and interpolates across the seam between last and first keys |
+| `eval_pose_slices_wrap` / `eval_pose_slices_loop` / `eval_pose_loop` / `blend_pose_slices_wrap` / `blend_pose_loop` | Zero-alloc skinning and cross-fade evaluators supporting `SampleWrap.Loop` for continuous cyclic walk/run/idle loops |
+| `load_rig_bin(bytes) -> LoadedRig fails { RigError }` / `encode_rig_bin(skel, clips, clip_names)` | Decodes or encodes `.grig` binaries into `LoadedRig { skeleton, clips, clip_names }` with `LoadedRig.clip_count()` and `LoadedRig.find_clip(name)` |

@@ -8,6 +8,7 @@
 - `MAX_POINT_LIGHTS: u32 = 16`, `POINT_LIGHT_STRIDE: u64 = 8`
 - `MAX_POINT_LIGHTS_2D: u32 = 32`, `POINT_LIGHT_2D_STRIDE: u64 = 8`, `SPRITE_2D_STRIDE: u64 = 20`
 - `VERT_STRIDE: u64 = 10` (`pos3, norm3, col3, mat1`), `VERT_UV_STRIDE: u64 = 12` (`+ uv2`), `UI_SPRITE_STRIDE: u64 = 16`
+- `SKINNED_BONES_PER_POSE: u64 = 16`, `SKINNED_INSTANCE_STRIDE: u64 = 24`, `SKINNED_POSE_STRIDE: u64 = 256` (`16 * 16` floats per pose row)
 
 ### Draw & Blend Flags
 
@@ -36,10 +37,10 @@
 `web/gpu.js` executes commands strictly in emitted order within each `step(...)` call:
 
 1. Optional mesh uploads (`MeshBuilder.finish` / `finish_uv`): upload static meshes once (`s.uploaded == 0`), or dynamic VFX meshes each frame. Re-upload after `reset_gpu_uploads` on `webglcontextrestored`.
-2. Optional shadow pass (`emit_shadow_pass`): binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_asset` / `emit_draw_asset_instanced` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
+2. Optional shadow pass (`emit_shadow_pass`): binds the 2048px directional shadow FBO. Subsequent `emit_draw_mesh` / `emit_draw_asset` / `emit_draw_skinned_asset` / `emit_draw_asset_instanced` / `emit_draw_skinned_instanced*` commands render depth only (honoring `alphaMode: "MASK"` cutouts).
 3. Main scene clear (`emit_clear`): ends any active shadow pass, binds the HDR `sceneFbo`, and clears color + depth.
 4. Camera and environment (`emit_camera`, `emit_skybox`, `emit_environment`, `emit_lights`, `emit_point_lights`): emit `emit_camera` before `emit_skybox` and 3D draws so `uViewProj` and `uInvViewProj` match the active view. `emit_skybox` and `emit_environment` compose independently of order and automatically drive the 5-mip prefiltered IBL cubemap plus Lagarde/de Rousiers AO specular occlusion.
-5. Opaque and alpha-blended 3D draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`): draw opaque geometry before transparent/VFX meshes.
+5. Opaque and alpha-blended 3D draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_skinned_instanced_asset`): draw opaque geometry before transparent/VFX meshes.
 6. Optional SSAO and world-lit viewmodel pass: emit `emit_ssao_default` or `emit_ssao` before `emit_clear_depth` so ground contact shadows capture world depth before depth clear; then emit `emit_clear_depth`, `emit_camera` with `make_viewmodel_camera_world(...)`, and `emit_draw_asset` with `viewmodel_local_to_world(...)`.
 7. Post-process configuration and composite (`emit_outline_config`, `emit_post_grade`, `emit_tonemap`, `emit_post_process`): emit `emit_outline_config`, `emit_post_grade`, and `emit_tonemap` before `emit_post_process` (or before the first `emit_ui_quads`/`emit_ui_sprites`, which auto-triggers `postComposite` if `emit_post_process` did not run yet).
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`): executes directly on the swapchain after 3D/2D post-processing in exact emitted order.
@@ -80,6 +81,11 @@ Create a fresh writer per frame via `CmdWriter.new()` and return `w.cmd_len.to_u
 - `emit_draw_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading)`: draws static GLB asset `0..127` (`0` works as a valid asset ID, independent of texture slot `0`; `part_mask = 0xffffffff` draws all parts, or combine `ASSET_<NAME>_PART_<NODE>` bitmasks emitted by `gota.glb_tools gen-manifest`).
 - `emit_draw_skinned_asset(mut cmd, mut data, asset_id, part_mask, flags, model: Mat4, tint_r, tint_g, tint_b, tint_a, em_r, em_g, em_b, shading, bones: [Mat4], bone_count: u32)`: draws up to `16`-bone GPU-skinned GLB asset.
 - `push_instance(mut data, tx, ty, tz, yaw, sx, sy, sz, shading, r, g, b, em_boost) -> bool` + `emit_draw_asset_instanced(mut cmd, asset_id, instance_count, flags, data_off)`: draws instanced GLB meshes.
+- Instanced GPU skinning (`CMD_DRAW_SKINNED_INSTANCED`, opcode `29`): draws animated character crowds in one instanced draw per GLB part in both PBR and shadow (`OPAQUE` and `MASK`) passes, sampling a shared `64 x pose_count` `RGBA32F` bone palette texture (`uBoneTex`) bound to texture unit `7`:
+  - `SkinnedInstance`: `@repr(C)` 24-float record `{ model: Mat4, tint_r, tint_g, tint_b, tint_a, pose_slot: u32, em_boost, shading, pad }` (`SkinnedInstance.new(model, pose_slot)` and `EMPTY_SKINNED_INSTANCE`).
+  - `write_skinned_pose(mut bone_palettes: [f32], pose_slot: u32, bones: [Mat4], bone_count: u32) -> bool`: packs up to `16` bone matrices into `bone_palettes[pose_slot * 256 ..]`, filling unused bone slots with identity.
+  - `emit_draw_skinned_instanced_asset(mut cmd, mut data, asset_id, part_mask, flags, instances: [SkinnedInstance], instance_count, bone_palettes: [f32], pose_count)`: copies instances and bone palette rows into `data` and emits `CMD_DRAW_SKINNED_INSTANCED`.
+  - Low-level streaming helpers `push_skinned_instance(mut data, inst) -> bool`, `push_skinned_pose(mut data, bones, bone_count) -> bool`, and `emit_draw_skinned_instanced(mut cmd, asset_id, part_mask, flags, instance_count, instance_off, pose_count, palette_off)` allow sharing one uploaded palette offset across shadow and main passes so the GPU skips duplicate `uBoneTex` uploads.
 
 ### Procedural `MeshBuilder`
 

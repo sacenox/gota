@@ -102,7 +102,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 2. Optional `emit_shadow_pass` followed by shadow-casting mesh/asset draws.
 3. `emit_clear` (ends any shadow pass and binds the HDR scene FBO).
 4. Camera and lighting: `emit_camera` (or `emit_camera_2d`), `emit_skybox`, `emit_environment` (automatically drives the 5-mip prefiltered IBL cubemap + Lagarde AO specular occlusion on GLBs), `emit_lights`, `emit_point_lights` (or `emit_light2d_ambient`, `emit_point_lights_2d`).
-5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`), then alpha-blended VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically (falling back to `dFdx`/`dFdy` when absent) and sample with up to 8x anisotropic filtering on WebGL2 and native GLES/WGL.
+5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_skinned_instanced_asset`), then alpha-blended VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically (falling back to `dFdx`/`dFdy` when absent) and sample with up to 8x anisotropic filtering on WebGL2 and native GLES/WGL.
 6. Optional SSAO and world-lit FPS viewmodel pass: emit `emit_ssao_default()` (or `emit_ssao(strength, radius, bias)`) before `emit_clear_depth` so ground contact shadows capture world depth and skip viewmodel pixels; then emit `emit_clear_depth`, `emit_camera(make_viewmodel_camera_world(...))`, `emit_draw_asset(viewmodel_local_to_world(...))`.
 7. `emit_outline_config`, `emit_post_grade`, and optional `emit_tonemap(TONEMAP_ACES | TONEMAP_AGX | TONEMAP_PBR_NEUTRAL)` strictly before `emit_post_process` (5-mip Jimenez bloom pyramid; first `emit_ui_quads` / `emit_ui_sprites` auto-triggers 2D/3D post-composite if `emit_post_process` did not run).
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`) after post-processing.
@@ -110,16 +110,16 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 
 ## Package Map, Tools & Ceilings
 
-### 13 Pure Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
+### 14 Pure Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
 
 | Package | Role |
 | :--- | :--- |
 | `gota.math` | `Vec2`/`Vec3`/`Mat4`/`Quat`, rays, AABB intersections, easing, springs |
-| `gota.render` | `CmdWriter`, `MeshBuilder`, 2D/3D/UI/audio linear-memory command opcodes |
+| `gota.render` | `CmdWriter`, `MeshBuilder`, 2D/3D/UI/audio opcodes, `CMD_DRAW_SKINNED_INSTANCED` |
 | `gota.sprite` | `SpriteBatch`, `Tilemap2D` autotiling, `Anim2D`, `DecalRing2D` |
 | `gota.font` | SDF font measurement, optical `text_y_centered`, straight and rotated text |
 | `gota.ui` | `UiRect` layout combinators, buttons, sliders, toggles, `TextInputState`, minimaps |
-| `gota.rig` | Zero-alloc GLB GPU skinning, FK evaluation, TRS and morph clip blending |
+| `gota.rig` | Zero-alloc GLB GPU skinning, FK evaluation, auto-duration/looping clips, `.grig` loader |
 | `gota.camera` | `Camera2D`, `OrbitCamera`, `IsoFollowCamera`, `ChaseOrbitCamera`, `FpsCamera`, viewmodels |
 | `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization, `LoopBank`, pure `caps: []` PCM16/IMA-ADPCM WAV encoders |
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, sphere and FPS capsule |
@@ -127,6 +127,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.input` | Physical scancode bitmask, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
 | `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials) and world-triangle extractor |
 | `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, bit/byte/quantized codecs, `SnapshotRing`, `LoopbackNet` |
+| `gota.nav` | Multi-level 3D convex-polygon NavMesh, `.gnav` loader, funnel pathfinding, raycast, flow fields, crowd steering |
 
 ### 4 Vendored Native Host Packages & 3 CLI Tools
 
@@ -137,7 +138,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.audio_out` | `[.Fs, .Scheduler]` runtime-loaded PipeWire/PulseAudio, ALSA, WASAPI, Null mixer, PCM/IMA-ADPCM WAV codec |
 | `gota.native_host` | `[.Env, .Fs, .Net, .Scheduler]` native `Renderer2D`/`Renderer3D`, `ShaderHooks`, `InputBridge`, `HostCli`, `NetTransport` |
 | `gota.font_gen` | CLI generating R8 SDF `.png` + `.blood` `FontAtlas` from `.ttf` (`--strict` hairline guard) |
-| `gota.glb_tools` | CLI for `collision`, `gen-manifest`, `pivots`, `pivots-pack`, `optimize-textures` |
+| `gota.glb_tools` | CLI for `collision`, `gen-manifest`, `pivots`, `pivots-pack`, `optimize-textures`, `rig`, `nav` |
 | `gota.sfx_qa` | CLI for WAV mastering/QA (`check [--loop]` across PCM16/PCM24/f32/IMA-ADPCM, `synth-click`) |
 
 ### Verified Engine Ceilings
@@ -145,9 +146,9 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | Subsystem | Hard limits |
 | :--- | :--- |
 | Render buffers | `CMD_CAPACITY = 16384`, `DATA_CAPACITY = 262144`, `IDX_CAPACITY = 131072` |
-| 3D slots & shadows | `64` procedural meshes, `128` GLB assets (`0..127`; ID `0` works independently of texture slot `0`), `32` texture slots (`0` font/solid, `1..31` user), `16` 3D point lights, `16` skin/FK bones per draw, `4` morph targets, single `2048px` shadow map |
+| 3D slots & shadows | `64` procedural meshes, `128` GLB assets (`0..127`; ID `0` works independently of texture slot `0`), `32` texture slots (`0` font/solid, `1..31` user), `16` 3D point lights, `16` skin/FK bones per pose (single or instanced `RGBA32F` palette on unit `7`), `4` morph targets, single `2048px` shadow map |
 | 2D slots | `32` 2D point lights, `2048` sprites per `SpriteBatch`, `4096` tilemap cells, `256` 2D decals |
-| Audio, VFX & Net | `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `24576` B wire buffers |
+| Nav, Audio, VFX & Net | `6` verts/nav poly, `8` flow-field goals, `256` nav grid dim; `32` sound events, `64` sound cues, `8` loop voices, `256` particles, `64` ribbon points, `64` 3D decals, `8` net peers, `24576` B wire buffers |
 
 ## Exact Commands
 
@@ -179,6 +180,8 @@ blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood 
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
 blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
+blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
+blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game
 blood run gota.font_gen.main -- --ttf font.ttf --out-png web/textures/font-sdf.png --out-blood game/font_data.blood --namespace my_game --strict
 blood run gota.sfx_qa.main -- check web/audio/*.wav
 blood run gota.sfx_qa.main -- check --loop web/audio/ambience.wav
@@ -200,7 +203,7 @@ Run every gate before tagging or publishing a Gota game:
 
 | Task | Cookbook |
 | :--- | :--- |
-| 3D GLB assets, `glb_tools`, glTF 2.0 materials, 16-bone rigs, optional `anomalyco/baku` | [references/3d-assets.md](references/3d-assets.md) |
+| 3D GLB assets, `glb_tools`, materials, instanced skinning, `gota.rig`, `gota.nav`, optional `baku` | [references/3d-assets.md](references/3d-assets.md) |
 | 2D `#FFFFFF` smooth-AA sprites, `fix_alpha_edges`, `gota.sprite`, `font_gen --strict`, `gota.ui` | [references/2d-sprites-ui.md](references/2d-sprites-ui.md) |
 | Native Linux/Windows 11 vendoring, `HostCli`, `DisplayMode`, WGL 330 Core, shared `shaders/*.glsl` | [references/native-desktop.md](references/native-desktop.md) |
 | Multiplayer `gota.net` bus, codecs, `LoopbackNet` tests, `web/net.js`, LAN codes, Steam seam | [references/multiplayer-net.md](references/multiplayer-net.md) |

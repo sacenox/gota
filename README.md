@@ -5,15 +5,14 @@
   <a href="https://github.com/sacenox/gota/releases"><img src="https://img.shields.io/github/v/release/sacenox/gota?style=flat-square&color=c9121e" alt="Release"></a>
 </p>
 
-Gota provides 2D and 3D game engine packages written in [Blood](https://github.com/anomalyco/blood) (`0.0.30`) that run on WebAssembly (`wasm32-unknown-unknown`) with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell (`web/`) and natively on Linux (Wayland, X11, and Headless via runtime-loaded EGL 1.5, GLES 3.0, PipeWire/PulseAudio/ALSA) and Windows 11 (`x86_64-pc-windows-msvc` via runtime-loaded Win32, WGL OpenGL 3.3 Core, WASAPI, and Winsock2 TCP/UDP networking). All 13 core runtime packages under `pkg/` declare `caps: []` and run under `blood test` without a GPU.
+Gota provides 2D and 3D game engine packages written in [Blood](https://github.com/anomalyco/blood) (`0.0.30`) that run on WebAssembly (`wasm32-unknown-unknown`) with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell (`web/`) and natively on Linux (Wayland, X11, and Headless via runtime-loaded EGL 1.5, GLES 3.0, PipeWire/PulseAudio/ALSA) and Windows 11 (`x86_64-pc-windows-msvc` via runtime-loaded Win32, WGL OpenGL 3.3 Core, WASAPI, and Winsock2 TCP/UDP networking). All 14 core runtime packages under `pkg/` declare `caps: []` and run under `blood test` without a GPU.
 
 ## Status & Limitations
 
 - Pre-alpha (`v0.10.4`) targeting Blood `0.0.30`; APIs still shift between minor releases.
 - Ships a browser WebGL2 shell (`web/`) and native Linux and Windows 11 hosts (`pkg/native_host` + `pkg/{window,gl,audio_out}`) with zero third-party link-time dependencies; macOS remains unplanned for now.
 - Ships no visual scene editor by design; games define scenes, UI layout, and asset manifests in Blood code.
-- Current renderer ceilings: 16 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per draw, and a single 2048px directional shadow map.
-- No pathfinding (`gota.nav`) package yet.
+- Current renderer ceilings: 16 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per pose (single or instanced crowd draws), and a single 2048px directional shadow map.
 
 ## Games Built with Gota
 
@@ -77,7 +76,7 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 | [`pkg/sprite`](pkg/sprite) | `gota.sprite` | Sorted 2D sprite batcher, autotiled tilemaps, flipbook animation, decal ring ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/font`](pkg/font) | `gota.font` | SDF font atlas measurement, optical cap-height centering, rotated text ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/ui`](pkg/ui) | `gota.ui` | Rect layout combinators and immediate-mode buttons, sliders, toggles, `TextInput`, minimaps ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
-| [`pkg/rig`](pkg/rig) | `gota.rig` | Zero-alloc GLB skinning, FK evaluation, and TRS/morph clip blending |
+| [`pkg/rig`](pkg/rig) | `gota.rig` | Zero-alloc GLB skinning, FK evaluation, auto-duration/looping clips, `.grig` binary loading ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
 | [`pkg/camera`](pkg/camera) | `gota.camera` | `Camera2D`, `OrbitCamera`, `IsoFollowCamera`, `ChaseOrbitCamera`, `FpsCamera`, viewmodels ([docs/api-camera.md](docs/api-camera.md)) |
 | [`pkg/audio`](pkg/audio) | `gota.audio` | Cooldown/jitter sound queue, 3D spatial attenuation, `LoopBank`, pure-Blood PCM16/IMA-ADPCM WAV encoders ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/physics`](pkg/physics) | `gota.physics` | 120 Hz fixed clock, 2D tile-grid/spatial-hash/CCD, 3D BVH, sphere and FPS capsule solvers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
@@ -85,11 +84,12 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 | [`pkg/input`](pkg/input) | `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`), sub-frame `pressed_mask`, gamepad deadzone, Pointer Lock deltas, coyote/jump timers ([docs/api-ui-vfx.md](docs/api-ui-vfx.md)) |
 | [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser and world-triangle extractor ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
 | [`pkg/net`](pkg/net) | `gota.net` | Pure `caps: []` transport-agnostic `NetInbox`/`NetOutbox` bus, bit/byte/quantized codecs, `SnapshotRing`, and `LoopbackNet` simulator ([docs/api-net.md](docs/api-net.md)) |
+| [`pkg/nav`](pkg/nav) | `gota.nav` | Pure `caps: []` multi-level 3D convex-polygon NavMesh, funnel pathfinding, raycasting, flow fields, `.gnav` loader, and crowd steering ([docs/api-nav.md](docs/api-nav.md)) |
 | [`pkg/window`](pkg/window) | `gota.window` | Standalone runtime-loaded Linux (Wayland HiDPI, X11) and Windows 11 (Win32) windowing with `DisplayMode`, pointer capture, cursor shapes, and clipboard |
 | [`pkg/gl`](pkg/gl) | `gota.gl` | Standalone runtime-loaded Linux EGL 1.5 + GLES 3.0 and Windows 11 WGL OpenGL 3.3 Core loader with automatic GLSL ES 3.00 to 330 Core translation |
 | [`pkg/audio_out`](pkg/audio_out) | `gota.audio_out` | Standalone runtime-loaded Linux (PipeWire/PulseAudio, ALSA), Windows 11 (WASAPI), and Null mixer with pure-Blood PCM/float32/IMA-ADPCM WAV decoder |
 | [`pkg/native_host`](pkg/native_host) | `gota.native_host` | Native Linux and Windows 11 2D/3D PBR, IBL, SSAO, 5-mip bloom, AgX/PBR Neutral, `ShaderHooks`, `HostCli`, `NetTransport`, and audio executor ([docs/native-host.md](docs/native-host.md)) |
-| [`tools/`](tools/) | `font_gen`, `glb_tools`, `sfx_qa` | Native Blood CLIs for TTF-to-SDF atlases, GLB pivots/manifests/textures/collision export ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)), and WAV mastering/QA |
+| [`tools/`](tools/) | `font_gen`, `glb_tools`, `sfx_qa` | Native Blood CLIs for TTF-to-SDF atlases, GLB pivots/manifests/textures/collision/rig/nav export ([docs/api-gltf-tools.md](docs/api-gltf-tools.md), [docs/api-nav.md](docs/api-nav.md)), and WAV mastering/QA |
 | [`web/`](web/) | `shell.js`, `gpu.js`, `glb.js`, `audio.js`, `net.js` | Zero-dependency WebGL2 PBR/2D renderer, glTF 2.0 loader, Web Audio (with IMA-ADPCM decoder), and WebRTC/WebSocket/BroadcastChannel net shell ([docs/boot-game.md](docs/boot-game.md), [docs/api-net.md](docs/api-net.md), [docs/shaders.md](docs/shaders.md)) |
 | [`scripts/`](scripts/) | `test-all.sh`, `build.sh`, `build-windows.ps1`, `new-project.sh`, `sync-web.sh`, `sync-native.sh`, `shots.sh`, `bench.sh` | Workspace tests, WASM and Windows 11 `.exe` builds, dual-target project scaffolding, web/native vendor sync, headless Chromium screenshots, and GPU/CPU pass profiling |
 

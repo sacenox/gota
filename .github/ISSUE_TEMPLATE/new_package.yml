@@ -1,12 +1,12 @@
 name: New Package Proposal
-description: Propose a new pure-Blood `gota.*` package (e.g., nav, terrain, dialogue, save)
+description: Propose a new pure-Blood `gota.*` package (e.g., terrain, dialogue, save)
 labels: ["package", "roadmap"]
 body:
   - type: input
     id: package_name
     attributes:
       label: Proposed Package Namespace
-      placeholder: "gota.nav"
+      placeholder: "gota.terrain"
     validations:
       required: true
   - type: textarea

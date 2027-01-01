@@ -1,4 +1,4 @@
-# 3D GLB Assets, `gota.glb_tools`, Materials, and `gota.rig`
+# 3D GLB Assets, `gota.glb_tools`, Materials, `gota.rig`, Instanced Skinning, and `gota.nav`
 
 Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, including Blender, Blockbench, Baku (`ba`), procedural Blood generators, or existing `.glb` libraries. Process manifests, collision meshes, pivots, and embedded textures with `gota.glb_tools` so browser WebGL2 and native hosts consume identical assets.
 
@@ -42,6 +42,22 @@ Clamp embedded GLB base/normal and metallic-roughness textures to power-of-two b
 blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
 ```
 
+### 5. Rig Baking (`rig` -> `.grig` + `.blood`)
+
+Bake a GLB skin (`--skin 0`) and all embedded clips (auto-computed glTF durations) into a `.grig` binary (`GRIG_MAGIC`) and/or a zero-comment `caps: []` `.blood` module exporting clip index/duration constants and `<NAME>_DATA`:
+
+```bash
+blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
+```
+
+### 6. NavMesh Baking (`nav` -> `.gnav` + `.blood`)
+
+Voxelize a `.glb`, scene `.json`, or `.gcol` file into a multi-level convex-polygon `.gnav` binary and/or `caps: []` `.blood` module (`NAV_POLY_COUNT`, `NAV_LAYER_COUNT`, `NAV_BIN_BYTES`, `load_nav()`):
+
+```bash
+blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game --radius 0.45 --height 2.0 --max-slope 45.0 --step-height 0.45
+```
+
 ## glTF 2.0 Material & Rendering Rules
 
 Both `web/gpu.js` and `pkg/native_host` (`Renderer3D`) enforce identical glTF 2.0 material semantics:
@@ -59,12 +75,19 @@ Both `web/gpu.js` and `pkg/native_host` (`Renderer3D`) enforce identical glTF 2.
 
 Export MikkTSpace `TANGENT` attributes whenever a model carries a `normalTexture`, and inspect parsed primitives directly with `gota.gltf.parse_glb` (`Primitive.has_tangents`, `Primitive.morph_targets`).
 
-## Skeletal Rigging Ceilings (`gota.rig`)
+## Skeletal Rigging (`gota.rig`) & Instanced GPU Skinning (`CMD_DRAW_SKINNED_INSTANCED`)
 
-- Hard GPU skinning limit: `MAX_SKIN_JOINTS = 16` (`MAX_FK_JOINTS = 16`) bones per skinned draw (`emit_draw_skinned_asset`). Split larger characters or collapse non-deforming helper bones before export.
-- Morph limit: `MAX_MORPH_TARGETS = 4` per primitive.
-- Zero-alloc runtime evaluation: store fixed `[Mat4; 16]` bone palettes in `@repr(C)` `State` and call `Skeleton.eval_pose_slices` and `Skeleton.blend_pose_slices` in `step`.
+- Hard skinning ceiling: `MAX_SKIN_JOINTS = 16` (`MAX_FK_JOINTS = 16`) bones per pose and `MAX_MORPH_TARGETS = 4` per primitive.
+- Auto-duration clips, looping, and `.grig`: inspect clips with `gota.rig.list_clips(glb_bytes)`, load clips directly without hand-specifying durations via `Skeleton.read_clip_auto(glb_bytes, name)` or `read_clip_by_index`, evaluate cyclic loops with `SampleWrap.Loop` (`eval_pose_slices_wrap`, `eval_pose_slices_loop`, `eval_pose_loop`, `blend_pose_loop`), and decode baked `.grig` binaries via `gota.rig.load_rig_bin(bytes) -> LoadedRig` (`clip_count()`, `find_clip(name)`).
+- Zero-alloc single draws: store fixed `[Mat4; 16]` palettes in `@repr(C)` `State` and call `eval_pose_slices` / `blend_pose_slices` into `emit_draw_skinned_asset`.
+- Instanced crowd skinning (`CMD_DRAW_SKINNED_INSTANCED`): pack up to `N` shared animated poses into a flat `[f32]` buffer (`N * 256` floats) via `gota.render.write_skinned_pose(mut bone_palettes, pose_slot, bones, bone_count)`, fill `[SkinnedInstance]` records (`SkinnedInstance.new(model, pose_slot)` with optional `tint_*`, `em_boost`, `shading`), and call `w.emit_draw_skinned_instanced_asset(mut cmd, mut data, asset_id, part_mask, flags, instances, count, bone_palettes, pose_count)`. Both WebGL2 and native `Renderer3D` sample an `RGBA32F` `uBoneTex` on texture unit `7` across PBR and shadow (`OPAQUE` + `MASK`) passes.
 - Pure parser: `gota.gltf.parse_glb(bytes)` runs in `caps: []` code and exposes `GlbDocument`, `Primitive.tangents`, `Primitive.min`/`max`, `Primitive.morph_targets`, and `extract_world_triangles(doc, root_xform)`.
+
+## Multi-Level 3D Navigation (`gota.nav`, `caps: []`)
+
+- Load baked `.gnav` binaries with `gota.nav.load_nav_bin(bytes)` (or embedded `load_nav()` from `glb_tools nav`), and allocate reusable scratch buffers once with `NavQueryScratch.for_mesh(nav)` and `NavFlowField.for_mesh(nav)` for zero-alloc queries.
+- Point & path queries: `find_nearest_point(nav, pos, max_dist)` resolves stacked floors/bridges by 3D distance; `find_path` and `find_path_partial` run polygon A* + funnel string-pulling into caller-owned `[Vec3]`; `nav_raycast` detects mesh boundary hits; `random_reachable_point` samples area-weighted reachable positions deterministically.
+- Crowd flow & steering: call `build_flow_field(nav, goals, mut field)` (up to `8` simultaneous goals), sample unit steering directions with `sample_flow_direction(nav, field, pos)`, and step agents with 3D-layered separation and navmesh clamping via `steer_crowd_agent(...)` or `constrain_to_nav(nav, prev_pos, next_pos)`.
 
 ## Optional Procedural 3D Authoring: `anomalyco/baku` (`ba`)
 

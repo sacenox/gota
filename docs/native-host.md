@@ -137,7 +137,7 @@ Create either renderer on an active `gota.gl.Gl` context and call `destroy(gl)` 
 | Call | Purpose |
 | :--- | :--- |
 | `Renderer2D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 2D sprite, normal-map lighting, shadow pre-pass, bloom, post, and UI pipelines |
-| `Renderer3D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 3D PBR, 2048px directional shadow, `MASK` cutout shadow, skybox, bloom, outline, post, and UI pipelines |
+| `Renderer3D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 3D PBR, instanced GPU skinning (`CMD_DRAW_SKINNED_INSTANCED`, `RGBA32F` `uBoneTex` on unit `7`), 2048px directional shadow, `MASK` cutout shadow, skybox, bloom, outline, post, and UI pipelines |
 | `r.resize(gl, w, h)` | Rebuilds scene and half-resolution bloom FBOs when framebuffer dimensions change |
 | `r.upload_texture_png(gl, tex_id, bytes, opts)` | Decodes PNG or baseline JPEG via `decode_image`; `TextureOptions { normal: true }` disables premultiplication and enables `fix_alpha_edges_rgba` automatically, while SDF fonts use `TextureOptions { format: .SdfR8, premultiply_alpha: false }` |
 | `r3d.load_manifest_dir(gl, base_dir, manifest_rel)` | Loads GLB assets from `manifest.json` (`id` `0..127`; `0` works independently of texture slot `0`), honoring explicit `doubleSided` fields |
@@ -169,6 +169,8 @@ let hooks = gota.native_host.ShaderHooks.load_dir("web/shaders")?
 gota.native_host.validate_shader_hooks_3d(hooks)?
 gota.native_host.validate_shader_hooks_2d(hooks)?
 ```
+
+Both `validate_shader_hooks_3d` (which compiles world, static/instanced/skinned/skinned-instanced GLB, and post shaders) and `validate_shader_hooks_2d` save and restore any active Linux EGL or Windows WGL context via `GlContext.save_current()` and `SavedGlContext.restore(...)` without terminating a shared EGL display, so calling them while a window or offscreen renderer context remains active leaves the caller's context intact (`GlContext.make_current()` also rebinds any context explicitly).
 
 ## Window Decorations, Display Modes, Input, and HiDPI
 
