@@ -285,8 +285,10 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
     return src !== undefined ? (textures[src] ?? null) : null;
   };
 
-  const materials = (gltf.materials ?? []).map(mat => {
+  const materials = (gltf.materials ?? []).map((mat, materialId) => {
     const pbr = mat.pbrMetallicRoughness ?? {};
+    const rawFlags = mat.extras && typeof mat.extras === 'object' ? Number(mat.extras.gotaMaterialFlags) : 0;
+    const materialFlags = Number.isFinite(rawFlags) ? (rawFlags >>> 0) : 0;
     const emissiveStrength = mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0;
     const emissiveFactor = mat.emissiveFactor ?? [0, 0, 0];
     const transmission = mat.extensions?.KHR_materials_transmission?.transmissionFactor ?? 0.0;
@@ -301,6 +303,8 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
         : Boolean(mat.doubleSided && (transmission > 0.001 || mat.alphaMode === 'BLEND'));
     return {
       name: mat.name ?? '',
+      materialId,
+      materialFlags,
       baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1],
       metallic: pbr.metallicFactor ?? 1.0,
       roughness: pbr.roughnessFactor ?? 1.0,
@@ -322,6 +326,8 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
 
   const defaultMaterial = {
     name: 'default',
+    materialId: 0,
+    materialFlags: 0,
     baseColor: [0.8, 0.8, 0.8, 1],
     metallic: 0.0,
     roughness: 0.7,

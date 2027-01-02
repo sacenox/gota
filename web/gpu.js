@@ -30,6 +30,7 @@ export const CMD_DRAW_SKINNED_INSTANCED = 29;
 export const CMD_SHADOW_CASCADE_FAR = 30;
 export const CMD_FOG_HEIGHT = 31;
 export const CMD_DRAW_MESH_INSTANCED = 32;
+export const CMD_CUSTOM_UNIFORMS = 33;
 
 export const TONEMAP_ACES = 0;
 export const TONEMAP_AGX = 1;
@@ -50,13 +51,18 @@ export const SPRITE_FLAG_TRANSPOSE = 64;
 export const CLEAR_COLOR = 1;
 export const CLEAR_DEPTH = 2;
 export const CLEAR_BOTH = 3;
+export const FLAG_SOFT_SPRITE = 64;
+export const MAT_FLAG_MATTE = 1;
+export const MAT_FLAG_FOLIAGE = 2;
+export const MAT_FLAG_TRANSLUCENT = 4;
+export const MAT_FLAG_DOUBLE_SIDED = 8;
 
 const MAX_MESHES = 64;
 const MAX_TEXTURES = 32;
 const MAX_LIGHTS = 32;
 const MAX_LIGHTS_2D = 32;
 const MAX_ASSETS = 128;
-const MAX_BONES = 16;
+const MAX_BONES = 32;
 const BONE_TEX_WIDTH = MAX_BONES * 4;
 const SKINNED_INSTANCE_STRIDE = 24;
 const SHADOW_SIZE = 2048;
@@ -115,10 +121,10 @@ layout(location = 5) in vec4 aWeights;
 uniform mat4 uLightViewProj;
 uniform mat4 uModel;
 uniform mat4 uPartModel;
-uniform mat4 uBones[16];
+uniform mat4 uBones[32];
 
 void main() {
-  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(31));
   float wsum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
   mat4 skinMat = mat4(1.0);
   if (wsum >= 0.001) {
@@ -160,7 +166,7 @@ mat4 fetchBone(int boneIdx, int poseRow) {
 
 void main() {
   int poseRow = clamp(int(floor(iParams.x + 0.5)), 0, uMaxPoseRow);
-  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(31));
   float wsum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
   mat4 skinMat = mat4(1.0);
   if (wsum >= 0.001) {
@@ -234,13 +240,13 @@ layout(location = 5) in vec4 aWeights;
 uniform mat4 uLightViewProj;
 uniform mat4 uModel;
 uniform mat4 uPartModel;
-uniform mat4 uBones[16];
+uniform mat4 uBones[32];
 
 out vec2 vUv;
 
 void main() {
   vUv = aUv;
-  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(31));
   float wsum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
   mat4 skinMat = mat4(1.0);
   if (wsum >= 0.001) {
@@ -286,7 +292,7 @@ mat4 fetchBone(int boneIdx, int poseRow) {
 void main() {
   vUv = aUv;
   int poseRow = clamp(int(floor(iParams.x + 0.5)), 0, uMaxPoseRow);
-  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(31));
   float wsum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
   mat4 skinMat = mat4(1.0);
   if (wsum >= 0.001) {
@@ -457,6 +463,12 @@ uniform float uHasWorldTex;
 uniform float uWorldTexPremul;
 uniform sampler2D uShadowMap;
 uniform sampler2D uShadowMapFar;
+uniform float uSoftSprite;
+uniform mat4 uInvViewProj;
+uniform vec3 uKeyDirView;
+uniform vec3 uCamForward;
+uniform vec4 uSunScreenPos;
+uniform vec4 uCustomParams[4];
 
 out vec4 fragColor;
 
@@ -609,17 +621,26 @@ void main() {
   vec3 N = normalize(vNormal);
   if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(uCamPosTime.xyz - vWorldPos);
+  float softAlpha = 1.0;
+  if (uSoftSprite > 0.5) {
+    vec2 sc = vUv * 2.0 - 1.0;
+    float sr2 = dot(sc, sc);
+    if (sr2 >= 1.0) discard;
+    float soft = 1.0 - sr2;
+    softAlpha = soft * soft;
+  }
+  vec4 spriteColor = vec4(vColor.rgb, vColor.a * softAlpha);
 
   if (shadingId >= 16) {
     vec4 customOut;
-    if (evalCustomWorldShading(shadingId, vWorldPos, vLocalPos, N, V, vColor, vEmissive, uCamPosTime.w, customOut)) {
+    if (evalCustomWorldShading(shadingId, vWorldPos, vLocalPos, N, V, spriteColor, vEmissive, uCamPosTime.w, customOut)) {
       fragColor = customOut;
       return;
     }
   }
 
   vec3 albedo = pow(max(vColor.rgb, vec3(0.0)), vec3(2.2));
-  float alpha = vColor.a;
+  float alpha = spriteColor.a;
   if (uHasWorldTex > 0.5) {
     vec4 tex = texture(uWorldTex, vUv);
     vec3 texRgb = (uWorldTexPremul > 0.5 && tex.a > 0.001) ? (tex.rgb / tex.a) : tex.rgb;
@@ -817,7 +838,7 @@ uniform mat4 uPartModel;
 uniform mat4 uLightViewProj;
 uniform vec4 uTint;
 uniform vec4 uEmissiveMat;
-uniform mat4 uBones[16];
+uniform mat4 uBones[32];
 
 out vec3 vWorldPos;
 out vec3 vLocalPos;
@@ -832,7 +853,7 @@ out vec4 vShadowPos;
 out float vIsSkinned;
 
 void main() {
-  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(31));
   float weightSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
   mat4 skinMat = mat4(1.0);
   if (weightSum >= 0.001) {
@@ -913,7 +934,7 @@ mat4 fetchBone(int boneIdx, int poseRow) {
 
 void main() {
   int poseRow = clamp(int(floor(iParams.x + 0.5)), 0, uMaxPoseRow);
-  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(15));
+  ivec4 j = clamp(ivec4(aJoints + 0.5), ivec4(0), ivec4(31));
   float weightSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
   mat4 skinMat = mat4(1.0);
   if (weightSum >= 0.001) {
@@ -1024,9 +1045,18 @@ uniform sampler2D uShadowMap;
 uniform sampler2D uShadowMapFar;
 uniform samplerCube uEnvMap;
 uniform sampler2D uOcclusionMap;
+uniform mat4 uInvViewProj;
+uniform vec3 uKeyDirView;
+uniform vec3 uCamForward;
+uniform vec4 uSunScreenPos;
+uniform vec4 uCustomParams[4];
+uniform int uMaterialId;
+uniform int uMaterialFlags;
 
 out vec4 fragColor;
 
+const int MAT_FLAG_MATTE = 1;
+const int MAT_FLAG_FOLIAGE = 2;
 const float INV_PI = 0.31830988618;
 
 float pow5(float x) {
@@ -1328,6 +1358,10 @@ void main() {
   vec2 brdf = envBrdfApprox(roughness, ndv);
   vec3 prefiltered = textureLod(uEnvMap, refl, roughness * 4.0).rgb;
   float specAO = clamp(pow(max(ndv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+  float matteAtten = 1.0 - 0.55 * smoothstep(0.68, 0.96, roughness);
+  if ((uMaterialFlags & MAT_FLAG_MATTE) != 0) matteAtten *= 0.55;
+  if ((uMaterialFlags & MAT_FLAG_FOLIAGE) != 0) matteAtten *= 0.50;
+  specAO *= matteAtten;
   vec3 specEnv = prefiltered * (f0 * brdf.x + brdf.y) * specAO * mix(0.42, 1.0, shadow) * uEnvSpecStrength;
   vec3 ambient = kdEnv * albedo * hemiAmb * (ambStrength * 6.4);
   vec3 lit = (ambient + total) * ao + specEnv + totalEmissive;
@@ -1856,6 +1890,7 @@ function buildPostFs(postProcessHook) {
       : `vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) {\n${postProcessHook}\nreturn color;\n}`;
   }
   return `#version 300 es
+#define GOTA_POST_3D 1
 precision highp float;
 precision highp int;
 precision highp sampler2D;
@@ -1876,6 +1911,11 @@ uniform vec4 uPostGrade;
 uniform vec4 uPostAnalog;
 uniform float uSsaoMode;
 uniform int uTonemapMode;
+uniform mat4 uInvViewProj;
+uniform vec3 uKeyDirView;
+uniform vec3 uCamForward;
+uniform vec4 uSunScreenPos;
+uniform vec4 uCustomParams[4];
 out vec4 fragColor;
 
 vec3 tonemapAces(vec3 x) {
@@ -2391,6 +2431,7 @@ void main() {
 }
 
 const POST_2D_FS = `#version 300 es
+#define GOTA_POST_2D 1
 precision highp float;
 
 in vec2 vUv;
@@ -2398,6 +2439,11 @@ in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform vec2 uInvRes;
 uniform vec4 uPost2DParams;
+uniform mat4 uInvViewProj;
+uniform vec3 uKeyDirView;
+uniform vec3 uCamForward;
+uniform vec4 uSunScreenPos;
+uniform vec4 uCustomParams[4];
 
 out vec4 fragColor;
 
@@ -2475,7 +2521,7 @@ function queryShadowUniforms(gl, prog) {
     uLightViewProj: gl.getUniformLocation(prog, 'uLightViewProj'),
     uModel: gl.getUniformLocation(prog, 'uModel'),
     uPartModel: gl.getUniformLocation(prog, 'uPartModel'),
-    uBones: gl.getUniformLocation(prog, 'uBones'),
+    uBones: gl.getUniformLocation(prog, 'uBones[0]'),
     uMaxPoseRow: gl.getUniformLocation(prog, 'uMaxPoseRow'),
     uAlphaParams: gl.getUniformLocation(prog, 'uAlphaParams'),
     shadowVersion: -1,
@@ -2565,7 +2611,16 @@ function queryLitUniforms(gl, prog) {
     uDynLightCount: gl.getUniformLocation(prog, 'uDynLightCount'),
     uDynLightPosRad: gl.getUniformLocation(prog, 'uDynLightPosRad'),
     uDynLightColInt: gl.getUniformLocation(prog, 'uDynLightColInt'),
+    uSoftSprite: gl.getUniformLocation(prog, 'uSoftSprite'),
+    uMaterialId: gl.getUniformLocation(prog, 'uMaterialId'),
+    uMaterialFlags: gl.getUniformLocation(prog, 'uMaterialFlags'),
+    uInvViewProj: gl.getUniformLocation(prog, 'uInvViewProj'),
+    uKeyDirView: gl.getUniformLocation(prog, 'uKeyDirView'),
+    uCamForward: gl.getUniformLocation(prog, 'uCamForward'),
+    uSunScreenPos: gl.getUniformLocation(prog, 'uSunScreenPos'),
+    uCustomParams: gl.getUniformLocation(prog, 'uCustomParams[0]'),
     camVersion: -1,
+    customVersion: -1,
     envVersion: -1,
     lightVersion: -1,
     dynLightVersion: -1,
@@ -2592,7 +2647,7 @@ function queryGlbUniforms(gl, prog) {
   base.uMatPbr = gl.getUniformLocation(prog, 'uMatPbr');
   base.uNormalInfo = gl.getUniformLocation(prog, 'uNormalInfo');
   base.uOcclusionStrength = gl.getUniformLocation(prog, 'uOcclusionStrength');
-  base.uBones = gl.getUniformLocation(prog, 'uBones');
+  base.uBones = gl.getUniformLocation(prog, 'uBones[0]');
   base.uMaxPoseRow = gl.getUniformLocation(prog, 'uMaxPoseRow');
   gl.useProgram(prog);
   gl.uniform1i(gl.getUniformLocation(prog, 'uBaseMap'), 0);
@@ -2734,6 +2789,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uPostAnalog: gl.getUniformLocation(postProg, 'uPostAnalog'),
     uSsaoMode: gl.getUniformLocation(postProg, 'uSsaoMode'),
     uTonemapMode: gl.getUniformLocation(postProg, 'uTonemapMode'),
+    uInvViewProj: gl.getUniformLocation(postProg, 'uInvViewProj'),
+    uKeyDirView: gl.getUniformLocation(postProg, 'uKeyDirView'),
+    uCamForward: gl.getUniformLocation(postProg, 'uCamForward'),
+    uSunScreenPos: gl.getUniformLocation(postProg, 'uSunScreenPos'),
+    uCustomParams: gl.getUniformLocation(postProg, 'uCustomParams[0]'),
   };
   gl.useProgram(postProg);
   gl.uniform1i(postPass.uSceneTex, 0);
@@ -3016,6 +3076,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let boneTexCapRows = 0;
   let lastBonePalOff = -1;
   let lastBonePoseCount = 0;
+  let lastBonePalBones = 0;
 
   const uiVbo = gl.createBuffer();
   let uiCapFloats = 2048 * 12;
@@ -3093,6 +3154,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let hasWorldCam = false;
   const camPosTime = new Float32Array(4);
   const camKeyDirAmbient = new Float32Array(4);
+  const camForward = new Float32Array([0, 0, -1]);
+  const keyDirView = new Float32Array([0, 0, -1]);
+  const sunScreenPos = new Float32Array([0.5, 0.5, 0, 0.78]);
+  const customParams = new Float32Array(16);
+  const skySunDir = new Float32Array(3);
+  let hasSkySunDir = false;
+  let customVersion = 0;
   let camExposure = 1.0;
   let camVersion = 0;
   let camInvVersion = -1;
@@ -3206,7 +3274,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     const resolved = typeof mode === 'boolean' ? (mode ? 1 : 0) : mode;
     if (enabled && stBlendMode !== resolved) {
       stBlendMode = resolved;
-      if (resolved === 1) gl.blendFunc(gl.ONE, gl.ONE);
+      if (resolved === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       else if (resolved === 2) gl.blendFuncSeparate(gl.DST_COLOR, gl.ZERO, gl.ZERO, gl.ONE);
       else if (resolved === 3) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       else if (resolved === 4) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -3419,12 +3487,106 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     setCull(cull);
   }
 
+  function ensureCamInverse() {
+    if (camInvVersion !== camVersion) {
+      invertMat4(camInvViewProj, camViewProj);
+      camInvVersion = camVersion;
+    }
+    return camInvViewProj;
+  }
+
+  function multiplyPoint4(m, x, y, z) {
+    return [
+      m[0] * x + m[4] * y + m[8] * z + m[12],
+      m[1] * x + m[5] * y + m[9] * z + m[13],
+      m[2] * x + m[6] * y + m[10] * z + m[14],
+      m[3] * x + m[7] * y + m[11] * z + m[15],
+    ];
+  }
+
+  function multiplyDir4(m, x, y, z) {
+    return [
+      m[0] * x + m[4] * y + m[8] * z,
+      m[1] * x + m[5] * y + m[9] * z,
+      m[2] * x + m[6] * y + m[10] * z,
+      m[3] * x + m[7] * y + m[11] * z,
+    ];
+  }
+
+  function unprojectPoint(inv, x, y, z) {
+    const p = multiplyPoint4(inv, x, y, z);
+    const iw = Math.abs(p[3]) > 1e-7 ? 1 / p[3] : 1;
+    return [p[0] * iw, p[1] * iw, p[2] * iw];
+  }
+
+  function sub3(a, b) {
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  }
+
+  function normalize3(v, fb) {
+    const l = Math.hypot(v[0], v[1], v[2]);
+    if (l > 1e-7) return [v[0] / l, v[1] / l, v[2] / l];
+    return fb;
+  }
+
+  function dot3(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  }
+
+  function updateCameraDerived() {
+    const inv = ensureCamInverse();
+    const pNear = unprojectPoint(inv, 0, 0, -1);
+    const pFar = unprojectPoint(inv, 0, 0, 1);
+    const fwd = normalize3(sub3(pFar, pNear), [0, 0, -1]);
+    const pR = unprojectPoint(inv, 1, 0, 0);
+    const pL = unprojectPoint(inv, -1, 0, 0);
+    const right = normalize3(sub3(pR, pL), [1, 0, 0]);
+    const pU = unprojectPoint(inv, 0, 1, 0);
+    const pD = unprojectPoint(inv, 0, -1, 0);
+    const up = normalize3(sub3(pU, pD), [0, 1, 0]);
+    camForward.set(fwd);
+    const key = normalize3([camKeyDirAmbient[0], camKeyDirAmbient[1], camKeyDirAmbient[2]], [-0.48, 0.78, -0.38]);
+    keyDirView[0] = dot3(key, right);
+    keyDirView[1] = dot3(key, up);
+    keyDirView[2] = -dot3(key, fwd);
+    const sun = hasSkySunDir
+      ? normalize3([skySunDir[0], skySunDir[1], skySunDir[2]], key)
+      : key;
+    const clip = multiplyDir4(camViewProj, sun[0], sun[1], sun[2]);
+    let sx = 0.5;
+    let sy = 0.5;
+    let sz = 0;
+    if (clip[3] > 1e-5) {
+      const invw = 1 / clip[3];
+      const nx = clip[0] * invw;
+      const ny = clip[1] * invw;
+      sx = Math.min(1, Math.max(0, nx * 0.5 + 0.5));
+      sy = Math.min(1, Math.max(0, ny * 0.5 + 0.5));
+      const facing = dot3(sun, fwd);
+      if (facing > 0 && nx >= -1 && nx <= 1 && ny >= -1 && ny <= 1) {
+        sz = Math.min(1, Math.max(0, facing));
+      }
+    }
+    sunScreenPos[0] = sx;
+    sunScreenPos[1] = sy;
+    sunScreenPos[2] = sz;
+    sunScreenPos[3] = sun[1];
+  }
+
   function syncLitUniforms(pass) {
     if (pass.camVersion !== camVersion) {
       pass.camVersion = camVersion;
       gl.uniformMatrix4fv(pass.uViewProj, false, camViewProj);
       if (pass.uCamPosTime) gl.uniform4fv(pass.uCamPosTime, camPosTime);
       if (pass.uKeyDirAmbient) gl.uniform4fv(pass.uKeyDirAmbient, camKeyDirAmbient);
+      if (pass.uInvViewProj) gl.uniformMatrix4fv(pass.uInvViewProj, false, camInvViewProj);
+      if (pass.uKeyDirView) gl.uniform3fv(pass.uKeyDirView, keyDirView);
+      if (pass.uCamForward) gl.uniform3fv(pass.uCamForward, camForward);
+      if (pass.uSunScreenPos) gl.uniform4fv(pass.uSunScreenPos, sunScreenPos);
+    }
+    if (pass.customVersion !== customVersion && pass.uCustomParams) {
+      pass.customVersion = customVersion;
+      gl.uniform4fv(pass.uCustomParams, customParams);
     }
     if (pass.envVersion !== envVersion) {
       pass.envVersion = envVersion;
@@ -3489,12 +3651,19 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (pass.uOcclusionStrength !== null) {
       gl.uniform1f(pass.uOcclusionStrength, mat.occlusionStrength ?? 1.0);
     }
+    if (pass.uMaterialId !== null) {
+      gl.uniform1i(pass.uMaterialId, mat.materialId ?? 0);
+    }
+    if (pass.uMaterialFlags !== null) {
+      gl.uniform1i(pass.uMaterialFlags, mat.materialFlags ?? 0);
+    }
   }
 
-  function uploadBonePalette(data, palOff, poseCount) {
-    if (lastBonePalOff === palOff && lastBonePoseCount === poseCount) return;
+  function uploadBonePalette(data, palOff, poseCount, bonesPerPose) {
+    if (lastBonePalOff === palOff && lastBonePoseCount === poseCount && lastBonePalBones === bonesPerPose) return;
     lastBonePalOff = palOff;
     lastBonePoseCount = poseCount;
+    lastBonePalBones = bonesPerPose;
     gl.activeTexture(gl.TEXTURE7);
     gl.bindTexture(gl.TEXTURE_2D, boneTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -3510,13 +3679,16 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
     }
-    const palFloats = poseCount * MAX_BONES * 16;
+    const wide = bonesPerPose > 16;
+    const stride = wide ? 512 : 256;
+    const uploadWidth = wide ? BONE_TEX_WIDTH : 64;
+    const palFloats = poseCount * stride;
     gl.texSubImage2D(
       gl.TEXTURE_2D,
       0,
       0,
       0,
-      BONE_TEX_WIDTH,
+      uploadWidth,
       poseCount,
       gl.RGBA,
       gl.FLOAT,
@@ -3690,6 +3862,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (postPass.uTonemapMode !== null) {
       gl.uniform1i(postPass.uTonemapMode, tonemapMode);
     }
+    if (postPass.uInvViewProj) gl.uniformMatrix4fv(postPass.uInvViewProj, false, camInvViewProj);
+    if (postPass.uKeyDirView) gl.uniform3fv(postPass.uKeyDirView, keyDirView);
+    if (postPass.uCamForward) gl.uniform3fv(postPass.uCamForward, camForward);
+    if (postPass.uSunScreenPos) gl.uniform4fv(postPass.uSunScreenPos, sunScreenPos);
+    if (postPass.uCustomParams) gl.uniform4fv(postPass.uCustomParams, customParams);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     setTexUnit(1, null);
     setTexUnit(2, null);
@@ -4043,6 +4220,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     usingSceneFbo = false;
     lastBonePalOff = -1;
     lastBonePoseCount = 0;
+    lastBonePalBones = 0;
+    customParams.fill(0);
+    customVersion++;
+    hasSkySunDir = false;
     let used2dPass = mode2dDefault;
     let used3dPass = false;
     hasCam2d = false;
@@ -4226,10 +4407,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         const off = cmd[args];
         if (!inShadowPass && off + 16 <= data.length) {
           used3dPass = true;
-          if (camInvVersion !== camVersion) {
-            invertMat4(camInvViewProj, camViewProj);
-            camInvVersion = camVersion;
-          }
+          ensureCamInverse();
           setDepthTest(true);
           setDepthWrite(false);
           setBlend(false);
@@ -4244,6 +4422,17 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           gl.uniform3f(skyPass.uSkySunDir, data[off + 9], data[off + 10], data[off + 11]);
           gl.uniform4f(skyPass.uSkySunRgbMist, data[off + 12], data[off + 13], data[off + 14], data[off + 15]);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
+          const sdx = data[off + 9];
+          const sdy = data[off + 10];
+          const sdz = data[off + 11];
+          if (sdx * sdx + sdy * sdy + sdz * sdz > 1e-8) {
+            skySunDir[0] = sdx;
+            skySunDir[1] = sdy;
+            skySunDir[2] = sdz;
+            hasSkySunDir = true;
+            camVersion++;
+            updateCameraDerived();
+          }
           const zR = Math.pow(Math.max(0.0, data[off]), 2.2);
           const zG = Math.pow(Math.max(0.0, data[off + 1]), 2.2);
           const zB = Math.pow(Math.max(0.0, data[off + 2]), 2.2);
@@ -4334,6 +4523,17 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       } else if (op === CMD_TONEMAP && argCount >= 1) {
         const mode = cmd[args];
         tonemapMode = mode === 1 ? TONEMAP_AGX : mode === 2 ? TONEMAP_PBR_NEUTRAL : TONEMAP_ACES;
+      } else if (op === CMD_CUSTOM_UNIFORMS && argCount >= 2) {
+        const slot = cmd[args];
+        const off = cmd[args + 1];
+        if (slot < 4 && off + 4 <= data.length) {
+          const base = slot * 4;
+          customParams[base] = data[off];
+          customParams[base + 1] = data[off + 1];
+          customParams[base + 2] = data[off + 2];
+          customParams[base + 3] = data[off + 3];
+          customVersion++;
+        }
       } else if (op === CMD_CAMERA && argCount >= 1) {
         const off = cmd[args];
         if (off + 28 <= data.length) {
@@ -4359,6 +4559,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             camExposure = expV;
           }
           camVersion++;
+          updateCameraDerived();
         }
       } else if (op === CMD_LIGHTS && argCount >= 2) {
         const count = Math.min(MAX_LIGHTS, cmd[args]);
@@ -4524,6 +4725,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             if (world3d.uUseVertAlpha !== null) {
               gl.uniform1f(world3d.uUseVertAlpha, (flags & 16) !== 0 ? 1.0 : 0.0);
             }
+            if (world3d.uSoftSprite !== null) {
+              gl.uniform1f(world3d.uSoftSprite, (flags & FLAG_SOFT_SPRITE) !== 0 ? 1.0 : 0.0);
+            }
             const wSlot = worldTexId > 0 && worldTexId < MAX_TEXTURES ? textures[worldTexId] : null;
             setTex0(wSlot ? wSlot.glTex : fallbackTex);
             if (world3d.uHasWorldTex !== null) {
@@ -4569,6 +4773,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             syncLitUniforms(worldInst3d);
             if (worldInst3d.uUseVertAlpha !== null) {
               gl.uniform1f(worldInst3d.uUseVertAlpha, (flags & 16) !== 0 ? 1.0 : 0.0);
+            }
+            if (worldInst3d.uSoftSprite !== null) {
+              gl.uniform1f(worldInst3d.uSoftSprite, (flags & FLAG_SOFT_SPRITE) !== 0 ? 1.0 : 0.0);
             }
             const wSlot = worldTexId > 0 && worldTexId < MAX_TEXTURES ? textures[worldTexId] : null;
             setTex0(wSlot ? wSlot.glTex : fallbackTex);
@@ -4746,9 +4953,12 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         const instOff = cmd[args + 4];
         const poseCount = cmd[args + 5];
         const palOff = cmd[args + 6];
+        const bpRaw = argCount >= 8 ? cmd[args + 7] : 16;
+        const bp = bpRaw > 16 ? 32 : 16;
+        const stride = bp === 32 ? 512 : 256;
         const asset = assetId < MAX_ASSETS ? assets[assetId] : null;
         const instFloats = instCount * SKINNED_INSTANCE_STRIDE;
-        const palFloats = poseCount * MAX_BONES * 16;
+        const palFloats = poseCount * stride;
         if (
           asset &&
           partMask !== 0 &&
@@ -4763,7 +4973,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             gl.bufferData(gl.ARRAY_BUFFER, skinnedInstCapFloats * 4, gl.DYNAMIC_DRAW);
           }
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(instOff, instOff + instFloats));
-          uploadBonePalette(data, palOff, poseCount);
+          uploadBonePalette(data, palOff, poseCount, bp);
           const maxPoseRow = poseCount - 1;
           if (inShadowPass) {
             drawShadowParts(
