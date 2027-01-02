@@ -1,0 +1,851 @@
+namespace gota.world
+
+@derive(Copy, Eq, Show)
+pub enum ForwardAxis {
+    PosZ
+    NegZ
+    PosX
+    NegX
+}
+
+@derive(Copy, Eq, Show)
+pub enum GroundMode {
+    SplineDeck
+    HeightfieldCenter
+    HeightfieldRingMin
+}
+
+@derive(Copy, Eq, Show)
+pub enum LateralAnchor {
+    Center
+    LeftEdge
+    RightEdge
+}
+
+@derive(Copy)
+pub struct AlongSplineConfig {
+    pub s_start: f32
+    pub s_end: f32
+    pub step: f32
+    pub lateral_offset: f32
+    pub lateral_anchor: LateralAnchor
+    pub vertical_offset: f32
+    pub ground_mode: GroundMode
+    pub forward_axis: ForwardAxis
+    pub follow_pitch: bool
+    pub follow_bank: bool
+    pub max_pitch_rad: f32
+    pub max_roll_rad: f32
+    pub chord_span: f32
+    pub min_radius_ratio: f32
+    pub skip_inside_fold: bool
+    pub base_radius: f32
+    pub sink_offset: f32
+    pub exclude_zone_mask: u32
+    pub exclude_tunnels: bool
+    pub exclude_bridges: bool
+    pub scale_min: f32
+    pub scale_max: f32
+    pub wind_amp_min: f32
+    pub wind_amp_max: f32
+    pub shading: f32
+    pub seed: u32
+}
+
+pub const EMPTY_ALONG_SPLINE_CONFIG: AlongSplineConfig = AlongSplineConfig {
+    s_start: 0.0
+    s_end: 0.0
+    step: 2.0
+    lateral_offset: 0.0
+    lateral_anchor: .Center
+    vertical_offset: 0.0
+    ground_mode: .SplineDeck
+    forward_axis: .PosZ
+    follow_pitch: true
+    follow_bank: false
+    max_pitch_rad: 0.35
+    max_roll_rad: 0.25
+    chord_span: 2.0
+    min_radius_ratio: DEFAULT_MIN_RADIUS_RATIO
+    skip_inside_fold: true
+    base_radius: 0.25
+    sink_offset: 0.02
+    exclude_zone_mask: 0u32
+    exclude_tunnels: false
+    exclude_bridges: false
+    scale_min: 1.0
+    scale_max: 1.0
+    wind_amp_min: 0.0
+    wind_amp_max: 0.0
+    shading: gota.render.SHADING_PBR
+    seed: 1u32
+}
+
+pub const DEFAULT_ALONG_SPLINE_CONFIG: AlongSplineConfig = EMPTY_ALONG_SPLINE_CONFIG
+
+@repr(C)
+@derive(Copy)
+pub struct ScatterRule {
+    pub min_s: f32
+    pub max_s: f32
+    pub min_road_clearance: f32
+    pub max_road_clearance: f32
+    pub min_height: f32
+    pub max_height: f32
+    pub min_normal_y: f32
+    pub geotropic_blend: f32
+    pub max_tilt_rad: f32
+    pub base_radius: f32
+    pub sink_offset: f32
+    pub min_spacing: f32
+    pub exclude_zone_mask: u32
+    pub exclude_tunnels: bool
+    pub exclude_bridges: bool
+    pub scale_min: f32
+    pub scale_max: f32
+    pub wind_amp_min: f32
+    pub wind_amp_max: f32
+    pub density_or_count: f32
+    pub use_exact_count: bool
+    pub seed: u32
+    pub lod_split_dist: f32
+    pub shading: f32
+    pub tint_r: f32
+    pub tint_g: f32
+    pub tint_b: f32
+    pub tint_jitter: f32
+}
+
+pub const EMPTY_SCATTER_RULE: ScatterRule = ScatterRule {
+    min_s: 0.0
+    max_s: 0.0
+    min_road_clearance: 0.0
+    max_road_clearance: 0.0
+    min_height: -1.0e30
+    max_height: 1.0e30
+    min_normal_y: 0.0
+    geotropic_blend: 0.15
+    max_tilt_rad: 0.10
+    base_radius: 0.25
+    sink_offset: 0.02
+    min_spacing: 0.0
+    exclude_zone_mask: 0u32
+    exclude_tunnels: false
+    exclude_bridges: false
+    scale_min: 0.85
+    scale_max: 1.15
+    wind_amp_min: 0.0
+    wind_amp_max: 0.04
+    density_or_count: 0.0
+    use_exact_count: false
+    seed: 1u32
+    lod_split_dist: 0.0
+    shading: gota.render.SHADING_PBR
+    tint_r: 1.0
+    tint_g: 1.0
+    tint_b: 1.0
+    tint_jitter: 0.0
+}
+
+pub const DEFAULT_SCATTER_RULE: ScatterRule = EMPTY_SCATTER_RULE
+
+priv const SCATTER_JITTER_HALF: f32 = 0.35
+priv const SCATTER_HASH_BUCKETS: u32 = 8192u32
+priv const SCATTER_NO_INDEX: u32 = 0xFFFFFFFFu32
+
+pub fn geotropic_euler(
+    yaw: f32,
+    surface_normal: gota.math.Vec3,
+    blend: f32,
+    max_tilt_rad: f32,
+) -> (f32, f32, f32) {
+    let yaw_use = if world_finite(yaw) { yaw } else { 0.0 }
+    let blend_use = if world_finite(blend) {
+        gota.math.clampf(blend, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let normal = if world_finite_vec3(surface_normal) {
+        surface_normal.normalize_or(WORLD_UP)
+    } else {
+        WORLD_UP
+    }
+    let raw = WORLD_UP.lerp(normal, blend_use).normalize_or(WORLD_UP)
+    let max_tilt = if world_finite(max_tilt_rad) {
+        gota.math.maxf(max_tilt_rad, 0.0)
+    } else {
+        0.0
+    }
+    let u = raw
+    let theta = gota.math.acosf(gota.math.clampf(u.y, -1.0, 1.0))
+    if theta > max_tilt {
+        let h = gota.math.sqrtf(u.x * u.x + u.z * u.z)
+        let s = gota.math.sinf(max_tilt)
+        let c = gota.math.cosf(max_tilt)
+        if h > 1.0e-6 {
+            u = gota.math.vec3(s * u.x / h, c, s * u.z / h)
+        } else {
+            u = gota.math.vec3(s, c, 0.0)
+        }
+    }
+    let cy = gota.math.cosf(yaw_use)
+    let sy = gota.math.sinf(yaw_use)
+    let lx = u.x * cy - u.z * sy
+    let ly = u.y
+    let lz = u.x * sy + u.z * cy
+    let roll = gota.math.asinf(gota.math.clampf(-lx, -1.0, 1.0))
+    let pitch = gota.math.atan2f(lz, ly)
+    (yaw_use, pitch, roll)
+}
+
+pub fn basis_to_instance_euler(
+    forward: gota.math.Vec3,
+    bank_rad: f32,
+    axis: ForwardAxis,
+) -> (f32, f32, f32) {
+    let f = if world_finite_vec3(forward) {
+        forward.normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+    } else {
+        gota.math.vec3(0.0, 0.0, 1.0)
+    }
+    let bank = if world_finite(bank_rad) { bank_rad } else { 0.0 }
+    let right0 = f.cross(WORLD_UP).normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let up0 = right0.cross(f).normalize_or(WORLD_UP)
+    let cb = gota.math.cosf(bank)
+    let sb = gota.math.sinf(bank)
+    let right_b = right0.scale(cb).add(up0.scale(sb))
+    let up_b = up0.scale(cb).sub(right0.scale(sb))
+    let col_x = match axis {
+        .PosZ => right_b.neg()
+        .NegZ => right_b
+        .PosX => f
+        .NegX => f.neg()
+    }
+    let col_z = match axis {
+        .PosZ => f
+        .NegZ => f.neg()
+        .PosX => right_b
+        .NegX => right_b.neg()
+    }
+    let pitch = gota.math.asinf(gota.math.clampf(-col_z.y, -1.0, 1.0))
+    let cp = gota.math.cosf(pitch)
+    let yaw = if gota.math.absf(cp) > 1.0e-5 {
+        gota.math.atan2f(col_z.x, col_z.z)
+    } else {
+        gota.math.atan2f(up_b.x, up_b.z)
+    }
+    let roll = if gota.math.absf(cp) > 1.0e-5 {
+        gota.math.atan2f(col_x.y, up_b.y)
+    } else {
+        0.0
+    }
+    (yaw, pitch, roll)
+}
+
+priv fn scatter_splitmix_next(mut state: u32) -> u32 {
+    let s = ((state.to_u64() + 0x9E3779B9u64) & 0xFFFFFFFFu64).to_u32()
+    state = s
+    let z1 = (s.to_u64() ^ (s.to_u64() >> 16u64)) & 0xFFFFFFFFu64
+    let z2 = ((z1 * 0x85EBCA6Bu64) & 0xFFFFFFFFu64)
+    let z3 = (z2 ^ (z2 >> 13u64)) & 0xFFFFFFFFu64
+    let z4 = ((z3 * 0xC2B2AE35u64) & 0xFFFFFFFFu64)
+    ((z4 ^ (z4 >> 16u64)) & 0xFFFFFFFFu64).to_u32()
+}
+
+priv fn scatter_next_unit(mut state: u32) -> f32 {
+    let bits = scatter_splitmix_next(mut state) >> 8u32
+    bits.to_f32() * (1.0 / 16777216.0)
+}
+
+priv fn scatter_cell_hash(cx: i64, cz: i64) -> u32 {
+    let ux = cx.to_u64() & 0xFFFFFFFFu64
+    let uz = cz.to_u64() & 0xFFFFFFFFu64
+    let a = (ux * 0x9E3779B1u64) & 0xFFFFFFFFu64
+    let b = (uz * 0x85EBCA77u64) & 0xFFFFFFFFu64
+    let h0 = (a + b) & 0xFFFFFFFFu64
+    let h1 = (((h0 ^ (h0 >> 15u64)) * 0x2C1B3C6Du64) & 0xFFFFFFFFu64)
+    ((h1 ^ (h1 >> 13u64)) & 0xFFFFFFFFu64).to_u32()
+}
+
+priv fn scatter_ceilf(x: f32) -> f32 {
+    let f = gota.math.floorf(x)
+    if x > f { f + 1.0 } else { f }
+}
+
+priv fn scatter_hf_valid(hdr: gota.physics.HeightfieldHeader, heights: [f32]) -> bool {
+    if hdr.nx == 0u32 || hdr.nz == 0u32 { return false }
+    if !(hdr.cell_x > 0.0) || !(hdr.cell_z > 0.0) { return false }
+    if !world_finite(hdr.cell_x) || !world_finite(hdr.cell_z) {
+        return false
+    }
+    if !world_finite(hdr.min_x) || !world_finite(hdr.min_z) {
+        return false
+    }
+    let cols = hdr.nx.to_u64() + 1u64
+    let rows = hdr.nz.to_u64() + 1u64
+    if cols == 0u64 || rows == 0u64 { return false }
+    if cols > std.u64.MAX / rows { return false }
+    heights.len >= cols * rows
+}
+
+priv fn scatter_eval_candidate(
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    rule: ScatterRule,
+    x: f32,
+    z: f32,
+    yaw01: f32,
+    scale01: f32,
+    wind01: f32,
+    phase01: f32,
+    tint_r01: f32,
+    tint_g01: f32,
+    tint_b01: f32,
+) -> Option<gota.render.AssetInstanceExt> {
+    if !world_finite(x) || !world_finite(z) {
+        return .None
+    }
+    let nearest = spline_nearest_slice(spline_hdr, knots, lut, x, z)
+    let sample = spline_sample_slice(spline_hdr, knots, lut, nearest.s)
+    if rule.max_s > rule.min_s && (nearest.s < rule.min_s || nearest.s > rule.max_s) {
+        return .None
+    }
+    let abs_d = gota.math.absf(nearest.d)
+    let half_width = sample.width * 0.5
+    let edge_dist = abs_d - half_width
+    if edge_dist < rule.min_road_clearance {
+        return .None
+    }
+    if rule.max_road_clearance > rule.min_road_clearance && edge_dist > rule.max_road_clearance {
+        return .None
+    }
+    if rule.exclude_zone_mask != 0u32 && (rule.exclude_zone_mask & sample.zone_id) != 0u32 {
+        return .None
+    }
+    if rule.exclude_tunnels
+        && stamp_tunnel_weight(stamps, spline_index, nearest.s, abs_d, half_width) > 0.0 {
+        return .None
+    }
+    if rule.exclude_bridges
+        && stamp_bridge_weight(stamps, spline_index, nearest.s, abs_d, half_width) > 0.0 {
+        return .None
+    }
+    let normal = gota.physics.heightfield_sample_normal(hf_hdr, heights, x, z)
+    if normal.y < rule.min_normal_y {
+        return .None
+    }
+    let gy = gota.physics.heightfield_ring_min(
+        hf_hdr,
+        heights,
+        x,
+        z,
+        rule.base_radius,
+        6u32,
+        rule.sink_offset,
+    )
+    if gy < rule.min_height || gy > rule.max_height {
+        return .None
+    }
+    let yaw_in = yaw01 * gota.math.TAU
+    let (yaw, pitch, roll) = geotropic_euler(
+        yaw_in,
+        normal,
+        rule.geotropic_blend,
+        rule.max_tilt_rad,
+    )
+    let scale = gota.math.lerpf(rule.scale_min, rule.scale_max, scale01)
+    let wind_amp = gota.math.lerpf(rule.wind_amp_min, rule.wind_amp_max, wind01)
+    let wind_phase = phase01 * gota.math.TAU
+    let tint_r = gota.math.clampf(
+        rule.tint_r + (tint_r01 * 2.0 - 1.0) * rule.tint_jitter,
+        0.0,
+        1.0,
+    )
+    let tint_g = gota.math.clampf(
+        rule.tint_g + (tint_g01 * 2.0 - 1.0) * rule.tint_jitter,
+        0.0,
+        1.0,
+    )
+    let tint_b = gota.math.clampf(
+        rule.tint_b + (tint_b01 * 2.0 - 1.0) * rule.tint_jitter,
+        0.0,
+        1.0,
+    )
+    if !world_finite_vec3(gota.math.vec3(x, gy, z))
+        || !world_finite(yaw) || !world_finite(pitch) || !world_finite(roll)
+        || !world_finite(scale) || !world_finite(wind_amp) || !world_finite(wind_phase) {
+        return .None
+    }
+    .Some(gota.render.AssetInstanceExt {
+        tx: x
+        ty: gy
+        tz: z
+        yaw
+        pitch
+        roll
+        sx: scale
+        sy: scale
+        sz: scale
+        shading: rule.shading
+        r: tint_r
+        g: tint_g
+        b: tint_b
+        em: 0.0
+        wind_amp
+        wind_phase
+    })
+}
+
+priv fn scatter_spacing(
+    hf_hdr: gota.physics.HeightfieldHeader,
+    rule: ScatterRule,
+) -> (f32, f32) {
+    let width = hf_hdr.nx.to_f32() * hf_hdr.cell_x
+    let depth = hf_hdr.nz.to_f32() * hf_hdr.cell_z
+    let area = gota.math.maxf(width * depth, 1.0e-6)
+    let use_count = rule.use_exact_count
+        && world_finite(rule.density_or_count)
+        && rule.density_or_count > 0.0
+    let ms = if world_finite(rule.min_spacing) {
+        gota.math.maxf(rule.min_spacing, 0.0)
+    } else {
+        0.0
+    }
+    let spacing = if use_count {
+        gota.math.maxf(gota.math.sqrtf(area / rule.density_or_count), 0.05)
+    } else {
+        gota.math.maxf(ms, 0.25)
+    }
+    let sep = if ms > 0.0 {
+        ms
+    } else if use_count {
+        0.0
+    } else {
+        spacing
+    }
+    (spacing, sep)
+}
+
+pub fn place_along_spline_into(
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    cfg: AlongSplineConfig,
+    mut out: [gota.render.AssetInstanceExt],
+) -> u32 {
+    if !world_finite(cfg.s_start) || !world_finite(cfg.s_end) {
+        return 0u32
+    }
+    if cfg.s_end < cfg.s_start || !(cfg.step > 1.0e-4) || !world_finite(cfg.step) {
+        return 0u32
+    }
+    if out.len == 0u64 {
+        return 0u32
+    }
+    let max_pitch = if world_finite(cfg.max_pitch_rad) {
+        gota.math.maxf(cfg.max_pitch_rad, 0.0)
+    } else {
+        0.0
+    }
+    let max_roll = if world_finite(cfg.max_roll_rad) {
+        gota.math.maxf(cfg.max_roll_rad, 0.0)
+    } else {
+        0.0
+    }
+    let rng = cfg.seed
+    let count: u32 = 0u32
+    let s = cfg.s_start
+    let guard: u64 = 0u64
+    while s <= cfg.s_end + 1.0e-4 && count.to_u64() < out.len && guard < 1000000u64 {
+        guard += 1u64
+        let sample = spline_sample_slice(spline_hdr, knots, lut, s)
+        let lateral = match cfg.lateral_anchor {
+            .Center => cfg.lateral_offset
+            .LeftEdge => -sample.width * 0.5 - cfg.lateral_offset
+            .RightEdge => sample.width * 0.5 + cfg.lateral_offset
+        }
+        let abs_d = gota.math.absf(lateral)
+        let half_width = sample.width * 0.5
+        let skip_zone = cfg.exclude_zone_mask != 0u32
+            && (cfg.exclude_zone_mask & sample.zone_id) != 0u32
+        let skip_tunnel = cfg.exclude_tunnels
+            && stamp_tunnel_weight(stamps, spline_index, sample.s, abs_d, half_width) > 0.0
+        let skip_bridge = cfg.exclude_bridges
+            && stamp_bridge_weight(stamps, spline_index, sample.s, abs_d, half_width) > 0.0
+        if !skip_zone && !skip_tunnel && !skip_bridge {
+            let frame = spline_offset_frame_safe(
+                sample,
+                lateral,
+                cfg.vertical_offset,
+                cfg.min_radius_ratio,
+            )
+            if !(frame.inside_clamped && cfg.skip_inside_fold) {
+                let px = frame.pos.x
+                let pz = frame.pos.z
+                let ty = match cfg.ground_mode {
+                    .SplineDeck => frame.pos.y
+                    .HeightfieldCenter => gota.physics.heightfield_sample_height(
+                        hf_hdr,
+                        heights,
+                        px,
+                        pz,
+                    ) - cfg.sink_offset + cfg.vertical_offset
+                    .HeightfieldRingMin => gota.physics.heightfield_ring_min(
+                        hf_hdr,
+                        heights,
+                        px,
+                        pz,
+                        cfg.base_radius,
+                        6u32,
+                        cfg.sink_offset,
+                    ) + cfg.vertical_offset
+                }
+                let chord = if world_finite(cfg.chord_span) && cfg.chord_span > 1.0e-6 {
+                    let p2 = spline_sample_slice(
+                        spline_hdr,
+                        knots,
+                        lut,
+                        s + cfg.chord_span,
+                    ).pos
+                    let delta = p2.sub(sample.pos)
+                    if delta.len_sq() > 1.0e-10 {
+                        delta.normalize_or(sample.tangent)
+                    } else {
+                        sample.tangent
+                    }
+                } else {
+                    sample.tangent
+                }
+                let fwd = if cfg.follow_pitch {
+                    chord
+                } else {
+                    let flat = gota.math.vec3(chord.x, 0.0, chord.z)
+                    flat.normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+                }
+                let bank_in = if cfg.follow_bank { sample.roll } else { 0.0 }
+                let (yaw0, pitch0, roll0) = basis_to_instance_euler(
+                    fwd,
+                    bank_in,
+                    cfg.forward_axis,
+                )
+                let pitch = gota.math.clampf(pitch0, -max_pitch, max_pitch)
+                let roll = gota.math.clampf(roll0, -max_roll, max_roll)
+                let scale01 = scatter_next_unit(mut rng)
+                let wind01 = scatter_next_unit(mut rng)
+                let phase01 = scatter_next_unit(mut rng)
+                let scale_raw = gota.math.lerpf(cfg.scale_min, cfg.scale_max, scale01)
+                let scale = if gota.math.absf(scale_raw) < 1.0e-6 { 1.0 } else { scale_raw }
+                let wind_amp = gota.math.lerpf(cfg.wind_amp_min, cfg.wind_amp_max, wind01)
+                let wind_phase = phase01 * gota.math.TAU
+                if world_finite_vec3(gota.math.vec3(px, ty, pz))
+                    && world_finite(yaw0) && world_finite(pitch) && world_finite(roll)
+                    && world_finite(scale) && world_finite(wind_amp) && world_finite(wind_phase) {
+                    out[count.to_u64()] = gota.render.AssetInstanceExt {
+                        tx: px
+                        ty
+                        tz: pz
+                        yaw: yaw0
+                        pitch
+                        roll
+                        sx: scale
+                        sy: scale
+                        sz: scale
+                        shading: cfg.shading
+                        r: 1.0
+                        g: 1.0
+                        b: 1.0
+                        em: 0.0
+                        wind_amp
+                        wind_phase
+                    }
+                    count += 1u32
+                }
+            }
+        }
+        s += cfg.step
+    }
+    count
+}
+
+pub fn place_along_spline(
+    spline: Spline3D,
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    cfg: AlongSplineConfig,
+) -> Vec<gota.render.AssetInstanceExt> {
+    let out: Vec<gota.render.AssetInstanceExt> = []
+    if !world_finite(cfg.s_start) || !world_finite(cfg.s_end)
+        || cfg.s_end < cfg.s_start || !(cfg.step > 1.0e-4) {
+        return out
+    }
+    let est_f = gota.math.floorf((cfg.s_end - cfg.s_start) / cfg.step) + 1.0
+    let est = if world_finite(est_f) && est_f > 0.0 {
+        gota.math.minf(est_f, 200000.0).to_u64()
+    } else {
+        0u64
+    }
+    if est == 0u64 {
+        return out
+    }
+    let buf = Vec.filled<gota.render.AssetInstanceExt>(
+        est,
+        gota.render.EMPTY_ASSET_INSTANCE_EXT,
+    )
+    let n = place_along_spline_into(
+        spline.header,
+        spline.knots,
+        spline.lut,
+        hf_hdr,
+        heights,
+        stamps,
+        spline_index,
+        cfg,
+        mut buf.slice_mut(0u64, est),
+    )
+    let result = Vec.with_capacity<gota.render.AssetInstanceExt>(n.to_u64())
+    for i in 0u64..n.to_u64() {
+        result.push(buf[i])
+    }
+    result
+}
+
+pub fn scatter_on_heightfield_into(
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    rule: ScatterRule,
+    mut out: [gota.render.AssetInstanceExt],
+) -> u32 {
+    if out.len == 0u64 || !scatter_hf_valid(hf_hdr, heights) {
+        return 0u32
+    }
+    let (spacing, sep) = scatter_spacing(hf_hdr, rule)
+    let width = hf_hdr.nx.to_f32() * hf_hdr.cell_x
+    let depth = hf_hdr.nz.to_f32() * hf_hdr.cell_z
+    let cells_x_f = gota.math.maxf(scatter_ceilf(width / spacing), 1.0)
+    let cells_z_f = gota.math.maxf(scatter_ceilf(depth / spacing), 1.0)
+    let step_x = width / cells_x_f
+    let step_z = depth / cells_z_f
+    let cells_x = gota.math.minf(cells_x_f, 4096.0).to_u64()
+    let cells_z = gota.math.minf(cells_z_f, 4096.0).to_u64()
+    let min_x = hf_hdr.min_x + 1.0e-3
+    let max_x = hf_hdr.min_x + width - 1.0e-3
+    let min_z = hf_hdr.min_z + 1.0e-3
+    let max_z = hf_hdr.min_z + depth - 1.0e-3
+    let use_count = rule.use_exact_count
+        && world_finite(rule.density_or_count)
+        && rule.density_or_count > 0.0
+    let target = if use_count {
+        gota.math.clampf(rule.density_or_count, 1.0, 1000000.0).to_u64()
+    } else {
+        0u64
+    }
+    let rng = rule.seed
+    let count: u32 = 0u32
+    for iz in 0u64..cells_z {
+        for ix in 0u64..cells_x {
+            if count.to_u64() >= out.len { return count }
+            let jx = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
+            let jz = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
+            let yaw01 = scatter_next_unit(mut rng)
+            let scale01 = scatter_next_unit(mut rng)
+            let wind01 = scatter_next_unit(mut rng)
+            let phase01 = scatter_next_unit(mut rng)
+            let tr01 = scatter_next_unit(mut rng)
+            let tg01 = scatter_next_unit(mut rng)
+            let tb01 = scatter_next_unit(mut rng)
+            let cx = hf_hdr.min_x + (ix.to_f32() + 0.5) * step_x + jx
+            let cz = hf_hdr.min_z + (iz.to_f32() + 0.5) * step_z + jz
+            let x = gota.math.clampf(cx, min_x, max_x)
+            let z = gota.math.clampf(cz, min_z, max_z)
+            let maybe = scatter_eval_candidate(
+                hf_hdr,
+                heights,
+                spline_hdr,
+                knots,
+                lut,
+                stamps,
+                spline_index,
+                rule,
+                x,
+                z,
+                yaw01,
+                scale01,
+                wind01,
+                phase01,
+                tr01,
+                tg01,
+                tb01,
+            )
+            if maybe is .Some(inst) {
+                out[count.to_u64()] = inst
+                count += 1u32
+                if target > 0u64 && count.to_u64() >= target {
+                    return count
+                }
+            }
+        }
+    }
+    count
+}
+
+priv fn scatter_hash_blocked(
+    out: [gota.render.AssetInstanceExt],
+    heads: [u32],
+    nexts: [u32],
+    bucket_mask: u32,
+    x: f32,
+    z: f32,
+    sep: f32,
+    min_x: f32,
+    min_z: f32,
+) -> bool {
+    let sep_sq = sep * sep
+    let cx = gota.math.floorf((x - min_x) / sep).to_i64()
+    let cz = gota.math.floorf((z - min_z) / sep).to_i64()
+    for dz in -1i64..2i64 {
+        for dx in -1i64..2i64 {
+            let h = scatter_cell_hash(cx + dx, cz + dz) & bucket_mask
+            let cur = heads[h.to_u64()]
+            let cursor = cur
+            while cursor != SCATTER_NO_INDEX {
+                let j = cursor.to_u64()
+                if j >= out.len || j >= nexts.len { break }
+                let oi = out[j]
+                let ddx = oi.tx - x
+                let ddz = oi.tz - z
+                if ddx * ddx + ddz * ddz < sep_sq {
+                    return true
+                }
+                cursor = nexts[j]
+            }
+        }
+    }
+    false
+}
+
+pub fn scatter_on_heightfield(
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    splines: [Spline3D],
+    stamps: [TerrainStamp],
+    rule: ScatterRule,
+) -> Vec<gota.render.AssetInstanceExt> {
+    let out: Vec<gota.render.AssetInstanceExt> = []
+    if !scatter_hf_valid(hf_hdr, heights) || splines.len == 0u64 {
+        return out
+    }
+    let spline_hdr = splines[0u64].header
+    let knots = splines[0u64].knots
+    let lut = splines[0u64].lut
+    let (spacing, sep) = scatter_spacing(hf_hdr, rule)
+    let width = hf_hdr.nx.to_f32() * hf_hdr.cell_x
+    let depth = hf_hdr.nz.to_f32() * hf_hdr.cell_z
+    let cells_x_f = gota.math.maxf(scatter_ceilf(width / spacing), 1.0)
+    let cells_z_f = gota.math.maxf(scatter_ceilf(depth / spacing), 1.0)
+    let step_x = width / cells_x_f
+    let step_z = depth / cells_z_f
+    let cells_x = gota.math.minf(cells_x_f, 4096.0).to_u64()
+    let cells_z = gota.math.minf(cells_z_f, 4096.0).to_u64()
+    let min_x = hf_hdr.min_x + 1.0e-3
+    let max_x = hf_hdr.min_x + width - 1.0e-3
+    let min_z = hf_hdr.min_z + 1.0e-3
+    let max_z = hf_hdr.min_z + depth - 1.0e-3
+    let use_count = rule.use_exact_count
+        && world_finite(rule.density_or_count)
+        && rule.density_or_count > 0.0
+    let target = if use_count {
+        gota.math.clampf(rule.density_or_count, 1.0, 1000000.0).to_u64()
+    } else {
+        0u64
+    }
+    let cap_est = if target > 0u64 {
+        gota.math.minf(target.to_f32(), 100000.0).to_u64()
+    } else {
+        gota.math.minf((cells_x * cells_z).to_f32(), 100000.0).to_u64()
+    }
+    let heads = Vec.filled<u32>(SCATTER_HASH_BUCKETS.to_u64(), SCATTER_NO_INDEX)
+    let nexts = Vec.with_capacity<u32>(cap_est)
+    let bucket_mask = SCATTER_HASH_BUCKETS - 1u32
+    let rng = rule.seed
+    for iz in 0u64..cells_z {
+        for ix in 0u64..cells_x {
+            let jx = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
+            let jz = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
+            let yaw01 = scatter_next_unit(mut rng)
+            let scale01 = scatter_next_unit(mut rng)
+            let wind01 = scatter_next_unit(mut rng)
+            let phase01 = scatter_next_unit(mut rng)
+            let tr01 = scatter_next_unit(mut rng)
+            let tg01 = scatter_next_unit(mut rng)
+            let tb01 = scatter_next_unit(mut rng)
+            let cx = hf_hdr.min_x + (ix.to_f32() + 0.5) * step_x + jx
+            let cz = hf_hdr.min_z + (iz.to_f32() + 0.5) * step_z + jz
+            let x = gota.math.clampf(cx, min_x, max_x)
+            let z = gota.math.clampf(cz, min_z, max_z)
+            if sep > 1.0e-6 && scatter_hash_blocked(
+                out.view_of(),
+                heads,
+                nexts,
+                bucket_mask,
+                x,
+                z,
+                sep,
+                hf_hdr.min_x,
+                hf_hdr.min_z,
+            ) {
+                continue
+            }
+            let maybe = scatter_eval_candidate(
+                hf_hdr,
+                heights,
+                spline_hdr,
+                knots,
+                lut,
+                stamps,
+                0u32,
+                rule,
+                x,
+                z,
+                yaw01,
+                scale01,
+                wind01,
+                phase01,
+                tr01,
+                tg01,
+                tb01,
+            )
+            if maybe is .Some(inst) {
+                let idx = out.len().to_u32()
+                if sep > 1.0e-6 {
+                    let hcx = gota.math.floorf((x - hf_hdr.min_x) / sep).to_i64()
+                    let hcz = gota.math.floorf((z - hf_hdr.min_z) / sep).to_i64()
+                    let slot = (scatter_cell_hash(hcx, hcz) & bucket_mask).to_u64()
+                    let prev = heads[slot]
+                    nexts.push(prev)
+                    heads[slot] = idx
+                }
+                out.push(inst)
+                if target > 0u64 && out.len() >= target {
+                    return out
+                }
+            }
+        }
+    }
+    out
+}

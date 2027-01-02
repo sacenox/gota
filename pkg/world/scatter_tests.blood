@@ -1,0 +1,1057 @@
+namespace gota.world
+
+priv fn st_knot(x: f32, y: f32, z: f32) -> SplineKnot {
+    let k = EMPTY_SPLINE_KNOT
+    k.pos = gota.math.vec3(x, y, z)
+    k
+}
+
+priv fn st_circle_knots(
+    radius: f32,
+    sweep: f32,
+    segments: u32,
+    center_x: f32,
+    center_z: f32,
+) -> Vec<SplineKnot> {
+    let out = Vec.with_capacity<SplineKnot>(segments.to_u64() + 1u64)
+    let count = segments + 1u32
+    let step = sweep / segments.to_f32()
+    for i in 0u32..count {
+        let th = step * i.to_f32()
+        let k = st_knot(
+            center_x + radius * gota.math.cosf(th),
+            0.0,
+            center_z - radius * gota.math.sinf(th),
+        )
+        out.push(k)
+    }
+    out
+}
+
+priv fn st_line_z(
+    x: f32,
+    y: f32,
+    z0: f32,
+    z1: f32,
+    width: f32,
+    zone: u32,
+) -> Spline3D fails { WorldError } {
+    let ks = Vec.with_capacity<SplineKnot>(3u64)
+    for i in 0u32..3u32 {
+        let t = i.to_f32() * 0.5
+        let k = st_knot(x, y, gota.math.lerpf(z0, z1, t))
+        k.width = width
+        k.zone_id = zone
+        ks.push(k)
+    }
+    let sp = Spline3D.build(
+        ks.view_of(),
+        false,
+        16u32,
+        DEFAULT_MAX_BANK_RAD,
+        DEFAULT_BANK_CURVATURE_GAIN,
+    )?
+    sp
+}
+
+priv fn st_hf_linear(
+    nx: u32,
+    nz: u32,
+    min_x: f32,
+    min_z: f32,
+    cell_x: f32,
+    cell_z: f32,
+    base_y: f32,
+    slope_x: f32,
+    slope_z: f32,
+) -> (gota.physics.HeightfieldHeader, Vec<f32>) {
+    let cols = nx.to_u64() + 1u64
+    let rows = nz.to_u64() + 1u64
+    let heights = Vec.filled<f32>(cols * rows, 0.0)
+    for iz in 0u64..rows {
+        let z = min_z + iz.to_f32() * cell_z
+        for ix in 0u64..cols {
+            let x = min_x + ix.to_f32() * cell_x
+            heights[iz * cols + ix] = base_y
+                + slope_x * (x - min_x)
+                + slope_z * (z - min_z)
+        }
+    }
+    let hdr = gota.physics.HeightfieldHeader {
+        nx
+        nz
+        min_x
+        min_z
+        cell_x
+        cell_z
+    }
+    (hdr, heights)
+}
+
+priv fn st_inst_rotate(
+    v: gota.math.Vec3,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+) -> gota.math.Vec3 {
+    let cr = gota.math.cosf(roll)
+    let sr = gota.math.sinf(roll)
+    let cp = gota.math.cosf(pitch)
+    let sp = gota.math.sinf(pitch)
+    let cy = gota.math.cosf(yaw)
+    let sy = gota.math.sinf(yaw)
+    let r1 = gota.math.vec3(
+        v.x * cr - v.y * sr,
+        v.x * sr + v.y * cr,
+        v.z,
+    )
+    let r2 = gota.math.vec3(
+        r1.x,
+        r1.y * cp - r1.z * sp,
+        r1.y * sp + r1.z * cp,
+    )
+    gota.math.vec3(
+        r2.x * cy + r2.z * sy,
+        r2.y,
+        -r2.x * sy + r2.z * cy,
+    )
+}
+
+priv fn st_expected_frame(
+    forward: gota.math.Vec3,
+    bank: f32,
+) -> (gota.math.Vec3, gota.math.Vec3) {
+    let f = forward.normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+    let right0 = f.cross(WORLD_UP).normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let up0 = right0.cross(f).normalize_or(WORLD_UP)
+    let cb = gota.math.cosf(bank)
+    let sb = gota.math.sinf(bank)
+    let right_b = right0.scale(cb).add(up0.scale(sb))
+    let up_b = up0.scale(cb).sub(right0.scale(sb))
+    (right_b, up_b)
+}
+
+priv fn st_expected_geotropic_up(
+    normal: gota.math.Vec3,
+    blend: f32,
+    max_tilt: f32,
+) -> gota.math.Vec3 {
+    let n = normal.normalize_or(WORLD_UP)
+    let b = gota.math.clampf(blend, 0.0, 1.0)
+    let raw = WORLD_UP.lerp(n, b).normalize_or(WORLD_UP)
+    let theta = gota.math.acosf(gota.math.clampf(raw.y, -1.0, 1.0))
+    if theta <= max_tilt {
+        return raw
+    }
+    let h = gota.math.sqrtf(raw.x * raw.x + raw.z * raw.z)
+    if h <= 1.0e-6 {
+        return gota.math.vec3(gota.math.sinf(max_tilt), gota.math.cosf(max_tilt), 0.0)
+    }
+    gota.math.vec3(
+        gota.math.sinf(max_tilt) * raw.x / h,
+        gota.math.cosf(max_tilt),
+        gota.math.sinf(max_tilt) * raw.z / h,
+    )
+}
+
+priv fn st_inst_equal(
+    a: gota.render.AssetInstanceExt,
+    b: gota.render.AssetInstanceExt,
+) -> bool {
+    a.tx == b.tx && a.ty == b.ty && a.tz == b.tz
+        && a.yaw == b.yaw && a.pitch == b.pitch && a.roll == b.roll
+        && a.sx == b.sx && a.sy == b.sy && a.sz == b.sz
+        && a.shading == b.shading && a.r == b.r && a.g == b.g && a.b == b.b
+        && a.em == b.em && a.wind_amp == b.wind_amp && a.wind_phase == b.wind_phase
+}
+
+priv fn st_ring_min_no_sink(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    x: f32,
+    z: f32,
+    radius: f32,
+) -> f32 {
+    gota.physics.heightfield_ring_min(hdr, heights, x, z, radius, 6u32, 0.0)
+}
+
+test "scatter basis_to_instance_euler matches instRotate mirror across all forward axes" {
+    let fwds: [gota.math.Vec3; 4] = [
+        gota.math.vec3(0.0, 0.0, 1.0),
+        gota.math.vec3(0.35, 0.25, 0.902),
+        gota.math.vec3(-0.6, 0.15, 0.786),
+        gota.math.vec3(0.8, -0.2, 0.566),
+    ]
+    let axes: [ForwardAxis; 4] = [.PosZ, .NegZ, .PosX, .NegX]
+    let banks: [f32; 3] = [-0.3, 0.0, 0.22]
+    for fi in 0u64..4u64 {
+        let f = fwds[fi].normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+        for ai in 0u64..4u64 {
+            let ax = axes[ai]
+            for bi in 0u64..3u64 {
+                let bank = banks[bi]
+                let (yaw, pitch, roll) = basis_to_instance_euler(f, bank, ax)
+                let local_fwd = match ax {
+                    .PosZ => gota.math.vec3(0.0, 0.0, 1.0)
+                    .NegZ => gota.math.vec3(0.0, 0.0, -1.0)
+                    .PosX => gota.math.vec3(1.0, 0.0, 0.0)
+                    .NegX => gota.math.vec3(-1.0, 0.0, 0.0)
+                }
+                let got_f = st_inst_rotate(local_fwd, yaw, pitch, roll)
+                assert got_f.dist(f) < 1.0e-4
+                let (right_b, up_b) = st_expected_frame(f, bank)
+                let got_up = st_inst_rotate(
+                    gota.math.vec3(0.0, 1.0, 0.0),
+                    yaw,
+                    pitch,
+                    roll,
+                )
+                assert got_up.dist(up_b) < 1.0e-4
+                let got_z = st_inst_rotate(
+                    gota.math.vec3(0.0, 0.0, 1.0),
+                    yaw,
+                    pitch,
+                    roll,
+                )
+                let exp_z = match ax {
+                    .PosZ => f
+                    .NegZ => f.neg()
+                    .PosX => right_b
+                    .NegX => right_b.neg()
+                }
+                assert got_z.dist(exp_z) < 1.0e-4
+            }
+        }
+    }
+}
+
+test "scatter geotropic_euler matches instRotate mirror and blends upright" {
+    let normals: [gota.math.Vec3; 3] = [
+        gota.math.vec3(0.25, 0.94, 0.1),
+        gota.math.vec3(-0.45, 0.82, 0.3),
+        gota.math.vec3(0.1, 0.98, -0.15),
+    ]
+    let yaws: [f32; 3] = [-1.7, 0.4, 2.3]
+    for ni in 0u64..3u64 {
+        for yi in 0u64..3u64 {
+            let yaw = yaws[yi]
+            let normal = normals[ni]
+            let blend: f32 = 0.65
+            let max_tilt: f32 = 0.35
+            let (eyaw, pitch, roll) = geotropic_euler(yaw, normal, blend, max_tilt)
+            assert gota.math.absf(eyaw - yaw) < 1.0e-6
+            let got_up = st_inst_rotate(
+                gota.math.vec3(0.0, 1.0, 0.0),
+                eyaw,
+                pitch,
+                roll,
+            )
+            let expected = st_expected_geotropic_up(normal, blend, max_tilt)
+            assert got_up.dist(expected) < 1.0e-4
+
+            let (y0, p0, r0) = geotropic_euler(yaw, normal, 0.0, max_tilt)
+            let up0 = st_inst_rotate(gota.math.vec3(0.0, 1.0, 0.0), y0, p0, r0)
+            assert up0.dist(WORLD_UP) < 1.0e-5
+
+            let (y1, p1, r1) = geotropic_euler(yaw, normal, 1.0, 10.0)
+            let up1 = st_inst_rotate(gota.math.vec3(0.0, 1.0, 0.0), y1, p1, r1)
+            assert up1.dist(normal.normalize_or(WORLD_UP)) < 1.0e-4
+        }
+    }
+}
+
+test "scatter geotropic clamp keeps 60-degree cliff trees upright" {
+    let ny: f32 = 0.5
+    let hx = gota.math.sqrtf(1.0 - ny * ny)
+    let normal = gota.math.vec3(hx, ny, 0.0)
+    let max_tilt: f32 = 0.12
+    for i in 0u64..4u64 {
+        let yaw = i.to_f32() * 1.3 - 1.5
+        let (eyaw, pitch, roll) = geotropic_euler(yaw, normal, 1.0, max_tilt)
+        let up = st_inst_rotate(gota.math.vec3(0.0, 1.0, 0.0), eyaw, pitch, roll)
+        assert up.y >= gota.math.cosf(max_tilt) - 1.0e-4
+        assert gota.math.absf(up.y - gota.math.cosf(max_tilt)) < 1.0e-3
+        assert up.y > 0.9
+        assert up.x > 0.0
+        assert gota.math.absf(up.z) < 1.0e-4
+    }
+    for i in 0u64..4u64 {
+        let yaw = i.to_f32() * 0.7
+        let (eyaw, pitch, roll) = geotropic_euler(yaw, normal, 1.0, 0.0)
+        let up = st_inst_rotate(gota.math.vec3(0.0, 1.0, 0.0), eyaw, pitch, roll)
+        assert up.dist(WORLD_UP) < 1.0e-4
+    }
+}
+
+test "scatter basis_to_instance_euler positive bank raises right side" {
+    let (yaw_z, pitch_z, roll_z) = basis_to_instance_euler(
+        gota.math.vec3(0.0, 0.0, 1.0),
+        0.2,
+        .PosZ,
+    )
+    let right_z = st_inst_rotate(
+        gota.math.vec3(-1.0, 0.0, 0.0),
+        yaw_z,
+        pitch_z,
+        roll_z,
+    )
+    assert right_z.y > 0.19
+
+    let (yaw_nz, pitch_nz, roll_nz) = basis_to_instance_euler(
+        gota.math.vec3(0.0, 0.0, -1.0),
+        0.2,
+        .NegZ,
+    )
+    let right_nz = st_inst_rotate(
+        gota.math.vec3(1.0, 0.0, 0.0),
+        yaw_nz,
+        pitch_nz,
+        roll_nz,
+    )
+    assert right_nz.y > 0.19
+
+    let (yaw_px, pitch_px, roll_px) = basis_to_instance_euler(
+        gota.math.vec3(1.0, 0.0, 0.0),
+        0.2,
+        .PosX,
+    )
+    let right_px = st_inst_rotate(
+        gota.math.vec3(0.0, 0.0, 1.0),
+        yaw_px,
+        pitch_px,
+        roll_px,
+    )
+    assert right_px.y > 0.19
+
+    let (yaw_nx, pitch_nx, roll_nx) = basis_to_instance_euler(
+        gota.math.vec3(-1.0, 0.0, 0.0),
+        0.2,
+        .NegX,
+    )
+    let right_nx = st_inst_rotate(
+        gota.math.vec3(0.0, 0.0, -1.0),
+        yaw_nx,
+        pitch_nx,
+        roll_nx,
+    )
+    assert right_nx.y > 0.19
+}
+
+test "scatter along spline anchors deck offset and orientation clamps" {
+    let sp = st_line_z(0.0, 0.0, 0.0, 40.0, 8.0, 0u32)?
+    let (hf_hdr, heights) = st_hf_linear(8u32, 8u32, -4.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let stamps: Vec<TerrainStamp> = []
+
+    let cfg = EMPTY_ALONG_SPLINE_CONFIG
+    cfg.s_start = 2.0
+    cfg.s_end = 18.0
+    cfg.step = 4.0
+    cfg.lateral_offset = 1.0
+    cfg.lateral_anchor = .Center
+    cfg.vertical_offset = 0.5
+    cfg.ground_mode = .SplineDeck
+    cfg.scale_min = 1.0
+    cfg.scale_max = 1.0
+    let center_posts = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert center_posts.len() == 5u64
+    for i in 0u64..center_posts.len() {
+        let p = center_posts[i]
+        assert gota.math.absf(p.tx + 1.0) < 1.0e-3
+        assert gota.math.absf(p.ty - 0.5) < 1.0e-4
+        assert gota.math.absf(p.tz - (2.0 + i.to_f32() * 4.0)) < 1.0e-2
+        assert gota.math.absf(p.pitch) < 1.0e-4
+    }
+
+    cfg.lateral_anchor = .LeftEdge
+    cfg.lateral_offset = 0.5
+    cfg.vertical_offset = 0.0
+    let left_posts = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert left_posts.len() == 5u64
+    for i in 0u64..left_posts.len() {
+        assert gota.math.absf(left_posts[i].tx - 4.5) < 1.0e-2
+    }
+
+    cfg.lateral_anchor = .RightEdge
+    cfg.lateral_offset = 0.5
+    let right_posts = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert right_posts.len() == 5u64
+    for i in 0u64..right_posts.len() {
+        assert gota.math.absf(right_posts[i].tx + 4.5) < 1.0e-2
+    }
+
+    cfg.max_pitch_rad = 0.05
+    cfg.max_roll_rad = 0.03
+    cfg.follow_pitch = true
+    cfg.follow_bank = true
+    let clamped = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    for i in 0u64..clamped.len() {
+        assert gota.math.absf(clamped[i].pitch) <= 0.05 + 1.0e-5
+        assert gota.math.absf(clamped[i].roll) <= 0.03 + 1.0e-5
+    }
+}
+
+test "scatter along spline excludes tunnel bridge and zone envelopes" {
+    let sp = st_line_z(0.0, 0.0, 0.0, 100.0, 6.0, 0u32)?
+    let (hf_hdr, heights) = st_hf_linear(8u32, 8u32, -4.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let stamps = Vec.with_capacity<TerrainStamp>(2u64)
+    let tun = EMPTY_TERRAIN_STAMP
+    tun.kind = .TunnelEnvelope
+    tun.spline_index = 0u32
+    tun.s_start = 20.0
+    tun.s_end = 40.0
+    tun.extra_half_width = 1.0
+    tun.blend_width = 4.0
+    tun.feather_s = 3.0
+    stamps.push(tun)
+    let br = EMPTY_TERRAIN_STAMP
+    br.kind = .BridgeCutout
+    br.spline_index = 0u32
+    br.s_start = 60.0
+    br.s_end = 80.0
+    br.extra_half_width = 1.0
+    br.blend_width = 3.0
+    br.feather_s = 4.0
+    stamps.push(br)
+
+    let cfg = EMPTY_ALONG_SPLINE_CONFIG
+    cfg.s_start = 0.0
+    cfg.s_end = 100.0
+    cfg.step = 2.0
+    cfg.lateral_offset = 0.0
+    cfg.exclude_tunnels = true
+    cfg.exclude_bridges = true
+    let posts = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert posts.len() > 20u64
+    for i in 0u64..posts.len() {
+        let z = posts[i].tz
+        assert !(z > 20.5 && z < 39.5)
+        assert !(z > 60.5 && z < 79.5)
+    }
+    assert posts[0u64].tz < 5.0
+
+    let sp_zone = st_line_z(0.0, 0.0, 0.0, 100.0, 6.0, 2u32)?
+    cfg.exclude_tunnels = false
+    cfg.exclude_bridges = false
+    let all_zone = place_along_spline(
+        sp_zone,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert all_zone.len() > 20u64
+    cfg.exclude_zone_mask = 2u32
+    let no_zone = place_along_spline(
+        sp_zone,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert no_zone.len() == 0u64
+}
+
+test "scatter along spline skips clamped inside hairpin fold" {
+    let ks = st_circle_knots(4.0, gota.math.PI, 32u32, -4.0, 0.0)
+    let sp = Spline3D.build(
+        ks.view_of(),
+        false,
+        16u32,
+        DEFAULT_MAX_BANK_RAD,
+        DEFAULT_BANK_CURVATURE_GAIN,
+    )?
+    let (hf_hdr, heights) = st_hf_linear(8u32, 8u32, -8.0, -8.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let stamps: Vec<TerrainStamp> = []
+    let cfg = EMPTY_ALONG_SPLINE_CONFIG
+    cfg.s_start = 0.5
+    cfg.s_end = sp.length() - 0.5
+    cfg.step = 1.0
+    cfg.lateral_anchor = .RightEdge
+    cfg.lateral_offset = 0.5
+    cfg.skip_inside_fold = true
+    cfg.scale_min = 1.0
+    cfg.scale_max = 1.0
+    let skipped = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    cfg.skip_inside_fold = false
+    let kept = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert kept.len() > 8u64
+    assert skipped.len() < kept.len()
+    for i in 0u64..skipped.len() {
+        assert gota.math.absf(skipped[i].tx) < 100.0
+        assert gota.math.absf(skipped[i].tz) < 100.0
+    }
+}
+
+test "scatter along spline hairpin guardrail R5 yaw deltas stay under 25 degrees" {
+    let ks = st_circle_knots(5.0, gota.math.PI, 64u32, -5.0, 0.0)
+    let sp = Spline3D.build(
+        ks.view_of(),
+        false,
+        16u32,
+        DEFAULT_MAX_BANK_RAD,
+        DEFAULT_BANK_CURVATURE_GAIN,
+    )?
+    let (hf_hdr, heights) = st_hf_linear(8u32, 8u32, -12.0, -2.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let stamps: Vec<TerrainStamp> = []
+    let cfg = EMPTY_ALONG_SPLINE_CONFIG
+    cfg.s_start = 0.0
+    cfg.s_end = sp.length()
+    cfg.step = 2.0
+    cfg.lateral_anchor = .RightEdge
+    cfg.lateral_offset = 0.4
+    cfg.follow_pitch = false
+    cfg.follow_bank = true
+    cfg.max_pitch_rad = 0.2
+    cfg.max_roll_rad = 0.3
+    cfg.chord_span = 2.0
+    cfg.skip_inside_fold = false
+    cfg.scale_min = 1.0
+    cfg.scale_max = 1.0
+    let posts = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert posts.len() >= 7u64
+    let limit = 25.0 * gota.math.DEG_TO_RAD
+    for i in 1u64..posts.len() {
+        let dyaw = posts[i].yaw - posts[i - 1u64].yaw
+        let wrapped = gota.math.atan2f(
+            gota.math.sinf(dyaw),
+            gota.math.cosf(dyaw),
+        )
+        assert gota.math.absf(wrapped) < limit
+    }
+}
+
+test "scatter along spline slice parity and output capacity limit" {
+    let sp = st_line_z(0.0, 0.0, 0.0, 20.0, 6.0, 0u32)?
+    let (hf_hdr, heights) = st_hf_linear(8u32, 8u32, -4.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let stamps: Vec<TerrainStamp> = []
+    let cfg = EMPTY_ALONG_SPLINE_CONFIG
+    cfg.s_start = 0.0
+    cfg.s_end = 20.0
+    cfg.step = 2.0
+    cfg.scale_min = 0.9
+    cfg.scale_max = 1.1
+    cfg.wind_amp_max = 0.05
+    let full = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert full.len() == 11u64
+    let small = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 3]
+    let n_small = place_along_spline_into(
+        sp.header,
+        sp.knots,
+        sp.lut,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+        mut small,
+    )
+    assert n_small == 3u32
+    for i in 0u64..3u64 {
+        assert st_inst_equal(full[i], small[i])
+    }
+    let buf = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 32]
+    let n_buf = place_along_spline_into(
+        sp.header,
+        sp.knots,
+        sp.lut,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+        mut buf,
+    )
+    assert n_buf.to_u64() == full.len()
+    for i in 0u64..full.len() {
+        assert st_inst_equal(full[i], buf[i])
+    }
+}
+
+test "scatter into heightfield enforces rules and bit-identical determinism" {
+    let (hf_hdr, heights) = st_hf_linear(
+        64u32,
+        64u32,
+        -32.0,
+        -32.0,
+        1.0,
+        1.0,
+        0.0,
+        0.12,
+        0.05,
+    )
+    let sp = st_line_z(0.0, 0.0, -30.0, 30.0, 6.0, 0u32)?
+    let stamps = Vec.with_capacity<TerrainStamp>(2u64)
+    let tun = EMPTY_TERRAIN_STAMP
+    tun.kind = .TunnelEnvelope
+    tun.spline_index = 0u32
+    tun.s_start = 12.0
+    tun.s_end = 24.0
+    tun.extra_half_width = 0.5
+    tun.blend_width = 2.0
+    tun.feather_s = 2.0
+    stamps.push(tun)
+    let br = EMPTY_TERRAIN_STAMP
+    br.kind = .BridgeCutout
+    br.spline_index = 0u32
+    br.s_start = 38.0
+    br.s_end = 50.0
+    br.extra_half_width = 0.5
+    br.blend_width = 2.0
+    br.feather_s = 2.0
+    stamps.push(br)
+
+    let rule = EMPTY_SCATTER_RULE
+    rule.min_s = 5.0
+    rule.max_s = 55.0
+    rule.min_road_clearance = 1.5
+    rule.max_road_clearance = 18.0
+    rule.min_height = -100.0
+    rule.max_height = 100.0
+    rule.min_normal_y = 0.8
+    rule.geotropic_blend = 1.0
+    rule.max_tilt_rad = 0.12
+    rule.base_radius = 0.35
+    rule.sink_offset = 0.08
+    rule.min_spacing = 3.0
+    rule.exclude_tunnels = true
+    rule.exclude_bridges = true
+    rule.scale_min = 0.8
+    rule.scale_max = 1.2
+    rule.wind_amp_min = 0.0
+    rule.wind_amp_max = 0.05
+    rule.seed = 1234u32
+    rule.tint_r = 0.9
+    rule.tint_g = 0.95
+    rule.tint_b = 0.85
+    rule.tint_jitter = 0.1
+
+    let out_a = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 300]
+    let n_a = scatter_on_heightfield_into(
+        hf_hdr,
+        heights.view_of(),
+        sp.header,
+        sp.knots,
+        sp.lut,
+        stamps.view_of(),
+        0u32,
+        rule,
+        mut out_a,
+    )
+    let out_b = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 300]
+    let n_b = scatter_on_heightfield_into(
+        hf_hdr,
+        heights.view_of(),
+        sp.header,
+        sp.knots,
+        sp.lut,
+        stamps.view_of(),
+        0u32,
+        rule,
+        mut out_b,
+    )
+    assert n_a > 40u32
+    assert n_a == n_b
+    for i in 0u64..n_a.to_u64() {
+        assert st_inst_equal(out_a[i], out_b[i])
+    }
+    for i in 0u64..n_a.to_u64() {
+        let inst = out_a[i]
+        let nearest = sp.nearest(inst.tx, inst.tz)
+        let sample = sp.sample(nearest.s)
+        assert nearest.s >= rule.min_s - 1.0e-3
+        assert nearest.s <= rule.max_s + 1.0e-3
+        let abs_d = gota.math.absf(nearest.d)
+        let half_w = sample.width * 0.5
+        let edge = abs_d - half_w
+        assert edge >= rule.min_road_clearance - 1.0e-4
+        assert edge <= rule.max_road_clearance + 1.0e-4
+        assert stamp_tunnel_weight(stamps.view_of(), 0u32, nearest.s, abs_d, half_w) <= 0.0
+        assert stamp_bridge_weight(stamps.view_of(), 0u32, nearest.s, abs_d, half_w) <= 0.0
+        let normal = gota.physics.heightfield_sample_normal(
+            hf_hdr,
+            heights.view_of(),
+            inst.tx,
+            inst.tz,
+        )
+        assert normal.y >= rule.min_normal_y - 1.0e-4
+        let ring = st_ring_min_no_sink(
+            hf_hdr,
+            heights.view_of(),
+            inst.tx,
+            inst.tz,
+            rule.base_radius,
+        )
+        assert inst.ty <= ring - rule.sink_offset + 1.0e-4
+        assert gota.math.absf(inst.ty - (ring - rule.sink_offset)) < 1.0e-3
+        let up = st_inst_rotate(
+            gota.math.vec3(0.0, 1.0, 0.0),
+            inst.yaw,
+            inst.pitch,
+            inst.roll,
+        )
+        assert up.y >= gota.math.cosf(rule.max_tilt_rad) - 1.0e-4
+    }
+
+    let rule_zone = rule
+    rule_zone.exclude_tunnels = false
+    rule_zone.exclude_bridges = false
+    rule_zone.exclude_zone_mask = 2u32
+    let sp_zone = st_line_z(0.0, 0.0, -30.0, 30.0, 6.0, 2u32)?
+    let out_z = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 300]
+    let n_z = scatter_on_heightfield_into(
+        hf_hdr,
+        heights.view_of(),
+        sp_zone.header,
+        sp_zone.knots,
+        sp_zone.lut,
+        stamps.view_of(),
+        0u32,
+        rule_zone,
+        mut out_z,
+    )
+    assert n_z == 0u32
+    rule_zone.exclude_zone_mask = 0u32
+    let out_ok = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 300]
+    let n_ok = scatter_on_heightfield_into(
+        hf_hdr,
+        heights.view_of(),
+        sp_zone.header,
+        sp_zone.knots,
+        sp_zone.lut,
+        stamps.view_of(),
+        0u32,
+        rule_zone,
+        mut out_ok,
+    )
+    assert n_ok > 0u32
+}
+
+test "scatter wrapper spatial hash enforces spacing determinism and exact count" {
+    let (hf_hdr, heights) = st_hf_linear(80u32, 80u32, -40.0, -40.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let sp = st_line_z(400.0, 0.0, -30.0, 30.0, 6.0, 0u32)?
+    let splines = Vec.with_capacity<Spline3D>(1u64)
+    splines.push(sp)
+    let stamps: Vec<TerrainStamp> = []
+    let rule = EMPTY_SCATTER_RULE
+    rule.min_spacing = 4.0
+    rule.min_road_clearance = 0.0
+    rule.max_road_clearance = 0.0
+    rule.min_normal_y = 0.0
+    rule.geotropic_blend = 0.0
+    rule.max_tilt_rad = 0.1
+    rule.base_radius = 0.2
+    rule.sink_offset = 0.0
+    rule.scale_min = 1.0
+    rule.scale_max = 1.0
+    rule.use_exact_count = false
+    rule.density_or_count = 0.0
+    rule.seed = 77u32
+    rule.tint_jitter = 0.0
+    let a = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        rule,
+    )
+    let b = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        rule,
+    )
+    assert a.len() > 30u64
+    assert a.len() == b.len()
+    for i in 0u64..a.len() {
+        assert st_inst_equal(a[i], b[i])
+    }
+    let min_d2 = (rule.min_spacing - 1.0e-3) * (rule.min_spacing - 1.0e-3)
+    for i in 0u64..a.len() {
+        for j in (i + 1u64)..a.len() {
+            let dx = a[i].tx - a[j].tx
+            let dz = a[i].tz - a[j].tz
+            assert dx * dx + dz * dz >= min_d2
+        }
+    }
+    let rule_other = rule
+    rule_other.seed = 78u32
+    let c = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        rule_other,
+    )
+    assert c.len() > 30u64
+    let differ = c.len() != a.len() || !st_inst_equal(a[0u64], c[0u64])
+    assert differ
+
+    let rule_exact = rule
+    rule_exact.use_exact_count = true
+    rule_exact.density_or_count = 50.0
+    rule_exact.min_spacing = 0.5
+    rule_exact.seed = 99u32
+    let exact = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        rule_exact,
+    )
+    assert exact.len() == 50u64
+    let exact_min_d2 = 0.25 - 1.0e-4
+    for i in 0u64..exact.len() {
+        for j in (i + 1u64)..exact.len() {
+            let dx = exact[i].tx - exact[j].tx
+            let dz = exact[i].tz - exact[j].tz
+            assert dx * dx + dz * dz >= exact_min_d2
+        }
+    }
+}
+
+test "scatter shoulder grounding uses ring minimum on 35-degree slope" {
+    let tan35 = gota.math.tanf(35.0 * gota.math.DEG_TO_RAD)
+    let (hf_hdr, heights) = st_hf_linear(
+        64u32,
+        64u32,
+        -32.0,
+        -32.0,
+        1.0,
+        1.0,
+        0.0,
+        tan35,
+        0.0,
+    )
+    let sp = st_line_z(0.0, 0.0, -25.0, 25.0, 6.0, 0u32)?
+    let stamps: Vec<TerrainStamp> = []
+    let cfg = EMPTY_ALONG_SPLINE_CONFIG
+    cfg.s_start = 0.0
+    cfg.s_end = sp.length()
+    cfg.step = 2.0
+    cfg.lateral_anchor = .Center
+    cfg.lateral_offset = 3.0
+    cfg.vertical_offset = 0.0
+    cfg.ground_mode = .HeightfieldRingMin
+    cfg.base_radius = 0.45
+    cfg.sink_offset = 0.12
+    cfg.scale_min = 1.0
+    cfg.scale_max = 1.0
+    let posts = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert posts.len() >= 20u64
+    for i in 0u64..posts.len() {
+        let inst = posts[i]
+        let ring = st_ring_min_no_sink(
+            hf_hdr,
+            heights.view_of(),
+            inst.tx,
+            inst.tz,
+            cfg.base_radius,
+        )
+        assert inst.ty <= ring - cfg.sink_offset + 1.0e-4
+        assert gota.math.absf(inst.ty - (ring - cfg.sink_offset)) < 1.0e-3
+        let center = gota.physics.heightfield_sample_height(
+            hf_hdr,
+            heights.view_of(),
+            inst.tx,
+            inst.tz,
+        )
+        let manual_min = center
+        for k in 0u32..6u32 {
+            let ang = gota.math.TAU * k.to_f32() / 6.0
+            let sx = inst.tx + gota.math.cosf(ang) * cfg.base_radius
+            let sz = inst.tz + gota.math.sinf(ang) * cfg.base_radius
+            let h = gota.physics.heightfield_sample_height(
+                hf_hdr,
+                heights.view_of(),
+                sx,
+                sz,
+            )
+            if h < manual_min {
+                manual_min = h
+            }
+        }
+        assert inst.ty <= manual_min - cfg.sink_offset + 1.0e-4
+    }
+
+    let sp_tree = st_line_z(0.0, 0.0, -25.0, 25.0, 6.0, 0u32)?
+    let splines = Vec.with_capacity<Spline3D>(1u64)
+    splines.push(sp_tree)
+    let rule = EMPTY_SCATTER_RULE
+    rule.min_spacing = 4.0
+    rule.min_road_clearance = 1.5
+    rule.max_road_clearance = 0.0
+    rule.min_normal_y = 0.78
+    rule.geotropic_blend = 1.0
+    rule.max_tilt_rad = 0.1
+    rule.base_radius = 0.45
+    rule.sink_offset = 0.12
+    rule.scale_min = 0.9
+    rule.scale_max = 1.1
+    rule.seed = 55u32
+    let trees = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        rule,
+    )
+    assert trees.len() > 20u64
+    for i in 0u64..trees.len() {
+        let inst = trees[i]
+        let ring = st_ring_min_no_sink(
+            hf_hdr,
+            heights.view_of(),
+            inst.tx,
+            inst.tz,
+            rule.base_radius,
+        )
+        assert inst.ty <= ring - rule.sink_offset + 1.0e-4
+        assert gota.math.absf(inst.ty - (ring - rule.sink_offset)) < 1.0e-3
+    }
+}
+
+test "scatter excludes road clearance tunnel and bridge envelopes" {
+    let (hf_hdr, heights) = st_hf_linear(60u32, 60u32, -30.0, -30.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let sp = st_line_z(0.0, 0.0, -25.0, 25.0, 6.0, 0u32)?
+    let sp_ref = st_line_z(0.0, 0.0, -25.0, 25.0, 6.0, 0u32)?
+    let splines = Vec.with_capacity<Spline3D>(1u64)
+    splines.push(sp)
+    let stamps = Vec.with_capacity<TerrainStamp>(2u64)
+    let tun = EMPTY_TERRAIN_STAMP
+    tun.kind = .TunnelEnvelope
+    tun.spline_index = 0u32
+    tun.s_start = 10.0
+    tun.s_end = 20.0
+    tun.extra_half_width = 1.0
+    tun.blend_width = 3.0
+    tun.feather_s = 2.0
+    stamps.push(tun)
+    let br = EMPTY_TERRAIN_STAMP
+    br.kind = .BridgeCutout
+    br.spline_index = 0u32
+    br.s_start = 30.0
+    br.s_end = 40.0
+    br.extra_half_width = 1.0
+    br.blend_width = 3.0
+    br.feather_s = 2.0
+    stamps.push(br)
+
+    let rule = EMPTY_SCATTER_RULE
+    rule.min_spacing = 2.0
+    rule.min_road_clearance = 2.0
+    rule.max_road_clearance = 20.0
+    rule.min_normal_y = 0.0
+    rule.geotropic_blend = 0.0
+    rule.max_tilt_rad = 0.1
+    rule.base_radius = 0.25
+    rule.sink_offset = 0.05
+    rule.exclude_tunnels = true
+    rule.exclude_bridges = true
+    rule.use_exact_count = false
+    rule.density_or_count = 0.0
+    rule.seed = 11u32
+    let filtered = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        rule,
+    )
+    assert filtered.len() > 20u64
+    for i in 0u64..filtered.len() {
+        let inst = filtered[i]
+        let nearest = sp_ref.nearest(inst.tx, inst.tz)
+        let sample = sp_ref.sample(nearest.s)
+        let abs_d = gota.math.absf(nearest.d)
+        let half_w = sample.width * 0.5
+        let edge = abs_d - half_w
+        assert edge >= rule.min_road_clearance - 1.0e-4
+        assert edge <= rule.max_road_clearance + 1.0e-4
+        assert stamp_tunnel_weight(stamps.view_of(), 0u32, nearest.s, abs_d, half_w) <= 1.0e-6
+        assert stamp_bridge_weight(stamps.view_of(), 0u32, nearest.s, abs_d, half_w) <= 1.0e-6
+    }
+    let unfiltered_rule = rule
+    unfiltered_rule.exclude_tunnels = false
+    unfiltered_rule.exclude_bridges = false
+    let unfiltered = scatter_on_heightfield(
+        hf_hdr,
+        heights.view_of(),
+        splines.view_of(),
+        stamps.view_of(),
+        unfiltered_rule,
+    )
+    assert unfiltered.len() > filtered.len()
+}
