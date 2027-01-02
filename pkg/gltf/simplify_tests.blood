@@ -1,0 +1,646 @@
+namespace gota.gltf
+
+priv fn st_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+priv fn st_push_vec3(mut v: Vec<f32>, x: f32, y: f32, z: f32) {
+    v.push(x)
+    v.push(y)
+    v.push(z)
+}
+
+priv fn st_push_index(mut prim: PrimitiveData, i0: u32, i1: u32, i2: u32) {
+    prim.indices_u32.push(i0)
+    prim.indices_u32.push(i1)
+    prim.indices_u32.push(i2)
+}
+priv fn st_index_len(prim: PrimitiveData) -> u64 {
+    if prim.indices_u32.len() > 0u64 { prim.indices_u32.len() } else { prim.indices_u16.len() }
+}
+
+priv fn st_tri_count(prim: PrimitiveData) -> u64 {
+    st_index_len(prim) / 3u64
+}
+
+priv fn st_idx(prim: PrimitiveData, i: u64) -> u64 {
+    if prim.indices_u32.len() > 0u64 {
+        prim.indices_u32[i].to_u64()
+    } else {
+        prim.indices_u16[i].to_u64()
+    }
+}
+
+priv fn st_build_uv_sphere(seg: u32, rings: u32) -> PrimitiveData {
+    let prim = PrimitiveData.new(0)
+    let pi = 3.141592653589793f32
+    let two_pi = 6.283185307179586f32
+    let segf = seg.to_f32()
+    let rowf = rings.to_f32()
+    let north = prim.positions.len().to_u32()
+    st_push_vec3(mut prim.positions, 0.0f32, 1.0f32, 0.0f32)
+    prim.uvs.push(0.5f32)
+    prim.uvs.push(1.0f32)
+    for r in 0u32..rings {
+        let lat = pi * (r + 1u32).to_f32() / (rowf + 1.0f32)
+        let slat = std.f32.sin(lat)
+        let clat = std.f32.cos(lat)
+        for c in 0u32..(seg + 1u32) {
+            let theta = two_pi * c.to_f32() / segf
+            let x = slat * std.f32.cos(theta)
+            let y = clat
+            let z = slat * std.f32.sin(theta)
+            st_push_vec3(mut prim.positions, x, y, z)
+            prim.uvs.push(c.to_f32() / segf)
+            prim.uvs.push(1.0f32 - (r + 1u32).to_f32() / (rowf + 1.0f32))
+        }
+    }
+    let south = prim.positions.len().to_u32() / 3u32
+    st_push_vec3(mut prim.positions, 0.0f32, -1.0f32, 0.0f32)
+    prim.uvs.push(0.5f32)
+    prim.uvs.push(0.0f32)
+
+    let stride = seg + 1u32
+    for c in 0u32..seg {
+        let ring0 = north + 1u32 + c
+        let ring1 = north + 1u32 + c + 1u32
+        st_push_index(mut prim, north, ring1, ring0)
+    }
+    for r in 0u32..(rings - 1u32) {
+        let base0 = north + 1u32 + r * stride
+        let base1 = base0 + stride
+        for c in 0u32..seg {
+            let a = base0 + c
+            let b = base0 + c + 1u32
+            let cc = base1 + c
+            let d = base1 + c + 1u32
+            st_push_index(mut prim, a, b, cc)
+            st_push_index(mut prim, b, d, cc)
+        }
+    }
+    let last_base = north + 1u32 + (rings - 1u32) * stride
+    for c in 0u32..seg {
+        let a = last_base + c
+        let b = last_base + c + 1u32
+        st_push_index(mut prim, south, a, b)
+    }
+    prim
+}
+
+priv fn st_build_torus(major_seg: u32, minor_seg: u32) -> PrimitiveData {
+    let prim = PrimitiveData.new(0)
+    let two_pi = 6.283185307179586f32
+    let big_r = 1.0f32
+    let small_r = 0.35f32
+    let stride = major_seg + 1u32
+    for v in 0u32..(minor_seg + 1u32) {
+        let phi = two_pi * v.to_f32() / minor_seg.to_f32()
+        let cphi = std.f32.cos(phi)
+        let sphi = std.f32.sin(phi)
+        for u in 0u32..(major_seg + 1u32) {
+            let theta = two_pi * u.to_f32() / major_seg.to_f32()
+            let rad = big_r + small_r * cphi
+            let x = rad * std.f32.cos(theta)
+            let y = small_r * sphi
+            let z = rad * std.f32.sin(theta)
+            st_push_vec3(mut prim.positions, x, y, z)
+            prim.uvs.push(u.to_f32() / major_seg.to_f32())
+            prim.uvs.push(v.to_f32() / minor_seg.to_f32())
+        }
+    }
+    for v in 0u32..minor_seg {
+        let base0 = v * stride
+        let base1 = (v + 1u32) * stride
+        for u in 0u32..major_seg {
+            let a = base0 + u
+            let b = base0 + u + 1u32
+            let c = base1 + u
+            let d = base1 + u + 1u32
+            st_push_index(mut prim, a, c, b)
+            st_push_index(mut prim, b, c, d)
+        }
+    }
+    prim
+}
+
+priv fn st_build_flat_grid(nx: u32, nz: u32) -> PrimitiveData {
+    let prim = PrimitiveData.new(0)
+    let stride = nx + 1u32
+    for z in 0u32..(nz + 1u32) {
+        let wz = -1.0f32 + 2.0f32 * z.to_f32() / nz.to_f32()
+        for x in 0u32..(nx + 1u32) {
+            let wx = -1.0f32 + 2.0f32 * x.to_f32() / nx.to_f32()
+            st_push_vec3(mut prim.positions, wx, 0.0f32, wz)
+            prim.uvs.push(x.to_f32() / nx.to_f32())
+            prim.uvs.push(z.to_f32() / nz.to_f32())
+        }
+    }
+    for z in 0u32..nz {
+        for x in 0u32..nx {
+            let a = z * stride + x
+            let b = a + 1u32
+            let c = a + stride
+            let d = c + 1u32
+            st_push_index(mut prim, a, b, c)
+            st_push_index(mut prim, b, d, c)
+        }
+    }
+    prim
+}
+
+priv fn st_build_split_seam_sheet() -> PrimitiveData {
+    let prim = PrimitiveData.new(0)
+    let half_n = 20u32
+    let rows = 20u32
+    let left_base = 0u32
+    let stride = half_n + 1u32
+    for side in 0u32..2u32 {
+        let x0 = if side == 0u32 { -1.0f32 } else { 0.0f32 }
+        for j in 0u32..(rows + 1u32) {
+            let wz = -1.0f32 + 2.0f32 * j.to_f32() / rows.to_f32()
+            for i in 0u32..(half_n + 1u32) {
+                let x_local = i.to_f32() / half_n.to_f32()
+                let wx = x0 + x_local
+                st_push_vec3(mut prim.positions, wx, 0.0f32, wz)
+                let u = if side == 0u32 { x_local * 0.4f32 } else { 0.6f32 + x_local * 0.4f32 }
+                prim.uvs.push(u)
+                prim.uvs.push((wz + 1.0f32) * 0.5f32)
+            }
+        }
+    }
+    let side_verts = (rows + 1u32) * stride
+    for side in 0u32..2u32 {
+        let base = left_base + side * side_verts
+        for j in 0u32..rows {
+            for i in 0u32..half_n {
+                let a = base + j * stride + i
+                let b = a + 1u32
+                let c = a + stride
+                let d = c + 1u32
+                st_push_index(mut prim, a, c, b)
+                st_push_index(mut prim, b, c, d)
+            }
+        }
+    }
+    prim
+}
+
+priv fn st_build_cube() -> PrimitiveData {
+    let prim = PrimitiveData.new(0)
+    st_push_vec3(mut prim.positions, -1.0f32, -1.0f32, -1.0f32)
+    st_push_vec3(mut prim.positions, 1.0f32, -1.0f32, -1.0f32)
+    st_push_vec3(mut prim.positions, 1.0f32, 1.0f32, -1.0f32)
+    st_push_vec3(mut prim.positions, -1.0f32, 1.0f32, -1.0f32)
+    st_push_vec3(mut prim.positions, -1.0f32, -1.0f32, 1.0f32)
+    st_push_vec3(mut prim.positions, 1.0f32, -1.0f32, 1.0f32)
+    st_push_vec3(mut prim.positions, 1.0f32, 1.0f32, 1.0f32)
+    st_push_vec3(mut prim.positions, -1.0f32, 1.0f32, 1.0f32)
+    st_push_index(mut prim, 4u32, 5u32, 6u32)
+    st_push_index(mut prim, 4u32, 6u32, 7u32)
+    st_push_index(mut prim, 0u32, 3u32, 2u32)
+    st_push_index(mut prim, 0u32, 2u32, 1u32)
+    st_push_index(mut prim, 1u32, 2u32, 6u32)
+    st_push_index(mut prim, 1u32, 6u32, 5u32)
+    st_push_index(mut prim, 0u32, 4u32, 7u32)
+    st_push_index(mut prim, 0u32, 7u32, 3u32)
+    st_push_index(mut prim, 3u32, 7u32, 6u32)
+    st_push_index(mut prim, 3u32, 6u32, 2u32)
+    st_push_index(mut prim, 0u32, 1u32, 5u32)
+    st_push_index(mut prim, 0u32, 5u32, 4u32)
+    prim
+}
+
+priv fn st_error_is_malformed(result: Result<(PrimitiveData, SimplifyResult), GltfError>) -> bool {
+    match result {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+}
+
+priv fn st_tri_normal_area(prim: PrimitiveData, i0: u64, i1: u64, i2: u64) -> ([f32; 3], f32) {
+    let p0 = i0 * 3u64
+    let p1 = i1 * 3u64
+    let p2 = i2 * 3u64
+    let e1x = prim.positions[p1] - prim.positions[p0]
+    let e1y = prim.positions[p1 + 1u64] - prim.positions[p0 + 1u64]
+    let e1z = prim.positions[p1 + 2u64] - prim.positions[p0 + 2u64]
+    let e2x = prim.positions[p2] - prim.positions[p0]
+    let e2y = prim.positions[p2 + 1u64] - prim.positions[p0 + 1u64]
+    let e2z = prim.positions[p2 + 2u64] - prim.positions[p0 + 2u64]
+    let cx = e1y * e2z - e1z * e2y
+    let cy = e1z * e2x - e1x * e2z
+    let cz = e1x * e2y - e1y * e2x
+    let len = std.f32.sqrt(cx * cx + cy * cy + cz * cz)
+    if len <= 1.0e-20f32 {
+        return ([0.0f32, 0.0f32, 0.0f32], 0.0f32)
+    }
+    ([cx / len, cy / len, cz / len], len * 0.5f32)
+}
+
+priv fn st_assert_finite_prim(prim: PrimitiveData) {
+    for i in 0u64..prim.positions.len() {
+        let v = prim.positions[i]
+        assert v == v && std.f32.abs(v) < 1.0e38f32
+    }
+    for i in 0u64..prim.normals.len() {
+        let v = prim.normals[i]
+        assert v == v && std.f32.abs(v) < 1.0e38f32
+    }
+    for i in 0u64..prim.tangents.len() {
+        let v = prim.tangents[i]
+        assert v == v && std.f32.abs(v) < 1.0e38f32
+    }
+    for i in 0u64..prim.uvs.len() {
+        let v = prim.uvs[i]
+        assert v == v && std.f32.abs(v) < 1.0e38f32
+    }
+}
+
+priv fn st_assert_unit_normals(prim: PrimitiveData) {
+    let vcount = prim.positions.len() / 3u64
+    assert prim.normals.len() == vcount * 3u64
+    for i in 0u64..vcount {
+        let b = i * 3u64
+        let nx = prim.normals[b]
+        let ny = prim.normals[b + 1u64]
+        let nz = prim.normals[b + 2u64]
+        let len = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+        assert std.f32.abs(len - 1.0f32) < 0.02f32
+    }
+}
+
+test "simplify sphere 10k triangles to 40 and 15 percent keeps outward finite surface" {
+    let sphere40 = st_build_uv_sphere(100u32, 50u32)
+    assert sphere40.indices_u32.len() == 30000u64
+    let (out40, res40) = simplify_primitive(sphere40, SimplifyConfig {
+        target_ratio: 0.4f32
+        recompute_normals: true
+        compute_tangents: true
+    })?
+    assert res40.input_tris == 10000u32
+    assert res40.output_tris <= 4000u32
+    assert res40.output_tris >= 3200u32
+    assert res40.output_verts >= 2000u32
+    st_assert_finite_prim(out40)
+    st_assert_unit_normals(out40)
+    assert out40.tangents.len() == res40.output_verts.to_u64() * 4u64
+    let tri40 = st_tri_count(out40)
+    assert tri40 == res40.output_tris.to_u64()
+    for t in 0u64..tri40 {
+        let i0 = st_idx(out40, t * 3u64)
+        let i1 = st_idx(out40, t * 3u64 + 1u64)
+        let i2 = st_idx(out40, t * 3u64 + 2u64)
+        let (n, area) = st_tri_normal_area(out40, i0, i1, i2)
+        assert area > 1.0e-10f32
+        let c0 = i0 * 3u64
+        let c1 = i1 * 3u64
+        let c2 = i2 * 3u64
+        let cx = (out40.positions[c0] + out40.positions[c1] + out40.positions[c2]) / 3.0f32
+        let cy = (out40.positions[c0 + 1u64] + out40.positions[c1 + 1u64] + out40.positions[c2 + 1u64]) / 3.0f32
+        let cz = (out40.positions[c0 + 2u64] + out40.positions[c1 + 2u64] + out40.positions[c2 + 2u64]) / 3.0f32
+        assert n[0u64] * cx + n[1u64] * cy + n[2u64] * cz > 0.0f32
+    }
+
+    let sphere15 = st_build_uv_sphere(100u32, 50u32)
+    let (out15, res15) = simplify_primitive(sphere15, SimplifyConfig {
+        target_ratio: 0.15f32
+        recompute_normals: true
+        compute_tangents: true
+    })?
+    assert res15.output_tris <= 1500u32
+    assert res15.output_tris >= 1150u32
+    st_assert_finite_prim(out15)
+    st_assert_unit_normals(out15)
+    assert out15.tangents.len() == res15.output_verts.to_u64() * 4u64
+    let tri15 = st_tri_count(out15)
+    for t in 0u64..tri15 {
+        let i0 = st_idx(out15, t * 3u64)
+        let i1 = st_idx(out15, t * 3u64 + 1u64)
+        let i2 = st_idx(out15, t * 3u64 + 2u64)
+        let (n, area) = st_tri_normal_area(out15, i0, i1, i2)
+        assert area > 1.0e-10f32
+        let c0 = i0 * 3u64
+        let c1 = i1 * 3u64
+        let c2 = i2 * 3u64
+        let cx = (out15.positions[c0] + out15.positions[c1] + out15.positions[c2]) / 3.0f32
+        let cy = (out15.positions[c0 + 1u64] + out15.positions[c1 + 1u64] + out15.positions[c2 + 1u64]) / 3.0f32
+        let cz = (out15.positions[c0 + 2u64] + out15.positions[c1 + 2u64] + out15.positions[c2 + 2u64]) / 3.0f32
+        assert n[0u64] * cx + n[1u64] * cy + n[2u64] * cz > 0.0f32
+    }
+}
+
+test "simplify torus 10k triangles to 40 and 15 percent keeps tube orientation finite" {
+    let torus40 = st_build_torus(100u32, 50u32)
+    assert torus40.indices_u32.len() == 30000u64
+    let (out40, res40) = simplify_primitive(torus40, SimplifyConfig {
+        target_ratio: 0.4f32
+        recompute_normals: true
+        compute_tangents: true
+    })?
+    assert res40.input_tris == 10000u32
+    assert res40.output_tris <= 4000u32
+    assert res40.output_tris >= 3200u32
+    st_assert_finite_prim(out40)
+    st_assert_unit_normals(out40)
+    assert out40.tangents.len() == res40.output_verts.to_u64() * 4u64
+    let tri40 = st_tri_count(out40)
+    for t in 0u64..tri40 {
+        let i0 = st_idx(out40, t * 3u64)
+        let i1 = st_idx(out40, t * 3u64 + 1u64)
+        let i2 = st_idx(out40, t * 3u64 + 2u64)
+        let (n, area) = st_tri_normal_area(out40, i0, i1, i2)
+        assert area > 1.0e-10f32
+        let c0 = i0 * 3u64
+        let c1 = i1 * 3u64
+        let c2 = i2 * 3u64
+        let cx = (out40.positions[c0] + out40.positions[c1] + out40.positions[c2]) / 3.0f32
+        let cy = (out40.positions[c0 + 1u64] + out40.positions[c1 + 1u64] + out40.positions[c2 + 1u64]) / 3.0f32
+        let cz = (out40.positions[c0 + 2u64] + out40.positions[c1 + 2u64] + out40.positions[c2 + 2u64]) / 3.0f32
+        let hl = std.f32.sqrt(cx * cx + cz * cz)
+        assert hl > 1.0e-4f32
+        let ox = cx - cx / hl
+        let oz = cz - cz / hl
+        assert n[0u64] * ox + n[1u64] * cy + n[2u64] * oz > 0.0f32
+    }
+
+    let torus15 = st_build_torus(100u32, 50u32)
+    let (out15, res15) = simplify_primitive(torus15, SimplifyConfig {
+        target_ratio: 0.15f32
+        recompute_normals: true
+        compute_tangents: true
+    })?
+    assert res15.output_tris <= 1500u32
+    assert res15.output_tris >= 1150u32
+    st_assert_finite_prim(out15)
+    st_assert_unit_normals(out15)
+    assert out15.tangents.len() == res15.output_verts.to_u64() * 4u64
+    let tri15 = st_tri_count(out15)
+    for t in 0u64..tri15 {
+        let i0 = st_idx(out15, t * 3u64)
+        let i1 = st_idx(out15, t * 3u64 + 1u64)
+        let i2 = st_idx(out15, t * 3u64 + 2u64)
+        let (n, area) = st_tri_normal_area(out15, i0, i1, i2)
+        assert area > 1.0e-10f32
+        let c0 = i0 * 3u64
+        let c1 = i1 * 3u64
+        let c2 = i2 * 3u64
+        let cx = (out15.positions[c0] + out15.positions[c1] + out15.positions[c2]) / 3.0f32
+        let cy = (out15.positions[c0 + 1u64] + out15.positions[c1 + 1u64] + out15.positions[c2 + 1u64]) / 3.0f32
+        let cz = (out15.positions[c0 + 2u64] + out15.positions[c1 + 2u64] + out15.positions[c2 + 2u64]) / 3.0f32
+        let hl = std.f32.sqrt(cx * cx + cz * cz)
+        assert hl > 1.0e-4f32
+        let ox = cx - cx / hl
+        let oz = cz - cz / hl
+        assert n[0u64] * ox + n[1u64] * cy + n[2u64] * oz > 0.0f32
+    }
+}
+
+test "simplify preserves two UV islands across an equatorial seam without cross-island tears" {
+    let sheet = st_build_split_seam_sheet()
+    let (out, res) = simplify_primitive(sheet, SimplifyConfig {
+        target_ratio: 0.5f32
+        recompute_normals: true
+        compute_tangents: true
+    })?
+    assert res.input_tris == 1600u32
+    assert res.output_tris <= 800u32
+    assert res.output_tris >= 550u32
+    st_assert_finite_prim(out)
+    assert out.uvs.len() == res.output_verts.to_u64() * 2u64
+    let tri = st_tri_count(out)
+    let left_u: u64 = 0u64
+    let right_u: u64 = 0u64
+    for t in 0u64..tri {
+        let i0 = st_idx(out, t * 3u64) * 2u64
+        let i1 = st_idx(out, t * 3u64 + 1u64) * 2u64
+        let i2 = st_idx(out, t * 3u64 + 2u64) * 2u64
+        let u0 = out.uvs[i0]
+        let u1 = out.uvs[i1]
+        let u2 = out.uvs[i2]
+        let lo = std.f32.min(u0, std.f32.min(u1, u2))
+        let hi = std.f32.max(u0, std.f32.max(u1, u2))
+        assert hi <= 0.42f32 || lo >= 0.58f32
+        if hi <= 0.42f32 {
+            left_u += 1u64
+        } else {
+            right_u += 1u64
+        }
+        let j0 = st_idx(out, t * 3u64)
+        let j1 = st_idx(out, t * 3u64 + 1u64)
+        let j2 = st_idx(out, t * 3u64 + 2u64)
+        let (n, area) = st_tri_normal_area(out, j0, j1, j2)
+        let _ = n
+        assert area > 1.0e-12f32
+    }
+    assert left_u > 0u64 && right_u > 0u64
+}
+
+test "simplify open boundary grid keeps exact footprint with lock_borders and accurate shape without" {
+    let grid_locked = st_build_flat_grid(20u32, 20u32)
+    let (out_l, res_l) = simplify_primitive(grid_locked, SimplifyConfig {
+        target_ratio: 0.5f32
+        lock_borders: true
+        recompute_normals: true
+    })?
+    assert res_l.input_tris == 800u32
+    assert res_l.output_tris <= 400u32
+    assert res_l.output_tris >= 300u32
+    st_assert_finite_prim(out_l)
+    let vc_l = out_l.positions.len() / 3u64
+    for vi in 0u64..vc_l {
+        let b = vi * 3u64
+        assert std.f32.abs(out_l.positions[b + 1u64]) < 1.0e-4f32
+    }
+    let min_x = -1.0f32
+    let max_x = 1.0f32
+    let min_z = -1.0f32
+    let max_z = 1.0f32
+    for x in 0u32..21u32 {
+        let wx = -1.0f32 + 2.0f32 * x.to_f32() / 20.0f32
+        let mut_found_bottom = false
+        let mut_found_top = false
+        for vi in 0u64..vc_l {
+            let b = vi * 3u64
+            let px = out_l.positions[b]
+            let pz = out_l.positions[b + 2u64]
+            if std.f32.abs(px - wx) < 1.0e-4f32 && std.f32.abs(pz - min_z) < 1.0e-4f32 {
+                mut_found_bottom = true
+            }
+            if std.f32.abs(px - wx) < 1.0e-4f32 && std.f32.abs(pz - max_z) < 1.0e-4f32 {
+                mut_found_top = true
+            }
+        }
+        assert mut_found_bottom && mut_found_top
+    }
+    for z in 0u32..21u32 {
+        let wz = -1.0f32 + 2.0f32 * z.to_f32() / 20.0f32
+        let mut_found_left = false
+        let mut_found_right = false
+        for vi in 0u64..vc_l {
+            let b = vi * 3u64
+            let px = out_l.positions[b]
+            let pz = out_l.positions[b + 2u64]
+            if std.f32.abs(pz - wz) < 1.0e-4f32 && std.f32.abs(px - min_x) < 1.0e-4f32 {
+                mut_found_left = true
+            }
+            if std.f32.abs(pz - wz) < 1.0e-4f32 && std.f32.abs(px - max_x) < 1.0e-4f32 {
+                mut_found_right = true
+            }
+        }
+        assert mut_found_left && mut_found_right
+    }
+
+    let grid_free = st_build_flat_grid(20u32, 20u32)
+    let (out_f, res_f) = simplify_primitive(grid_free, SimplifyConfig {
+        target_ratio: 0.35f32
+        lock_borders: false
+        recompute_normals: true
+    })?
+    assert res_f.output_tris <= 280u32
+    assert res_f.output_tris >= 190u32
+    st_assert_finite_prim(out_f)
+    let vc_f = out_f.positions.len() / 3u64
+    let mut_min_x = 1.0e9f32
+    let mut_max_x = -1.0e9f32
+    let mut_min_z = 1.0e9f32
+    let mut_max_z = -1.0e9f32
+    for vi in 0u64..vc_f {
+        let b = vi * 3u64
+        let px = out_f.positions[b]
+        let py = out_f.positions[b + 1u64]
+        let pz = out_f.positions[b + 2u64]
+        assert std.f32.abs(py) < 1.0e-4f32
+        if px < mut_min_x { mut_min_x = px }
+        if px > mut_max_x { mut_max_x = px }
+        if pz < mut_min_z { mut_min_z = pz }
+        if pz > mut_max_z { mut_max_z = pz }
+    }
+    assert std.f32.abs(mut_min_x + 1.0f32) < 0.12f32
+    assert std.f32.abs(mut_max_x - 1.0f32) < 0.12f32
+    assert std.f32.abs(mut_min_z + 1.0f32) < 0.12f32
+    assert std.f32.abs(mut_max_z - 1.0f32) < 0.12f32
+    let tri_f = st_tri_count(out_f)
+    for t in 0u64..tri_f {
+        let i0 = st_idx(out_f, t * 3u64)
+        let i1 = st_idx(out_f, t * 3u64 + 1u64)
+        let i2 = st_idx(out_f, t * 3u64 + 2u64)
+        let (n, area) = st_tri_normal_area(out_f, i0, i1, i2)
+        let _ = n
+        assert area > 1.0e-12f32
+    }
+}
+
+test "recompute_normals crease angle splits cube edges at 45 and smooths at 180" {
+    let sharp = st_build_cube()
+    recompute_normals(mut sharp, 45.0f32)
+    assert sharp.positions.len() / 3u64 == 24u64
+    assert sharp.normals.len() == 72u64
+    assert st_index_len(sharp) == 36u64
+    for t in 0u64..12u64 {
+        let i0 = st_idx(sharp, t * 3u64)
+        let i1 = st_idx(sharp, t * 3u64 + 1u64)
+        let i2 = st_idx(sharp, t * 3u64 + 2u64)
+        let (fnrm, area) = st_tri_normal_area(sharp, i0, i1, i2)
+        assert area > 1.0e-4f32
+        for vi in 0u64..3u64 {
+            let idx = st_idx(sharp, t * 3u64 + vi) * 3u64
+            let nx = sharp.normals[idx]
+            let ny = sharp.normals[idx + 1u64]
+            let nz = sharp.normals[idx + 2u64]
+            let dot = nx * fnrm[0u64] + ny * fnrm[1u64] + nz * fnrm[2u64]
+            assert dot > 0.999f32
+            let max_axis = std.f32.max(std.f32.abs(nx), std.f32.max(std.f32.abs(ny), std.f32.abs(nz)))
+            assert max_axis > 0.999f32
+        }
+    }
+
+    let smooth = st_build_cube()
+    recompute_normals(mut smooth, 180.0f32)
+    assert smooth.positions.len() / 3u64 == 8u64
+    assert smooth.normals.len() == 24u64
+    assert st_index_len(smooth) == 36u64
+    for vi in 0u64..8u64 {
+        let b = vi * 3u64
+        let px = smooth.positions[b]
+        let py = smooth.positions[b + 1u64]
+        let pz = smooth.positions[b + 2u64]
+        let plen = std.f32.sqrt(px * px + py * py + pz * pz)
+        let nx = smooth.normals[b]
+        let ny = smooth.normals[b + 1u64]
+        let nz = smooth.normals[b + 2u64]
+        let nlen = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+        assert nlen > 0.99f32 && nlen < 1.01f32
+        let dot = (nx * px + ny * py + nz * pz) / (nlen * plen)
+        assert dot > 0.8f32
+        assert std.f32.abs(nx) > 0.15f32 && std.f32.abs(ny) > 0.15f32 && std.f32.abs(nz) > 0.15f32
+    }
+
+    let flat = st_build_cube()
+    recompute_normals(mut flat, 0.0f32)
+    assert flat.positions.len() / 3u64 == 36u64
+    assert flat.normals.len() == 108u64
+    assert st_index_len(flat) == 36u64
+}
+
+test "simplify preserves skinned joints and normalized weights" {
+    let grid = st_build_flat_grid(10u32, 10u32)
+    let vcount = grid.positions.len() / 3u64
+    for vi in 0u64..vcount {
+        grid.joints.push(0u16)
+        grid.joints.push(1u16)
+        grid.joints.push(0u16)
+        grid.joints.push(0u16)
+        let t = vi.to_f32() / vcount.to_f32()
+        let w0 = st_lerp(0.8f32, 0.2f32, t)
+        let w1 = 1.0f32 - w0
+        grid.weights.push(w0)
+        grid.weights.push(w1)
+        grid.weights.push(0.0f32)
+        grid.weights.push(0.0f32)
+    }
+    let (out, res) = simplify_primitive(grid, SimplifyConfig {
+        target_ratio: 0.5f32
+        recompute_normals: true
+        compute_tangents: true
+    })?
+    assert res.output_tris <= 100u32
+    assert res.output_tris >= 70u32
+    let ov = out.positions.len() / 3u64
+    assert out.joints.len() == ov * 4u64
+    assert out.weights.len() == ov * 4u64
+    for vi in 0u64..ov {
+        let b = vi * 4u64
+        let s = out.weights[b] + out.weights[b + 1u64] + out.weights[b + 2u64] + out.weights[b + 3u64]
+        assert s > 0.999f32 && s < 1.001f32
+        assert out.weights[b] >= -1.0e-5f32
+        assert out.weights[b + 1u64] >= -1.0e-5f32
+        assert out.weights[b + 2u64] >= -1.0e-5f32
+        assert out.weights[b + 3u64] >= -1.0e-5f32
+        assert out.joints[b] <= 1u16
+        assert out.joints[b + 1u64] <= 1u16
+    }
+    st_assert_finite_prim(out)
+}
+
+test "simplify rejects empty and malformed primitives with GltfError" {
+    let empty = PrimitiveData.new(0)
+    let res_empty = try simplify_primitive(empty, SimplifyConfig {})
+    assert st_error_is_malformed(res_empty)
+
+    let bad_index = PrimitiveData.new(0)
+    st_push_vec3(mut bad_index.positions, 0.0f32, 0.0f32, 0.0f32)
+    st_push_vec3(mut bad_index.positions, 1.0f32, 0.0f32, 0.0f32)
+    st_push_vec3(mut bad_index.positions, 0.0f32, 1.0f32, 0.0f32)
+    st_push_index(mut bad_index, 0u32, 1u32, 5u32)
+    let res_bad = try simplify_primitive(bad_index, SimplifyConfig {})
+    assert st_error_is_malformed(res_bad)
+
+    let bad_attr = PrimitiveData.new(0)
+    st_push_vec3(mut bad_attr.positions, 0.0f32, 0.0f32, 0.0f32)
+    st_push_vec3(mut bad_attr.positions, 1.0f32, 0.0f32, 0.0f32)
+    st_push_vec3(mut bad_attr.positions, 0.0f32, 1.0f32, 0.0f32)
+    st_push_index(mut bad_attr, 0u32, 1u32, 2u32)
+    bad_attr.normals.push(0.0f32)
+    let res_attr = try simplify_primitive(bad_attr, SimplifyConfig {})
+    assert st_error_is_malformed(res_attr)
+}
