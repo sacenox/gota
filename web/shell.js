@@ -3,6 +3,64 @@ import { loadGlb } from './glb.js';
 import { createAudioShell } from './audio.js';
 import { createNetShell } from './net.js';
 
+const QA_FETCH_RECORDERS = new Set();
+const QA_CONSOLE_RECORDERS = new Set();
+let qaFetchInstalled = false;
+let qaConsoleInstalled = false;
+
+function installQaFetch() {
+  if (qaFetchInstalled || typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  qaFetchInstalled = true;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = function(input, init) {
+    const url = typeof input === 'string'
+      ? input
+      : (input && typeof input.url === 'string' ? input.url : String(input));
+    let result;
+    try {
+      result = nativeFetch(input, init);
+    } catch (err) {
+      for (const rec of QA_FETCH_RECORDERS) rec(url, 0, false);
+      throw err;
+    }
+    return Promise.resolve(result).then(
+      resp => {
+        for (const rec of QA_FETCH_RECORDERS) rec(url, resp.status, Boolean(resp.ok));
+        return resp;
+      },
+      err => {
+        for (const rec of QA_FETCH_RECORDERS) rec(url, 0, false);
+        throw err;
+      },
+    );
+  };
+}
+
+function installQaConsole() {
+  if (qaConsoleInstalled || typeof console === 'undefined' || typeof console.error !== 'function') return;
+  qaConsoleInstalled = true;
+  const nativeError = console.error.bind(console);
+  console.error = function(...args) {
+    const parts = [];
+    for (const arg of args) {
+      if (arg instanceof Error) {
+        parts.push(arg.message);
+      } else if (typeof arg === 'string') {
+        parts.push(arg);
+      } else {
+        try {
+          parts.push(JSON.stringify(arg));
+        } catch {
+          parts.push(String(arg));
+        }
+      }
+    }
+    const message = parts.join(' ');
+    for (const rec of QA_CONSOLE_RECORDERS) rec(message);
+    nativeError(...args);
+  };
+}
+
 const SPECIAL_KEYS = {
   ArrowUp: 256,
   ArrowDown: 257,
@@ -164,8 +222,19 @@ async function readResponseBytes(response, onBytes) {
   return out.buffer;
 }
 
-function createProgressTracker(onProgress, activeStages) {
-  const emit = typeof onProgress === 'function' ? onProgress : null;
+function createProgressTracker(onProgress, activeStages, onSample) {
+  const userEmit = typeof onProgress === 'function' ? onProgress : null;
+  const emit = sample => {
+    if (typeof onSample === 'function') {
+      onSample({
+        stage: sample.stage,
+        ratio: sample.ratio,
+        bytesLoaded: sample.bytesLoaded,
+        bytesTotal: sample.bytesTotal,
+      });
+    }
+    if (userEmit) userEmit(sample);
+  };
   const stages = new Map();
   let totalWeight = 0;
   for (const name of activeStages) {
@@ -256,7 +325,6 @@ function createProgressTracker(onProgress, activeStages) {
   }
 
   function notify(stage, label) {
-    if (!emit) return;
     const st = stages.get(stage);
     if (!st) return;
     emit({
@@ -305,7 +373,6 @@ function createProgressTracker(onProgress, activeStages) {
   }
 
   function finishReady() {
-    if (!emit) return;
     let totalBytes = 0;
     for (const st of stages.values()) {
       totalBytes += st.bytesLoaded;
@@ -322,7 +389,7 @@ function createProgressTracker(onProgress, activeStages) {
     });
   }
 
-  return { active: Boolean(emit), beginStage, updateItem, finishReady };
+  return { active: true, beginStage, updateItem, finishReady };
 }
 
 function normalizeShaderKey(rawKey) {
@@ -521,6 +588,32 @@ export async function bootGame(config) {
 
   if (!wasmUrl) throw new Error('bootGame requires wasmUrl.');
 
+  const qaRequests = [];
+  const qaProgress = [];
+  const qaConsoleErrors = [];
+  const qaPageErrors = [];
+  installQaFetch();
+  installQaConsole();
+  QA_FETCH_RECORDERS.add((url, status, ok) => {
+    qaRequests.push({ url, status, ok });
+  });
+  QA_CONSOLE_RECORDERS.add(message => {
+    qaConsoleErrors.push(String(message));
+  });
+  if (typeof window !== 'undefined') {
+    window.addEventListener('error', event => {
+      const msg = event?.message
+        || (event?.error && event.error.message)
+        || 'window error';
+      qaPageErrors.push(String(msg));
+    });
+    window.addEventListener('unhandledrejection', event => {
+      const reason = event?.reason;
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      qaPageErrors.push(msg);
+    });
+  }
+
   const canvas = document.getElementById(canvasId);
   const problemEl = document.getElementById(problemId);
   if (!canvas) throw new Error(`Canvas element #${canvasId} not found.`);
@@ -559,7 +652,9 @@ export async function bootGame(config) {
     if (fontUrl) activeStages.push('font');
     if (manifestUrl || textureEntries.length > 0) activeStages.push('assets');
     if (preloadAudio) activeStages.push('audio');
-    const tracker = createProgressTracker(onProgress, activeStages);
+    const tracker = createProgressTracker(onProgress, activeStages, sample => {
+      qaProgress.push(sample);
+    });
 
     tracker.beginStage('wasm', 1, wasmUrl);
     const resp = await fetch(wasmUrl);
@@ -865,13 +960,75 @@ export async function bootGame(config) {
       ];
     }
 
+    const pointerLockMode = pointerLock || typeof wantsPointerLock === 'function';
+    const heldPointers = new Map();
+    let lockRequestPending = false;
+    let swallowPointerUpKey = null;
+    let previousWantsPointerLock = shouldLockPointer();
+
+    function pointerLockHeld() {
+      return document.pointerLockElement === canvas;
+    }
+
+    function pointerKey(e) {
+      return `${e.pointerId}:${e.button || 0}`;
+    }
+
+    function requestPointerLock() {
+      if (lockRequestPending || pointerLockHeld()) return;
+      const request = canvas.requestPointerLock;
+      if (typeof request !== 'function') return;
+      lockRequestPending = true;
+      let result;
+      try {
+        result = request.call(canvas);
+      } catch {
+        lockRequestPending = false;
+        return;
+      }
+      if (result && typeof result.then === 'function') {
+        result.then(() => {
+          lockRequestPending = false;
+        }, () => {
+          lockRequestPending = false;
+        });
+      } else {
+        lockRequestPending = false;
+      }
+    }
+
+    function releaseHeldPointers() {
+      if (heldPointers.size === 0) return;
+      const held = Array.from(heldPointers.values());
+      heldPointers.clear();
+      for (const item of held) {
+        fnInputPointer?.(statePtr, 3, item.x, item.y, item.button, 0);
+      }
+    }
+
+    function syncPointerLockWants() {
+      const wants = shouldLockPointer();
+      if (!wants) {
+        previousWantsPointerLock = false;
+        return;
+      }
+      if (previousWantsPointerLock) return;
+      previousWantsPointerLock = true;
+      if (pointerLockHeld() || lockRequestPending) return;
+      const activation = typeof navigator !== 'undefined' && navigator.userActivation
+        ? navigator.userActivation.isActive
+        : true;
+      if (activation) requestPointerLock();
+    }
+
     window.addEventListener('keydown', e => {
       audio.unlock();
       if (e.altKey || e.metaKey) return;
+      if (e.code === 'Escape' && pointerLockHeld()) releaseHeldPointers();
       const scanBit = SCANCODE_BITS[e.code] || 0;
       if (e.ctrlKey) {
         if (e.shiftKey && DEVTOOLS_CTRL_SHIFT_CODES.has(e.code)) return;
-        const locked = document.pointerLockElement === canvas;
+        const locked = pointerLockHeld();
         const isCtrlKey = e.code === 'ControlLeft' || e.code === 'ControlRight';
         if (!isCtrlKey && !locked && BROWSER_CTRL_CODES.has(e.code)) return;
         if (scanBit) {
@@ -880,6 +1037,7 @@ export async function bootGame(config) {
           }
           fnInputScancode?.(statePtr, scanBit, 1);
         }
+        syncPointerLockWants();
         return;
       }
       if (scanBit) {
@@ -887,9 +1045,11 @@ export async function bootGame(config) {
         fnInputScancode?.(statePtr, scanBit, 1);
       }
       const code = mapKeyCode(e.key);
-      if (!code) return;
-      if (PREVENT_KEYS.has(e.key)) e.preventDefault();
-      fnInputKey?.(statePtr, code, keyMods(e), 1, e.repeat ? 1 : 0);
+      if (code) {
+        if (PREVENT_KEYS.has(e.key)) e.preventDefault();
+        fnInputKey?.(statePtr, code, keyMods(e), 1, e.repeat ? 1 : 0);
+      }
+      syncPointerLockWants();
     });
 
     window.addEventListener('keyup', e => {
@@ -898,21 +1058,36 @@ export async function bootGame(config) {
         fnInputScancode?.(statePtr, scanBit, 0);
       }
       const code = mapKeyCode(e.key);
-      if (!code) return;
-      fnInputKey?.(statePtr, code, keyMods(e), 0, 0);
+      if (code) {
+        fnInputKey?.(statePtr, code, keyMods(e), 0, 0);
+      }
+      syncPointerLockWants();
     });
 
     window.addEventListener('blur', () => {
       fnInputScancode?.(statePtr, 0xffffffff, 0);
+      releaseHeldPointers();
+      lockRequestPending = false;
     });
 
     document.addEventListener('pointerlockchange', () => {
-      const locked = document.pointerLockElement === canvas;
+      const locked = pointerLockHeld();
+      if (locked) {
+        lockRequestPending = false;
+      } else {
+        lockRequestPending = false;
+        swallowPointerUpKey = null;
+        releaseHeldPointers();
+      }
       fnInputPointerLock?.(statePtr, locked ? 1 : 0);
     });
 
+    document.addEventListener('pointerlockerror', () => {
+      lockRequestPending = false;
+    });
+
     canvas.addEventListener('pointermove', e => {
-      if (document.pointerLockElement === canvas) {
+      if (pointerLockHeld()) {
         fnInputLook?.(statePtr, e.movementX || 0, e.movementY || 0);
         return;
       }
@@ -922,21 +1097,33 @@ export async function bootGame(config) {
 
     canvas.addEventListener('pointerdown', e => {
       audio.unlock();
-      if (shouldLockPointer() && document.pointerLockElement !== canvas) {
+      const wants = shouldLockPointer();
+      if (wants && !pointerLockHeld()) {
+        swallowPointerUpKey = pointerKey(e);
+        previousWantsPointerLock = true;
+        requestPointerLock();
+        return;
+      }
+      if (!pointerLockMode) {
         try {
-          Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
+          canvas.setPointerCapture(e.pointerId);
         } catch {}
       }
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch {}
       const [x, y] = pointerCoords(e);
+      const key = pointerKey(e);
+      heldPointers.set(key, { x, y, button: e.button || 0 });
       fnInputPointer?.(statePtr, 2, x, y, e.button || 0, 0);
+      syncPointerLockWants();
     });
 
     canvas.addEventListener('pointerup', e => {
       const [x, y] = pointerCoords(e);
-      fnInputPointer?.(statePtr, 3, x, y, e.button || 0, 0);
+      const key = pointerKey(e);
+      const swallowed = swallowPointerUpKey === key;
+      if (swallowed) swallowPointerUpKey = null;
+      heldPointers.delete(key);
+      if (!swallowed) fnInputPointer?.(statePtr, 3, x, y, e.button || 0, 0);
+      syncPointerLockWants();
     });
 
     canvas.addEventListener('wheel', e => {
@@ -984,10 +1171,34 @@ export async function bootGame(config) {
       fnInputGamepad(statePtr, lx, ly, rx, ry, lt, rt, mask >>> 0, 1);
     }
 
+    const qa = {
+      get requests() {
+        return Object.freeze(qaRequests.map(item => Object.freeze({ ...item })));
+      },
+      get progress() {
+        return Object.freeze(qaProgress.map(item => Object.freeze({ ...item })));
+      },
+      get audio() {
+        const snapshot = audio.stats();
+        return Object.freeze({
+          ...snapshot,
+          failedCues: Object.freeze(Array.from(snapshot.failedCues || [])),
+        });
+      },
+      get consoleErrors() {
+        return Object.freeze(qaConsoleErrors.slice());
+      },
+      get pageErrors() {
+        return Object.freeze(qaPageErrors.slice());
+      },
+    };
+    Object.freeze(qa);
+
     const api = {
       ready: true,
       assetsLoaded: gpu.getAssetCount(),
       texturesLoaded: gpu.getTextureCount(),
+      qa,
       audioStats: () => audio.stats(),
       key(code, mods = 0, down = 1, repeat = 0) {
         fnInputKey?.(statePtr, code >>> 0, mods >>> 0, down ? 1 : 0, repeat ? 1 : 0);
@@ -1005,9 +1216,7 @@ export async function bootGame(config) {
         fnInputPointer?.(statePtr, kind >>> 0, x, y, button >>> 0, wheel);
       },
       requestPointerLock() {
-        try {
-          Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
-        } catch {}
+        requestPointerLock();
       },
       net: netShell ? {
         mode: netShell.mode,
@@ -1024,11 +1233,29 @@ export async function bootGame(config) {
     window[globalName] = api;
     tracker.finishReady();
 
+    const fixedDt = 1 / 60;
+    const searchParams = new URLSearchParams(window.location.search);
+    const framesParam = searchParams.get('frames');
+    const timeParam = searchParams.get('time');
+    let deterministic = false;
+    let deterministicFrames = 0;
+    if (framesParam !== null && framesParam.trim() !== '') {
+      const value = Number(framesParam);
+      if (Number.isFinite(value) && value >= 0) {
+        deterministic = true;
+        deterministicFrames = Math.floor(value);
+      }
+    } else if (timeParam !== null && timeParam.trim() !== '') {
+      const value = Number(timeParam);
+      if (Number.isFinite(value) && value > 0) {
+        deterministic = true;
+        deterministicFrames = Math.max(1, Math.round(value / fixedDt));
+      }
+    }
+
     let lastTime = performance.now();
 
-    function frame(now) {
-      const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
-      lastTime = now;
+    function stepFrame(dt) {
       if (!contextLost) {
         resize();
         pollGamepad();
@@ -1057,11 +1284,12 @@ export async function bootGame(config) {
           syncViews();
           if (outLen > 0) netShell.consumeOutboxWire(netOutView, outLen);
         }
-        if (document.pointerLockElement === canvas && !shouldLockPointer()) {
+        if (pointerLockHeld() && !shouldLockPointer()) {
           try {
             document.exitPointerLock?.();
           } catch {}
         }
+        syncPointerLockWants();
         if (persistence && typeof persistence.isDirty === 'function' && persistence.isDirty(blood, statePtr)) {
           try {
             persistence.save?.(blood, statePtr);
@@ -1071,10 +1299,22 @@ export async function bootGame(config) {
         gpu.execute(cmdView, written, dataView, idxView);
         onFrame?.({ dt, blood, statePtr, gpu, audio, canvas });
       }
+    }
+
+    function frame(now) {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      stepFrame(dt);
       requestAnimationFrame(frame);
     }
 
-    requestAnimationFrame(frame);
+    if (deterministic) {
+      for (let i = 0; i < deterministicFrames; i++) {
+        stepFrame(fixedDt);
+      }
+    } else {
+      requestAnimationFrame(frame);
+    }
     return api;
   } catch (err) {
     fail(err);

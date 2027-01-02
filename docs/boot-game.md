@@ -56,7 +56,7 @@ const api = await bootGame({
 | `shaderFiles` | `null` | Optional array of shader hook filenames (such as `['post_process.glsl']`) resolved relative to `shadersDir`; fetches only those files with zero `404` requests and fails boot on non-2xx responses |
 | `shaderUrls` | `null` | Optional map of hook keys (snake_case or camelCase) to URLs fetched in parallel; fails boot on non-2xx responses |
 | `mode2d` | `false` | Skips 3D shadow texture binding on `CMD_CLEAR` and selects 2D post-processing when no 3D commands run |
-| `pointerLock` | `false` | Requests Pointer Lock on canvas click; queries `${ffiPrefix}_wants_pointer_lock(statePtr)` or `gota_wants_pointer_lock(statePtr)` when exported and releases Pointer Lock after `step` when it returns `0` |
+| `pointerLock` | `false` | Requests Pointer Lock on canvas click; queries `${ffiPrefix}_wants_pointer_lock(statePtr)` or `gota_wants_pointer_lock(statePtr)` when exported and releases Pointer Lock after `step` when it returns `0`. The shell skips `setPointerCapture` while requesting or holding Pointer Lock, swallows the capture `pointerdown` click before lock activates, recaptures automatically when `wants_pointer_lock` transitions from `0` to `1` during transient user activation, dispatches synthetic pointer-up releases on unlock, `Esc`, or window blur, and retries rejected requests on the next user gesture |
 | `wantsPointerLock` | `null` | Optional `(blood, statePtr) => boolean` override taking priority over `pointerLock` |
 | `net` | `null` | Optional `web/net.js` config (`{ mode: 'broadcast' \| 'webrtc' \| 'ws', signalingUrl?, relayUrl?, iceServers?, onInviteOverlay? }`) bridging `NetInbox`/`NetOutbox` when net exports exist; pass `false` to disable. See [docs/api-net.md](api-net.md) |
 | `assetOptions` | `null` | Optional `(manifestEntry) => { doubleSided: 'gltf' \| true \| false }` passed to `loadGlb` |
@@ -66,7 +66,7 @@ const api = await bootGame({
 | `persistence` | `null` | `{ load?(blood, statePtr), isDirty?(blood, statePtr) => bool, save?(blood, statePtr) }` |
 | `debugHooks` | `null` | `({ blood, statePtr, gpu, audio, canvas }) => object` merged onto `window[globalName]` |
 | `canvasId` / `problemId` | `'view'` / `'problem'` | DOM element IDs for the WebGL2 `<canvas>` and error alert element |
-| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, audioStats(), key, scancode, look, gamepad, pointer, requestPointerLock }` (`audioStats()` runs as a function, not a property) |
+| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, qa, audioStats(), key, scancode, look, gamepad, pointer, requestPointerLock }` (`audioStats()` runs as a function, not a property) |
 
 ## WASM FFI Exports
 
@@ -144,6 +144,22 @@ bootGame({
 
 - `ratio` stays finite, clamped to `[0, 1]`, and monotonically non-decreasing, finishing with `{ stage: 'ready', loaded: 1, total: 1, ratio: 1, label: 'ready' }`.
 - `web/shell.js` streams `fetch()` responses with `response.body.getReader()` when available so multi-MB `.wasm` and `.glb` downloads emit incremental `bytesLoaded` / `bytesTotal` updates, falling back cleanly when `Content-Length` omits a size or arrives chunked.
+
+## QA Telemetry (`window.__gota.qa`)
+
+`bootGame` exposes read-only QA telemetry on `window[globalName].qa` with snapshot getters:
+
+- `requests`: array of `{ url, status, ok }` entries recorded for every `fetch()` during boot and runtime, including failed and non-2xx responses.
+- `progress`: array of `{ stage, ratio, bytesLoaded, bytesTotal }` samples from the monotonic progress tracker.
+- `audio`: current `audioStats()` snapshot with `state`, `decodedCount`, `totalCues`, `playedCount`, `activeLoops`, `muted`, and `failedCues`.
+- `consoleErrors`: array of messages captured from `console.error`.
+- `pageErrors`: array of messages captured from window `error` and `unhandledrejection` events.
+
+Each getter returns a frozen snapshot. `scripts/shots.sh` prints a `qa:` JSON summary with request failures, progress monotonicity, audio stats, and error counts.
+
+## Deterministic Frame Advance
+
+Append `?frames=N` to the page URL to run exactly `N` fixed `1/60` second simulation steps after boot and stop before the first `requestAnimationFrame` callback. Append `?time=T` to run fixed `1/60` second steps covering `T` seconds instead. Both modes keep rendering deterministic for screenshots and match `scripts/shots.sh --frames N`, which appends `frames=N` to the served URL.
 
 ## Lifecycle & Context Loss
 

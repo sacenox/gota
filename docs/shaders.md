@@ -77,6 +77,8 @@ bool evalCustomGlbShading(
 
 Return `true` to write `result` to `fragColor` and skip built-in `SHADING_PBR` / `SHADING_UNLIT`.
 
+`evalCustomGlbShading` runs only when `shadingId >= 16` (`gota.render.SHADING_CUSTOM_0..N`). Built-in ids such as `SHADING_PBR` skip this hook.
+
 ### `postPbrHook`
 
 ```glsl
@@ -98,6 +100,8 @@ vec3 evalPostPbr(
 ```
 
 Return the adjusted linear HDR RGB color. Built-in `SHADING_PBR` applies `max(lit, vec3(0.0))`, atmospheric distance fog (`applyFog`), and attaches `alpha` afterward.
+
+`evalPostPbr` runs on the PBR path after built-in shading finishes, before `applyFog` and `fragColor`. This hook does not share the `shadingId >= 16` guard: a custom GLB shader with `shadingId >= 16` that returns `false` from `evalCustomGlbShading` still reaches `evalPostPbr` on the PBR path.
 
 ### `postProcessFs`
 

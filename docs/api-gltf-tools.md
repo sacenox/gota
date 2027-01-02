@@ -16,6 +16,8 @@
 | `extract_world_triangle_coords(doc, root_xform) -> Vec<f32>` | Flattens extracted world triangles into `9 * N` floats (`v0.xyz, v1.xyz, v2.xyz`) ready for `gota.physics.push_flat_triangles` |
 | `transform_point_mat4(m, p) -> [f32; 3]` | Transforms a 3D point by a column-major 4x4 matrix |
 
+`COLOR_0` (`Primitive.colors`) multiplies the sRGB-decoded base color directly in linear space in `web/gpu.js` and `pkg/native_host/shaders_3d.blood`. Author `COLOR_0` values in linear space; sRGB-authored vertex colors wash out lit terrain and materials.
+
 ## `gota.gltf.GlbWriter` Binary glTF 2.0 Writer (`pkg/gltf`, `caps: []`)
 
 `pkg/gltf/writer.blood` (`caps: []`) serializes valid glTF 2.0 `.glb` binaries directly in pure Blood for procedural 3D asset generators and build tools without hand-rolling JSON or binary buffer chunks.

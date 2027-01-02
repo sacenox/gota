@@ -12,18 +12,20 @@ HEIGHT="${HEIGHT:-720}"
 SERVE_DIR=""
 OUT_FILE=""
 QUERY=""
+FRAMES=""
 POSITIONAL=()
 
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/shots.sh [--query <qs>] [--port <port>] [--out <out-png>] [url-path] [out-png]
-  scripts/shots.sh --dir <web-dir> [--query <qs>] [--port <port>] [--out <out-png>] [out-png]
+  scripts/shots.sh [--query <qs>] [--frames <n>] [--port <port>] [--out <out-png>] [url-path] [out-png]
+  scripts/shots.sh --dir <web-dir> [--query <qs>] [--frames <n>] [--port <port>] [--out <out-png>] [out-png]
 
 Options:
   --dir <web-dir>   Serve <web-dir> directly as web root and open /
   --port <port>     Listen on 127.0.0.1:<port> (default: 4190 or $PORT)
   --query <qs>      Append optional query string to the served URL (leading ? stripped)
+  --frames <n>      Append frames=<n> for deterministic fixed-dt shell advance
   --out <out-png>   Output PNG path
   -h, --help        Show this help message
 EOF
@@ -48,6 +50,15 @@ while [ "$#" -gt 0 ]; do
       ;;
     --query=*)
       QUERY="${1#--query=}"
+      shift
+      ;;
+    --frames)
+      [ "$#" -ge 2 ] || { echo "error: --frames requires a frame count argument" >&2; exit 2; }
+      FRAMES="$2"
+      shift 2
+      ;;
+    --frames=*)
+      FRAMES="${1#--frames=}"
       shift
       ;;
     --out)
@@ -89,6 +100,15 @@ if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   exit 2
 fi
 
+if [ -n "$FRAMES" ]; then
+  case "$FRAMES" in
+    *[!0-9]*)
+      echo "error: invalid --frames '$FRAMES' (expected non-negative integer)" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 if [ -n "$SERVE_DIR" ]; then
   if [ ! -d "$SERVE_DIR" ]; then
     echo "error: directory not found: $SERVE_DIR" >&2
@@ -122,6 +142,15 @@ else
     SERVE_ROOT="$REPO_ROOT"
     URL_PATH="${URL_PATH#/}"
     TARGET_URL="http://127.0.0.1:${PORT}/${URL_PATH}"
+  fi
+fi
+
+if [ -n "$FRAMES" ]; then
+  QUERY="${QUERY#\?}"
+  if [ -n "$QUERY" ]; then
+    QUERY="${QUERY}&frames=${FRAMES}"
+  else
+    QUERY="frames=${FRAMES}"
   fi
 fi
 
@@ -218,7 +247,12 @@ tab eval "new Promise((resolve, reject) => {
 tab eval 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))' >/dev/null
 tab screenshot "$OUT_FILE" >/dev/null
 echo "screenshot: $OUT_FILE"
+if [ -n "$FRAMES" ]; then
+  echo "frames: $FRAMES"
+fi
 echo "problem: $(tab eval 'document.getElementById("problem")?.textContent || "ok"')"
 echo "webgl_error: $(tab eval 'document.getElementById("view")?.getContext("webgl2")?.getError()')"
 tab errors
+QA_JS="(function(){var qa=(window['${GLOBAL_NAME}']||{}).qa;if(!qa)return '{}';var reqs=qa.requests||[];var prog=qa.progress||[];var monotonic=true;var last=-1;for(var i=0;i<prog.length;i++){var r=prog[i].ratio;if(typeof r!=='number'||r<last-1e-9)monotonic=false;if(typeof r==='number'&&r>last)last=r;}var failed=reqs.filter(function(r){return !r.ok;});return JSON.stringify({requests:reqs.length,requestsFailed:failed,progressSamples:prog.length,progressMonotonic:monotonic,progressStages:Array.from(new Set(prog.map(function(p){return p.stage;}))),audio:qa.audio||null,consoleErrors:(qa.consoleErrors||[]).length,pageErrors:(qa.pageErrors||[]).length});})()"
+echo "qa: $(tab eval "$QA_JS")"
 echo "live_fps: $(tab eval 'new Promise(done => { let frames = 0; const start = performance.now(); const count = () => { frames++; performance.now() - start < 1500 ? requestAnimationFrame(count) : done((frames / 1.5).toFixed(1)); }; count(); })')"

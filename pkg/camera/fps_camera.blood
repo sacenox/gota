@@ -187,6 +187,49 @@ pub fn FpsCamera.basis(cam: FpsCamera) -> (gota.math.Vec3, gota.math.Vec3, gota.
     (fwd, right, up)
 }
 
+pub fn FpsCamera.pose_with_offset(
+    cam: FpsCamera,
+    offset: gota.math.Vec3,
+    pitch_add: f32,
+    roll_add: f32,
+) -> CameraPose {
+    let safe_offset = if fps_is_finite_vec3(offset) { offset } else { gota.math.ZERO }
+    let safe_pitch = if fps_is_finite(pitch_add) { pitch_add } else { 0.0 }
+    let safe_roll = if fps_is_finite(roll_add) { roll_add } else { 0.0 }
+    let (base_fwd, base_right, _base_up) = cam.basis()
+    let base_bob_y = gota.math.sinf(cam.bob_phase) * cam.bob_amp
+    let base_bob_x = gota.math.cosf(cam.bob_phase * 0.5) * cam.bob_amp * 0.5
+    let base_eye = cam.eye_pos
+        .add(gota.math.vec3(0.0, base_bob_y - cam.land_dip, 0.0))
+        .add(base_right.scale(base_bob_x))
+        .sub(base_fwd.scale(cam.recoil_kick))
+    let posed = FpsCamera {
+        yaw: cam.yaw
+        pitch: cam.pitch + safe_pitch
+        eye_pos: cam.eye_pos
+        fov_rad: cam.fov_rad
+        roll_tilt: cam.roll_tilt + safe_roll
+        bob_phase: cam.bob_phase
+        bob_amp: cam.bob_amp
+        recoil_pitch: cam.recoil_pitch
+        recoil_kick: cam.recoil_kick
+        land_dip: cam.land_dip
+    }
+    let (fwd, right, up) = posed.basis()
+    let eye = base_eye
+        .add(right.scale(safe_offset.x))
+        .add(up.scale(safe_offset.y))
+        .add(fwd.scale(safe_offset.z))
+    let fov = if fps_is_finite(cam.fov_rad) && cam.fov_rad > 0.05 { cam.fov_rad } else { FPS_DEFAULT_FOV_RAD }
+    let focal = 0.5 / gota.math.tanf(fov * 0.5)
+    CameraPose {
+        eye
+        target: eye.add(fwd)
+        focal
+        shift_y: 0.0
+    }
+}
+
 pub fn FpsCamera.pose(cam: FpsCamera, aspect: f32, near: f32, far: f32) -> CameraOutput {
     let (fwd, right, up) = cam.basis()
     let bob_y = gota.math.sinf(cam.bob_phase) * cam.bob_amp

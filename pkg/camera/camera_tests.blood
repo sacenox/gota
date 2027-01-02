@@ -220,6 +220,51 @@ test "fps camera embeds in repr C state, clamps pitch, rejects nan, keeps orthon
     assert vm.view_proj.m[11] == -1.0
 }
 
+test "fps pose_with_offset matches base pose and applies local offset, pitch, and roll" {
+    let cfg = DEFAULT_FPS_CAMERA_CONFIG
+    let cam = FpsCamera.new(gota.math.vec3(2.0, 1.7, -3.0), 0.5, cfg)
+    cam.pitch = 0.15
+    cam.roll_tilt = 0.04
+    cam.bob_phase = 0.7
+    cam.bob_amp = 0.03
+    cam.recoil_pitch = 0.02
+    cam.recoil_kick = 0.05
+    cam.land_dip = 0.01
+
+    let base = cam.pose(16.0 / 9.0, 0.05, 300.0)
+    let pose = cam.pose_with_offset(gota.math.ZERO, 0.0, 0.0)
+    assert gota.math.absf(pose.eye.dist(base.position)) < 0.0005
+    let base_dir = pose.target.sub(pose.eye).normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+    assert gota.math.absf(base_dir.dist(base.forward)) < 0.0005
+    assert pose.focal > 0.0 && pose.focal == pose.focal
+    assert pose.shift_y == 0.0
+
+    let offset = gota.math.vec3(0.2, -0.1, 0.3)
+    let shifted = cam.pose_with_offset(offset, 0.0, 0.0)
+    let (fwd, right, up) = cam.basis()
+    let expected_eye = base.position
+        .add(right.scale(offset.x))
+        .add(up.scale(offset.y))
+        .add(fwd.scale(offset.z))
+    assert gota.math.absf(shifted.eye.dist(expected_eye)) < 0.0005
+
+    let pitched = cam.pose_with_offset(gota.math.ZERO, 0.25, 0.0)
+    assert pitched.target.y > pose.target.y + 0.1
+
+    let rolled_pose = cam
+    rolled_pose.roll_tilt += 1.5707963
+    let (_, rolled_right, _) = rolled_pose.basis()
+    let rolled = cam.pose_with_offset(gota.math.vec3(1.0, 0.0, 0.0), 0.0, 1.5707963)
+    let expected_rolled = base.position.add(rolled_right)
+    assert gota.math.absf(rolled.eye.dist(expected_rolled)) < 0.0005
+    assert gota.math.absf(rolled.eye.dist(base.position.add(right))) > 0.5
+
+    let nan = 0.0f32 / 0.0f32
+    let sane = cam.pose_with_offset(gota.math.vec3(nan, nan, nan), nan, nan)
+    assert gota.math.absf(sane.eye.dist(pose.eye)) < 0.0005
+    assert sane.focal == sane.focal
+}
+
 test "world-lit viewmodel camera places weapon at player world pose with identical clip projection" {
     let cfg = DEFAULT_FPS_CAMERA_CONFIG
     let cam = FpsCamera.new(gota.math.vec3(20.0, 1.7, -4.5), 0.85, cfg)
