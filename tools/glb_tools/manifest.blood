@@ -14,12 +14,18 @@ pub enum DoubleSidedMode {
     Gltf
 }
 
+priv struct LodDecl {
+    pub path: str
+    pub min_dist: f64
+}
+
 priv struct AssetDecl {
     pub id: u32
     pub const_name: str
     pub name: str
     pub path: str
     pub double_sided: DoubleSidedMode
+    pub lods: Vec<LodDecl>
 }
 
 priv struct RigDecl {
@@ -358,6 +364,49 @@ priv fn scan_shader_hooks(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std
     found
 }
 
+priv fn parse_asset_lods(item: std.json.Cursor, const_name: str) -> Vec<LodDecl> fails { std.json.Bad, ToolError } {
+    let lods: Vec<LodDecl> = []
+    match item.opt_field("lods")? {
+        .Some(arr) => {
+            if arr.kind()? != .Array {
+                fail ToolError { message: "gen-manifest: asset '${const_name}' lods must be an array" }
+            }
+            let cur = arr
+            while cur.next_elem()? is .Some(el) {
+                if lods.len() >= 4u64 {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' declares more than 4 lods tiers" }
+                }
+                if el.kind()? != .Object {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' lods entry must be an object" }
+                }
+                let lp = match el.opt_str("path")? {
+                    .Some(p) => p
+                    .None => fail ToolError { message: "gen-manifest: asset '${const_name}' lods entry misses 'path'" }
+                }
+                if lp.len() == 0u64 {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' lods entry has empty path" }
+                }
+                let md: f64 = if el.opt_f64("minDist")? is .Some(v) {
+                    v
+                } else if el.opt_f64("min_dist")? is .Some(v) {
+                    v
+                } else {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' lods entry misses 'minDist'" }
+                }
+                if !(std.f64.is_finite(md) && md > 0.0) {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' lods minDist must be finite and > 0" }
+                }
+                if lods.len() > 0u64 && !(lods[lods.len() - 1u64].min_dist < md) {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' lods minDist must be strictly ascending" }
+                }
+                lods.push(LodDecl { path: move lp, min_dist: md })
+            }
+        }
+        .None => {}
+    }
+    lods
+}
+
 priv fn push_assets_json(mut out: std.bytes.Bytes, assets: [AssetDecl], indent: str) {
     out.push_str("[\n")
     for i in 0u64..assets.len() {
@@ -372,7 +421,20 @@ priv fn push_assets_json(mut out: std.bytes.Bytes, assets: [AssetDecl], indent: 
         std.json.push_str(mut out, a.name)
         out.push_str(", \"path\": ")
         std.json.push_str(mut out, a.path)
-        out.push_str(", \"doubleSided\": ${ds_str}}${comma}\n")
+        out.push_str(", \"doubleSided\": ${ds_str}")
+        if a.lods.len() > 0u64 {
+            out.push_str(", \"lods\": [")
+            for li in 0u64..a.lods.len() {
+                if li > 0u64 { out.push_str(", ") }
+                out.push_str("{\"path\": ")
+                std.json.push_str(mut out, a.lods[li].path)
+                out.push_str(", \"minDist\": ")
+                push_f64_json(mut out, a.lods[li].min_dist)
+                out.push_str("}")
+            }
+            out.push_str("]")
+        }
+        out.push_str("}${comma}\n")
     }
     if indent.len() > 2u64 {
         out.push_str("  ]")
@@ -418,6 +480,7 @@ pub fn run_gen_manifest(
             let name = item.field("name")?.as_str()?
             let path = item.field("path")?.as_str()?
             let double_sided = parse_double_sided_mode(item, const_name)?
+            let lods = parse_asset_lods(item, const_name)?
             let explicit_id: i32 = -1i32
             match item.opt_field("id")? {
                 .Some(id_cur) => {
@@ -432,7 +495,7 @@ pub fn run_gen_manifest(
                 .None => {}
             }
             explicit_ids.push(explicit_id)
-            assets.push(AssetDecl { id: 0u32, const_name: move const_name, name: move name, path: move path, double_sided })
+            assets.push(AssetDecl { id: 0u32, const_name: move const_name, name: move name, path: move path, double_sided, lods: move lods })
         }
     }
 

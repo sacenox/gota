@@ -65,6 +65,16 @@ priv fn info_scan_prim_bounds(
     has
 }
 
+priv fn info_bcn_format_name(fmt: gota.gltf.BcnFormat) -> str {
+    match fmt {
+        .Bc1Unorm => "BC1_UNORM"
+        .Bc1Srgb => "BC1_SRGB"
+        .Bc3Unorm => "BC3_UNORM"
+        .Bc3Srgb => "BC3_SRGB"
+        .Bc5Unorm => "BC5_UNORM"
+    }
+}
+
 pub fn format_glb_info(
     path: str,
     bytes: [u8],
@@ -177,7 +187,26 @@ pub fn format_glb_info(
         let img = doc.images[ii]
         let nbytes = img.bytes.len()
         total_image_bytes += nbytes
-        out.push("    [${ii}] mime=${img.mime_type} bytes=${nbytes}\n")
+        out.push("    [${ii}] mime=${img.mime_type} bytes=${nbytes}")
+        if img.mime_type == "image/ktx2" || gota.gltf.is_ktx2_bytes(img.bytes.view_of()) {
+            let kres = try gota.gltf.decode_ktx2(img.bytes.view_of())
+            match kres {
+                .Ok(dec) => {
+                    let vram: u64 = 0u64
+                    for mi in 0u64..dec.mips.len() {
+                        vram += dec.mips[mi].data.len()
+                    }
+                    out.push(" ktx2 format=${info_bcn_format_name(dec.format)} dimensions=${dec.width}x${dec.height} mips=${dec.mips.len()} vram=${vram}B")
+                }
+                .Err(gota.gltf.Ktx2Error.MalformedKtx2 { detail }) => {
+                    out.push(" ktx2-invalid=${detail}")
+                }
+                .Err(gota.gltf.Ktx2Error.UnsupportedVkFormat { vk_format }) => {
+                    out.push(" ktx2-unsupported=${vk_format}")
+                }
+            }
+        }
+        out.push("\n")
     }
     out.push("  embedded image bytes: ${total_image_bytes}  textures: ${doc.textures.len()}\n")
 

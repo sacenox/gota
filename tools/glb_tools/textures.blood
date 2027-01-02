@@ -1,5 +1,23 @@
 namespace gota.glb_tools
 
+@derive(Copy, Eq, Show)
+pub enum TexFormat {
+    JpegPng
+    Ktx2Bcn
+}
+
+@derive(Copy, Eq, Show)
+pub enum OrmFormat {
+    Bc1
+    Png
+}
+
+@derive(Copy, Eq, Show)
+pub enum SupercompressMode {
+    Zlib
+    None
+}
+
 @derive(Copy)
 pub struct TexOptConfig {
     pub max_base: u64
@@ -7,6 +25,10 @@ pub struct TexOptConfig {
     pub max_mr: u64
     pub max_emissive: u64
     pub quality: u64
+    pub format: TexFormat = .JpegPng
+    pub orm_format: OrmFormat = .Bc1
+    pub supercompress: SupercompressMode = .Zlib
+    pub alpha_bleed: u32 = 8u32
 }
 
 pub fn default_tex_opt_config() -> TexOptConfig {
@@ -15,12 +37,37 @@ pub fn default_tex_opt_config() -> TexOptConfig {
         max_normal: 1024
         max_mr: 512
         max_emissive: 512
-        quality: 88
+        quality: 85
+        format: .JpegPng
+        orm_format: .Bc1
+        supercompress: .Zlib
+        alpha_bleed: 8u32
     }
 }
 
-priv struct ImageUse {
-    pub slot: str
+@derive(Copy)
+priv struct ImageRole {
+    pub base_opaque: bool
+    pub base_mask: bool
+    pub base_blend: bool
+    pub mask_cutoff: f32
+    pub mr: bool
+    pub occlusion: bool
+    pub normal: bool
+    pub emissive: bool
+}
+
+priv fn tex_role_empty() -> ImageRole {
+    ImageRole {
+        base_opaque: false
+        base_mask: false
+        base_blend: false
+        mask_cutoff: 0.5f32
+        mr: false
+        occlusion: false
+        normal: false
+        emissive: false
+    }
 }
 
 @derive(Copy)
@@ -37,6 +84,12 @@ pub const KIND_RGBA: u32 = 1
 pub const KIND_MR: u32 = 2
 pub const KIND_NORMAL: u32 = 3
 pub const KIND_EMISSIVE: u32 = 4
+
+priv struct TexImage {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
 
 pub fn is_pot(n: u64) -> bool {
     n > 0 && (n & (n - 1)) == 0
@@ -55,198 +108,226 @@ pub fn mip_bytes(w: u64, h: u64) -> u64 {
     total
 }
 
-pub fn fit_pot(w: u64, h: u64, cap: u64, max_pixels: u64) -> (u64, u64) {
+pub fn bcn_mip_total_bytes(fmt: gota.gltf.BcnFormat, w: u64, h: u64) -> u64 {
+    let cw = w
+    let ch = h
+    let total: u64 = 0
+    while cw > 0 && ch > 0 {
+        total += gota.gltf.bcn_level_byte_size(fmt, cw.to_u32(), ch.to_u32())
+        if cw == 1 && ch == 1 { break }
+        cw = std.num.max(1u64, cw / 2)
+        ch = std.num.max(1u64, ch / 2)
+    }
+    total
+}
+
+pub fn fit_pow2_dim(w: u64, h: u64, cap: u64, max_pixels: u64, min_dim: u64) -> (u64, u64) {
+    let cap_pow = if is_pot(cap) { cap } else { 1u64 << std.f64.floor(std.f64.log2(cap.to_f64())).to_u64() }
     let max_dim = std.num.max(w, h).to_f64()
-    let scale = std.f64.min(1.0, cap.to_f64() / max_dim)
-    let iw = std.f64.max(16.0, w.to_f64() * scale)
-    let ih = std.f64.max(16.0, h.to_f64() * scale)
+    let scale = std.f64.min(1.0, cap_pow.to_f64() / max_dim)
+    let iw = std.f64.max(min_dim.to_f64(), w.to_f64() * scale)
+    let ih = std.f64.max(min_dim.to_f64(), h.to_f64() * scale)
     let pw = std.f64.round(std.f64.log2(iw)).to_u64()
     let ph = std.f64.round(std.f64.log2(ih)).to_u64()
-    let tw = std.num.min(cap, std.num.max(16u64, 1u64 << pw))
-    let th = std.num.min(cap, std.num.max(16u64, 1u64 << ph))
-    while tw * th > max_pixels && (tw > 16 || th > 16) {
-        if tw >= th && (tw.to_f64() / iw >= th.to_f64() / ih || th <= 16) {
-            tw /= 2
+    let tw = std.num.min(cap_pow, std.num.max(min_dim, 1u64 << pw))
+    let th = std.num.min(cap_pow, std.num.max(min_dim, 1u64 << ph))
+    let mut_tw = tw
+    let mut_th = th
+    while mut_tw * mut_th > max_pixels && (mut_tw > min_dim || mut_th > min_dim) {
+        if mut_tw >= mut_th && (mut_tw.to_f64() / iw >= mut_th.to_f64() / ih || mut_th <= min_dim) {
+            mut_tw /= 2u64
+            if mut_tw < min_dim { mut_tw = min_dim }
         } else {
-            th /= 2
+            mut_th /= 2u64
+            if mut_th < min_dim { mut_th = min_dim }
         }
     }
-    (tw, th)
+    (mut_tw, mut_th)
 }
 
-priv fn choose_target(cfg: TexOptConfig, uses: [ImageUse], w: u64, h: u64, has_alpha: bool, orig_mime: str) -> TexTarget {
-    let has_mr = false
-    let has_emissive = false
-    let has_normal = false
-    for i in 0u64..uses.len {
-        let u = uses[i]
-        if u.slot == "mr" { has_mr = true }
-        if u.slot == "emissive" { has_emissive = true }
-        if u.slot == "normal" { has_normal = true }
-    }
-    if has_mr {
-        let (tw, th) = fit_pot(w, h, cfg.max_mr, cfg.max_mr * cfg.max_mr)
-        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: false, kind_code: KIND_MR }
-    }
-    if has_emissive {
-        let (tw, th) = fit_pot(w, h, cfg.max_emissive, cfg.max_emissive * cfg.max_emissive)
-        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: true, kind_code: KIND_EMISSIVE }
-    }
-    if has_normal {
-        let (tw, th) = fit_pot(w, h, cfg.max_normal, cfg.max_normal * cfg.max_normal)
-        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: true, kind_code: KIND_NORMAL }
-    }
-    if has_alpha {
-        let (tw, th) = fit_pot(w, h, cfg.max_base, cfg.max_base * cfg.max_base)
-        return TexTarget { tw, th, quality: cfg.quality, is_jpeg: false, kind_code: KIND_RGBA }
-    }
-    let (tw, th) = fit_pot(w, h, cfg.max_base, cfg.max_base * cfg.max_base)
-    let is_jpeg = orig_mime != "image/png"
-    TexTarget { tw, th, quality: cfg.quality, is_jpeg, kind_code: KIND_BASE }
+pub fn fit_pot(w: u64, h: u64, cap: u64, max_pixels: u64) -> (u64, u64) {
+    fit_pow2_dim(w, h, cap, max_pixels, 4u64)
 }
 
-priv fn run_magick(move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command("magick")
-    cmd.args = move args
-    let out = std.sys.Process.run(cmd)?
-    out.stdout
-}
-
-priv fn probe_image(path: str) -> (u64, u64, bool, bool) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow, ToolError } {
-    let info = run_magick(move ["identify", "-format", "%w %h %A %[fx:minima.a]", path.clone()])?
-    let parts = info.trim().split(" ")
-    if parts.len() < 4 {
-        fail ToolError { message: "magick identify returned unexpected output: $info" }
-    }
-    let w = std.num.parse_u64(parts[0])?
-    let h = std.num.parse_u64(parts[1])?
-    let has_alpha_chan = parts[2] == "Blend" || parts[2] == "True"
-    let has_translucent = if has_alpha_chan {
-        std.num.parse_f64(parts[3])? < 0.996
-    } else {
-        false
-    }
-    (w, h, has_translucent, has_alpha_chan)
-}
-
-priv fn convert_image(in_path: str, out_path: str, tgt: TexTarget) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let dim = "${tgt.tw}x${tgt.th}!"
-    let args: Vec<str> = [in_path.clone()]
-    if tgt.kind_code == KIND_MR {
-        args.push("-alpha")
-        args.push("off")
-        args.push("-filter")
-        args.push("Lanczos")
-        args.push("-resize")
-        args.push(dim)
-        args.push("-strip")
-        args.push("PNG24:$out_path")
-    } else if tgt.kind_code == KIND_NORMAL {
-        args.push("-alpha")
-        args.push("off")
-        args.push("-filter")
-        args.push("Lanczos")
-        args.push("-resize")
-        args.push(dim)
-        args.push("-strip")
-        args.push("-sampling-factor")
-        args.push("4:4:4")
-        args.push("-quality")
-        args.push("${tgt.quality}")
-        args.push("JPEG:$out_path")
-    } else if tgt.kind_code == KIND_RGBA {
-        args.push("-colorspace")
-        args.push("RGB")
-        args.push("-filter")
-        args.push("Lanczos")
-        args.push("-resize")
-        args.push(dim)
-        args.push("-colorspace")
-        args.push("sRGB")
-        args.push("-strip")
-        args.push("PNG32:$out_path")
-    } else {
-        args.push("-alpha")
-        args.push("off")
-        args.push("-colorspace")
-        args.push("RGB")
-        args.push("-filter")
-        args.push("Lanczos")
-        args.push("-resize")
-        args.push(dim)
-        args.push("-colorspace")
-        args.push("sRGB")
-        args.push("-strip")
-        if tgt.is_jpeg {
-            args.push("-sampling-factor")
-            args.push("4:4:4")
-            args.push("-quality")
-            args.push("${tgt.quality}")
-            args.push("JPEG:$out_path")
-        } else {
-            args.push("PNG24:$out_path")
+priv fn tex_decode(raw: [u8], mime: str) -> TexImage fails { ToolError } {
+    let is_jpeg = mime == "image/jpeg" || (raw.len() >= 2u64 && raw[0u64] == 0xFFu8 && raw[1u64] == 0xD8u8)
+    if is_jpeg {
+        let dec_res = try gota.gltf.decode_jpeg(raw)
+        match dec_res {
+            .Ok(d) => return TexImage { width: d.width, height: d.height, rgba: move d.rgba }
+            .Err(gota.gltf.JpegError.MalformedJpeg { detail }) => fail ToolError { message: "JPEG decode failed: $detail" }
         }
     }
-    let _ = run_magick(move args)?
+    let dec_res = try gota.gltf.decode_rgba_png(raw)
+    match dec_res {
+        .Ok(d) => TexImage { width: d.width, height: d.height, rgba: move d.rgba }
+        .Err(gota.gltf.PngError.MalformedPng { detail }) => fail ToolError { message: "PNG decode failed: $detail" }
+    }
 }
 
-priv fn collect_roles(doc: std.json.Cursor) -> Map<u64, Vec<ImageUse>> fails { std.json.Bad } {
-    let tex_sources: Vec<u64> = []
-    if doc.opt_field("textures")? is .Some(texs) {
-        let cur = texs
-        while cur.next_elem()? is .Some(t) {
-            tex_sources.push(t.u64_or("source", 0)?)
-        }
+priv fn tex_resize(rgba: [u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    if sw == dw && sh == dh {
+        return rgba.to_vec()
     }
-    let roles: Map<u64, Vec<ImageUse>> = Map.new()
-    if doc.opt_field("materials")? is .Some(mats) {
-        let cur = mats
-        while cur.next_elem()? is .Some(mat) {
-            if mat.opt_field("pbrMetallicRoughness")? is .Some(pbr) {
-                if pbr.opt_field("baseColorTexture")? is .Some(ref_t) {
-                    let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
-                    let list = roles.lookup(img_i) ?? []
-                    list.push(ImageUse { slot: "base" })
-                    roles.insert(img_i, move list)
+    let cur = rgba.to_vec()
+    let cw = sw
+    let ch = sh
+    while cw >= dw * 2u32 && ch >= dh * 2u32 && (cw > 1u32 || ch > 1u32) {
+        let (next, nw, nh) = gota.gltf.downsample_rgba_half(cur.view_of(), cw, ch)
+        cur = move next
+        cw = nw
+        ch = nh
+    }
+    if cw != dw || ch != dh {
+        return gota.gltf.resize_rgba_bilinear(cur.view_of(), cw, ch, dw, dh)
+    }
+    cur
+}
+
+priv fn tex_tex_image_idx(tex_sources: [i32], tex_ref: Option<std.json.Cursor>) -> i32 fails { std.json.Bad } {
+    match tex_ref {
+        .Some(tr) => {
+            match tr.opt_u64("index")? {
+                .Some(ti) => if ti < tex_sources.len() { tex_sources[ti] } else { -1i32 }
+                .None => -1i32
+            }
+        }
+        .None => -1i32
+    }
+}
+
+priv fn collect_roles(doc: std.json.Cursor) -> Map<u64, ImageRole> fails { std.json.Bad } {
+    let tex_sources: Vec<i32> = []
+    match doc.opt_field("textures")? {
+        .Some(texs) => {
+            let cur = texs
+            while cur.next_elem()? is .Some(t) {
+                let src = match t.opt_i64("source")? {
+                    .Some(v) => v.to_i32()
+                    .None => -1i32
                 }
-                if pbr.opt_field("metallicRoughnessTexture")? is .Some(ref_t) {
-                    let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
-                    let list = roles.lookup(img_i) ?? []
-                    list.push(ImageUse { slot: "mr" })
-                    roles.insert(img_i, move list)
+                tex_sources.push(src)
+            }
+        }
+        .None => {}
+    }
+    let roles: Map<u64, ImageRole> = Map.new()
+    match doc.opt_field("materials")? {
+        .Some(mats) => {
+            let cur = mats
+            while cur.next_elem()? is .Some(mat) {
+                let alpha_mode = mat.str_or("alphaMode", "OPAQUE")?
+                let cutoff = mat.f64_or("alphaCutoff", 0.5)?.to_f32()
+                match mat.opt_field("pbrMetallicRoughness")? {
+                    .Some(pbr) => {
+                        if pbr.opt_field("baseColorTexture")? is .Some(ref_t) {
+                            let img_i = tex_tex_image_idx(tex_sources.view_of(), .Some(ref_t))?
+                            if img_i >= 0 {
+                                let mut_r = roles.lookup(img_i.to_u64()) ?? tex_role_empty()
+                                if alpha_mode == "MASK" {
+                                    mut_r.base_mask = true
+                                    mut_r.mask_cutoff = cutoff
+                                } else if alpha_mode == "BLEND" {
+                                    mut_r.base_blend = true
+                                } else {
+                                    mut_r.base_opaque = true
+                                }
+                                roles.insert(img_i.to_u64(), mut_r)
+                            }
+                        }
+                        if pbr.opt_field("metallicRoughnessTexture")? is .Some(ref_t) {
+                            let img_i = tex_tex_image_idx(tex_sources.view_of(), .Some(ref_t))?
+                            if img_i >= 0 {
+                                let mut_r = roles.lookup(img_i.to_u64()) ?? tex_role_empty()
+                                mut_r.mr = true
+                                roles.insert(img_i.to_u64(), mut_r)
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                if mat.opt_field("normalTexture")? is .Some(ref_t) {
+                    let img_i = tex_tex_image_idx(tex_sources.view_of(), .Some(ref_t))?
+                    if img_i >= 0 {
+                        let mut_r = roles.lookup(img_i.to_u64()) ?? tex_role_empty()
+                        mut_r.normal = true
+                        roles.insert(img_i.to_u64(), mut_r)
+                    }
+                }
+                if mat.opt_field("occlusionTexture")? is .Some(ref_t) {
+                    let img_i = tex_tex_image_idx(tex_sources.view_of(), .Some(ref_t))?
+                    if img_i >= 0 {
+                        let mut_r = roles.lookup(img_i.to_u64()) ?? tex_role_empty()
+                        mut_r.occlusion = true
+                        roles.insert(img_i.to_u64(), mut_r)
+                    }
+                }
+                if mat.opt_field("emissiveTexture")? is .Some(ref_t) {
+                    let img_i = tex_tex_image_idx(tex_sources.view_of(), .Some(ref_t))?
+                    if img_i >= 0 {
+                        let mut_r = roles.lookup(img_i.to_u64()) ?? tex_role_empty()
+                        mut_r.emissive = true
+                        roles.insert(img_i.to_u64(), mut_r)
+                    }
                 }
             }
-            if mat.opt_field("normalTexture")? is .Some(ref_t) {
-                let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
-                let list = roles.lookup(img_i) ?? []
-                list.push(ImageUse { slot: "normal" })
-                roles.insert(img_i, move list)
-            }
-            if mat.opt_field("emissiveTexture")? is .Some(ref_t) {
-                let img_i = tex_sources[ref_t.field("index")?.as_u64()?]
-                let list = roles.lookup(img_i) ?? []
-                list.push(ImageUse { slot: "emissive" })
-                roles.insert(img_i, move list)
-            }
         }
+        .None => {}
     }
     roles
 }
 
-pub fn optimize_glb(path: str, cfg: TexOptConfig) -> (u64, u64, u64, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
-    let tmp = std.r#test.TempDir.with_prefix("gota-tex-")?
-    let dir = tmp.keep()
-    defer {
-        try {
-            std.sys.Fs.remove_tree(dir)?
-        } catch {
-            std.sys.IoError { .. } => std.sys.Stdio.eprintln("Failed to remove temporary directory $dir.")
-        }
+priv fn tex_kind_of(role: ImageRole) -> u32 {
+    if role.normal {
+        return KIND_NORMAL
     }
-    optimize_glb_in(path, dir, cfg)?
+    if role.mr || role.occlusion {
+        return KIND_MR
+    }
+    if role.base_mask || role.base_blend {
+        return KIND_RGBA
+    }
+    if role.emissive && !role.base_opaque {
+        return KIND_EMISSIVE
+    }
+    KIND_BASE
 }
 
-priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64, u64, u64) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
+priv fn tex_cap_for(cfg: TexOptConfig, kind_code: u32) -> u64 {
+    if kind_code == KIND_MR {
+        return cfg.max_mr
+    }
+    if kind_code == KIND_NORMAL {
+        return cfg.max_normal
+    }
+    if kind_code == KIND_EMISSIVE {
+        return cfg.max_emissive
+    }
+    cfg.max_base
+}
+
+priv fn tex_choose_target(cfg: TexOptConfig, role: ImageRole, w: u64, h: u64) -> TexTarget {
+    let kind_code = tex_kind_of(role)
+    let cap = tex_cap_for(cfg, kind_code)
+    let (tw, th) = fit_pot(w, h, cap, cap * cap)
+    let is_jpeg = cfg.format == .JpegPng && (kind_code == KIND_BASE || kind_code == KIND_EMISSIVE)
+    TexTarget { tw, th, quality: cfg.quality, is_jpeg, kind_code }
+}
+
+priv fn tex_ktx2_format_for(kind_code: u32) -> gota.gltf.BcnFormat {
+    if kind_code == KIND_NORMAL {
+        return .Bc5Unorm
+    }
+    if kind_code == KIND_MR {
+        return .Bc1Unorm
+    }
+    if kind_code == KIND_RGBA {
+        return .Bc3Srgb
+    }
+    .Bc1Srgb
+}
+
+pub fn optimize_glb(path: str, cfg: TexOptConfig) -> (u64, u64, u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, ToolError } {
     let orig_bytes = std.sys.Fs.read(path)?
     let d0 = orig_bytes.len()
     let glb = read_glb(path)?
@@ -254,62 +335,97 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
     let .Some(imgs_cur) = doc.opt_field("images")? else {
         return (d0, d0, 0, 0)
     }
-
     let roles = collect_roles(doc)?
     let bvs = doc.field("bufferViews")?
     let bv_offsets: Vec<u64> = []
     let bv_lengths: Vec<u64> = []
     let bcur = bvs
     while bcur.next_elem()? is .Some(bv) {
-        bv_offsets.push(bv.u64_or("byteOffset", 0)?)
+        bv_offsets.push(bv.u64_or("byteOffset", 0u64)?)
         bv_lengths.push(bv.field("byteLength")?.as_u64()?)
     }
-
     let new_blobs: Map<u64, Vec<u8>> = Map.new()
     let new_mimes: Vec<str> = []
-    let before_vram: u64 = 0
-    let after_vram: u64 = 0
+    let before_vram: u64 = 0u64
+    let after_vram: u64 = 0u64
     let changed = false
-
-    let img_idx: u64 = 0
+    let img_idx: u64 = 0u64
     let icur = imgs_cur
     while icur.next_elem()? is .Some(img) {
         let bv_i = img.field("bufferView")?.as_u64()?
         let orig_mime = img.str_or("mimeType", "image/png")?
         let raw = glb.bin.slice(bv_offsets[bv_i], bv_offsets[bv_i] + bv_lengths[bv_i])
-        let tmp_in = "$tmp_dir/in-$img_idx"
-        let tmp_out = "$tmp_dir/out-$img_idx"
-        std.sys.Fs.write(tmp_in, raw)?
-        let (w, h, has_alpha, has_alpha_chan) = probe_image(tmp_in)?
-        before_vram += mip_bytes(w, h)
-        let uses = roles.lookup(img_idx) ?? []
-        let tgt = choose_target(cfg, uses, w, h, has_alpha, orig_mime)
-        let target_mime = if tgt.is_jpeg { "image/jpeg" } else { "image/png" }
-        let clean = w == tgt.tw && h == tgt.th && is_pot(w) && is_pot(h) && orig_mime == target_mime && !(tgt.kind_code == KIND_MR && has_alpha_chan)
-        if clean {
-            new_blobs.insert(bv_i, move raw)
+        if orig_mime == "image/ktx2" || gota.gltf.is_ktx2_bytes(raw.view_of()) {
+            let ktx_res = try gota.gltf.decode_ktx2(raw.view_of())
+            match ktx_res {
+                .Ok(dec) => {
+                    let mut_bytes: u64 = 0u64
+                    for mi in 0u64..dec.mips.len() {
+                        mut_bytes += dec.mips[mi].data.len()
+                    }
+                    before_vram += mut_bytes
+                    after_vram += mut_bytes
+                }
+                .Err(gota.gltf.Ktx2Error.MalformedKtx2 { detail }) => fail ToolError { message: "KTX2 decode failed: $detail" }
+                .Err(gota.gltf.Ktx2Error.UnsupportedVkFormat { vk_format }) => fail ToolError { message: "Unsupported KTX2 vkFormat ${vk_format}." }
+            }
+            new_blobs.insert(bv_i, raw)
             new_mimes.push(orig_mime)
-            after_vram += mip_bytes(w, h)
+            img_idx += 1u64
+            continue
+        }
+        let image = tex_decode(raw.view_of(), orig_mime)?
+        let w = image.width.to_u64()
+        let h = image.height.to_u64()
+        before_vram += mip_bytes(w, h)
+        let role = roles.lookup(img_idx) ?? tex_role_empty()
+        let tgt = tex_choose_target(cfg, role, w, h)
+        let px = tex_resize(image.rgba.view_of(), image.width, image.height, tgt.tw.to_u32(), tgt.th.to_u32())
+        if (role.base_mask || role.base_blend) && cfg.alpha_bleed > 0u32 {
+            gota.gltf.fix_alpha_edges_rgba_ex(mut px, tgt.tw.to_u32(), tgt.th.to_u32(), cfg.alpha_bleed, true)
+        }
+        let target_mime = "image/png"
+        let out_bytes: Vec<u8> = if cfg.format == .Ktx2Bcn {
+            if tgt.kind_code == KIND_MR && cfg.orm_format == .Png {
+                gota.gltf.encode_rgba_png(tgt.tw.to_u32(), tgt.th.to_u32(), px.view_of())
+            } else {
+                let kfmt = tex_ktx2_format_for(tgt.kind_code)
+                let cutoff: f32 = if tgt.kind_code == KIND_RGBA && role.base_mask { role.mask_cutoff } else { 0.0f32 }
+                let zlib = cfg.supercompress == .Zlib
+                let kres = try gota.gltf.encode_rgba_to_ktx2(px.view_of(), tgt.tw.to_u32(), tgt.th.to_u32(), kfmt, cutoff, zlib)
+                match kres {
+                    .Ok(v) => {
+                        target_mime = "image/ktx2"
+                        after_vram += bcn_mip_total_bytes(kfmt, tgt.tw, tgt.th)
+                        v
+                    }
+                    .Err(gota.gltf.Ktx2Error.MalformedKtx2 { detail }) => fail ToolError { message: "KTX2 encode failed: $detail" }
+                    .Err(gota.gltf.Ktx2Error.UnsupportedVkFormat { vk_format }) => fail ToolError { message: "Unsupported KTX2 vkFormat ${vk_format}." }
+                }
+            }
+        } else if tgt.is_jpeg {
+            target_mime = "image/jpeg"
+            let q = std.num.clamp(cfg.quality, 1u64, 100u64).to_u8()
+            gota.gltf.encode_rgb_jpeg(tgt.tw.to_u32(), tgt.th.to_u32(), px.view_of(), q, true)
         } else {
-            changed = true
-            convert_image(tmp_in, tmp_out, tgt)?
-            let conv = std.sys.Fs.read(tmp_out)?
-            new_blobs.insert(bv_i, move conv)
-            new_mimes.push(target_mime)
+            gota.gltf.encode_rgba_png(tgt.tw.to_u32(), tgt.th.to_u32(), px.view_of())
+        }
+        if target_mime != "image/ktx2" {
             after_vram += mip_bytes(tgt.tw, tgt.th)
         }
-        img_idx += 1
+        changed = true
+        new_blobs.insert(bv_i, move out_bytes)
+        new_mimes.push(target_mime)
+        img_idx += 1u64
     }
-
     if !changed {
         return (d0, d0, before_vram, after_vram)
     }
-
     let rebuilt = std.bytes.Bytes.new()
     let updated_off: Vec<u64> = []
     let updated_len: Vec<u64> = []
     for bv_i in 0u64..bv_offsets.len() {
-        let pad = (4 - (rebuilt.len() % 4)) % 4
+        let pad = (4u64 - (rebuilt.len() % 4u64)) % 4u64
         for _ in 0u64..pad { rebuilt.push_byte(0u8) }
         let off = rebuilt.len()
         let chunk = match new_blobs.lookup(bv_i) {
@@ -320,9 +436,8 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
         updated_off.push(off)
         updated_len.push(chunk.len())
     }
-    let bin_pad = (4 - (rebuilt.len() % 4)) % 4
+    let bin_pad = (4u64 - (rebuilt.len() % 4u64)) % 4u64
     for _ in 0u64..bin_pad { rebuilt.push_byte(0u8) }
-
     let out_json = std.bytes.Bytes.new()
     out_json.push_byte(123u8)
     let first = true
@@ -333,10 +448,10 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
         push_json_key_raw(mut out_json, f.key_raw)
         if field_key_is(f, "bufferViews") {
             out_json.push_byte(91u8)
-            let bvi: u64 = 0
+            let bvi: u64 = 0u64
             let vc = f.value
             while vc.next_elem()? is .Some(bv) {
-                if bvi > 0 { out_json.push_byte(44u8) }
+                if bvi > 0u64 { out_json.push_byte(44u8) }
                 out_json.push_byte(123u8)
                 let vf = true
                 let fc = bv
@@ -353,17 +468,17 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
                 out_json.push_str(",\"byteLength\":")
                 out_json.push_u64(updated_len[bvi])
                 out_json.push_byte(125u8)
-                bvi += 1
+                bvi += 1u64
             }
             out_json.push_byte(93u8)
         } else if field_key_is(f, "buffers") {
             rewrite_buffers(f.value, rebuilt.len(), mut out_json)?
         } else if field_key_is(f, "images") {
             out_json.push_byte(91u8)
-            let ii: u64 = 0
+            let ii: u64 = 0u64
             let ic = f.value
             while ic.next_elem()? is .Some(img) {
-                if ii > 0 { out_json.push_byte(44u8) }
+                if ii > 0u64 { out_json.push_byte(44u8) }
                 out_json.push_byte(123u8)
                 let imf = true
                 let fc = img
@@ -378,7 +493,7 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
                 out_json.push_str("\"mimeType\":")
                 std.json.push_str(mut out_json, new_mimes[ii])
                 out_json.push_byte(125u8)
-                ii += 1
+                ii += 1u64
             }
             out_json.push_byte(93u8)
         } else {
@@ -386,7 +501,6 @@ priv fn optimize_glb_in(path: str, tmp_dir: str, cfg: TexOptConfig) -> (u64, u64
         }
     }
     out_json.push_byte(125u8)
-
     let out_bytes = pack_glb(out_json.view_of(), rebuilt.view_of())
     write_readable_bytes(path, out_bytes.view_of())?
     (d0, out_bytes.len(), before_vram, after_vram)

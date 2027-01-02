@@ -1,0 +1,1150 @@
+namespace gota.glb_tools
+
+@derive(Copy, Eq, Show)
+pub enum GroundMode {
+    None
+    BottomCenter
+    Origin
+}
+
+@derive(Copy, Eq, Show)
+pub enum ForwardAxis {
+    NegZ
+    PosZ
+    PosX
+    NegX
+}
+
+@derive(Copy, Eq, Show)
+pub enum TargetAxis {
+    None
+    Height
+    Length
+    Width
+}
+
+pub struct NormalizeConfig {
+    pub input_path: str
+    pub output_path: str
+    pub target_axis: TargetAxis = .None
+    pub target_meters: f32 = 0.0f32
+    pub ground: GroundMode = .None
+    pub sink: f32 = 0.0f32
+    pub forward: ForwardAxis = .NegZ
+    pub recompute_normals: bool = false
+    pub crease_deg: f32 = 45.0f32
+    pub compute_tangents: bool = true
+    pub max_tex: u32 = 0u32
+    pub alpha_bleed_passes: u32 = 8u32
+    pub derive_pbr: bool = false
+    pub normal_strength: f32 = 2.2f32
+    pub rough_min: f32 = 0.45f32
+    pub rough_max: f32 = 0.90f32
+    pub metallic: f32 = 0.0f32
+    pub ao_strength: f32 = 0.65f32
+    pub drop_animations: bool = false
+}
+
+@derive(Copy)
+pub struct NormalizeStats {
+    pub in_bytes: u64
+    pub out_bytes: u64
+    pub tris: u64
+    pub verts: u64
+    pub derived_normal_maps: u32
+    pub derived_orm_maps: u32
+    pub bounds_min: [f32; 3]
+    pub bounds_max: [f32; 3]
+}
+
+priv struct OutPrim {
+    pub data: gota.gltf.PrimitiveData
+    pub has_normals: bool
+    pub has_uvs: bool
+    pub has_tangents: bool
+    pub geom_changed: bool
+}
+
+priv struct RgbaImage {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+priv fn nrm_finite(v: f32) -> bool {
+    let bits = v.to_bits()
+    (bits & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+priv fn nrm_mat4_identity(m: [f32; 16]) -> bool {
+    for i in 0u64..16u64 {
+        let want: f32 = if i == 0u64 || i == 5u64 || i == 10u64 || i == 15u64 { 1.0f32 } else { 0.0f32 }
+        if std.f32.abs(m[i] - want) > 1.0e-6f32 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn nrm_det3(m: [f32; 16]) -> f32 {
+    let a = m[0u64]
+    let b = m[4u64]
+    let c = m[8u64]
+    let d = m[1u64]
+    let e = m[5u64]
+    let f = m[9u64]
+    let g = m[2u64]
+    let h = m[6u64]
+    let i = m[10u64]
+    a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+}
+
+priv fn nrm_normal_matrix(m: [f32; 16]) -> [f32; 9] {
+    let a00 = m[0u64]
+    let a01 = m[4u64]
+    let a02 = m[8u64]
+    let a10 = m[1u64]
+    let a11 = m[5u64]
+    let a12 = m[9u64]
+    let a20 = m[2u64]
+    let a21 = m[6u64]
+    let a22 = m[10u64]
+    let c00 = a11 * a22 - a12 * a21
+    let c01 = -(a10 * a22 - a12 * a20)
+    let c02 = a10 * a21 - a11 * a20
+    let c10 = -(a01 * a22 - a02 * a21)
+    let c11 = a00 * a22 - a02 * a20
+    let c12 = -(a00 * a21 - a01 * a20)
+    let c20 = a01 * a12 - a02 * a11
+    let c21 = -(a00 * a12 - a02 * a10)
+    let c22 = a00 * a11 - a01 * a10
+    let det = a00 * c00 + a01 * c01 + a02 * c02
+    if std.f32.abs(det) <= 1.0e-12f32 {
+        return [1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    }
+    let inv = 1.0f32 / det
+    [c00 * inv, c01 * inv, c02 * inv, c10 * inv, c11 * inv, c12 * inv, c20 * inv, c21 * inv, c22 * inv]
+}
+
+priv fn nrm_apply_mat3(n: [f32; 9], v: [f32; 3]) -> [f32; 3] {
+    [
+        n[0u64] * v[0u64] + n[1u64] * v[1u64] + n[2u64] * v[2u64],
+        n[3u64] * v[0u64] + n[4u64] * v[1u64] + n[5u64] * v[2u64],
+        n[6u64] * v[0u64] + n[7u64] * v[1u64] + n[8u64] * v[2u64],
+    ]
+}
+
+priv fn nrm_normalize(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let len = std.f32.sqrt(v[0u64] * v[0u64] + v[1u64] * v[1u64] + v[2u64] * v[2u64])
+    if len > 1.0e-8f32 {
+        [v[0u64] / len, v[1u64] / len, v[2u64] / len]
+    } else {
+        fallback
+    }
+}
+
+priv fn nrm_rotate(p: [f32; 3], forward: ForwardAxis) -> [f32; 3] {
+    match forward {
+        .NegZ => [p[0u64], p[1u64], p[2u64]]
+        .PosZ => [-p[0u64], p[1u64], -p[2u64]]
+        .PosX => [p[2u64], p[1u64], -p[0u64]]
+        .NegX => [-p[2u64], p[1u64], p[0u64]]
+    }
+}
+
+priv fn nrm_rotation_matrix(forward: ForwardAxis) -> [f32; 16] {
+    match forward {
+        .NegZ => [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+        .PosZ => [-1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+        .PosX => [0.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+        .NegX => [0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    }
+}
+
+priv fn nrm_similarity_matrix(forward: ForwardAxis, scale: f32, offset: [f32; 3]) -> [f32; 16] {
+    let r = nrm_rotation_matrix(forward)
+    let out: [f32; 16] = r
+    for c in 0u64..3u64 {
+        let base = c * 4u64
+        out[base] = r[base] * scale
+        out[base + 1u64] = r[base + 1u64] * scale
+        out[base + 2u64] = r[base + 2u64] * scale
+    }
+    out[12u64] = offset[0u64]
+    out[13u64] = offset[1u64]
+    out[14u64] = offset[2u64]
+    out[15u64] = 1.0f32
+    out
+}
+
+priv fn nrm_similarity_inverse(forward: ForwardAxis, scale: f32, offset: [f32; 3]) -> [f32; 16] {
+    let r = nrm_rotation_matrix(forward)
+    let inv_s = 1.0f32 / scale
+    let out: [f32; 16] = [0.0f32; 16]
+    for row in 0u64..3u64 {
+        for col in 0u64..3u64 {
+            out[col * 4u64 + row] = r[row * 4u64 + col] * inv_s
+        }
+    }
+    let tx = offset[0u64]
+    let ty = offset[1u64]
+    let tz = offset[2u64]
+    out[12u64] = -(out[0u64] * tx + out[4u64] * ty + out[8u64] * tz)
+    out[13u64] = -(out[1u64] * tx + out[5u64] * ty + out[9u64] * tz)
+    out[14u64] = -(out[2u64] * tx + out[6u64] * ty + out[10u64] * tz)
+    out[15u64] = 1.0f32
+    out
+}
+
+priv fn nrm_push_indices(mut data: gota.gltf.PrimitiveData, idx: [u32]) {
+    data.indices_u16 = []
+    data.indices_u32 = []
+    let use_u16 = true
+    for i in 0u64..idx.len() {
+        if idx[i] > 65535u32 {
+            use_u16 = false
+        }
+    }
+    if use_u16 {
+        for i in 0u64..idx.len() {
+            data.indices_u16.push(idx[i].to_u16())
+        }
+    } else {
+        for i in 0u64..idx.len() {
+            data.indices_u32.push(idx[i])
+        }
+    }
+}
+
+priv fn nrm_indices_u32(data: gota.gltf.PrimitiveData) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if data.indices_u32.len() > 0u64 {
+        for i in 0u64..data.indices_u32.len() {
+            out.push(data.indices_u32[i])
+        }
+    } else if data.indices_u16.len() > 0u64 {
+        for i in 0u64..data.indices_u16.len() {
+            out.push(data.indices_u16[i].to_u32())
+        }
+    }
+    out
+}
+
+priv fn nrm_flip_winding(mut data: gota.gltf.PrimitiveData) {
+    if data.indices_u32.len() > 0u64 {
+        let i: u64 = 0u64
+        while i + 2u64 < data.indices_u32.len() {
+            let tmp = data.indices_u32[i + 1u64]
+            data.indices_u32[i + 1u64] = data.indices_u32[i + 2u64]
+            data.indices_u32[i + 2u64] = tmp
+            i += 3u64
+        }
+    } else if data.indices_u16.len() > 0u64 {
+        let i: u64 = 0u64
+        while i + 2u64 < data.indices_u16.len() {
+            let tmp = data.indices_u16[i + 1u64]
+            data.indices_u16[i + 1u64] = data.indices_u16[i + 2u64]
+            data.indices_u16[i + 2u64] = tmp
+            i += 3u64
+        }
+    }
+}
+
+priv fn nrm_convert_prim(prim: gota.gltf.Primitive) -> OutPrim {
+    let data = gota.gltf.PrimitiveData.new(prim.material_index)
+    data.positions = prim.positions.view_of().to_vec()
+    if prim.has_normals {
+        data.normals = prim.normals.view_of().to_vec()
+    }
+    if prim.has_tangents {
+        data.tangents = prim.tangents.view_of().to_vec()
+    }
+    if prim.has_uvs {
+        data.uvs = prim.uvs.view_of().to_vec()
+    }
+    if prim.has_colors {
+        data.colors = prim.colors.view_of().to_vec()
+        data.color_components = 4u32
+    }
+    if prim.has_skin {
+        for i in 0u64..prim.joints.len() {
+            data.joints.push(prim.joints[i].to_u32().to_u16())
+        }
+        data.weights = prim.weights.view_of().to_vec()
+    }
+    if prim.indices.len() > 0u64 {
+        nrm_push_indices(mut data, prim.indices.view_of())
+    }
+    OutPrim {
+        data: move data
+        has_normals: prim.has_normals
+        has_uvs: prim.has_uvs
+        has_tangents: prim.has_tangents
+        geom_changed: false
+    }
+}
+
+priv fn nrm_clone_op(op: OutPrim) -> OutPrim {
+    let d = gota.gltf.PrimitiveData.new(op.data.material)
+    d.positions = op.data.positions.view_of().to_vec()
+    d.normals = op.data.normals.view_of().to_vec()
+    d.tangents = op.data.tangents.view_of().to_vec()
+    d.uvs = op.data.uvs.view_of().to_vec()
+    d.colors = op.data.colors.view_of().to_vec()
+    d.color_components = op.data.color_components
+    d.joints = op.data.joints.view_of().to_vec()
+    d.weights = op.data.weights.view_of().to_vec()
+    d.indices_u16 = op.data.indices_u16.view_of().to_vec()
+    d.indices_u32 = op.data.indices_u32.view_of().to_vec()
+    OutPrim {
+        data: move d
+        has_normals: op.has_normals
+        has_uvs: op.has_uvs
+        has_tangents: op.has_tangents
+        geom_changed: op.geom_changed
+    }
+}
+
+priv fn nrm_transform_static(mut op: OutPrim, m: [f32; 16]) {
+    if nrm_mat4_identity(m) {
+        return
+    }
+    op.geom_changed = true
+    let nm = nrm_normal_matrix(m)
+    let det = nrm_det3(m)
+    let flip = det < 0.0f32
+    let vcount = op.data.positions.len() / 3u64
+    for vi in 0u64..vcount {
+        let b = vi * 3u64
+        let p = gota.gltf.transform_point_mat4(m, [op.data.positions[b], op.data.positions[b + 1u64], op.data.positions[b + 2u64]])
+        op.data.positions[b] = p[0u64]
+        op.data.positions[b + 1u64] = p[1u64]
+        op.data.positions[b + 2u64] = p[2u64]
+    }
+    if op.has_normals {
+        for vi in 0u64..vcount {
+            let b = vi * 3u64
+            let v = nrm_apply_mat3(nm, [op.data.normals[b], op.data.normals[b + 1u64], op.data.normals[b + 2u64]])
+            let n = nrm_normalize(v, [0.0f32, 1.0f32, 0.0f32])
+            op.data.normals[b] = n[0u64]
+            op.data.normals[b + 1u64] = n[1u64]
+            op.data.normals[b + 2u64] = n[2u64]
+        }
+    }
+    if op.has_tangents {
+        for vi in 0u64..vcount {
+            let b = vi * 4u64
+            let v = nrm_apply_mat3(nm, [op.data.tangents[b], op.data.tangents[b + 1u64], op.data.tangents[b + 2u64]])
+            let t = nrm_normalize(v, [1.0f32, 0.0f32, 0.0f32])
+            op.data.tangents[b] = t[0u64]
+            op.data.tangents[b + 1u64] = t[1u64]
+            op.data.tangents[b + 2u64] = t[2u64]
+            if flip {
+                op.data.tangents[b + 3u64] = -op.data.tangents[b + 3u64]
+            }
+        }
+    }
+    if flip {
+        nrm_flip_winding(mut op.data)
+    }
+}
+
+priv fn nrm_expand_bounds(p: [f32; 3], mut min_v: [f32; 3], mut max_v: [f32; 3], mut has: bool) -> bool {
+    if !nrm_finite(p[0u64]) || !nrm_finite(p[1u64]) || !nrm_finite(p[2u64]) {
+        return has
+    }
+    if !has {
+        min_v = p
+        max_v = p
+        return true
+    }
+    for i in 0u64..3u64 {
+        if p[i] < min_v[i] { min_v[i] = p[i] }
+        if p[i] > max_v[i] { max_v[i] = p[i] }
+    }
+    true
+}
+
+priv fn nrm_rotate_prim(mut op: OutPrim, forward: ForwardAxis) {
+    let vcount = op.data.positions.len() / 3u64
+    for vi in 0u64..vcount {
+        let b = vi * 3u64
+        let p = nrm_rotate([op.data.positions[b], op.data.positions[b + 1u64], op.data.positions[b + 2u64]], forward)
+        op.data.positions[b] = p[0u64]
+        op.data.positions[b + 1u64] = p[1u64]
+        op.data.positions[b + 2u64] = p[2u64]
+    }
+    if op.has_normals {
+        for vi in 0u64..vcount {
+            let b = vi * 3u64
+            let n = nrm_normalize(nrm_rotate([op.data.normals[b], op.data.normals[b + 1u64], op.data.normals[b + 2u64]], forward), [0.0f32, 1.0f32, 0.0f32])
+            op.data.normals[b] = n[0u64]
+            op.data.normals[b + 1u64] = n[1u64]
+            op.data.normals[b + 2u64] = n[2u64]
+        }
+    }
+    if op.has_tangents {
+        for vi in 0u64..vcount {
+            let b = vi * 4u64
+            let t = nrm_normalize(nrm_rotate([op.data.tangents[b], op.data.tangents[b + 1u64], op.data.tangents[b + 2u64]], forward), [1.0f32, 0.0f32, 0.0f32])
+            op.data.tangents[b] = t[0u64]
+            op.data.tangents[b + 1u64] = t[1u64]
+            op.data.tangents[b + 2u64] = t[2u64]
+        }
+    }
+}
+
+priv fn nrm_scale_shift_prim(mut op: OutPrim, scale: f32, offset: [f32; 3]) {
+    let vcount = op.data.positions.len() / 3u64
+    for vi in 0u64..vcount {
+        let b = vi * 3u64
+        op.data.positions[b] = op.data.positions[b] * scale + offset[0u64]
+        op.data.positions[b + 1u64] = op.data.positions[b + 1u64] * scale + offset[1u64]
+        op.data.positions[b + 2u64] = op.data.positions[b + 2u64] * scale + offset[2u64]
+    }
+}
+
+priv fn nrm_bounds_prims(final_prims: [Vec<OutPrim>]) -> ([f32; 3], [f32; 3], bool) {
+    let min_v: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let max_v: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let has = false
+    for ni in 0u64..final_prims.len() {
+        let prims = final_prims[ni]
+        for pi in 0u64..prims.len() {
+            let pos = prims[pi].data.positions
+            let vcount = pos.len() / 3u64
+            for vi in 0u64..vcount {
+                let b = vi * 3u64
+                has = nrm_expand_bounds([pos[b], pos[b + 1u64], pos[b + 2u64]], mut min_v, mut max_v, mut has)
+            }
+        }
+    }
+    (min_v, max_v, has)
+}
+
+priv fn nrm_decode_image(img: gota.gltf.ImageData) -> RgbaImage fails { gota.gltf.PngError, gota.gltf.JpegError } {
+    let bytes = img.bytes
+    let is_jpeg = img.mime_type == "image/jpeg" || (bytes.len() >= 2u64 && bytes[0u64] == 0xFFu8 && bytes[1u64] == 0xD8u8)
+    if is_jpeg {
+        let d = gota.gltf.decode_jpeg(bytes.view_of())?
+        return RgbaImage { width: d.width, height: d.height, rgba: move d.rgba }
+    }
+    let d = gota.gltf.decode_rgba_png(bytes.view_of())?
+    RgbaImage { width: d.width, height: d.height, rgba: move d.rgba }
+}
+
+pub fn fit_max_tex(w: u32, h: u32, max_tex: u32) -> (u32, u32) {
+    if max_tex == 0u32 || (w <= max_tex && h <= max_tex) {
+        return (w, h)
+    }
+    let cap = if max_tex < 4u32 { max_tex } else { (max_tex / 4u32) * 4u32 }
+    let max_dim = std.num.max(w, h).to_f64()
+    let scale = cap.to_f64() / max_dim
+    let rw = std.f64.round(w.to_f64() * scale / 4.0).to_u64() * 4u64
+    let rh = std.f64.round(h.to_f64() * scale / 4.0).to_u64() * 4u64
+    let min_d = if cap < 4u32 { 1u64 } else { 4u64 }
+    let dw = std.num.clamp(rw, min_d, cap.to_u64()).to_u32()
+    let dh = std.num.clamp(rh, min_d, cap.to_u64()).to_u32()
+    (dw, dh)
+}
+
+pub fn resize_rgba_box_bilinear(
+    rgba: [u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u8> {
+    if src_w == dst_w && src_h == dst_h {
+        return rgba.to_vec()
+    }
+    let cur = rgba.to_vec()
+    let cw = src_w
+    let ch = src_h
+    while cw >= dst_w * 2u32 && ch >= dst_h * 2u32 && (cw > 1u32 || ch > 1u32) {
+        let (next, nw, nh) = gota.gltf.downsample_rgba_half(cur.view_of(), cw, ch)
+        cur = move next
+        cw = nw
+        ch = nh
+    }
+    if cw != dst_w || ch != dst_h {
+        return gota.gltf.resize_rgba_bilinear(cur.view_of(), cw, ch, dst_w, dst_h)
+    }
+    cur
+}
+
+priv fn nrm_decompose(m: [f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
+    let tx = m[12u64].to_f64()
+    let ty = m[13u64].to_f64()
+    let tz = m[14u64].to_f64()
+    let m0 = m[0u64].to_f64()
+    let m1 = m[1u64].to_f64()
+    let m2 = m[2u64].to_f64()
+    let m4 = m[4u64].to_f64()
+    let m5 = m[5u64].to_f64()
+    let m6 = m[6u64].to_f64()
+    let m8 = m[8u64].to_f64()
+    let m9 = m[9u64].to_f64()
+    let m10 = m[10u64].to_f64()
+    let sx = std.f64.sqrt(m0 * m0 + m1 * m1 + m2 * m2)
+    let sy = std.f64.sqrt(m4 * m4 + m5 * m5 + m6 * m6)
+    let sz = std.f64.sqrt(m8 * m8 + m9 * m9 + m10 * m10)
+    let isx = if sx > 1.0e-12 { 1.0 / sx } else { 1.0 }
+    let isy = if sy > 1.0e-12 { 1.0 / sy } else { 1.0 }
+    let isz = if sz > 1.0e-12 { 1.0 / sz } else { 1.0 }
+    let r00 = m0 * isx
+    let r10 = m1 * isx
+    let r20 = m2 * isx
+    let r01 = m4 * isy
+    let r11 = m5 * isy
+    let r21 = m6 * isy
+    let r02 = m8 * isz
+    let r12 = m9 * isz
+    let r22 = m10 * isz
+    let det = r00 * (r11 * r22 - r12 * r21) - r01 * (r10 * r22 - r12 * r20) + r02 * (r10 * r21 - r11 * r20)
+    let sx_out = sx
+    let r00q = r00
+    let r10q = r10
+    let r20q = r20
+    if det < 0.0 {
+        sx_out = -sx
+        r00q = -r00
+        r10q = -r10
+        r20q = -r20
+    }
+    let qx: f64 = 0.0
+    let qy: f64 = 0.0
+    let qz: f64 = 0.0
+    let qw: f64 = 1.0
+    let trace = r00q + r11 + r22
+    if trace > 0.0 {
+        let s = std.f64.sqrt(trace + 1.0) * 2.0
+        qw = 0.25 * s
+        qx = (r21 - r12) / s
+        qy = (r02 - r20q) / s
+        qz = (r10q - r01) / s
+    } else if r00q > r11 && r00q > r22 {
+        let s = std.f64.sqrt(1.0 + r00q - r11 - r22) * 2.0
+        qw = (r21 - r12) / s
+        qx = 0.25 * s
+        qy = (r01 + r10q) / s
+        qz = (r02 + r20q) / s
+    } else if r11 > r22 {
+        let s = std.f64.sqrt(1.0 + r11 - r00q - r22) * 2.0
+        qw = (r02 - r20q) / s
+        qx = (r01 + r10q) / s
+        qy = 0.25 * s
+        qz = (r12 + r21) / s
+    } else {
+        let s = std.f64.sqrt(1.0 + r22 - r00q - r11) * 2.0
+        qw = (r10q - r01) / s
+        qx = (r02 + r20q) / s
+        qy = (r12 + r21) / s
+        qz = 0.25 * s
+    }
+    ([tx.to_f32(), ty.to_f32(), tz.to_f32()], [qx.to_f32(), qy.to_f32(), qz.to_f32(), qw.to_f32()], [sx_out.to_f32(), sy.to_f32(), sz.to_f32()])
+}
+
+priv fn nrm_sampler_for(doc: gota.gltf.GlbDocument, tex_idx: i32) -> i32 {
+    if tex_idx >= 0 && tex_idx.to_u64() < doc.textures.len() {
+        let s = doc.textures[tex_idx.to_u64()].sampler
+        if s >= 0 && s.to_u64() < doc.samplers.len() {
+            return s
+        }
+    }
+    -1i32
+}
+
+priv fn nrm_apply_textures(mut doc: gota.gltf.GlbDocument, cfg: NormalizeConfig, mat_used: [bool]) -> (u32, u32) fails { gota.gltf.PngError, gota.gltf.JpegError, ToolError } {
+    let derived_normals: u32 = 0u32
+    let derived_orm: u32 = 0u32
+    let orig_n = doc.images.len()
+    if orig_n == 0u64 || doc.materials.len() == 0u64 {
+        return (0u32, 0u32)
+    }
+    let img_w = Vec.filled<u32>(orig_n, 0u32)
+    let img_h = Vec.filled<u32>(orig_n, 0u32)
+    let img_loaded = Vec.filled<bool>(orig_n, false)
+    let img_changed = Vec.filled<bool>(orig_n, false)
+    let img_rgba: Vec<Vec<u8>> = []
+    for _ in 0u64..orig_n {
+        img_rgba.push(Vec.new<u8>())
+    }
+    let need = Vec.filled<bool>(orig_n, false)
+    for mi in 0u64..doc.materials.len() {
+        if !mat_used[mi] {
+            continue
+        }
+        let m = doc.materials[mi]
+        let ids: [i32; 5] = [m.base_color_image, m.metallic_roughness_image, m.normal_image, m.occlusion_image, m.emissive_image]
+        for k in 0u64..5u64 {
+            let id = ids[k]
+            if id >= 0 && id.to_u64() < orig_n {
+                need[id.to_u64()] = true
+            }
+        }
+    }
+    for i in 0u64..orig_n {
+        if !need[i] {
+            continue
+        }
+        let decoded = nrm_decode_image(doc.images[i])?
+        let dw = decoded.width
+        let dh = decoded.height
+        let px = decoded.rgba
+        let (tw, th) = fit_max_tex(dw, dh, cfg.max_tex)
+        if tw != dw || th != dh {
+            let resized = resize_rgba_box_bilinear(px.view_of(), dw, dh, tw, th)
+            img_rgba[i] = move resized
+            img_w[i] = tw
+            img_h[i] = th
+            img_changed[i] = true
+        } else {
+            img_rgba[i] = move px
+            img_w[i] = dw
+            img_h[i] = dh
+        }
+        img_loaded[i] = true
+    }
+    if cfg.alpha_bleed_passes > 0u32 {
+        let mask_base = Vec.filled<bool>(orig_n, false)
+        for mi in 0u64..doc.materials.len() {
+            if !mat_used[mi] {
+                continue
+            }
+            let m = doc.materials[mi]
+            if m.alpha_mode == .Mask && m.base_color_image >= 0 && m.base_color_image.to_u64() < orig_n {
+                mask_base[m.base_color_image.to_u64()] = true
+            }
+        }
+        for i in 0u64..orig_n {
+            if mask_base[i] && img_loaded[i] {
+                let px = img_rgba[i].view_of().to_vec()
+                gota.gltf.fix_alpha_edges_rgba_ex(mut px, img_w[i], img_h[i], cfg.alpha_bleed_passes, true)
+                img_rgba[i] = move px
+                img_changed[i] = true
+            }
+        }
+    }
+    if cfg.derive_pbr {
+        for mi in 0u64..doc.materials.len() {
+            if !mat_used[mi] {
+                continue
+            }
+            let base_i = doc.materials[mi].base_color_image
+            if base_i < 0 || base_i.to_u64() >= orig_n || !img_loaded[base_i.to_u64()] {
+                continue
+            }
+            let bi = base_i.to_u64()
+            if doc.materials[mi].normal_image < 0 {
+                let nbytes = gota.gltf.derive_normal_map_sobel(img_rgba[bi].view_of(), img_w[bi], img_h[bi], cfg.normal_strength, true)
+                if nbytes.len() == 0u64 {
+                    fail ToolError { message: "Failed to derive normal map for material '${doc.materials[mi].name}'." }
+                }
+                let png = gota.gltf.encode_rgba_png(img_w[bi], img_h[bi], nbytes.view_of())
+                let new_img = doc.images.len().to_u32()
+                doc.images.push(gota.gltf.ImageData { mime_type: "image/png", bytes: move png })
+                let smp = nrm_sampler_for(doc, doc.materials[mi].base_color_texture)
+                let new_tex = doc.textures.len().to_u32()
+                doc.textures.push(gota.gltf.Texture { source: new_img.to_i32(), sampler: smp })
+                doc.materials[mi].normal_image = new_img.to_i32()
+                doc.materials[mi].normal_texture = new_tex.to_i32()
+                doc.materials[mi].normal_scale = 1.0f32
+                derived_normals += 1u32
+            }
+            if doc.materials[mi].metallic_roughness_image < 0 {
+                let obytes = gota.gltf.pack_orm_map(img_rgba[bi].view_of(), img_w[bi], img_h[bi], cfg.rough_min, cfg.rough_max, cfg.metallic, cfg.ao_strength)
+                if obytes.len() == 0u64 {
+                    fail ToolError { message: "Failed to derive ORM map for material '${doc.materials[mi].name}'." }
+                }
+                let png = gota.gltf.encode_rgba_png(img_w[bi], img_h[bi], obytes.view_of())
+                let new_img = doc.images.len().to_u32()
+                doc.images.push(gota.gltf.ImageData { mime_type: "image/png", bytes: move png })
+                let smp = nrm_sampler_for(doc, doc.materials[mi].base_color_texture)
+                let new_tex = doc.textures.len().to_u32()
+                doc.textures.push(gota.gltf.Texture { source: new_img.to_i32(), sampler: smp })
+                doc.materials[mi].metallic_roughness_image = new_img.to_i32()
+                doc.materials[mi].metallic_roughness_texture = new_tex.to_i32()
+                if doc.materials[mi].occlusion_image < 0 {
+                    doc.materials[mi].occlusion_image = new_img.to_i32()
+                    doc.materials[mi].occlusion_texture = new_tex.to_i32()
+                }
+                doc.materials[mi].metallic_factor = 1.0f32
+                doc.materials[mi].roughness_factor = 1.0f32
+                doc.materials[mi].occlusion_strength = 1.0f32
+                derived_orm += 1u32
+            }
+        }
+    }
+    let force_png = Vec.filled<bool>(orig_n, false)
+    for mi in 0u64..doc.materials.len() {
+        if !mat_used[mi] {
+            continue
+        }
+        let m = doc.materials[mi]
+        if m.normal_image >= 0 && m.normal_image.to_u64() < orig_n { force_png[m.normal_image.to_u64()] = true }
+        if m.metallic_roughness_image >= 0 && m.metallic_roughness_image.to_u64() < orig_n { force_png[m.metallic_roughness_image.to_u64()] = true }
+        if m.occlusion_image >= 0 && m.occlusion_image.to_u64() < orig_n { force_png[m.occlusion_image.to_u64()] = true }
+        if m.base_color_image >= 0 && m.base_color_image.to_u64() < orig_n && m.alpha_mode != .Opaque {
+            force_png[m.base_color_image.to_u64()] = true
+        }
+    }
+    for i in 0u64..orig_n {
+        if !img_loaded[i] {
+            continue
+        }
+        let orig_mime = doc.images[i].mime_type.clone()
+        let target_mime = if force_png[i] || orig_mime != "image/jpeg" { "image/png" } else { "image/jpeg" }
+        if !img_changed[i] && target_mime == orig_mime {
+            continue
+        }
+        let out_bytes: Vec<u8> = if target_mime == "image/jpeg" {
+            gota.gltf.encode_rgb_jpeg(img_w[i], img_h[i], img_rgba[i].view_of(), 88u8, true)
+        } else {
+            gota.gltf.encode_rgba_png(img_w[i], img_h[i], img_rgba[i].view_of())
+        }
+        if out_bytes.len() == 0u64 {
+            fail ToolError { message: "Failed to re-encode image ${i} during normalize." }
+        }
+        doc.images[i].bytes = move out_bytes
+        doc.images[i].mime_type = target_mime
+    }
+    (derived_normals, derived_orm)
+}
+
+priv fn nrm_writer_tex(
+    mut w: gota.gltf.GlbWriter,
+    doc: gota.gltf.GlbDocument,
+    mut c_img: Vec<i32>,
+    mut c_smp: Vec<i32>,
+    mut c_tex: Vec<i32>,
+    old_tex: i32,
+) -> i32 fails { gota.gltf.GltfError } {
+    if old_tex < 0 || old_tex.to_u64() >= doc.textures.len() {
+        return -1i32
+    }
+    let old_i = old_tex.to_u64()
+    for k in 0u64..c_tex.len() {
+        if c_img[k] == old_i.to_i32() && c_smp[k] == doc.textures[old_i].sampler {
+            return c_tex[k]
+        }
+    }
+    let tex = doc.textures[old_i]
+    if tex.source < 0 || tex.source.to_u64() >= doc.images.len() {
+        return -1i32
+    }
+    let img = doc.images[tex.source.to_u64()]
+    if img.bytes.len() == 0u64 {
+        return -1i32
+    }
+    let smp_spec = if tex.sampler >= 0 && tex.sampler.to_u64() < doc.samplers.len() {
+        let s = doc.samplers[tex.sampler.to_u64()]
+        gota.gltf.SamplerSpec { wrap_s: s.wrap_s, wrap_t: s.wrap_t, mag_filter: s.mag_filter, min_filter: s.min_filter }
+    } else {
+        gota.gltf.SamplerSpec {}
+    }
+    let wsmp = w.add_sampler(smp_spec)?
+    let new_tex = w.add_image_texture_with_sampler(img.mime_type, img.bytes.view_of(), wsmp)?
+    c_img.push(old_i.to_i32())
+    c_smp.push(tex.sampler)
+    c_tex.push(new_tex.to_i32())
+    new_tex.to_i32()
+}
+
+priv fn nrm_writer_material(
+    mut w: gota.gltf.GlbWriter,
+    doc: gota.gltf.GlbDocument,
+    mut c_img: Vec<i32>,
+    mut c_smp: Vec<i32>,
+    mut c_tex: Vec<i32>,
+    old_mat: u64,
+) -> u32 fails { gota.gltf.GltfError } {
+    let m = doc.materials[old_mat]
+    let base_tex = nrm_writer_tex(mut w, doc, mut c_img, mut c_smp, mut c_tex, m.base_color_texture)?
+    let mr_tex = nrm_writer_tex(mut w, doc, mut c_img, mut c_smp, mut c_tex, m.metallic_roughness_texture)?
+    let norm_tex = nrm_writer_tex(mut w, doc, mut c_img, mut c_smp, mut c_tex, m.normal_texture)?
+    let occ_tex = nrm_writer_tex(mut w, doc, mut c_img, mut c_smp, mut c_tex, m.occlusion_texture)?
+    let em_tex = nrm_writer_tex(mut w, doc, mut c_img, mut c_smp, mut c_tex, m.emissive_texture)?
+    let spec = gota.gltf.MaterialSpec {
+        name: m.name.clone()
+        base_color_factor: m.base_color_factor
+        metallic_factor: m.metallic_factor
+        roughness_factor: m.roughness_factor
+        emissive_factor: m.emissive_factor
+        emissive_strength: m.emissive_strength
+        alpha_mode: m.alpha_mode
+        alpha_cutoff: m.alpha_cutoff
+        double_sided: m.double_sided
+        base_color_texture: base_tex
+        normal_texture: norm_tex
+        normal_scale: m.normal_scale
+        metallic_roughness_texture: mr_tex
+        occlusion_texture: occ_tex
+        occlusion_strength: m.occlusion_strength
+        emissive_texture: em_tex
+        material_flags: m.material_flags
+    }
+    w.add_material(spec)?
+}
+
+pub fn run_normalize(cfg: NormalizeConfig) -> NormalizeStats needs { std.sys.Fs } fails { std.sys.IoError, gota.gltf.GltfError, gota.gltf.PngError, gota.gltf.JpegError, ToolError } {
+    let input_bytes = std.sys.Fs.read(cfg.input_path)?
+    let in_bytes = input_bytes.len()
+    let glb_file = read_glb(cfg.input_path)?
+    let raw_doc = std.json.Cursor.new(glb_file.json)
+    let anim_opt: Option<std.json.Cursor> = match (try raw_doc.opt_field("animations")) {
+        .Ok(v) => v
+        .Err(std.json.Bad { .. }) => .None
+    }
+    match anim_opt {
+        .Some(anims) => {
+            let ac = anims
+            let has_anim = match (try ac.next_elem()) {
+                .Ok(.Some(_)) => true
+                .Ok(.None) => false
+                .Err(std.json.Bad { .. }) => false
+            }
+            if has_anim && !cfg.drop_animations {
+                fail ToolError { message: "Input '${cfg.input_path}' carries animations; GlbWriter strips animation tracks. Run 'glb_tools rig' first or pass --drop-animations." }
+            }
+        }
+        .None => {}
+    }
+    if cfg.target_axis != .None && !(nrm_finite(cfg.target_meters) && cfg.target_meters > 0.0f32) {
+        fail ToolError { message: "Target dimension must be a positive finite number." }
+    }
+    let doc = gota.gltf.parse_glb(input_bytes.view_of())?
+    let ncount = doc.nodes.len()
+    let parent_of = Vec.filled<i32>(ncount, -1i32)
+    for i in 0u64..ncount {
+        let ch = doc.nodes[i].children
+        for ci in 0u64..ch.len() {
+            let c = ch[ci].to_u64()
+            if c < ncount {
+                parent_of[c] = i.to_i32()
+            }
+        }
+    }
+    let reachable = Vec.filled<bool>(ncount, false)
+    let stack: Vec<u64> = []
+    for ri in 0u64..doc.scene_roots.len() {
+        let r = doc.scene_roots[ri].to_u64()
+        if r < ncount && !reachable[r] {
+            reachable[r] = true
+            stack.push(r)
+        }
+    }
+    while stack.len() > 0u64 {
+        let top = stack.len() - 1u64
+        let ni = stack[top]
+        stack.truncate(top)
+        let ch = doc.nodes[ni].children
+        for ci in 0u64..ch.len() {
+            let c = ch[ci].to_u64()
+            if c < ncount && !reachable[c] {
+                reachable[c] = true
+                stack.push(c)
+            }
+        }
+    }
+    for i in 0u64..ncount {
+        if !reachable[i] {
+            continue
+        }
+        let sk = doc.nodes[i].skin
+        if sk >= 0 && sk.to_u64() < doc.skins.len() {
+            let joints = doc.skins[sk.to_u64()].joints
+            for ji in 0u64..joints.len() {
+                let j = joints[ji].to_u64()
+                if j < ncount {
+                    reachable[j] = true
+                    let cur = parent_of[j]
+                    if cur >= 0 {
+                        reachable[cur.to_u64()] = true
+                    }
+                }
+            }
+        }
+    }
+    let has_skins = doc.skins.len() > 0u64
+    let is_joint = Vec.filled<bool>(ncount, false)
+    for si in 0u64..doc.skins.len() {
+        let joints = doc.skins[si].joints
+        for ji in 0u64..joints.len() {
+            let j = joints[ji].to_u64()
+            if j < ncount {
+                is_joint[j] = true
+            }
+        }
+    }
+    let is_root_joint = Vec.filled<bool>(ncount, false)
+    for i in 0u64..ncount {
+        if is_joint[i] {
+            let p = parent_of[i]
+            if p < 0 || !is_joint[p.to_u64()] {
+                is_root_joint[i] = true
+            }
+        }
+    }
+    let baked_prims: Vec<Vec<OutPrim>> = []
+    for ni in 0u64..ncount {
+        let list: Vec<OutPrim> = []
+        let node = doc.nodes[ni]
+        if reachable[ni] && node.mesh >= 0 && node.mesh.to_u64() < doc.meshes.len() {
+            let mesh = doc.meshes[node.mesh.to_u64()]
+            let skinned = has_skins && node.skin >= 0
+            for pi in 0u64..mesh.primitives.len() {
+                let op = nrm_convert_prim(mesh.primitives[pi])
+                if !skinned {
+                    nrm_transform_static(mut op, node.world_matrix)
+                }
+                list.push(move op)
+            }
+        }
+        baked_prims.push(move list)
+    }
+    let rotated_prims: Vec<Vec<OutPrim>> = []
+    for ni in 0u64..ncount {
+        let prims = baked_prims[ni]
+        let list: Vec<OutPrim> = []
+        for pi in 0u64..prims.len() {
+            let op = nrm_clone_op(prims[pi])
+            if cfg.forward != .NegZ {
+                nrm_rotate_prim(mut op, cfg.forward)
+                op.geom_changed = true
+            }
+            list.push(move op)
+        }
+        rotated_prims.push(move list)
+    }
+    let (min_r, max_r, has_bounds) = nrm_bounds_prims(rotated_prims.view_of())
+    let mut_scale: f32 = 1.0f32
+    if cfg.target_axis != .None {
+        if !has_bounds {
+            fail ToolError { message: "Input GLB contains no renderable geometry bounds." }
+        }
+        let span: f32 = match cfg.target_axis {
+            .Height => max_r[1u64] - min_r[1u64]
+            .Length => max_r[2u64] - min_r[2u64]
+            .Width => max_r[0u64] - min_r[0u64]
+            .None => 1.0f32
+        }
+        if !nrm_finite(span) || span < 1.0e-6f32 {
+            fail ToolError { message: "Selected target axis span is below 1e-6m; cannot compute uniform scale." }
+        }
+        mut_scale = cfg.target_meters / span
+    }
+    let scaled_min: [f32; 3] = [min_r[0u64] * mut_scale, min_r[1u64] * mut_scale, min_r[2u64] * mut_scale]
+    let scaled_max: [f32; 3] = [max_r[0u64] * mut_scale, max_r[1u64] * mut_scale, max_r[2u64] * mut_scale]
+    let mut_offset: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    match cfg.ground {
+        .BottomCenter => {
+            mut_offset = [-(scaled_min[0u64] + scaled_max[0u64]) * 0.5f32, -scaled_min[1u64] - cfg.sink, -(scaled_min[2u64] + scaled_max[2u64]) * 0.5f32]
+        }
+        .Origin => {
+            mut_offset = [0.0f32, -cfg.sink, 0.0f32]
+        }
+        .None => {
+            mut_offset = [0.0f32, -cfg.sink, 0.0f32]
+        }
+    }
+    let similarity = nrm_similarity_matrix(cfg.forward, mut_scale, mut_offset)
+    let offset_changed = std.f32.abs(mut_offset[0u64]) > 1.0e-7f32 || std.f32.abs(mut_offset[1u64]) > 1.0e-7f32 || std.f32.abs(mut_offset[2u64]) > 1.0e-7f32
+    let scale_changed = std.f32.abs(mut_scale - 1.0f32) > 1.0e-7f32
+    let changed_global = cfg.forward != .NegZ || scale_changed || offset_changed
+    let final_prims: Vec<Vec<OutPrim>> = []
+    for ni in 0u64..ncount {
+        let prims = rotated_prims[ni]
+        let list: Vec<OutPrim> = []
+        for pi in 0u64..prims.len() {
+            let op = nrm_clone_op(prims[pi])
+            if scale_changed || offset_changed {
+                nrm_scale_shift_prim(mut op, mut_scale, mut_offset)
+            }
+            if changed_global {
+                op.geom_changed = true
+            }
+            let need_norm = cfg.recompute_normals || !op.has_normals
+            if need_norm {
+                gota.gltf.recompute_normals(mut op.data, cfg.crease_deg)
+                op.has_normals = true
+                op.geom_changed = true
+            }
+            let need_tan = op.has_uvs && (cfg.compute_tangents || !op.has_tangents || op.geom_changed)
+            if need_tan {
+                let idx = nrm_indices_u32(op.data)
+                let tan = gota.gltf.compute_tangents(op.data.positions.view_of(), op.data.normals.view_of(), op.data.uvs.view_of(), idx.view_of())
+                op.data.tangents = move tan
+                op.has_tangents = true
+            }
+            list.push(move op)
+        }
+        final_prims.push(move list)
+    }
+    let mat_used = Vec.filled<bool>(doc.materials.len(), false)
+    for ni in 0u64..ncount {
+        let prims = final_prims[ni]
+        for pi in 0u64..prims.len() {
+            let m = prims[pi].data.material
+            if m >= 0 && m.to_u64() < doc.materials.len() {
+                mat_used[m.to_u64()] = true
+            }
+        }
+    }
+    let (derived_normals, derived_orm) = nrm_apply_textures(mut doc, cfg, mat_used.view_of())?
+    let w = gota.gltf.GlbWriter.new()
+    let mat_map = Vec.filled<i32>(doc.materials.len(), -1i32)
+    let c_img: Vec<i32> = []
+    let c_smp: Vec<i32> = []
+    let c_tex: Vec<i32> = []
+    for mi in 0u64..doc.materials.len() {
+        if mat_used[mi] {
+            let new_mat = nrm_writer_material(mut w, doc, mut c_img, mut c_smp, mut c_tex, mi)?
+            mat_map[mi] = new_mat.to_i32()
+        }
+    }
+    let node_mesh = Vec.filled<i32>(ncount, -1i32)
+    for ni in 0u64..ncount {
+        let prims = final_prims[ni]
+        if prims.len() == 0u64 {
+            continue
+        }
+        let mesh_name = if doc.nodes[ni].mesh >= 0 { doc.meshes[doc.nodes[ni].mesh.to_u64()].name.clone() } else { "mesh" }
+        let mesh_idx = w.add_mesh(mesh_name)
+        for pi in 0u64..prims.len() {
+            let op = prims[pi]
+            let old_mat = op.data.material
+            if old_mat >= 0 && old_mat.to_u64() < mat_map.len() {
+                op.data.material = mat_map[old_mat.to_u64()]
+            } else {
+                op.data.material = -1i32
+            }
+            w.add_primitive(mesh_idx, op.data)?
+        }
+        node_mesh[ni] = mesh_idx.to_i32()
+    }
+    let old_to_new = Vec.filled<i32>(ncount, -1i32)
+    let inv_similarity = nrm_similarity_inverse(cfg.forward, mut_scale, mut_offset)
+    for ni in 0u64..ncount {
+        if !reachable[ni] {
+            continue
+        }
+        let node = doc.nodes[ni]
+        let tr: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+        let rot: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+        let sc: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+        if has_skins && is_joint[ni] {
+            if is_root_joint[ni] {
+                let new_local = gota.gltf.mul_mat4(similarity, node.local_matrix)
+                let (t2, r2, s2) = nrm_decompose(new_local)
+                tr = t2
+                rot = r2
+                sc = s2
+            } else {
+                let (t2, r2, s2) = nrm_decompose(node.local_matrix)
+                tr = t2
+                rot = r2
+                sc = s2
+            }
+        }
+        let new_node = w.add_node(gota.gltf.NodeSpec {
+            name: node.name.clone()
+            mesh: node_mesh[ni]
+            skin: -1i32
+            parent: -1i32
+            translation: tr
+            rotation: rot
+            scale: sc
+        })?
+        old_to_new[ni] = new_node.to_i32()
+    }
+    for ni in 0u64..ncount {
+        if !reachable[ni] {
+            continue
+        }
+        let p = parent_of[ni]
+        if p >= 0 && p.to_u64() < ncount && reachable[p.to_u64()] {
+            w.add_child(old_to_new[p.to_u64()].to_u32(), old_to_new[ni].to_u32())?
+        }
+    }
+    let skin_map = Vec.filled<i32>(doc.skins.len(), -1i32)
+    for si in 0u64..doc.skins.len() {
+        let skin = doc.skins[si]
+        let out_joints: Vec<u32> = []
+        let mut_ok = skin.joints.len() > 0u64
+        for ji in 0u64..skin.joints.len() {
+            let old_j = skin.joints[ji].to_u64()
+            if old_j < ncount && old_to_new[old_j] >= 0 {
+                out_joints.push(old_to_new[old_j].to_u32())
+            } else {
+                mut_ok = false
+            }
+        }
+        if !mut_ok || out_joints.len() == 0u64 {
+            continue
+        }
+        let ibm_in = skin.inverse_bind_matrices.view_of()
+        let out_ibm: Vec<f32> = []
+        if ibm_in.len() == 0u64 {
+            for _ji in 0u64..out_joints.len() {
+                for k in 0u64..16u64 {
+                    out_ibm.push(inv_similarity[k])
+                }
+            }
+        } else if ibm_in.len() == out_joints.len() * 16u64 {
+            for ji in 0u64..out_joints.len() {
+                let base = ji * 16u64
+                let old_m: [f32; 16] = [
+                    ibm_in[base], ibm_in[base + 1u64], ibm_in[base + 2u64], ibm_in[base + 3u64],
+                    ibm_in[base + 4u64], ibm_in[base + 5u64], ibm_in[base + 6u64], ibm_in[base + 7u64],
+                    ibm_in[base + 8u64], ibm_in[base + 9u64], ibm_in[base + 10u64], ibm_in[base + 11u64],
+                    ibm_in[base + 12u64], ibm_in[base + 13u64], ibm_in[base + 14u64], ibm_in[base + 15u64],
+                ]
+                let adj = gota.gltf.mul_mat4(old_m, inv_similarity)
+                for k in 0u64..16u64 {
+                    out_ibm.push(adj[k])
+                }
+            }
+        }
+        let new_skin = w.add_skin(skin.name, out_joints.view_of(), out_ibm.view_of())?
+        skin_map[si] = new_skin.to_i32()
+    }
+    for ni in 0u64..ncount {
+        if !reachable[ni] {
+            continue
+        }
+        let sk = doc.nodes[ni].skin
+        if sk >= 0 && sk.to_u64() < skin_map.len() && skin_map[sk.to_u64()] >= 0 {
+            w.set_node_skin(old_to_new[ni].to_u32(), skin_map[sk.to_u64()].to_u32())?
+        }
+    }
+    let out_bytes_vec = w.finish_glb_checked()?
+    write_readable_bytes(cfg.output_path, out_bytes_vec.view_of())?
+    let (final_min, final_max, _has_final) = nrm_bounds_prims(final_prims.view_of())
+    let mut_verts: u64 = 0u64
+    let mut_tris: u64 = 0u64
+    for ni in 0u64..ncount {
+        let prims = final_prims[ni]
+        for pi in 0u64..prims.len() {
+            let d = prims[pi].data
+            mut_verts += d.positions.len() / 3u64
+            if d.indices_u32.len() > 0u64 {
+                mut_tris += d.indices_u32.len() / 3u64
+            } else if d.indices_u16.len() > 0u64 {
+                mut_tris += d.indices_u16.len() / 3u64
+            } else {
+                mut_tris += d.positions.len() / 9u64
+            }
+        }
+    }
+    NormalizeStats {
+        in_bytes
+        out_bytes: out_bytes_vec.len()
+        tris: mut_tris
+        verts: mut_verts
+        derived_normal_maps: derived_normals
+        derived_orm_maps: derived_orm
+        bounds_min: final_min
+        bounds_max: final_max
+    }
+}

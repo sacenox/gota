@@ -834,3 +834,812 @@ test "glb_tools info reports GLB contents, warnings, and GRIG clip details" {
         assert jo_report.contains("warnings: 0")
     }
 }
+
+priv fn pb_gradient_rgba(w: u32, h: u32, seed: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    for y in 0u32..h {
+        for x in 0u32..w {
+            let r = ((x * 7u32 + y * 3u32 + seed * 11u32) % 256u32).to_u8()
+            let g = ((x * 5u32 + y * 9u32 + seed * 7u32 + 64u32) % 256u32).to_u8()
+            let b = ((x * 13u32 + y * 2u32 + seed * 5u32 + 128u32) % 256u32).to_u8()
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+priv fn pb_mask_rgba(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    for y in 0u32..h {
+        for x in 0u32..w {
+            if x < w / 2u32 || (x + y) % 5u32 == 0u32 {
+                out.push(200u8)
+                out.push(100u8)
+                out.push(50u8)
+                out.push(255u8)
+            } else {
+                out.push(0u8)
+                out.push(0u8)
+                out.push(0u8)
+                out.push(0u8)
+            }
+        }
+    }
+    out
+}
+
+priv fn pb_box_prim(mat: i32, with_uv: bool) -> gota.gltf.PrimitiveData {
+    let p = gota.gltf.PrimitiveData.new(mat)
+    let pos: [f32; 24] = [
+        0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32,
+    ]
+    for i in 0u64..24u64 {
+        p.positions.push(pos[i])
+    }
+    if with_uv {
+        let uv: [f32; 16] = [
+            0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32,
+        ]
+        for i in 0u64..16u64 {
+            p.uvs.push(uv[i])
+        }
+    }
+    let idx: [u16; 36] = [
+        4u16, 5u16, 6u16, 4u16, 6u16, 7u16, 0u16, 2u16, 1u16, 0u16, 3u16, 2u16,
+        1u16, 2u16, 6u16, 1u16, 6u16, 5u16, 0u16, 4u16, 7u16, 0u16, 7u16, 3u16,
+        3u16, 7u16, 6u16, 3u16, 6u16, 2u16, 0u16, 1u16, 5u16, 0u16, 5u16, 4u16,
+    ]
+    for i in 0u64..36u64 {
+        p.indices_u16.push(idx[i])
+    }
+    p
+}
+
+priv fn pb_sphere_prim(mat: i32, rings: u32, sectors: u32) -> gota.gltf.PrimitiveData {
+    let p = gota.gltf.PrimitiveData.new(mat)
+    let stride = sectors + 1u32
+    for r in 0u32..=rings {
+        let phi = std.f64.PI * r.to_f64() / rings.to_f64()
+        let y = std.f64.cos(phi)
+        let rad = std.f64.sin(phi)
+        for s in 0u32..=sectors {
+            let theta = std.f64.TAU * s.to_f64() / sectors.to_f64()
+            let x = rad * std.f64.cos(theta)
+            let z = rad * std.f64.sin(theta)
+            p.positions.push(x.to_f32())
+            p.positions.push(y.to_f32())
+            p.positions.push(z.to_f32())
+            p.uvs.push(s.to_f32() / sectors.to_f32())
+            p.uvs.push(r.to_f32() / rings.to_f32())
+        }
+    }
+    for r in 0u32..rings {
+        for s in 0u32..sectors {
+            let a = r * stride + s
+            let b = a + stride
+            let c = b + 1u32
+            let d = a + 1u32
+            if r > 0u32 {
+                p.indices_u32.push(a)
+                p.indices_u32.push(b)
+                p.indices_u32.push(d)
+            }
+            if r + 1u32 < rings {
+                p.indices_u32.push(b)
+                p.indices_u32.push(c)
+                p.indices_u32.push(d)
+            }
+        }
+    }
+    p
+}
+
+priv fn pb_write_tex_fixture(path: str, size: u32) needs { std.sys.Fs } fails { std.sys.IoError, gota.gltf.GltfError } {
+    let w = gota.gltf.GlbWriter.new()
+    let base_png = gota.gltf.encode_rgba_png(size, size, pb_gradient_rgba(size, size, 1u32).view_of())
+    let mask_png = gota.gltf.encode_rgba_png(size, size, pb_mask_rgba(size, size).view_of())
+    let norm_png = gota.gltf.encode_rgba_png(size, size, pb_gradient_rgba(size, size, 2u32).view_of())
+    let orm_png = gota.gltf.encode_rgba_png(size, size, pb_gradient_rgba(size, size, 3u32).view_of())
+    let t0 = w.add_png_texture(base_png.view_of())?
+    let t1 = w.add_png_texture(mask_png.view_of())?
+    let t2 = w.add_png_texture(norm_png.view_of())?
+    let t3 = w.add_png_texture(orm_png.view_of())?
+    let m0 = w.add_material(gota.gltf.MaterialSpec {
+        name: "opaque"
+        base_color_texture: t0.to_i32()
+        normal_texture: t2.to_i32()
+        metallic_roughness_texture: t3.to_i32()
+        occlusion_texture: t3.to_i32()
+    })?
+    let m1 = w.add_material(gota.gltf.MaterialSpec {
+        name: "foliage"
+        alpha_mode: .Mask
+        base_color_texture: t1.to_i32()
+    })?
+    let mesh = w.add_mesh("asset")
+    let p0 = pb_box_prim(m0.to_i32(), true)
+    let p1 = pb_box_prim(m1.to_i32(), true)
+    w.add_primitive(mesh, p0)?
+    w.add_primitive(mesh, p1)?
+    let _n = w.add_node(gota.gltf.NodeSpec { name: "Asset", mesh: mesh.to_i32() })?
+    let glb = w.finish_glb()
+    write_readable_bytes(path, glb.view_of())?
+}
+
+test "normalize scales grounds aligns +X derives PBR tangents and strips unused resources" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-normalize-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let in_path = "$dir/raw.glb"
+        let out_path = "$dir/out.glb"
+        let w = gota.gltf.GlbWriter.new()
+        let base_png = gota.gltf.encode_rgba_png(8u32, 8u32, pb_gradient_rgba(8u32, 8u32, 4u32).view_of())
+        let unused_png = gota.gltf.encode_rgba_png(4u32, 4u32, pb_gradient_rgba(4u32, 4u32, 9u32).view_of())
+        let t0 = w.add_png_texture(base_png.view_of())?
+        let t1 = w.add_png_texture(unused_png.view_of())?
+        let m0 = w.add_material(gota.gltf.MaterialSpec {
+            name: "used"
+            roughness_factor: 0.8f32
+            base_color_texture: t0.to_i32()
+        })?
+        let _m1 = w.add_material(gota.gltf.MaterialSpec {
+            name: "unused"
+            base_color_texture: t1.to_i32()
+        })?
+        let mesh = w.add_mesh("body")
+        let prim = pb_box_prim(m0.to_i32(), true)
+        w.add_primitive(mesh, prim)?
+        let _n = w.add_node(gota.gltf.NodeSpec {
+            name: "Body"
+            mesh: mesh.to_i32()
+            translation: [10.0f32, 1.0f32, 0.0f32]
+            scale: [2.0f32, 4.0f32, 6.0f32]
+        })?
+        let glb_in = w.finish_glb()
+        write_readable_bytes(in_path, glb_in.view_of())?
+
+        let cfg = NormalizeConfig {
+            input_path: in_path.clone()
+            output_path: out_path.clone()
+            target_axis: .Height
+            target_meters: 2.5f32
+            ground: .BottomCenter
+            forward: .PosX
+            derive_pbr: true
+        }
+        let stats = run_normalize(cfg)?
+        assert stats.tris == 12u64
+        assert stats.verts >= 8u64
+        assert stats.derived_normal_maps == 1u32
+        assert stats.derived_orm_maps == 1u32
+        assert stats.in_bytes > 0u64 && stats.out_bytes > 0u64
+
+        let out_bytes = std.sys.Fs.read(out_path)?
+        let doc = gota.gltf.parse_glb(out_bytes.view_of())?
+        assert doc.nodes.len() == 1u64
+        assert doc.nodes[0u64].name == "Body"
+        assert std.f32.abs(doc.nodes[0u64].translation[0u64]) < 1.0e-5f32
+        assert std.f32.abs(doc.nodes[0u64].translation[1u64]) < 1.0e-5f32
+        assert std.f32.abs(doc.nodes[0u64].translation[2u64]) < 1.0e-5f32
+        assert std.f32.abs(doc.nodes[0u64].scale[0u64] - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(doc.nodes[0u64].scale[1u64] - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(doc.nodes[0u64].scale[2u64] - 1.0f32) < 1.0e-5f32
+        assert doc.materials.len() == 1u64
+        let mat = doc.materials[0u64]
+        assert mat.name == "used"
+        assert mat.normal_texture >= 0i32
+        assert mat.metallic_roughness_texture >= 0i32
+        assert mat.occlusion_texture == mat.metallic_roughness_texture
+        assert std.f32.abs(mat.metallic_factor - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(mat.roughness_factor - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(mat.occlusion_strength - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(mat.normal_scale - 1.0f32) < 1.0e-5f32
+        assert doc.images.len() == 3u64
+        for ii in 0u64..3u64 {
+            assert doc.images[ii].mime_type == "image/png"
+        }
+        let prim = doc.meshes[doc.nodes[0u64].mesh.to_u64()].primitives[0u64]
+        assert prim.has_normals
+        assert prim.has_tangents
+        assert prim.has_uvs
+        let pmin: [f32; 3] = [prim.min[0u64], prim.min[1u64], prim.min[2u64]]
+        let pmax: [f32; 3] = [prim.max[0u64], prim.max[1u64], prim.max[2u64]]
+        let vcount = prim.positions.len() / 3u64
+        for vi in 0u64..vcount {
+            let b = vi * 3u64
+            let px = prim.positions[b]
+            let py = prim.positions[b + 1u64]
+            let pz = prim.positions[b + 2u64]
+            if px < pmin[0u64] { pmin[0u64] = px }
+            if py < pmin[1u64] { pmin[1u64] = py }
+            if pz < pmin[2u64] { pmin[2u64] = pz }
+            if px > pmax[0u64] { pmax[0u64] = px }
+            if py > pmax[1u64] { pmax[1u64] = py }
+            if pz > pmax[2u64] { pmax[2u64] = pz }
+        }
+        let height = pmax[1u64] - pmin[1u64]
+        let width = pmax[0u64] - pmin[0u64]
+        let depth = pmax[2u64] - pmin[2u64]
+        assert std.f32.abs(height - 2.5f32) < 1.0e-3f32
+        assert std.f32.abs(width - 3.75f32) < 1.0e-3f32
+        assert std.f32.abs(depth - 1.25f32) < 1.0e-3f32
+        assert std.f32.abs(pmin[1u64]) < 1.0e-3f32
+        assert std.f32.abs(pmin[0u64] + pmax[0u64]) < 1.0e-3f32
+        assert std.f32.abs(pmin[2u64] + pmax[2u64]) < 1.0e-3f32
+        assert std.f32.abs(stats.bounds_min[1u64]) < 1.0e-3f32
+        assert std.f32.abs(stats.bounds_max[1u64] - 2.5f32) < 1.0e-3f32
+    }
+}
+
+test "normalize target length origin sink and animation guard" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-normalize-2-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let in_path = "$dir/raw.glb"
+        let out_path = "$dir/out.glb"
+        let w = gota.gltf.GlbWriter.new()
+        let mat = w.add_material(gota.gltf.MaterialSpec { name: "plain" })?
+        let mesh = w.add_mesh("box")
+        let prim = pb_box_prim(mat.to_i32(), false)
+        w.add_primitive(mesh, prim)?
+        let node = w.add_node(gota.gltf.NodeSpec { name: "Box", mesh: mesh.to_i32() })?
+        let glb_in = w.finish_glb()
+        write_readable_bytes(in_path, glb_in.view_of())?
+
+        let stats = run_normalize(NormalizeConfig {
+            input_path: in_path.clone()
+            output_path: out_path.clone()
+            target_axis: .Length
+            target_meters: 3.0f32
+            ground: .Origin
+            sink: 0.25f32
+        })?
+        assert std.f32.abs(stats.bounds_min[0u64]) < 1.0e-3f32
+        assert std.f32.abs(stats.bounds_max[0u64] - 3.0f32) < 1.0e-3f32
+        assert std.f32.abs(stats.bounds_min[1u64] + 0.25f32) < 1.0e-3f32
+        assert std.f32.abs(stats.bounds_max[1u64] - 2.75f32) < 1.0e-3f32
+        assert std.f32.abs(stats.bounds_max[2u64] - 3.0f32) < 1.0e-3f32
+
+        let anim_path = "$dir/anim.glb"
+        let anim_out = "$dir/anim_out.glb"
+        let wa = gota.gltf.GlbWriter.new()
+        let amat = wa.add_material(gota.gltf.MaterialSpec { name: "plain" })?
+        let amesh = wa.add_mesh("box")
+        let aprim = pb_box_prim(amat.to_i32(), false)
+        wa.add_primitive(amesh, aprim)?
+        let an0 = wa.add_node(gota.gltf.NodeSpec { name: "Box", mesh: amesh.to_i32() })?
+        let _an1 = wa.add_node(gota.gltf.NodeSpec { name: "Joint" })?
+        let anim = wa.add_animation("bounce")
+        wa.add_anim_channel(anim, an0, .Translation, [0.0f32, 1.0f32], [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.5f32, 0.0f32], .Linear)?
+        let aglb = wa.finish_glb()
+        write_readable_bytes(anim_path, aglb.view_of())?
+
+        let blocked = try {
+            let _ = run_normalize(NormalizeConfig { input_path: anim_path.clone(), output_path: anim_out.clone() })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert blocked
+        let dropped = run_normalize(NormalizeConfig {
+            input_path: anim_path
+            output_path: anim_out.clone()
+            drop_animations: true
+        })?
+        assert dropped.tris == 12u64
+        let out_doc = gota.gltf.parse_glb(std.sys.Fs.read(anim_out)?.view_of())?
+        assert out_doc.nodes.len() == 2u64
+        let _ = node
+    }
+}
+
+test "lod decimates multi-ratio tiers preserving PART masks materials textures and patches assets.json" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-lod-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let in_path = "$dir/model.glb"
+        let w = gota.gltf.GlbWriter.new()
+        let png = gota.gltf.encode_rgba_png(4u32, 4u32, pb_gradient_rgba(4u32, 4u32, 6u32).view_of())
+        let tex = w.add_png_texture(png.view_of())?
+        let mat = w.add_material(gota.gltf.MaterialSpec {
+            name: "prop_mat"
+            base_color_texture: tex.to_i32()
+        })?
+        let wheel_mesh = w.add_mesh("wheel")
+        let wheel_prim = pb_box_prim(mat.to_i32(), true)
+        w.add_primitive(wheel_mesh, wheel_prim)?
+        let body_mesh = w.add_mesh("body")
+        let body_prim = pb_sphere_prim(mat.to_i32(), 10u32, 14u32)
+        w.add_primitive(body_mesh, body_prim)?
+        let _n0 = w.add_node(gota.gltf.NodeSpec { name: "Wheel", mesh: wheel_mesh.to_i32() })?
+        let _n1 = w.add_node(gota.gltf.NodeSpec { name: "Body", mesh: body_mesh.to_i32() })?
+        let glb_in = w.finish_glb()
+        write_readable_bytes(in_path, glb_in.view_of())?
+
+        let base_doc = gota.gltf.parse_glb(glb_in.view_of())?
+        let mut_base_tris: u64 = 0u64
+        for mi in 0u64..base_doc.meshes.len() {
+            let mesh = base_doc.meshes[mi]
+            for pi in 0u64..mesh.primitives.len() {
+                let prim = mesh.primitives[pi]
+                if prim.indices.len() > 0u64 {
+                    mut_base_tris += prim.indices.len() / 3u64
+                } else {
+                    mut_base_tris += prim.vertex_count.to_u64() / 3u64
+                }
+            }
+        }
+        assert mut_base_tris > 200u64
+        let base_parts = extract_glb_part_masks(glb_in.view_of())?
+        assert base_parts.len() == 2u64
+
+        let spec_path = "$dir/assets.json"
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"id\":3,\"const_name\":\"PROP\",\"name\":\"prop\",\"path\":\"model.glb\",\"doubleSided\":\"gltf\"}],\"rigs\":[]}")?
+        let cfg = LodConfig {
+            input_path: in_path
+            ratios: [0.4f32, 0.15f32]
+            out_prefix: "$dir/asset"
+            dists: [45.0f32, 120.0f32]
+            manifest_spec: spec_path.clone()
+            asset_key: "prop"
+        }
+        let outputs = run_lod(cfg)?
+        assert outputs.len() == 2u64
+        assert outputs[0u64].path.ends_with("asset_lod1.glb")
+        assert outputs[1u64].path.ends_with("asset_lod2.glb")
+        assert outputs[0u64].bytes > 0u64 && outputs[1u64].bytes > 0u64
+
+        let mut_lod1_tris: u64 = 0u64
+        let mut_lod2_tris: u64 = 0u64
+        for ti in 0u64..2u64 {
+            let lod_bytes = std.sys.Fs.read(outputs[ti].path.clone())?
+            let lod_doc = gota.gltf.parse_glb(lod_bytes.view_of())?
+            assert lod_doc.nodes.len() == 2u64
+            assert lod_doc.nodes[0u64].name == "Wheel"
+            assert lod_doc.nodes[1u64].name == "Body"
+            assert lod_doc.meshes.len() == 2u64
+            assert lod_doc.meshes[0u64].primitives.len() == 1u64
+            assert lod_doc.meshes[1u64].primitives.len() == 1u64
+            assert lod_doc.meshes[0u64].primitives[0u64].material_index == 0i32
+            assert lod_doc.meshes[1u64].primitives[0u64].material_index == 0i32
+            assert lod_doc.materials.len() == 1u64
+            assert lod_doc.materials[0u64].name == "prop_mat"
+            assert lod_doc.images.len() == 1u64
+            assert lod_doc.images[0u64].mime_type == "image/png"
+            assert lod_doc.images[0u64].bytes.len() == png.len()
+            for bi in 0u64..png.len() {
+                assert lod_doc.images[0u64].bytes[bi] == png[bi]
+            }
+            let parts = extract_glb_part_masks(lod_bytes.view_of())?
+            assert parts.len() == base_parts.len()
+            for pi in 0u64..parts.len() {
+                assert parts[pi].0 == base_parts[pi].0
+                assert parts[pi].1 == base_parts[pi].1
+            }
+            let mut_tris: u64 = 0u64
+            for mi in 0u64..lod_doc.meshes.len() {
+                let mesh = lod_doc.meshes[mi]
+                for pi in 0u64..mesh.primitives.len() {
+                    let prim = mesh.primitives[pi]
+                    if prim.indices.len() > 0u64 {
+                        mut_tris += prim.indices.len() / 3u64
+                    } else {
+                        mut_tris += prim.vertex_count.to_u64() / 3u64
+                    }
+                }
+            }
+            if ti == 0u64 {
+                mut_lod1_tris = mut_tris
+            } else {
+                mut_lod2_tris = mut_tris
+            }
+        }
+        assert mut_lod1_tris < mut_base_tris
+        assert mut_lod2_tris <= mut_lod1_tris
+
+        let spec_bytes = std.sys.Fs.read(spec_path)?
+        let root = std.json.Cursor.new(spec_bytes.view_of())
+        let assets_cur = root.field("assets")?
+        let item = assets_cur.index(0u64)?
+        assert item.field("id")?.as_u64()? == 3u64
+        assert item.field("name")?.as_str()? == "prop"
+        assert item.field("path")?.as_str()? == "model.glb"
+        let lods_cur = item.field("lods")?
+        let l0 = lods_cur.index(0u64)?
+        assert l0.field("path")?.as_str()? == outputs[0u64].path
+        assert std.f64.abs(l0.field("minDist")?.as_f64()? - 45.0) < 1.0e-6
+        let l1 = lods_cur.index(1u64)?
+        assert l1.field("path")?.as_str()? == outputs[1u64].path
+        assert std.f64.abs(l1.field("minDist")?.as_f64()? - 120.0) < 1.0e-6
+    }
+}
+
+test "optimize-textures jpeg-png uses pure-Blood JPEG opaque, PNG alpha normal ORM" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-tex-jpeg-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let path = "$dir/tex.glb"
+        pb_write_tex_fixture(path, 16u32)?
+        let cfg = default_tex_opt_config()
+        let (d0, d1, v0, v1) = optimize_glb(path, cfg)?
+        assert d0 > 0u64 && d1 > 0u64
+        assert v0 > 0u64 && v1 == v0
+        let out_bytes = std.sys.Fs.read(path)?
+        let doc = gota.gltf.parse_glb(out_bytes.view_of())?
+        assert doc.images.len() == 4u64
+        assert doc.images[0u64].mime_type == "image/jpeg"
+        assert doc.images[1u64].mime_type == "image/png"
+        assert doc.images[2u64].mime_type == "image/png"
+        assert doc.images[3u64].mime_type == "image/png"
+        let jpeg_res = try gota.gltf.decode_jpeg(doc.images[0u64].bytes.view_of())
+        match jpeg_res {
+            .Ok(j) => assert j.width == 16u32 && j.height == 16u32
+            .Err(gota.gltf.JpegError.MalformedJpeg { .. }) => assert false
+        }
+        let png_res = try gota.gltf.decode_rgba_png(doc.images[1u64].bytes.view_of())
+        match png_res {
+            .Ok(p) => {
+                assert p.width == 16u32 && p.height == 16u32
+                let mut_filled = 0u64
+                for i in 0u64..(16u64 * 16u64) {
+                    if p.rgba[i * 4u64 + 3u64] == 0u8 && (p.rgba[i * 4u64] > 0u8 || p.rgba[i * 4u64 + 1u64] > 0u8 || p.rgba[i * 4u64 + 2u64] > 0u8) {
+                        mut_filled += 1u64
+                    }
+                }
+                assert mut_filled > 0u64
+            }
+            .Err(gota.gltf.PngError.MalformedPng { .. }) => assert false
+        }
+        let png2_res = try gota.gltf.decode_rgba_png(doc.images[2u64].bytes.view_of())
+        match png2_res {
+            .Ok(p) => assert p.width == 16u32 && p.height == 16u32
+            .Err(gota.gltf.PngError.MalformedPng { .. }) => assert false
+        }
+    }
+}
+
+test "optimize-textures ktx2-bcn emits compressed BC1 BC3 BC5 with >=4x VRAM reduction" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-tex-ktx2-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let path = "$dir/tex.glb"
+        pb_write_tex_fixture(path, 64u32)?
+        let cfg = default_tex_opt_config()
+        cfg.format = .Ktx2Bcn
+        cfg.orm_format = .Bc1
+        cfg.supercompress = .Zlib
+        let (d0, d1, v0, v1) = optimize_glb(path, cfg)?
+        assert d0 > 0u64 && d1 > 0u64
+        assert v0 > 0u64 && v1 > 0u64
+        assert v1 * 4u64 <= v0
+        let expected_after = bcn_mip_total_bytes(.Bc1Srgb, 64u64, 64u64) * 2u64
+            + bcn_mip_total_bytes(.Bc3Srgb, 64u64, 64u64)
+            + bcn_mip_total_bytes(.Bc5Unorm, 64u64, 64u64)
+        assert v1 == expected_after
+        assert v0 == mip_bytes(64u64, 64u64) * 4u64
+
+        let out_bytes = std.sys.Fs.read(path)?
+        let doc = gota.gltf.parse_glb(out_bytes.view_of())?
+        assert doc.images.len() == 4u64
+        for ii in 0u64..4u64 {
+            assert doc.images[ii].mime_type == "image/ktx2"
+            assert read_u32_le(doc.images[ii].bytes.view_of(), 44u64) == 3u32
+        }
+        let k0 = gota.gltf.decode_ktx2(doc.images[0u64].bytes.view_of())?
+        assert k0.format == .Bc1Srgb
+        assert k0.width == 64u32 && k0.height == 64u32
+        assert k0.mips.len() == 7u64
+        let k1 = gota.gltf.decode_ktx2(doc.images[1u64].bytes.view_of())?
+        assert k1.format == .Bc3Srgb
+        assert k1.mips.len() == 7u64
+        let k2 = gota.gltf.decode_ktx2(doc.images[2u64].bytes.view_of())?
+        assert k2.format == .Bc5Unorm
+        let k3 = gota.gltf.decode_ktx2(doc.images[3u64].bytes.view_of())?
+        assert k3.format == .Bc1Unorm
+        assert k0.mips[0u64].data.len() == gota.gltf.bcn_level_byte_size(.Bc1Srgb, 64u32, 64u32)
+        assert k1.mips[0u64].data.len() == gota.gltf.bcn_level_byte_size(.Bc3Srgb, 64u32, 64u32)
+        assert k2.mips[0u64].data.len() == gota.gltf.bcn_level_byte_size(.Bc5Unorm, 64u32, 64u32)
+
+        let path2 = "$dir/tex_png_orm.glb"
+        pb_write_tex_fixture(path2, 32u32)?
+        let cfg2 = default_tex_opt_config()
+        cfg2.format = .Ktx2Bcn
+        cfg2.orm_format = .Png
+        cfg2.supercompress = .None
+        let (_d0b, _d1b, _v0b, _v1b) = optimize_glb(path2, cfg2)?
+        let out2 = std.sys.Fs.read(path2)?
+        let doc2 = gota.gltf.parse_glb(out2.view_of())?
+        assert doc2.images[0u64].mime_type == "image/ktx2"
+        assert read_u32_le(doc2.images[0u64].bytes.view_of(), 44u64) == 0u32
+        assert doc2.images[3u64].mime_type == "image/png"
+    }
+}
+
+test "gen-manifest validates and emits multi-LOD specs and omits empty lods" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-lods-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let spec_path = "$dir/assets.json"
+        let out_manifest = "$dir/manifest.json"
+        let out_blood = "$dir/bindings.blood"
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"PINE\",\"name\":\"pine\",\"path\":\"assets/pine.glb\",\"double_sided\":\"gltf\",\"lods\":[{\"path\":\"assets/pine_lod1.glb\",\"minDist\":45.0},{\"path\":\"assets/pine_lod2.glb\",\"min_dist\":120.0}]},{\"const_name\":\"ROCK\",\"name\":\"rock\",\"path\":\"assets/rock.glb\"}],\"rigs\":[]}")?
+        let (ac, rc) = run_gen_manifest(ManifestConfig { spec_path: spec_path.clone(), out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+        assert ac == 2u64 && rc == 0u64
+        let mb = std.sys.Fs.read(out_manifest)?
+        let root = std.json.Cursor.new(mb.view_of())
+        let assets_cur = root.field("assets")?
+        let a0 = assets_cur.index(0u64)?
+        assert a0.field("name")?.as_str()? == "pine"
+        let lods = a0.field("lods")?
+        let l0 = lods.index(0u64)?
+        assert l0.field("path")?.as_str()? == "assets/pine_lod1.glb"
+        assert std.f64.abs(l0.field("minDist")?.as_f64()? - 45.0) < 1.0e-6
+        let l1 = lods.index(1u64)?
+        assert l1.field("path")?.as_str()? == "assets/pine_lod2.glb"
+        assert std.f64.abs(l1.field("minDist")?.as_f64()? - 120.0) < 1.0e-6
+        let a1 = assets_cur.index(1u64)?
+        assert a1.opt_field("lods")? is .None
+        let mtxt = std.sys.Fs.read_text(out_manifest)?
+
+        let too_many = "{\"assets\":[{\"const_name\":\"A\",\"name\":\"a\",\"path\":\"a.glb\",\"lods\":[{\"path\":\"1.glb\",\"minDist\":1},{\"path\":\"2.glb\",\"minDist\":2},{\"path\":\"3.glb\",\"minDist\":3},{\"path\":\"4.glb\",\"minDist\":4},{\"path\":\"5.glb\",\"minDist\":5}]}],\"rigs\":[]}"
+        std.sys.write_text("$dir/bad1.json", too_many)?
+        let bad1 = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: "$dir/bad1.json", out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert bad1
+
+        let empty_path = "{\"assets\":[{\"const_name\":\"A\",\"name\":\"a\",\"path\":\"a.glb\",\"lods\":[{\"path\":\"\",\"minDist\":10}]}],\"rigs\":[]}"
+        std.sys.write_text("$dir/bad2.json", empty_path)?
+        let bad2 = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: "$dir/bad2.json", out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert bad2
+
+        let zero_dist = "{\"assets\":[{\"const_name\":\"A\",\"name\":\"a\",\"path\":\"a.glb\",\"lods\":[{\"path\":\"l1.glb\",\"minDist\":0.0}]}],\"rigs\":[]}"
+        std.sys.write_text("$dir/bad3.json", zero_dist)?
+        let bad3 = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: "$dir/bad3.json", out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert bad3
+
+        let not_ascending = "{\"assets\":[{\"const_name\":\"A\",\"name\":\"a\",\"path\":\"a.glb\",\"lods\":[{\"path\":\"l1.glb\",\"minDist\":60.0},{\"path\":\"l2.glb\",\"minDist\":40.0}]}],\"rigs\":[]}"
+        std.sys.write_text("$dir/bad4.json", not_ascending)?
+        let bad4 = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: "$dir/bad4.json", out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert bad4
+        let _ = mtxt
+    }
+}
+
+test "info reports KTX2 BC format dimensions mip count and GPU VRAM" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-info-ktx2-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/ktx.glb"
+        let rgba = pb_gradient_rgba(16u32, 16u32, 5u32)
+        let ktx = gota.gltf.encode_rgba_to_ktx2(rgba.view_of(), 16u32, 16u32, .Bc1Srgb, 0.0f32, true)?
+        let w = gota.gltf.GlbWriter.new()
+        let tex = w.add_image_texture("image/ktx2", ktx.view_of())?
+        let mat = w.add_material(gota.gltf.MaterialSpec {
+            name: "ktx_mat"
+            base_color_texture: tex.to_i32()
+        })?
+        let mesh = w.add_mesh("quad")
+        let prim = pb_box_prim(mat.to_i32(), true)
+        w.add_primitive(mesh, prim)?
+        let _n = w.add_node(gota.gltf.NodeSpec { name: "Quad", mesh: mesh.to_i32() })?
+        let glb = w.finish_glb()
+        write_readable_bytes(glb_path, glb.view_of())?
+        let report = format_glb_info(glb_path, glb.view_of())?
+        let expected_vram = bcn_mip_total_bytes(.Bc1Srgb, 16u64, 16u64)
+        assert report.contains("mime=image/ktx2")
+        assert report.contains("format=BC1_SRGB")
+        assert report.contains("dimensions=16x16")
+        assert report.contains("mips=5")
+        assert report.contains("vram=${expected_vram}B")
+    }
+}
+
+test "glb_tools sources contain no external image conversion dependency" {
+    provide { std.sys.Host } {
+        let p1 = "mag"
+        let p2 = "ick"
+        let probe = "${p1}${p2}"
+        let names: [str; 7] = [
+            "normalize.blood", "lod.blood", "textures.blood", "manifest.blood",
+            "info.blood", "main.blood", "glb_tools_tests.blood",
+        ]
+        for i in 0u64..7u64 {
+            let rel = "tools/glb_tools/${names[i]}"
+            let rel2 = "../../tools/glb_tools/${names[i]}"
+            let rel3 = names[i]
+            let content = if std.sys.Fs.exists(rel)? {
+                std.sys.Fs.read_text(rel)?
+            } else if std.sys.Fs.exists(rel2)? {
+                std.sys.Fs.read_text(rel2)?
+            } else {
+                std.sys.Fs.read_text(rel3)?
+            }
+            assert !content.contains(probe)
+        }
+    }
+}
+
+priv fn pb_eval_skin_vertex(doc: gota.gltf.GlbDocument, node_idx: u64, v_idx: u64) -> [f32; 3] {
+    let node = doc.nodes[node_idx]
+    let prim = doc.meshes[node.mesh.to_u64()].primitives[0u64]
+    let skin = doc.skins[node.skin.to_u64()]
+    let p: [f32; 3] = [prim.positions[v_idx * 3u64], prim.positions[v_idx * 3u64 + 1u64], prim.positions[v_idx * 3u64 + 2u64]]
+    let out: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for k in 0u64..4u64 {
+        let w = prim.weights[v_idx * 4u64 + k]
+        if std.f32.abs(w) < 1.0e-8f32 {
+            continue
+        }
+        let j = prim.joints[v_idx * 4u64 + k].to_u32().to_u64()
+        let jnode = skin.joints[j].to_u64()
+        let wm = doc.nodes[jnode].world_matrix
+        let ibm: [f32; 16] = if skin.inverse_bind_matrices.len() == skin.joints.len() * 16u64 {
+            let b = j * 16u64
+            [
+                skin.inverse_bind_matrices[b], skin.inverse_bind_matrices[b + 1u64],
+                skin.inverse_bind_matrices[b + 2u64], skin.inverse_bind_matrices[b + 3u64],
+                skin.inverse_bind_matrices[b + 4u64], skin.inverse_bind_matrices[b + 5u64],
+                skin.inverse_bind_matrices[b + 6u64], skin.inverse_bind_matrices[b + 7u64],
+                skin.inverse_bind_matrices[b + 8u64], skin.inverse_bind_matrices[b + 9u64],
+                skin.inverse_bind_matrices[b + 10u64], skin.inverse_bind_matrices[b + 11u64],
+                skin.inverse_bind_matrices[b + 12u64], skin.inverse_bind_matrices[b + 13u64],
+                skin.inverse_bind_matrices[b + 14u64], skin.inverse_bind_matrices[b + 15u64],
+            ]
+        } else {
+            gota.gltf.identity_mat4()
+        }
+        let sm = gota.gltf.mul_mat4(wm, ibm)
+        let pt = gota.gltf.transform_point_mat4(sm, p)
+        out[0u64] += pt[0u64] * w
+        out[1u64] += pt[1u64] * w
+        out[2u64] += pt[2u64] * w
+    }
+    out
+}
+
+test "normalize skinned GLB preserves posed result through similarity transform" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-normalize-skin-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let in_path = "$dir/skin.glb"
+        let out_path = "$dir/skin_out.glb"
+        let w = gota.gltf.GlbWriter.new()
+        let mat = w.add_material(gota.gltf.MaterialSpec { name: "skin" })?
+        let mesh = w.add_mesh("tri")
+        let prim = gota.gltf.PrimitiveData.new(mat.to_i32())
+        let pos: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        for i in 0u64..9u64 { prim.positions.push(pos[i]) }
+        for i in 0u64..3u64 {
+            prim.joints.push(1u16)
+            prim.joints.push(0u16)
+            prim.joints.push(0u16)
+            prim.joints.push(0u16)
+            prim.weights.push(1.0f32)
+            prim.weights.push(0.0f32)
+            prim.weights.push(0.0f32)
+            prim.weights.push(0.0f32)
+        }
+        prim.indices_u16.push(0u16)
+        prim.indices_u16.push(1u16)
+        prim.indices_u16.push(2u16)
+        w.add_primitive(mesh, prim)?
+        let j0 = w.add_node(gota.gltf.NodeSpec { name: "root_joint" })?
+        let j1 = w.add_node(gota.gltf.NodeSpec { name: "child_joint", parent: j0.to_i32(), translation: [0.0f32, 1.0f32, 0.0f32] })?
+        let ibms: [f32; 32] = [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, -1.0f32, 0.0f32, 1.0f32,
+        ]
+        let skin = w.add_skin("tri_skin", [j0, j1], ibms)?
+        let mesh_node = w.add_node(gota.gltf.NodeSpec { name: "tri_node", mesh: mesh.to_i32() })?
+        w.set_node_skin(mesh_node, skin)?
+        let glb_in = w.finish_glb()
+        write_readable_bytes(in_path, glb_in.view_of())?
+        let old_doc = gota.gltf.parse_glb(glb_in.view_of())?
+        let mut_mesh_node_idx: u64 = 0u64
+        for ni in 0u64..old_doc.nodes.len() {
+            if old_doc.nodes[ni].name == "tri_node" {
+                mut_mesh_node_idx = ni
+            }
+        }
+        let old_pose = pb_eval_skin_vertex(old_doc, mut_mesh_node_idx, 2u64)
+
+        let stats = run_normalize(NormalizeConfig {
+            input_path: "$dir/skin.glb"
+            output_path: out_path.clone()
+            target_axis: .Height
+            target_meters: 2.0f32
+            ground: .BottomCenter
+        })?
+        assert stats.tris == 1u64
+        let new_bytes = std.sys.Fs.read(out_path)?
+        let new_doc = gota.gltf.parse_glb(new_bytes.view_of())?
+        assert new_doc.skins.len() == 1u64
+        let mut_new_mesh_node: u64 = 0u64
+        for ni in 0u64..new_doc.nodes.len() {
+            if new_doc.nodes[ni].name == "tri_node" {
+                mut_new_mesh_node = ni
+            }
+        }
+        let new_pose = pb_eval_skin_vertex(new_doc, mut_new_mesh_node, 2u64)
+        let expect_x = old_pose[0u64] * 2.0f32 - 1.0f32
+        let expect_y = old_pose[1u64] * 2.0f32
+        let expect_z = old_pose[2u64] * 2.0f32
+        assert std.f32.abs(new_pose[0u64] - expect_x) < 1.0e-3f32
+        assert std.f32.abs(new_pose[1u64] - expect_y) < 1.0e-3f32
+        assert std.f32.abs(new_pose[2u64] - expect_z) < 1.0e-3f32
+    }
+}

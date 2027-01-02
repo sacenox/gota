@@ -1,8 +1,17 @@
 namespace gota.glb_tools
 
-priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, gota.rig.RigError, ToolError } {
+priv fn cli_f64(raw: str) -> f64 fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(raw))
+    c.as_f64()?
+}
+
+priv fn cli_f32(raw: str) -> f32 fails { std.json.Bad } {
+    cli_f64(raw)?.to_f32()
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, gota.gltf.PngError, gota.gltf.JpegError, gota.rig.RigError, ToolError } {
     if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
-        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|info|collision|rig|nav> [args...]\n")?
+        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|normalize|lod|optimize-textures|gen-manifest|info|collision|rig|nav> [args...]\n")?
         return if args.len() < 1 { 1 } else { 0 }
     }
     let sub = args[0]
@@ -15,6 +24,220 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
             fail ToolError { message: "Usage: glb_tools info <model.glb|rig.grig>" }
         }
         return run_info(args[1].clone())?
+    }
+    if sub == "normalize" {
+        let input_path = ""
+        let out_opt = ""
+        let in_place = false
+        let target_count = 0u32
+        let cfg = NormalizeConfig { input_path: "", output_path: "" }
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "-h" || a == "--help" {
+                std.sys.Stdio.write_out("Usage: glb_tools normalize <in.glb> (-o <out.glb> | --in-place) [--target-height m|--target-length m|--target-width m] [--ground bottom-center|origin|none] [--sink m] [--forward -z|+z|+x|-x] [--recompute-normals] [--crease-deg deg] [--compute-tangents|--keep-tangents] [--max-tex px] [--alpha-bleed passes] [--derive-pbr] [--normal-strength f] [--rough-min f] [--rough-max f] [--metallic f] [--ao-strength f] [--strip-unused] [--drop-animations]\n")?
+                return 0
+            }
+            if a == "-o" && i + 1u64 < args.len() {
+                out_opt = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--in-place" {
+                in_place = true
+                i += 1u64
+            } else if a == "--target-height" && i + 1u64 < args.len() {
+                target_count += 1u32
+                cfg.target_axis = .Height
+                cfg.target_meters = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--target-length" && i + 1u64 < args.len() {
+                target_count += 1u32
+                cfg.target_axis = .Length
+                cfg.target_meters = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--target-width" && i + 1u64 < args.len() {
+                target_count += 1u32
+                cfg.target_axis = .Width
+                cfg.target_meters = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--ground" && i + 1u64 < args.len() {
+                let v = args[i + 1u64]
+                if v == "bottom-center" {
+                    cfg.ground = .BottomCenter
+                } else if v == "origin" {
+                    cfg.ground = .Origin
+                } else if v == "none" {
+                    cfg.ground = .None
+                } else {
+                    fail ToolError { message: "normalize --ground must be bottom-center, origin, or none." }
+                }
+                i += 2u64
+            } else if a == "--sink" && i + 1u64 < args.len() {
+                cfg.sink = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--forward" && i + 1u64 < args.len() {
+                let v = args[i + 1u64]
+                if v == "-z" {
+                    cfg.forward = .NegZ
+                } else if v == "+z" {
+                    cfg.forward = .PosZ
+                } else if v == "+x" {
+                    cfg.forward = .PosX
+                } else if v == "-x" {
+                    cfg.forward = .NegX
+                } else {
+                    fail ToolError { message: "normalize --forward must be -z, +z, +x, or -x." }
+                }
+                i += 2u64
+            } else if a == "--recompute-normals" {
+                cfg.recompute_normals = true
+                i += 1u64
+            } else if a == "--crease-deg" && i + 1u64 < args.len() {
+                cfg.crease_deg = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--compute-tangents" {
+                cfg.compute_tangents = true
+                i += 1u64
+            } else if a == "--keep-tangents" {
+                cfg.compute_tangents = false
+                i += 1u64
+            } else if a == "--max-tex" && i + 1u64 < args.len() {
+                cfg.max_tex = std.num.parse_u64(args[i + 1u64])?.to_u32()
+                i += 2u64
+            } else if a == "--alpha-bleed" && i + 1u64 < args.len() {
+                cfg.alpha_bleed_passes = std.num.parse_u64(args[i + 1u64])?.to_u32()
+                i += 2u64
+            } else if a == "--derive-pbr" {
+                cfg.derive_pbr = true
+                i += 1u64
+            } else if a == "--normal-strength" && i + 1u64 < args.len() {
+                cfg.normal_strength = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--rough-min" && i + 1u64 < args.len() {
+                cfg.rough_min = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--rough-max" && i + 1u64 < args.len() {
+                cfg.rough_max = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--metallic" && i + 1u64 < args.len() {
+                cfg.metallic = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--ao-strength" && i + 1u64 < args.len() {
+                cfg.ao_strength = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--strip-unused" {
+                i += 1u64
+            } else if a == "--drop-animations" {
+                cfg.drop_animations = true
+                i += 1u64
+            } else if a.starts_with("-") && a != "-z" && a != "-x" {
+                fail ToolError { message: "Unknown normalize argument '$a'." }
+            } else if input_path.len() == 0u64 {
+                input_path = a.clone()
+                i += 1u64
+            } else {
+                fail ToolError { message: "Unknown or duplicate normalize argument '$a'." }
+            }
+        }
+        if input_path.len() == 0u64 {
+            fail ToolError { message: "Usage: glb_tools normalize <in.glb> (-o <out.glb> | --in-place) [options]" }
+        }
+        if target_count > 1u32 {
+            fail ToolError { message: "normalize accepts only one of --target-height, --target-length, or --target-width." }
+        }
+        if in_place && out_opt.len() > 0u64 {
+            fail ToolError { message: "normalize -o <out.glb> and --in-place are mutually exclusive." }
+        }
+        if !in_place && out_opt.len() == 0u64 {
+            fail ToolError { message: "Usage: glb_tools normalize <in.glb> (-o <out.glb> | --in-place) [options]" }
+        }
+        cfg.input_path = input_path
+        cfg.output_path = if in_place { cfg.input_path.clone() } else { out_opt }
+        let result_path = cfg.output_path.clone()
+        let stats = run_normalize(cfg)?
+        let out_bytes = std.sys.Fs.read(result_path)?
+        let out_doc = gota.gltf.parse_glb(out_bytes.view_of())?
+        let bmin = stats.bounds_min
+        let bmax = stats.bounds_max
+        std.sys.Stdio.write_out("Normalized ${result_path} verts=${stats.verts} tris=${stats.tris} bounds=[[${bmin[0u64]}, ${bmin[1u64]}, ${bmin[2u64]}], [${bmax[0u64]}, ${bmax[1u64]}, ${bmax[2u64]}]] images=${out_doc.images.len()} bytes=${stats.in_bytes}->${stats.out_bytes} derivedNormal=${stats.derived_normal_maps} derivedORM=${stats.derived_orm_maps}\n")?
+        return 0
+    }
+    if sub == "lod" {
+        let input_path = ""
+        let cfg = LodConfig { input_path: "" }
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "-h" || a == "--help" {
+                std.sys.Stdio.write_out("Usage: glb_tools lod <in.glb> [--ratios 0.4,0.15] [--out-prefix p] [--dists 45,120] [--max-error f] [--boundary-weight f] [--uv-seam-weight f] [--crease-deg f] [--lock-borders] [--manifest-spec assets.json --asset key]\n")?
+                return 0
+            }
+            if a == "--ratios" && i + 1u64 < args.len() {
+                let parts = args[i + 1u64].split(",")
+                let vals: Vec<f32> = []
+                for k in 0u64..parts.len() {
+                    let t = parts[k].trim()
+                    if t.len() == 0u64 {
+                        fail ToolError { message: "lod --ratios contains an empty entry." }
+                    }
+                    vals.push(cli_f32(t)?)
+                }
+                cfg.ratios = move vals
+                i += 2u64
+            } else if a == "--out-prefix" && i + 1u64 < args.len() {
+                cfg.out_prefix = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--dists" && i + 1u64 < args.len() {
+                let parts = args[i + 1u64].split(",")
+                let vals: Vec<f32> = []
+                for k in 0u64..parts.len() {
+                    let t = parts[k].trim()
+                    if t.len() == 0u64 {
+                        fail ToolError { message: "lod --dists contains an empty entry." }
+                    }
+                    vals.push(cli_f32(t)?)
+                }
+                cfg.dists = move vals
+                i += 2u64
+            } else if a == "--max-error" && i + 1u64 < args.len() {
+                cfg.max_error = cli_f64(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--boundary-weight" && i + 1u64 < args.len() {
+                cfg.boundary_weight = cli_f64(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--uv-seam-weight" && i + 1u64 < args.len() {
+                cfg.uv_seam_weight = cli_f64(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--crease-deg" && i + 1u64 < args.len() {
+                cfg.crease_deg = cli_f32(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--lock-borders" {
+                cfg.lock_borders = true
+                i += 1u64
+            } else if a == "--manifest-spec" && i + 1u64 < args.len() {
+                cfg.manifest_spec = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--asset" && i + 1u64 < args.len() {
+                cfg.asset_key = args[i + 1u64].clone()
+                i += 2u64
+            } else if a.starts_with("-") {
+                fail ToolError { message: "Unknown lod argument '$a'." }
+            } else if input_path.len() == 0u64 {
+                input_path = a.clone()
+                i += 1u64
+            } else {
+                fail ToolError { message: "Unknown or duplicate lod argument '$a'." }
+            }
+        }
+        if input_path.len() == 0u64 {
+            fail ToolError { message: "Usage: glb_tools lod <in.glb> [options]" }
+        }
+        cfg.input_path = input_path
+        let outputs = run_lod(cfg)?
+        for oi in 0u64..outputs.len() {
+            let o = outputs[oi]
+            std.sys.Stdio.write_out("Wrote ${o.path} (${o.tris} tris, ${o.bytes}B)\n")?
+        }
+        return 0
     }
     if sub == "pivots" || sub == "pivots-pack" {
         if args.len() < 3 {
@@ -30,27 +253,67 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
     if sub == "optimize-textures" {
         let cfg = default_tex_opt_config()
         let files: Vec<str> = []
-        let i: u64 = 1
+        let i: u64 = 1u64
         while i < args.len() {
             let a = args[i]
-            if a == "--max-dim" && i + 1 < args.len() {
-                let v = std.num.parse_u64(args[i + 1])?
+            if a == "-h" || a == "--help" {
+                std.sys.Stdio.write_out("Usage: glb_tools optimize-textures [--format jpeg-png|ktx2-bcn] [--orm-format bc1|png] [--supercompress zlib|none] [--max-dim 1024] [--max-mr 512] [--quality 85] [--alpha-bleed 8] <model.glb>...\n")?
+                return 0
+            }
+            if a == "--format" && i + 1u64 < args.len() {
+                let v = args[i + 1u64]
+                if v == "jpeg-png" {
+                    cfg.format = .JpegPng
+                } else if v == "ktx2-bcn" {
+                    cfg.format = .Ktx2Bcn
+                } else {
+                    fail ToolError { message: "optimize-textures --format must be jpeg-png or ktx2-bcn." }
+                }
+                i += 2u64
+            } else if a == "--orm-format" && i + 1u64 < args.len() {
+                let v = args[i + 1u64]
+                if v == "bc1" {
+                    cfg.orm_format = .Bc1
+                } else if v == "png" {
+                    cfg.orm_format = .Png
+                } else {
+                    fail ToolError { message: "optimize-textures --orm-format must be bc1 or png." }
+                }
+                i += 2u64
+            } else if a == "--supercompress" && i + 1u64 < args.len() {
+                let v = args[i + 1u64]
+                if v == "zlib" {
+                    cfg.supercompress = .Zlib
+                } else if v == "none" {
+                    cfg.supercompress = .None
+                } else {
+                    fail ToolError { message: "optimize-textures --supercompress must be zlib or none." }
+                }
+                i += 2u64
+            } else if a == "--max-dim" && i + 1u64 < args.len() {
+                let v = std.num.parse_u64(args[i + 1u64])?
                 cfg.max_base = v
                 cfg.max_normal = v
-                i += 2
-            } else if a == "--max-mr" && i + 1 < args.len() {
-                cfg.max_mr = std.num.parse_u64(args[i + 1])?
-                i += 2
-            } else if a == "--quality" && i + 1 < args.len() {
-                cfg.quality = std.num.parse_u64(args[i + 1])?
-                i += 2
+                cfg.max_emissive = v
+                i += 2u64
+            } else if a == "--max-mr" && i + 1u64 < args.len() {
+                cfg.max_mr = std.num.parse_u64(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--quality" && i + 1u64 < args.len() {
+                cfg.quality = std.num.parse_u64(args[i + 1u64])?
+                i += 2u64
+            } else if a == "--alpha-bleed" && i + 1u64 < args.len() {
+                cfg.alpha_bleed = std.num.parse_u64(args[i + 1u64])?.to_u32()
+                i += 2u64
+            } else if a.starts_with("--") {
+                fail ToolError { message: "Unknown optimize-textures argument '$a'." }
             } else {
                 files.push(a.clone())
-                i += 1
+                i += 1u64
             }
         }
-        if files.len() == 0 {
-            fail ToolError { message: "Usage: glb_tools optimize-textures [--max-dim 1024] [--max-mr 512] [--quality 88] <model.glb>..." }
+        if files.len() == 0u64 {
+            fail ToolError { message: "Usage: glb_tools optimize-textures [--format jpeg-png|ktx2-bcn] [--orm-format bc1|png] [--supercompress zlib|none] [--max-dim 1024] [--max-mr 512] [--quality 85] [--alpha-bleed 8] <model.glb>..." }
         }
         for f in files {
             let (d0, d1, v0, v1) = optimize_glb(f, cfg)?
@@ -261,7 +524,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
     fail ToolError { message: "Unknown subcommand '$sub'." }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     try {
         run_cli(args)?
@@ -286,6 +549,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
             std.sys.Stdio.write_err_bytes("glb_tools gltf error: unsupported glTF feature: $detail\n")?
             1u8
         }
+        gota.gltf.PngError.MalformedPng { detail } => {
+            std.sys.Stdio.write_err_bytes("glb_tools PNG error: $detail\n")?
+            1u8
+        }
+        gota.gltf.JpegError.MalformedJpeg { detail } => {
+            std.sys.Stdio.write_err_bytes("glb_tools JPEG error: $detail\n")?
+            1u8
+        }
         std.sys.IoError { .. } => {
             std.sys.Stdio.write_err_bytes("glb_tools I/O error: failed to read or write file\n")?
             1u8
@@ -300,10 +571,6 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
         }
         std.Overflow { .. } => {
             std.sys.Stdio.write_err_bytes("glb_tools error: numeric overflow\n")?
-            1u8
-        }
-        std.sys.Nonzero { .. } => {
-            std.sys.Stdio.write_err_bytes("glb_tools error: subprocess exited nonzero\n")?
             1u8
         }
     }

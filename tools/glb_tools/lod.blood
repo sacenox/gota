@@ -1,0 +1,373 @@
+namespace gota.glb_tools
+
+pub struct LodConfig {
+    pub input_path: str
+    pub ratios: Vec<f32> = [0.4f32, 0.15f32]
+    pub out_prefix: str = ""
+    pub dists: Vec<f32> = []
+    pub max_error: f64 = 0.0
+    pub boundary_weight: f64 = 100.0
+    pub uv_seam_weight: f64 = 25.0
+    pub crease_deg: f32 = 45.0f32
+    pub lock_borders: bool = false
+    pub manifest_spec: str = ""
+    pub asset_key: str = ""
+}
+
+pub struct LodOutput {
+    pub path: str
+    pub tris: u64
+    pub bytes: u64
+}
+
+priv fn lod_is_finite(v: f32) -> bool {
+    std.f32.is_finite(v)
+}
+
+priv fn lod_strip_glb(path: str) -> str {
+    let lower = std.text.ascii_lower_str(path)
+    if lower.ends_with(".glb") && path.len() > 4u64 {
+        return path[0u64..(path.len() - 4u64)].clone()
+    }
+    path.clone()
+}
+
+priv fn lod_convert_prim(prim: gota.gltf.Primitive) -> gota.gltf.PrimitiveData {
+    let data = gota.gltf.PrimitiveData.new(prim.material_index)
+    data.positions = prim.positions.view_of().to_vec()
+    if prim.has_normals {
+        data.normals = prim.normals.view_of().to_vec()
+    }
+    if prim.has_tangents {
+        data.tangents = prim.tangents.view_of().to_vec()
+    }
+    if prim.has_uvs {
+        data.uvs = prim.uvs.view_of().to_vec()
+    }
+    if prim.has_colors {
+        data.colors = prim.colors.view_of().to_vec()
+        data.color_components = 4u32
+    }
+    if prim.has_skin {
+        for i in 0u64..prim.joints.len() {
+            data.joints.push(prim.joints[i].to_u32().to_u16())
+        }
+        data.weights = prim.weights.view_of().to_vec()
+    }
+    if prim.indices.len() > 0u64 {
+        let use_u16 = true
+        for i in 0u64..prim.indices.len() {
+            if prim.indices[i] > 65535u32 {
+                use_u16 = false
+            }
+        }
+        if use_u16 {
+            for i in 0u64..prim.indices.len() {
+                data.indices_u16.push(prim.indices[i].to_u16())
+            }
+        } else {
+            for i in 0u64..prim.indices.len() {
+                data.indices_u32.push(prim.indices[i])
+            }
+        }
+    }
+    data
+}
+
+priv fn lod_tri_count(data: gota.gltf.PrimitiveData) -> u64 {
+    if data.indices_u32.len() > 0u64 {
+        return data.indices_u32.len() / 3u64
+    }
+    if data.indices_u16.len() > 0u64 {
+        return data.indices_u16.len() / 3u64
+    }
+    data.positions.len() / 9u64
+}
+
+priv fn lod_ceil_f64(v: f64) -> u64 {
+    let c = v.to_u64()
+    if c.to_f64() < v { c + 1u64 } else { c }
+}
+
+priv fn lod_target_tris(orig: u64, ratio: f32) -> u64 {
+    let raw = lod_ceil_f64(orig.to_f64() * ratio.to_f64())
+    let capped = std.num.min(orig, raw)
+    std.num.max(2u64, capped)
+}
+
+priv fn lod_map_tex(tex: i32, map: [u32]) -> i32 {
+    if tex < 0 || tex.to_u64() >= map.len() {
+        return -1i32
+    }
+    let m = map[tex.to_u64()]
+    if m == 4294967295u32 {
+        return -1i32
+    }
+    m.to_i32()
+}
+
+priv fn lod_build_tier(
+    doc: gota.gltf.GlbDocument,
+    ratio: f32,
+    cfg: LodConfig,
+) -> (Vec<u8>, u64) fails { gota.gltf.GltfError } {
+    let w = gota.gltf.GlbWriter.new()
+    let tex_map = Vec.filled<u32>(doc.textures.len(), 4294967295u32)
+    for ti in 0u64..doc.textures.len() {
+        let tex = doc.textures[ti]
+        let src_ok = tex.source >= 0 && tex.source.to_u64() < doc.images.len()
+        if !src_ok {
+            continue
+        }
+        let img = doc.images[tex.source.to_u64()]
+        if img.bytes.len() == 0u64 {
+            continue
+        }
+        let smp_spec = if tex.sampler >= 0 && tex.sampler.to_u64() < doc.samplers.len() {
+            let s = doc.samplers[tex.sampler.to_u64()]
+            gota.gltf.SamplerSpec { wrap_s: s.wrap_s, wrap_t: s.wrap_t, mag_filter: s.mag_filter, min_filter: s.min_filter }
+        } else {
+            gota.gltf.SamplerSpec {}
+        }
+        let wsmp = w.add_sampler(smp_spec)?
+        let new_tex = w.add_image_texture_with_sampler(img.mime_type, img.bytes.view_of(), wsmp)?
+        tex_map[ti] = new_tex
+    }
+    for mi in 0u64..doc.materials.len() {
+        let m = doc.materials[mi]
+        let spec = gota.gltf.MaterialSpec {
+            name: m.name.clone()
+            base_color_factor: m.base_color_factor
+            metallic_factor: m.metallic_factor
+            roughness_factor: m.roughness_factor
+            emissive_factor: m.emissive_factor
+            emissive_strength: m.emissive_strength
+            alpha_mode: m.alpha_mode
+            alpha_cutoff: m.alpha_cutoff
+            double_sided: m.double_sided
+            base_color_texture: lod_map_tex(m.base_color_texture, tex_map.view_of())
+            normal_texture: lod_map_tex(m.normal_texture, tex_map.view_of())
+            normal_scale: m.normal_scale
+            metallic_roughness_texture: lod_map_tex(m.metallic_roughness_texture, tex_map.view_of())
+            occlusion_texture: lod_map_tex(m.occlusion_texture, tex_map.view_of())
+            occlusion_strength: m.occlusion_strength
+            emissive_texture: lod_map_tex(m.emissive_texture, tex_map.view_of())
+            material_flags: m.material_flags
+        }
+        let _new_mat = w.add_material(spec)?
+    }
+    let mesh_map = Vec.filled<u32>(doc.meshes.len(), 0u32)
+    let mut_out_tris: u64 = 0u64
+    for mi in 0u64..doc.meshes.len() {
+        let mesh = doc.meshes[mi]
+        let new_mesh = w.add_mesh(mesh.name)
+        mesh_map[mi] = new_mesh
+        for pi in 0u64..mesh.primitives.len() {
+            let prim = mesh.primitives[pi]
+            let data = lod_convert_prim(prim)
+            let orig_tris = lod_tri_count(data)
+            let target = lod_target_tris(orig_tris, ratio)
+            if target < orig_tris && orig_tris >= 3u64 {
+                let scfg = gota.gltf.SimplifyConfig {
+                    target_ratio: ratio
+                    target_tris: target.to_u32()
+                    max_error: cfg.max_error
+                    boundary_weight: cfg.boundary_weight
+                    uv_seam_weight: cfg.uv_seam_weight
+                    lock_borders: cfg.lock_borders
+                    crease_deg: cfg.crease_deg
+                    recompute_normals: true
+                    compute_tangents: true
+                }
+                let (out_prim, _res) = gota.gltf.simplify_primitive(data, scfg)?
+                mut_out_tris += lod_tri_count(out_prim)
+                w.add_primitive(new_mesh, out_prim)?
+            } else {
+                mut_out_tris += orig_tris
+                w.add_primitive(new_mesh, data)?
+            }
+        }
+    }
+    let node_map = Vec.filled<u32>(doc.nodes.len(), 0u32)
+    for ni in 0u64..doc.nodes.len() {
+        let node = doc.nodes[ni]
+        let mesh_idx: i32 = if node.mesh >= 0 && node.mesh.to_u64() < mesh_map.len() {
+            mesh_map[node.mesh.to_u64()].to_i32()
+        } else {
+            -1i32
+        }
+        let (tr, rot, sc) = nrm_decompose(node.local_matrix)
+        let new_node = w.add_node(gota.gltf.NodeSpec {
+            name: node.name.clone()
+            mesh: mesh_idx
+            skin: -1i32
+            parent: -1i32
+            translation: tr
+            rotation: rot
+            scale: sc
+        })?
+        node_map[ni] = new_node
+    }
+    for ni in 0u64..doc.nodes.len() {
+        let parent = node_map[ni]
+        let ch = doc.nodes[ni].children
+        for ci in 0u64..ch.len() {
+            let c = ch[ci].to_u64()
+            if c < doc.nodes.len() {
+                w.add_child(parent, node_map[c])?
+            }
+        }
+    }
+    let skin_map = Vec.filled<u32>(doc.skins.len(), 0u32)
+    for si in 0u64..doc.skins.len() {
+        let skin = doc.skins[si]
+        let joints_new: Vec<u32> = []
+        for ji in 0u64..skin.joints.len() {
+            let old_j = skin.joints[ji].to_u64()
+            if old_j < node_map.len() {
+                joints_new.push(node_map[old_j])
+            }
+        }
+        if joints_new.len() == 0u64 {
+            continue
+        }
+        let ibm = skin.inverse_bind_matrices
+        let new_skin = w.add_skin(skin.name, joints_new.view_of(), ibm.view_of())?
+        skin_map[si] = new_skin
+    }
+    for ni in 0u64..doc.nodes.len() {
+        let sk = doc.nodes[ni].skin
+        if sk >= 0 && sk.to_u64() < skin_map.len() {
+            w.set_node_skin(node_map[ni], skin_map[sk.to_u64()])?
+        }
+    }
+    let glb = w.finish_glb_checked()?
+    (glb, mut_out_tris)
+}
+
+priv fn lod_patch_manifest(
+    spec_path: str,
+    asset_key: str,
+    lod_paths: [str],
+    dists: [f32],
+) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, ToolError } {
+    let raw = std.sys.Fs.read(spec_path)?
+    let doc = std.json.Cursor.new(raw)
+    if doc.kind()? != .Object {
+        fail ToolError { message: "manifest spec '$spec_path' must contain a JSON object." }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    let first = true
+    let matched = false
+    let root = doc
+    while root.next_field()? is .Some(f) {
+        if !first { out.push_byte(44u8) }
+        first = false
+        push_json_key_raw(mut out, f.key_raw)
+        if field_key_is(f, "assets") {
+            out.push_byte(91u8)
+            let first_el = true
+            let ac = f.value
+            while ac.next_elem()? is .Some(el) {
+                if !first_el { out.push_byte(44u8) }
+                first_el = false
+                let probe = el
+                let is_hit = false
+                while probe.next_field()? is .Some(pf) {
+                    if pf.key_eq("name") || pf.key_eq("const_name") {
+                        if pf.value.as_str()? == asset_key {
+                            is_hit = true
+                        }
+                    }
+                }
+                if is_hit {
+                    matched = true
+                }
+                out.push_byte(123u8)
+                let first_f = true
+                let fc = el
+                while fc.next_field()? is .Some(af) {
+                    if is_hit && af.key_eq("lods") {
+                        continue
+                    }
+                    if !first_f { out.push_byte(44u8) }
+                    first_f = false
+                    push_json_key_raw(mut out, af.key_raw)
+                    out.push_bytes(af.value.raw()?)
+                }
+                if is_hit {
+                    if !first_f { out.push_byte(44u8) }
+                    out.push_str("\"lods\":[")
+                    for li in 0u64..lod_paths.len() {
+                        if li > 0u64 { out.push_byte(44u8) }
+                        out.push_str("{\"path\":")
+                        std.json.push_str(mut out, lod_paths[li])
+                        out.push_str(",\"minDist\":")
+                        push_f64_json(mut out, dists[li].to_f64())
+                        out.push_byte(125u8)
+                    }
+                    out.push_byte(93u8)
+                }
+                out.push_byte(125u8)
+            }
+            out.push_byte(93u8)
+        } else {
+            out.push_bytes(f.value.raw()?)
+        }
+    }
+    out.push_byte(125u8)
+    if !matched {
+        fail ToolError { message: "Asset '${asset_key}' not found in manifest spec '${spec_path}'." }
+    }
+    write_readable_bytes(spec_path, out.view_of())?
+}
+
+pub fn run_lod(cfg: LodConfig) -> Vec<LodOutput> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
+    if cfg.ratios.len() == 0u64 {
+        fail ToolError { message: "lod requires at least one ratio." }
+    }
+    for i in 0u64..cfg.ratios.len() {
+        if !lod_is_finite(cfg.ratios[i]) || cfg.ratios[i] <= 0.0f32 || cfg.ratios[i] > 1.0f32 {
+            fail ToolError { message: "lod ratios must be finite numbers in (0, 1]." }
+        }
+    }
+    let want_patch = cfg.manifest_spec.len() > 0u64 || cfg.asset_key.len() > 0u64
+    if want_patch {
+        if cfg.manifest_spec.len() == 0u64 || cfg.asset_key.len() == 0u64 {
+            fail ToolError { message: "lod requires both --manifest-spec <assets.json> and --asset <key>." }
+        }
+        if cfg.dists.len() == 0u64 || cfg.dists.len() != cfg.ratios.len() {
+            fail ToolError { message: "lod --dists must supply one distance per ratio." }
+        }
+        for di in 0u64..cfg.dists.len() {
+            let d = cfg.dists[di]
+            if !lod_is_finite(d) || d <= 0.0f32 {
+                fail ToolError { message: "lod --dists entries must be finite and > 0." }
+            }
+            if di > 0u64 && !(cfg.dists[di - 1u64] < d) {
+                fail ToolError { message: "lod --dists entries must be strictly ascending." }
+            }
+        }
+    }
+    let prefix = if cfg.out_prefix.len() > 0u64 { cfg.out_prefix.clone() } else { lod_strip_glb(cfg.input_path) }
+    let in_bytes = std.sys.Fs.read(cfg.input_path)?
+    let doc = gota.gltf.parse_glb(in_bytes.view_of())?
+    let outputs: Vec<LodOutput> = []
+    let lod_paths: Vec<str> = []
+    for ri in 0u64..cfg.ratios.len() {
+        let path = "${prefix}_lod${ri + 1u64}.glb"
+        let (bytes, tris) = lod_build_tier(doc, cfg.ratios[ri], cfg)?
+        let pdir = parent_dir_of(path)
+        if pdir.len() > 0u64 {
+            std.sys.Fs.make_dir_all(pdir)?
+        }
+        write_readable_bytes(path, bytes.view_of())?
+        outputs.push(LodOutput { path: path.clone(), tris, bytes: bytes.len() })
+        lod_paths.push(move path)
+    }
+    if want_patch {
+        lod_patch_manifest(cfg.manifest_spec, cfg.asset_key, lod_paths.view_of(), cfg.dists.view_of())?
+    }
+    outputs
+}
