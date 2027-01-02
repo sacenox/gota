@@ -1,0 +1,603 @@
+namespace gota.world
+
+priv fn ts_knot(x: f32, y: f32, z: f32, width: f32) -> SplineKnot {
+    let k = EMPTY_SPLINE_KNOT
+    k.pos = gota.math.vec3(x, y, z)
+    k.width = width
+    k
+}
+
+priv fn ts_hdr(nx: u32, nz: u32, min_x: f32, min_z: f32, cell_x: f32, cell_z: f32) -> gota.physics.HeightfieldHeader {
+    gota.physics.HeightfieldHeader {
+        nx
+        nz
+        min_x
+        min_z
+        cell_x
+        cell_z
+    }
+}
+
+priv fn ts_flat(nx: u32, nz: u32, y: f32) -> Vec<f32> {
+    let cols = nx.to_u64() + 1u64
+    let rows = nz.to_u64() + 1u64
+    Vec.filled<f32>(cols * rows, y)
+}
+
+priv fn ts_sloped(nx: u32, nz: u32, cell_x: f32, cell_z: f32, base: f32, sx: f32, sz: f32) -> Vec<f32> {
+    let cols = nx.to_u64() + 1u64
+    let rows = nz.to_u64() + 1u64
+    let out = Vec.with_capacity<f32>(cols * rows)
+    for iz in 0u64..rows {
+        for ix in 0u64..cols {
+            out.push(base + ix.to_f32() * cell_x * sx + iz.to_f32() * cell_z * sz)
+        }
+    }
+    move out
+}
+
+priv fn ts_circle_knots(
+    radius: f32,
+    sweep: f32,
+    segments: u32,
+    center_x: f32,
+    center_y: f32,
+    center_z: f32,
+    width: f32,
+) -> Vec<SplineKnot> {
+    let out = Vec.with_capacity<SplineKnot>(segments.to_u64() + 1u64)
+    let step = sweep / segments.to_f32()
+    for i in 0u32..=segments {
+        let th = step * i.to_f32()
+        let k = ts_knot(
+            center_x + radius * gota.math.cosf(th),
+            center_y,
+            center_z - radius * gota.math.sinf(th),
+            width,
+        )
+        out.push(k)
+    }
+    move out
+}
+
+test "terrain stamp constructors configure kinds and key parameters" {
+    let c = stamp_spline_corridor(2u32, 5.0, 55.0, 1.5, 3.0, 0.2, 0.06, 1.8, 1.2)
+    assert c.kind == .SplineCorridor
+    assert c.height_op == .Set
+    assert c.spline_index == 2u32
+    assert c.chord_safety_margin == 0.06
+    assert c.max_cut_slope == 1.8
+    assert c.max_fill_slope == 1.2
+    let b = stamp_bridge_cutout(1u32, 10.0, 40.0, 1.0, 7.0, 5.0, 3.0)
+    assert b.kind == .BridgeCutout
+    assert b.height_op == .LowerOnly
+    assert b.depth_or_height == 7.0
+    assert b.feather_s == 5.0
+    let t = stamp_tunnel_envelope(3u32, 20.0, 90.0, 2.0, 6.5, 4.0, 5.0, 9u32)
+    assert t.kind == .TunnelEnvelope
+    assert t.height_op == .RaiseOnly
+    assert t.depth_or_height == 6.5
+    assert t.zone_id == 9u32
+    let p = stamp_plateau(1.0, 2.0, 8.0, 6.0, 4.0, 3.0, .RaiseOnly)
+    assert p.kind == .Plateau
+    assert p.height_op == .RaiseOnly
+    assert p.target_y == 4.0
+    let q = stamp_basin(1.0, 2.0, 8.0, 6.0, -1.0, 4.0, 3.0)
+    assert q.kind == .Basin
+    assert q.target_y == -1.0
+    assert q.depth_or_height == 4.0
+    let n = stamp_noise_mask(42u32, 0.05, 4u32, 2.5, 3.0)
+    assert n.kind == .NoiseMask
+    assert n.noise_seed == 42u32
+    assert n.noise_octaves == 4u32
+    assert n.depth_or_height == 2.5
+    assert n.min_road_clearance == 3.0
+}
+
+test "terrain corridor carve matches banked deck height with deck offset" {
+    let hdr = ts_hdr(20u32, 20u32, 0.0, 0.0, 2.0, 2.0)
+    let hs = ts_sloped(20u32, 20u32, 2.0, 2.0, 6.0, 0.10, 0.06)
+    let ks = Vec.with_capacity<SplineKnot>(3u64)
+    let k0 = ts_knot(20.0, 1.0, 0.0, 8.0)
+    k0.bank_override = 0.18
+    k0.flags = KNOT_FLAG_BANK_OVERRIDE
+    let k1 = ts_knot(20.0, 1.0, 20.0, 8.0)
+    k1.bank_override = 0.18
+    k1.flags = KNOT_FLAG_BANK_OVERRIDE
+    let k2 = ts_knot(20.0, 1.0, 40.0, 8.0)
+    k2.bank_override = 0.18
+    k2.flags = KNOT_FLAG_BANK_OVERRIDE
+    ks.push(k0)
+    ks.push(k1)
+    ks.push(k2)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    let st = stamp_spline_corridor(0u32, 0.0, sp.length(), 0.5, 2.0, 0.25, 0.0, 1.5, 1.0)
+    stamps.push(st)
+    let count = 21u64 * 21u64
+    let _adj = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    for zi in 4u64..16u64 {
+        let z = zi.to_f32() * 2.0
+        for xi in 8u64..13u64 {
+            let x = xi.to_f32() * 2.0
+            let n = sp.nearest(x, z)
+            let abs_d = gota.math.absf(n.d)
+            if abs_d <= 3.0 {
+                let smp = sp.sample(n.s)
+                let expected = spline_deck_height(smp, n.d) + 0.25
+                let got = gota.physics.heightfield_sample_height(hdr, hs.view_of(), x, z)
+                assert gota.math.absf(got - expected) < 1.0e-3
+            }
+        }
+    }
+    let smp = sp.sample(sp.length() * 0.5)
+    assert smp.right.y > 0.1
+}
+
+test "terrain corridor shoulder cut and fill slopes clamp smoothly" {
+    let hdr = ts_hdr(24u32, 12u32, 0.0, 0.0, 1.0, 1.0)
+    let hs = ts_flat(24u32, 12u32, 10.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(12.0, 0.0, 0.0, 6.0))
+    ks.push(ts_knot(12.0, 0.0, 12.0, 6.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    stamps.push(stamp_spline_corridor(0u32, 0.0, sp.length(), 0.0, 4.0, 0.0, 0.0, 1.5, 1.0))
+    let count = 25u64 * 13u64
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    let hw = 3.0
+    let center_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 12.0, 6.0)
+    assert gota.math.absf(center_h) < 1.0e-3
+    let shoulder_x = 12.0 + hw + 1.0
+    let shoulder_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), shoulder_x, 6.0)
+    assert shoulder_h > 0.0
+    assert shoulder_h < 10.0
+    let max_cut = 1.5 * 1.0
+    assert shoulder_h <= max_cut + 1.0e-3
+    let far_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 12.0 + hw + 5.0, 6.0)
+    assert gota.math.absf(far_h - 10.0) < 1.0e-3
+}
+
+test "terrain coarse cell banked curve keeps five hundred carriageway probes clear" {
+    let hdr = ts_hdr(24u32, 24u32, 0.0, 0.0, 4.0, 4.0)
+    let hs = ts_sloped(24u32, 24u32, 4.0, 4.0, 12.0, 0.08, 0.05)
+    let ks = ts_circle_knots(24.0, gota.math.PI, 16u32, 48.0, 1.5, 60.0, 9.0)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    let st = stamp_spline_corridor(0u32, 0.0, sp.length(), 0.5, 4.0, 0.0, 0.04, 1.5, 1.0)
+    stamps.push(st)
+    let count = 25u64 * 25u64
+    let adj = apply_stamps_to_heightfield(
+        hdr, mut hs.slice_mut(0u64, count), [sp.clone()], stamps.view_of(),
+    )?
+    assert adj > 0u32
+    let total = sp.length()
+    for i in 0u32..500u32 {
+        let t = i.to_f32() / 499.0
+        let s = total * t
+        let smp = sp.sample(s)
+        let hw = smp.width * 0.5 + 0.5
+        let wave = gota.math.sinf(t * 37.0)
+        let d = wave * (hw - 0.6)
+        let right_xz = gota.math.vec3(smp.right.x, 0.0, smp.right.z)
+            .normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+        let px = smp.pos.x + right_xz.x * d
+        let pz = smp.pos.z + right_xz.z * d
+        let hf = gota.physics.heightfield_sample_height(hdr, hs.view_of(), px, pz)
+        let deck = spline_deck_height(smp, d) + st.deck_offset
+        assert hf <= deck - st.chord_safety_margin + 1.0e-3
+    }
+}
+
+test "terrain bridge cutout depresses midspan and leaves abutments flush" {
+    let hdr = ts_hdr(12u32, 50u32, 0.0, 0.0, 2.0, 2.0)
+    let hs = ts_flat(12u32, 50u32, 5.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(12.0, 5.0, 0.0, 8.0))
+    ks.push(ts_knot(12.0, 5.0, 100.0, 8.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(2u64)
+    stamps.push(stamp_spline_corridor(0u32, 0.0, sp.length(), 0.0, 4.0, 0.0, 0.0))
+    let br = stamp_bridge_cutout(0u32, 20.0, 80.0, 1.0, 6.0, 4.0, 4.0)
+    stamps.push(br)
+    let count = 13u64 * 51u64
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    let abut_a = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 12.0, 20.0)
+    let abut_b = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 12.0, 80.0)
+    assert gota.math.absf(abut_a - 5.0) <= 0.05
+    assert gota.math.absf(abut_b - 5.0) <= 0.05
+    let mid = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 12.0, 50.0)
+    assert mid <= 5.0 - 6.0 + 0.05
+    let mask_abut = terrain_mask_at_single(
+        hdr, hs.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 12.0, 20.0,
+    )
+    let mask_mid = terrain_mask_at_single(
+        hdr, hs.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 12.0, 50.0,
+    )
+    assert mask_abut.bridge < 0.01
+    assert mask_mid.bridge > 0.99
+}
+
+test "terrain tunnel envelope raises rock cover and keeps portals open" {
+    let hdr = ts_hdr(16u32, 50u32, 0.0, 0.0, 2.0, 2.0)
+    let hs = ts_flat(16u32, 50u32, 0.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(16.0, 1.0, 0.0, 8.0))
+    ks.push(ts_knot(16.0, 1.0, 100.0, 8.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    let tun = stamp_tunnel_envelope(0u32, 20.0, 80.0, 1.0, 6.0, 4.0, 6.0, 7u32)
+    stamps.push(tun)
+    let count = 17u64 * 51u64
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    let mid_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 16.0, 50.0)
+    assert mid_h >= 1.0 + 6.0 - 1.0e-3
+    let portal_a = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 16.0, 20.0)
+    let portal_b = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 16.0, 80.0)
+    assert gota.math.absf(portal_a) < 1.0e-3
+    assert gota.math.absf(portal_b) < 1.0e-3
+    let mask_mid = terrain_mask_at_single(
+        hdr, hs.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 16.0, 50.0,
+    )
+    assert mask_mid.tunnel > 0.99
+    assert mask_mid.zone_id == 7u32
+    let mask_portal = terrain_mask_at_single(
+        hdr, hs.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 16.0, 20.0,
+    )
+    assert mask_portal.tunnel < 0.01
+}
+
+test "terrain plateau basin and height op semantics" {
+    let hdr = ts_hdr(20u32, 20u32, 0.0, 0.0, 1.0, 1.0)
+    let hs = ts_flat(20u32, 20u32, 2.0)
+    let p = stamp_plateau(10.0, 10.0, 4.0, 4.0, 8.0, 3.0, .Set)
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    stamps.push(p)
+    let count = 21u64 * 21u64
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], stamps.view_of(),
+    )?
+    let center = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 10.0, 10.0)
+    let far = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 19.0, 19.0)
+    assert gota.math.absf(center - 8.0) < 1.0e-3
+    assert gota.math.absf(far - 2.0) < 1.0e-3
+    let hs_raise = ts_flat(20u32, 20u32, 9.0)
+    let p_raise = stamp_plateau(10.0, 10.0, 4.0, 4.0, 5.0, 3.0, .RaiseOnly)
+    let st2 = Vec.with_capacity<TerrainStamp>(1u64)
+    st2.push(p_raise)
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs_raise.slice_mut(0u64, count), EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], st2.view_of(),
+    )?
+    let center_raise = gota.physics.heightfield_sample_height(hdr, hs_raise.view_of(), 10.0, 10.0)
+    assert gota.math.absf(center_raise - 9.0) < 1.0e-3
+    let hs_basin = ts_flat(20u32, 20u32, 10.0)
+    let b = stamp_basin(10.0, 10.0, 5.0, 5.0, 3.0, 4.0, 3.0)
+    let st3 = Vec.with_capacity<TerrainStamp>(1u64)
+    st3.push(b)
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs_basin.slice_mut(0u64, count), EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], st3.view_of(),
+    )?
+    let basin_center = gota.physics.heightfield_sample_height(hdr, hs_basin.view_of(), 10.0, 10.0)
+    let basin_far = gota.physics.heightfield_sample_height(hdr, hs_basin.view_of(), 19.0, 19.0)
+    assert gota.math.absf(basin_center - 3.0) < 1.0e-3
+    assert gota.math.absf(basin_far - 10.0) < 1.0e-3
+}
+
+test "terrain noise mask stays zero on roadbed and deterministic off road" {
+    let hdr = ts_hdr(20u32, 20u32, 0.0, 0.0, 1.0, 1.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(10.0, 4.0, 0.0, 6.0))
+    ks.push(ts_knot(10.0, 4.0, 20.0, 6.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let st = stamp_noise_mask(17u32, 0.15, 3u32, 2.0, 2.0)
+    st.blend_width = 3.0
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    stamps.push(st)
+    let count = 21u64 * 21u64
+    let a = ts_flat(20u32, 20u32, 4.0)
+    let b = ts_flat(20u32, 20u32, 4.0)
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut a.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut b.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    let road = gota.physics.heightfield_sample_height(hdr, a.view_of(), 10.0, 10.0)
+    assert gota.math.absf(road - 4.0) < 1.0e-4
+    let beside = gota.physics.heightfield_sample_height(hdr, a.view_of(), 13.0, 10.0)
+    assert gota.math.absf(beside - 4.0) < 1.0e-4
+    let mut_nz = false
+    for i in 0u64..count {
+        assert a[i] == b[i]
+        if gota.math.absf(a[i] - 4.0) > 1.0e-3 { mut_nz = true }
+    }
+    assert mut_nz
+}
+
+test "terrain chunk primitive diagonal normals colors tangents and GLB roundtrip" {
+    let hdr = ts_hdr(2u32, 2u32, 0.0, 0.0, 1.0, 1.0)
+    let heights = [
+        0.0f32, 1.0f32, 0.5f32,
+        2.0f32, 4.0f32, 1.5f32,
+        0.25f32, 1.0f32, 3.0f32,
+    ]
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(1.0, 4.0, 0.0, 1.0))
+    ks.push(ts_knot(1.0, 4.0, 2.0, 1.0))
+    let sp = Spline3D.build(ks.view_of(), false, 8u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    stamps.push(stamp_spline_corridor(0u32, 0.0, sp.length(), 0.0, 1.0, 0.0, 0.0))
+    let cfg = DEFAULT_TERRAIN_MESH_CONFIG
+    let prim = build_terrain_chunk_primitive(
+        hdr, heights, [sp.clone()], stamps.view_of(), 0u32, 0u32, 2u32, 2u32, cfg, -1,
+    )?
+    assert prim.positions.len() == 27u64
+    assert prim.normals.len() == 27u64
+    assert prim.uvs.len() == 18u64
+    assert prim.colors.len() == 36u64
+    assert prim.tangents.len() == 36u64
+    assert prim.indices_u32.len() == 24u64
+    let fx: f32 = 0.75
+    let fz: f32 = 0.25
+    let hf = gota.physics.heightfield_sample_height(hdr, heights, fx, fz)
+    let py = prim.positions[1u64] * (1.0 - fx) + prim.positions[4u64] * (fx - fz) + prim.positions[13u64] * fz
+    assert gota.math.absf(py - hf) < 1.0e-4
+    let fx2: f32 = 0.15
+    let fz2: f32 = 0.75
+    let hf2 = gota.physics.heightfield_sample_height(hdr, heights, fx2, fz2)
+    let y00 = prim.positions[1u64]
+    let y01 = prim.positions[10u64]
+    let y11 = prim.positions[13u64]
+    let py2 = y00 * (1.0 - fz2) + y01 * (fz2 - fx2) + y11 * fx2
+    assert gota.math.absf(py2 - hf2) < 1.0e-4
+    let w = gota.gltf.GlbWriter.new()
+    let mesh_id = w.add_mesh("terrain_chunk")
+    w.add_primitive(mesh_id, prim)?
+    let node_id = w.add_node(gota.gltf.NodeSpec { name: "terrain", mesh: mesh_id.to_i32() })?
+    assert node_id == 0u32
+    let bytes = w.finish_glb_checked()?
+    assert bytes.len() > 20u64
+    let doc = gota.gltf.parse_glb(bytes)?
+    assert doc.meshes.len() == 1u64
+    assert doc.meshes[0u64].primitives.len() == 1u64
+    let rp = doc.meshes[0u64].primitives[0u64]
+    assert rp.positions.len() == 27u64
+    assert rp.tangents.len() == 36u64
+    assert rp.uvs.len() == 18u64
+    assert rp.indices.len() == 24u64
+    assert rp.has_normals && rp.has_tangents && rp.has_uvs && rp.has_colors
+}
+
+test "terrain chunk mesh builder matches primitive and propagates overflow" {
+    let hdr = ts_hdr(2u32, 2u32, 0.0, 0.0, 2.0, 2.0)
+    let heights = ts_sloped(2u32, 2u32, 2.0, 2.0, 1.0, 0.2, 0.1)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(2.0, 1.0, 0.0, 2.0))
+    ks.push(ts_knot(2.0, 1.0, 4.0, 2.0))
+    let sp = Spline3D.build(ks.view_of(), false, 8u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    stamps.push(stamp_spline_corridor(0u32, 0.0, sp.length(), 0.0, 1.0, 0.0, 0.0))
+    let cfg = DEFAULT_TERRAIN_MESH_CONFIG
+    let prim = build_terrain_chunk_primitive(
+        hdr, heights.view_of(), [sp.clone()], stamps.view_of(), 0u32, 0u32, 2u32, 2u32, cfg, -1,
+    )?
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 512]
+    let idx = [0u32; 128]
+    let w = gota.render.CmdWriter.new()
+    let mb = gota.render.MeshBuilder.begin(w)
+    let ok = build_terrain_chunk_mesh(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(),
+        0u32, 0u32, 2u32, 2u32, cfg, 0.0,
+        mut mb, mut w, mut data, mut idx,
+    )
+    assert ok
+    assert !w.overflowed
+    assert mb.verts == 9u32
+    assert mb.indices == 24u32
+    assert mb.finish_uv_checked(mut w, mut cmd, 11u32)
+    assert cmd[0u64] == gota.render.CMD_UPLOAD_MESH
+    assert gota.math.absf(data[1u64] - prim.positions[1u64]) < 1.0e-5
+    assert gota.math.absf(data[4u64] - prim.normals[1u64]) < 1.0e-5
+    assert gota.math.absf(data[10u64] - prim.uvs[0u64]) < 1.0e-5
+
+    let tiny_data = [0.0f32; 16]
+    let small_idx = [0u32; 8]
+    let w2 = gota.render.CmdWriter.new()
+    let mb2 = gota.render.MeshBuilder.begin(w2)
+    let ok2 = build_terrain_chunk_mesh(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(),
+        0u32, 0u32, 2u32, 2u32, cfg, 0.0,
+        mut mb2, mut w2, mut tiny_data, mut small_idx,
+    )
+    assert !ok2
+    assert w2.overflowed
+
+    let w3 = gota.render.CmdWriter.new()
+    let mb3 = gota.render.MeshBuilder.begin(w3)
+    let idx4 = [0u32; 128]
+    let ok3 = build_terrain_chunk_mesh(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(),
+        0u32, 0u32, 2u32, 2u32, cfg, 0.0,
+        mut mb3, mut w3, mut data, mut idx4,
+    )
+    assert ok3
+    assert !w3.overflowed
+}
+
+test "terrain mask weights normalize and combine topo tunnel bridge metadata" {
+    let hdr = ts_hdr(20u32, 20u32, 0.0, 0.0, 1.0, 1.0)
+    let heights = ts_sloped(20u32, 20u32, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    let k0 = ts_knot(10.0, 0.0, 0.0, 8.0)
+    k0.surface_id = 3u32
+    k0.zone_id = 5u32
+    let k1 = ts_knot(10.0, 0.0, 20.0, 8.0)
+    k1.surface_id = 3u32
+    k1.zone_id = 5u32
+    ks.push(k0)
+    ks.push(k1)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(3u64)
+    let c = stamp_spline_corridor(0u32, 0.0, sp.length(), 1.0, 4.0, 0.0, 0.0)
+    c.surface_id = 3u32
+    c.zone_id = 5u32
+    stamps.push(c)
+    stamps.push(stamp_bridge_cutout(0u32, 2.0, 6.0, 0.0, 3.0, 1.0, 2.0))
+    stamps.push(stamp_tunnel_envelope(0u32, 12.0, 18.0, 0.0, 4.0, 1.0, 2.0, 8u32))
+    let road = terrain_mask_at_single(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 10.5, 10.0,
+    )
+    assert road.road > 0.9
+    assert road.tunnel < 0.01
+    assert road.bridge < 0.01
+    assert road.surface_id == 3u32
+    assert road.zone_id == 5u32
+    let sum = road.road + road.shoulder + road.cliff + road.grass
+    assert gota.math.absf(sum - 1.0) < 1.0e-4
+    let shoulder = terrain_mask_at_single(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 15.0, 10.0,
+    )
+    assert shoulder.shoulder > 0.1
+    let su = shoulder.road + shoulder.shoulder + shoulder.cliff + shoulder.grass
+    assert gota.math.absf(su - 1.0) < 1.0e-4
+    let tun = terrain_mask_at_single(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 10.0, 15.0,
+    )
+    assert tun.tunnel > 0.99
+    let br = terrain_mask_at_single(
+        hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 10.0, 4.0,
+    )
+    assert br.bridge > 0.99
+    let steep_sloped = ts_sloped(20u32, 20u32, 1.0, 1.0, 0.0, 2.5, 0.0)
+    let none_stamps = Vec.with_capacity<TerrainStamp>(0u64)
+    let cliff_mask = terrain_mask_at_single(
+        hdr, steep_sloped.view_of(), sp.header, sp.knots, sp.lut, none_stamps.view_of(), 19.0, 19.0,
+    )
+    assert cliff_mask.cliff > 0.5
+    let cu = cliff_mask.road + cliff_mask.shoulder + cliff_mask.cliff + cliff_mask.grass
+    assert gota.math.absf(cu - 1.0) < 1.0e-4
+}
+
+test "terrain multi spline stamps target selected spline and mask" {
+    let hdr = ts_hdr(30u32, 20u32, 0.0, 0.0, 1.0, 1.0)
+    let hs = ts_flat(30u32, 20u32, 5.0)
+    let ks0 = Vec.with_capacity<SplineKnot>(2u64)
+    ks0.push(ts_knot(6.0, 1.0, 0.0, 6.0))
+    ks0.push(ts_knot(6.0, 1.0, 20.0, 6.0))
+    let sp0 = Spline3D.build(ks0.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let ks1 = Vec.with_capacity<SplineKnot>(2u64)
+    ks1.push(ts_knot(24.0, 2.0, 0.0, 6.0))
+    ks1.push(ts_knot(24.0, 2.0, 20.0, 6.0))
+    let sp1 = Spline3D.build(ks1.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    stamps.push(stamp_spline_corridor(1u32, 0.0, sp1.length(), 0.0, 2.0, 0.5, 0.0))
+    let count = 31u64 * 21u64
+    let _ = apply_stamps_to_heightfield(
+        hdr, mut hs.slice_mut(0u64, count), [sp0.clone(), sp1.clone()], stamps.view_of(),
+    )?
+    let h0 = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 6.0, 10.0)
+    let h1 = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 24.0, 10.0)
+    assert gota.math.absf(h0 - 5.0) < 1.0e-3
+    assert gota.math.absf(h1 - 2.5) < 1.0e-3
+    let mask = terrain_mask_at(
+        hdr, hs.view_of(), [sp0.clone(), sp1.clone()], stamps.view_of(), 24.0, 10.0,
+    )
+    assert mask.road > 0.9
+    let m0 = terrain_mask_at(
+        hdr, hs.view_of(), [sp0.clone(), sp1.clone()], stamps.view_of(), 6.0, 10.0,
+    )
+    assert m0.road > 0.9
+}
+
+test "terrain stamp validation rejects invalid heightfield nonfinite and bad ranges" {
+    let hdr = ts_hdr(2u32, 2u32, 0.0, 0.0, 1.0, 1.0)
+    let short = [0.0f32; 4]
+    let st_ok = Vec.with_capacity<TerrainStamp>(1u64)
+    st_ok.push(stamp_plateau(1.0, 1.0, 2.0, 2.0, 0.0, 1.0))
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut short, EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], st_ok.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.InvalidHeightfield
+        .Ok(_) => assert false
+    }
+    let good = ts_flat(2u32, 2u32, 0.0)
+    let nan = 0.0f32 / 0.0f32
+    let st_nan = Vec.with_capacity<TerrainStamp>(1u64)
+    let bad = stamp_plateau(1.0, 1.0, 2.0, 2.0, 0.0, 1.0)
+    bad.target_y = nan
+    st_nan.push(bad)
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut good.slice_mut(0u64, 9u64), EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], st_nan.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.NonFiniteInput
+        .Ok(_) => assert false
+    }
+    let good2 = ts_flat(2u32, 2u32, 0.0)
+    let st_rad = Vec.with_capacity<TerrainStamp>(1u64)
+    st_rad.push(stamp_plateau(1.0, 1.0, 0.0, 2.0, 0.0, 1.0))
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut good2.slice_mut(0u64, 9u64), EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], st_rad.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    let good3 = ts_flat(2u32, 2u32, 0.0)
+    let st_range = Vec.with_capacity<TerrainStamp>(1u64)
+    st_range.push(stamp_bridge_cutout(0u32, 8.0, 2.0, 0.0, 3.0))
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut good3.slice_mut(0u64, 9u64), EMPTY_SPLINE_HEADER, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1], st_range.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.InvalidRange
+        .Ok(_) => assert false
+    }
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(1.0, 0.0, 0.0, 2.0))
+    ks.push(ts_knot(1.0, 0.0, 2.0, 2.0))
+    let sp = Spline3D.build(ks.view_of(), false, 8u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    match try build_terrain_chunk_primitive(
+        hdr, good3.view_of(), [sp.clone()], Vec.with_capacity<TerrainStamp>(0u64).view_of(),
+        1u32, 0u32, 1u32, 2u32, DEFAULT_TERRAIN_MESH_CONFIG, -1,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidRange
+        .Ok(_) => assert false
+    }
+}
+
+test "terrain tight coarse hairpin banked chord clearance survives five hundred probes" {
+    let hdr = ts_hdr(24u32, 24u32, 0.0, 0.0, 4.0, 4.0)
+    let hs = ts_sloped(24u32, 24u32, 4.0, 4.0, 18.0, 0.18, 0.11)
+    let ks = ts_circle_knots(10.0, gota.math.PI, 16u32, 48.0, 2.0, 48.0, 8.0)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    let st = stamp_spline_corridor(0u32, 0.0, sp.length(), 0.5, 3.0, 0.0, 0.04, 1.5, 1.0)
+    stamps.push(st)
+    let count = 25u64 * 25u64
+    let adj = apply_stamps_to_heightfield(
+        hdr, mut hs.slice_mut(0u64, count), [sp.clone()], stamps.view_of(),
+    )?
+    assert adj > 0u32
+    let total = sp.length()
+    for i in 0u32..500u32 {
+        let t = i.to_f32() / 499.0
+        let s = total * t
+        let smp = sp.sample(s)
+        let hw = smp.width * 0.5 + 0.5
+        let d = gota.math.cosf(t * 23.0) * (hw - 0.4)
+        let right_xz = gota.math.vec3(smp.right.x, 0.0, smp.right.z)
+            .normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+        let px = smp.pos.x + right_xz.x * d
+        let pz = smp.pos.z + right_xz.z * d
+        let hf = gota.physics.heightfield_sample_height(hdr, hs.view_of(), px, pz)
+        let deck = spline_deck_height(smp, d) + st.deck_offset
+        assert hf <= deck - st.chord_safety_margin + 1.0e-3
+    }
+}

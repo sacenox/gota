@@ -1,0 +1,1130 @@
+namespace gota.world
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainMeshConfig {
+    pub uv_scale: f32
+    pub cliff_ny_start: f32
+    pub cliff_ny_full: f32
+    pub skirt_depth: f32
+    pub encode_mask_in_color: bool
+    pub road_rgb: gota.math.Vec3
+    pub shoulder_rgb: gota.math.Vec3
+    pub cliff_rgb: gota.math.Vec3
+    pub grass_rgb: gota.math.Vec3
+}
+
+pub const DEFAULT_TERRAIN_MESH_CONFIG: TerrainMeshConfig = TerrainMeshConfig {
+    uv_scale: 4.0
+    cliff_ny_start: 0.84
+    cliff_ny_full: 0.62
+    skirt_depth: 0.0
+    encode_mask_in_color: true
+    road_rgb: gota.math.Vec3 { x: 0.30, y: 0.30, z: 0.32 }
+    shoulder_rgb: gota.math.Vec3 { x: 0.45, y: 0.40, z: 0.32 }
+    cliff_rgb: gota.math.Vec3 { x: 0.42, y: 0.40, z: 0.38 }
+    grass_rgb: gota.math.Vec3 { x: 0.24, y: 0.38, z: 0.18 }
+}
+
+pub fn stamp_spline_corridor(
+    spline_index: u32,
+    s_start: f32,
+    s_end: f32,
+    extra_half_width: f32,
+    blend_width: f32,
+    deck_offset: f32,
+    chord_safety_margin: f32 = 0.04,
+    max_cut_slope: f32 = 1.5,
+    max_fill_slope: f32 = 1.0,
+) -> TerrainStamp {
+    let st = EMPTY_TERRAIN_STAMP
+    st.kind = .SplineCorridor
+    st.height_op = .Set
+    st.spline_index = spline_index
+    st.s_start = s_start
+    st.s_end = s_end
+    st.extra_half_width = extra_half_width
+    st.blend_width = blend_width
+    st.deck_offset = deck_offset
+    st.chord_safety_margin = chord_safety_margin
+    st.max_cut_slope = max_cut_slope
+    st.max_fill_slope = max_fill_slope
+    st
+}
+
+pub fn stamp_bridge_cutout(
+    spline_index: u32,
+    s_start: f32,
+    s_end: f32,
+    extra_half_width: f32,
+    clearance_depth: f32,
+    abutment_feather_s: f32 = 4.0,
+    blend_width: f32 = 4.0,
+) -> TerrainStamp {
+    let st = EMPTY_TERRAIN_STAMP
+    st.kind = .BridgeCutout
+    st.height_op = .LowerOnly
+    st.spline_index = spline_index
+    st.s_start = s_start
+    st.s_end = s_end
+    st.extra_half_width = extra_half_width
+    st.depth_or_height = clearance_depth
+    st.feather_s = abutment_feather_s
+    st.blend_width = blend_width
+    st
+}
+
+pub fn stamp_tunnel_envelope(
+    spline_index: u32,
+    s_start: f32,
+    s_end: f32,
+    extra_half_width: f32,
+    arch_clearance_height: f32,
+    portal_feather_s: f32 = 3.0,
+    blend_width: f32 = 6.0,
+    zone_id: u32 = 0u32,
+) -> TerrainStamp {
+    let st = EMPTY_TERRAIN_STAMP
+    st.kind = .TunnelEnvelope
+    st.height_op = .RaiseOnly
+    st.spline_index = spline_index
+    st.s_start = s_start
+    st.s_end = s_end
+    st.extra_half_width = extra_half_width
+    st.depth_or_height = arch_clearance_height
+    st.feather_s = portal_feather_s
+    st.blend_width = blend_width
+    st.zone_id = zone_id
+    st
+}
+
+pub fn stamp_plateau(
+    center_x: f32,
+    center_z: f32,
+    radius_x: f32,
+    radius_z: f32,
+    target_y: f32,
+    blend_width: f32,
+    height_op: HeightOp = .Set,
+) -> TerrainStamp {
+    let st = EMPTY_TERRAIN_STAMP
+    st.kind = .Plateau
+    st.height_op = height_op
+    st.center_x = center_x
+    st.center_z = center_z
+    st.radius_x = radius_x
+    st.radius_z = radius_z
+    st.target_y = target_y
+    st.blend_width = blend_width
+    st
+}
+
+pub fn stamp_basin(
+    center_x: f32,
+    center_z: f32,
+    radius_x: f32,
+    radius_z: f32,
+    floor_y: f32,
+    depth: f32,
+    blend_width: f32,
+) -> TerrainStamp {
+    let st = EMPTY_TERRAIN_STAMP
+    st.kind = .Basin
+    st.height_op = .LowerOnly
+    st.center_x = center_x
+    st.center_z = center_z
+    st.radius_x = radius_x
+    st.radius_z = radius_z
+    st.target_y = floor_y
+    st.depth_or_height = depth
+    st.blend_width = blend_width
+    st
+}
+
+pub fn stamp_noise_mask(
+    seed: u32,
+    freq: f32,
+    octaves: u32,
+    amplitude: f32,
+    min_road_clearance: f32,
+) -> TerrainStamp {
+    let st = EMPTY_TERRAIN_STAMP
+    st.kind = .NoiseMask
+    st.height_op = .Set
+    st.noise_seed = seed
+    st.noise_freq = freq
+    st.noise_octaves = octaves
+    st.depth_or_height = amplitude
+    st.min_road_clearance = min_road_clearance
+    st
+}
+
+priv fn terrain_valid_heightfield(hdr: gota.physics.HeightfieldHeader, heights: [f32]) -> bool {
+    if hdr.nx == 0u32 || hdr.nz == 0u32 { return false }
+    if !(hdr.cell_x > 0.0) || !(hdr.cell_z > 0.0) { return false }
+    if !world_finite(hdr.cell_x) || !world_finite(hdr.cell_z)
+        || !world_finite(hdr.min_x) || !world_finite(hdr.min_z) {
+        return false
+    }
+    let cols = hdr.nx.to_u64() + 1u64
+    let rows = hdr.nz.to_u64() + 1u64
+    if cols > std.u64.MAX / rows { return false }
+    heights.len >= cols * rows
+}
+
+priv fn terrain_valid_spline_slices(
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+) -> bool {
+    if spline_hdr.knot_count < 2u32 || spline_hdr.lut_count < 2u32 { return false }
+    if knots.len < spline_hdr.knot_count.to_u64() { return false }
+    if lut.len < spline_hdr.lut_count.to_u64() { return false }
+    world_finite(spline_hdr.total_length) && spline_hdr.total_length > 0.0
+}
+
+priv fn terrain_validate_heightfield(hdr: gota.physics.HeightfieldHeader, heights: [f32]) -> () fails { WorldError } {
+    if !terrain_valid_heightfield(hdr, heights) {
+        fail WorldError.InvalidHeightfield
+    }
+}
+
+fn terrain_validate_stamp(st: TerrainStamp) -> () fails { WorldError } {
+    if !world_finite(st.s_start) || !world_finite(st.s_end)
+        || !world_finite(st.center_x) || !world_finite(st.center_z)
+        || !world_finite(st.radius_x) || !world_finite(st.radius_z)
+        || !world_finite(st.extra_half_width) || !world_finite(st.blend_width)
+        || !world_finite(st.target_y) || !world_finite(st.depth_or_height)
+        || !world_finite(st.deck_offset) || !world_finite(st.chord_safety_margin)
+        || !world_finite(st.max_cut_slope) || !world_finite(st.max_fill_slope)
+        || !world_finite(st.feather_s) || !world_finite(st.noise_freq)
+        || !world_finite(st.min_road_clearance) {
+        fail WorldError.NonFiniteInput
+    }
+    if st.s_end < st.s_start {
+        fail WorldError.InvalidRange
+    }
+    if st.blend_width < 0.0 || st.feather_s < 0.0 || st.chord_safety_margin < 0.0
+        || st.max_cut_slope < 0.0 || st.max_fill_slope < 0.0 {
+        fail WorldError.InvalidParam
+    }
+    match st.kind {
+        .Plateau => {
+            if !(st.radius_x > 0.0) || !(st.radius_z > 0.0) {
+                fail WorldError.InvalidParam
+            }
+        }
+        .Basin => {
+            if !(st.radius_x > 0.0) || !(st.radius_z > 0.0) || st.depth_or_height < 0.0 {
+                fail WorldError.InvalidParam
+            }
+        }
+        .NoiseMask => {
+            if !(st.noise_freq > 0.0) || st.depth_or_height < 0.0 {
+                fail WorldError.InvalidParam
+            }
+        }
+        .SplineCorridor => {}
+        .BridgeCutout => {
+            if st.depth_or_height < 0.0 { fail WorldError.InvalidParam }
+        }
+        .TunnelEnvelope => {
+            if st.depth_or_height < 0.0 { fail WorldError.InvalidParam }
+        }
+    }
+}
+
+pub fn terrain_validate_stamps(stamps: [TerrainStamp]) -> () fails { WorldError } {
+    for i in 0u64..stamps.len {
+        terrain_validate_stamp(stamps[i])?
+    }
+}
+
+priv fn terrain_apply_op(op: HeightOp, orig: f32, desired: f32) -> f32 {
+    match op {
+        .Set => desired
+        .RaiseOnly => gota.math.maxf(orig, desired)
+        .LowerOnly => gota.math.minf(orig, desired)
+    }
+}
+
+priv fn terrain_span_taper(st: TerrainStamp, s: f32, span: f32) -> f32 {
+    let feather = gota.math.minf(gota.math.maxf(st.feather_s, 0.0), span * 0.5)
+    if feather <= 1.0e-5 { return 1.0 }
+    let edge = gota.math.minf(s - st.s_start, st.s_end - s)
+    gota.math.smoothstepf(edge / feather)
+}
+
+priv fn terrain_noise_hash(ix: i64, iz: i64, seed: u32) -> f32 {
+    let a = ix.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+    let b = iz.to_u64().wrapping_mul(0xC2B2_AE3D_27D4_EB4Fu64)
+    let base = a ^ b ^ seed.to_u64().wrapping_mul(0x1656_67B1_9E37_79F9u64)
+    let s = if base == 0u64 { 0x27D4_EB2F_9E37_79B9u64 } else { base }
+    let x1 = s ^ (s >> 30u64) ^ (s << 13u64)
+    let x2 = x1 ^ (x1 >> 17u64) ^ (x1 << 5u64)
+    let bits = x2 >> 40u64
+    bits.to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+priv fn terrain_value_noise(x: f32, z: f32, seed: u32) -> f32 {
+    let fx = gota.math.floorf(x)
+    let fz = gota.math.floorf(z)
+    let ix = fx.to_i64()
+    let iz = fz.to_i64()
+    let tx = gota.math.smoothstepf(x - fx)
+    let tz = gota.math.smoothstepf(z - fz)
+    let h00 = terrain_noise_hash(ix, iz, seed)
+    let h10 = terrain_noise_hash(ix + 1i64, iz, seed)
+    let h01 = terrain_noise_hash(ix, iz + 1i64, seed)
+    let h11 = terrain_noise_hash(ix + 1i64, iz + 1i64, seed)
+    let a = gota.math.lerpf(h00, h10, tx)
+    let b = gota.math.lerpf(h01, h11, tx)
+    gota.math.lerpf(a, b, tz)
+}
+
+priv fn terrain_fbm(x: f32, z: f32, st: TerrainStamp) -> f32 {
+    if st.noise_octaves == 0u32 { return 0.0 }
+    let oct = std.num.min(st.noise_octaves, 16u32)
+    let sum: f32 = 0.0
+    let norm: f32 = 0.0
+    let amp: f32 = 1.0
+    let freq: f32 = st.noise_freq
+    for o in 0u32..oct {
+        let n = terrain_value_noise(x * freq, z * freq, st.noise_seed + o * 101u32)
+        sum += n * amp
+        norm += amp
+        freq *= 2.0
+        amp *= 0.5
+    }
+    if norm <= 1.0e-8 { return 0.0 }
+    (sum / norm) * 2.0 - 1.0
+}
+
+priv fn terrain_noise_clearance_single(
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    x: f32,
+    z: f32,
+) -> f32 {
+    if !terrain_valid_spline_slices(spline_hdr, knots, lut) { return 1.0e9 }
+    let n = spline_nearest_slice(spline_hdr, knots, lut, x, z)
+    let sample = spline_sample_slice(spline_hdr, knots, lut, n.s)
+    gota.math.absf(n.d) - sample.width * 0.5
+}
+
+priv fn terrain_noise_clearance_multi(splines: [Spline3D], x: f32, z: f32) -> f32 {
+    if splines.len == 0u64 { return 1.0e9 }
+    let best: f32 = 1.0e9
+    for i in 0u64..splines.len {
+        let sp = splines[i]
+        if !terrain_valid_spline_slices(sp.header, sp.knots, sp.lut) { continue }
+        let n = spline_nearest_slice(sp.header, sp.knots, sp.lut, x, z)
+        let sample = spline_sample_slice(sp.header, sp.knots, sp.lut, n.s)
+        let cl = gota.math.absf(n.d) - sample.width * 0.5
+        if cl < best { best = cl }
+    }
+    best
+}
+
+priv fn terrain_apply_noise_stamp_single(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    st: TerrainStamp,
+) {
+    let cols = hdr.nx.to_u64() + 1u64
+    let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+    for iz in 0u64..=hdr.nz.to_u64() {
+        let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+        for ix in 0u64..=hdr.nx.to_u64() {
+            let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+            let idx = iz * cols + ix
+            let orig = heights[idx]
+            let clearance = terrain_noise_clearance_single(spline_hdr, knots, lut, x, z)
+            let mask = gota.math.smoothstepf((clearance - st.min_road_clearance) / blend)
+            if mask <= 0.0 { continue }
+            let n = terrain_fbm(x, z, st) * st.depth_or_height * mask
+            let desired = orig + n
+            heights[idx] = terrain_apply_op(st.height_op, orig, desired)
+        }
+    }
+}
+
+priv fn terrain_apply_noise_stamp_multi(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    splines: [Spline3D],
+    st: TerrainStamp,
+) {
+    let cols = hdr.nx.to_u64() + 1u64
+    let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+    for iz in 0u64..=hdr.nz.to_u64() {
+        let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+        for ix in 0u64..=hdr.nx.to_u64() {
+            let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+            let idx = iz * cols + ix
+            let orig = heights[idx]
+            let clearance = terrain_noise_clearance_multi(splines, x, z)
+            let mask = gota.math.smoothstepf((clearance - st.min_road_clearance) / blend)
+            if mask <= 0.0 { continue }
+            let n = terrain_fbm(x, z, st) * st.depth_or_height * mask
+            let desired = orig + n
+            heights[idx] = terrain_apply_op(st.height_op, orig, desired)
+        }
+    }
+}
+
+priv fn terrain_apply_radial_stamp(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    st: TerrainStamp,
+) {
+    let cols = hdr.nx.to_u64() + 1u64
+    let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+    let eff_r = gota.math.minf(st.radius_x, st.radius_z)
+    for iz in 0u64..=hdr.nz.to_u64() {
+        let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+        for ix in 0u64..=hdr.nx.to_u64() {
+            let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+            let idx = iz * cols + ix
+            let orig = heights[idx]
+            let nx_norm = (x - st.center_x) / st.radius_x
+            let nz_norm = (z - st.center_z) / st.radius_z
+            let r = gota.math.sqrtf(nx_norm * nx_norm + nz_norm * nz_norm)
+            let target = match st.kind {
+                .Plateau => st.target_y
+                .Basin => st.target_y + st.depth_or_height * gota.math.smoothstepf(r)
+                .NoiseMask => st.target_y
+                .SplineCorridor => st.target_y
+                .BridgeCutout => st.target_y
+                .TunnelEnvelope => st.target_y
+            }
+            let weight = if r <= 1.0 {
+                1.0
+            } else {
+                let edge_m = (r - 1.0) * eff_r
+                if edge_m >= blend {
+                    0.0
+                } else {
+                    1.0 - gota.math.smoothstepf(edge_m / blend)
+                }
+            }
+            if weight <= 0.0 { continue }
+            let desired = gota.math.lerpf(orig, target, weight)
+            heights[idx] = terrain_apply_op(st.height_op, orig, desired)
+        }
+    }
+}
+
+priv fn terrain_apply_spline_stamp(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    st: TerrainStamp,
+) {
+    if !terrain_valid_spline_slices(spline_hdr, knots, lut) { return }
+    let cols = hdr.nx.to_u64() + 1u64
+    let span = st.s_end - st.s_start
+    match st.kind {
+        .SplineCorridor => {
+            let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+            for iz in 0u64..=hdr.nz.to_u64() {
+                let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+                for ix in 0u64..=hdr.nx.to_u64() {
+                    let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+                    let idx = iz * cols + ix
+                    let n = spline_nearest_slice(spline_hdr, knots, lut, x, z)
+                    if n.s < st.s_start || n.s > st.s_end { continue }
+                    let sample = spline_sample_slice(spline_hdr, knots, lut, n.s)
+                    let hw = gota.math.maxf(sample.width * 0.5 + st.extra_half_width, 0.0)
+                    let abs_d = gota.math.absf(n.d)
+                    if abs_d >= hw + st.blend_width { continue }
+                    let orig = heights[idx]
+                    let target = spline_deck_height(sample, n.d) + st.deck_offset
+                    let taper_s = terrain_span_taper(st, n.s, span)
+                    let desired = if abs_d <= hw {
+                        gota.math.lerpf(orig, target, taper_s)
+                    } else {
+                        let t = (abs_d - hw) / blend
+                        let blended = gota.math.lerpf(target, orig, gota.math.smoothstepf(t))
+                        let off = abs_d - hw
+                        let upper = target + st.max_cut_slope * off
+                        let lower = target - st.max_fill_slope * off
+                        let clamped = gota.math.clampf(blended, lower, upper)
+                        gota.math.lerpf(orig, clamped, taper_s)
+                    }
+                    heights[idx] = terrain_apply_op(st.height_op, orig, desired)
+                }
+            }
+        }
+        .BridgeCutout => {
+            let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+            for iz in 0u64..=hdr.nz.to_u64() {
+                let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+                for ix in 0u64..=hdr.nx.to_u64() {
+                    let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+                    let idx = iz * cols + ix
+                    let n = spline_nearest_slice(spline_hdr, knots, lut, x, z)
+                    if n.s < st.s_start || n.s > st.s_end { continue }
+                    let taper_s = terrain_span_taper(st, n.s, span)
+                    if taper_s <= 0.0 { continue }
+                    let sample = spline_sample_slice(spline_hdr, knots, lut, n.s)
+                    let hw = gota.math.maxf(sample.width * 0.5 + st.extra_half_width, 0.0)
+                    let abs_d = gota.math.absf(n.d)
+                    if abs_d >= hw + st.blend_width { continue }
+                    let taper_d = if abs_d <= hw {
+                        1.0
+                    } else {
+                        1.0 - gota.math.smoothstepf((abs_d - hw) / blend)
+                    }
+                    let taper = taper_s * taper_d
+                    if taper <= 0.0 { continue }
+                    let orig = heights[idx]
+                    let deck_y = spline_deck_height(sample, n.d) + st.deck_offset
+                    let desired = deck_y - st.depth_or_height * taper
+                    heights[idx] = terrain_apply_op(st.height_op, orig, desired)
+                }
+            }
+        }
+        .TunnelEnvelope => {
+            let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+            for iz in 0u64..=hdr.nz.to_u64() {
+                let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+                for ix in 0u64..=hdr.nx.to_u64() {
+                    let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+                    let idx = iz * cols + ix
+                    let n = spline_nearest_slice(spline_hdr, knots, lut, x, z)
+                    if n.s < st.s_start || n.s > st.s_end { continue }
+                    let taper_s = terrain_span_taper(st, n.s, span)
+                    if taper_s <= 0.0 { continue }
+                    let sample = spline_sample_slice(spline_hdr, knots, lut, n.s)
+                    let hw = gota.math.maxf(sample.width * 0.5 + st.extra_half_width, 0.0)
+                    let abs_d = gota.math.absf(n.d)
+                    if abs_d >= hw + st.blend_width { continue }
+                    let taper_d = if abs_d <= hw {
+                        1.0
+                    } else {
+                        1.0 - gota.math.smoothstepf((abs_d - hw) / blend)
+                    }
+                    let taper = taper_s * taper_d
+                    if taper <= 0.0 { continue }
+                    let orig = heights[idx]
+                    let deck_y = spline_deck_height(sample, n.d) + st.deck_offset
+                    let desired = deck_y + st.depth_or_height * taper
+                    heights[idx] = terrain_apply_op(st.height_op, orig, desired)
+                }
+            }
+        }
+        .Plateau => {}
+        .Basin => {}
+        .NoiseMask => {}
+    }
+}
+
+priv fn terrain_stamp_weight(
+    stamps: [TerrainStamp],
+    kind: StampKind,
+    spline_index: u32,
+    ignore_index: bool,
+    s: f32,
+    abs_d: f32,
+    half_width: f32,
+) -> f32 {
+    if !world_finite(s) || !world_finite(abs_d) || !world_finite(half_width) { return 0.0 }
+    let best: f32 = 0.0
+    for i in 0u64..stamps.len {
+        let st = stamps[i]
+        if st.kind != kind { continue }
+        if !ignore_index && st.spline_index != spline_index { continue }
+        if s < st.s_start || s > st.s_end { continue }
+        let span = gota.math.maxf(st.s_end - st.s_start, 1.0e-4)
+        let feather = gota.math.minf(gota.math.maxf(st.feather_s, 0.0), span * 0.5)
+        let taper_s = if feather > 1.0e-5 {
+            gota.math.smoothstepf(gota.math.minf(s - st.s_start, st.s_end - s) / feather)
+        } else {
+            1.0
+        }
+        let hw = gota.math.maxf(half_width + st.extra_half_width, 0.0)
+        let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+        let taper_d = 1.0 - gota.math.smoothstepf((abs_d - hw) / blend)
+        let w = taper_s * gota.math.clampf(taper_d, 0.0, 1.0)
+        if w > best { best = w }
+    }
+    best
+}
+
+priv fn terrain_compute_mask(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    ignore_index: bool,
+    x: f32,
+    z: f32,
+    cliff_ny_start: f32,
+    cliff_ny_full: f32,
+) -> (TerrainMask, f32) {
+    if !terrain_valid_spline_slices(spline_hdr, knots, lut) {
+        return (EMPTY_TERRAIN_MASK, 1.0e30)
+    }
+    let n = spline_nearest_slice(spline_hdr, knots, lut, x, z)
+    let sample = spline_sample_slice(spline_hdr, knots, lut, n.s)
+    let abs_d = gota.math.absf(n.d)
+    let base_hw = sample.width * 0.5
+    let has_corridor = false
+    let extra_hw: f32 = 0.0
+    let blend: f32 = 4.0
+    let surface_id = sample.surface_id
+    let zone_id = sample.zone_id
+    for i in 0u64..stamps.len {
+        let st = stamps[i]
+        if st.kind != .SplineCorridor { continue }
+        if !ignore_index && st.spline_index != spline_index { continue }
+        if n.s < st.s_start || n.s > st.s_end { continue }
+        if !has_corridor || st.extra_half_width > extra_hw {
+            extra_hw = st.extra_half_width
+            blend = st.blend_width
+            has_corridor = true
+        }
+        if st.surface_id != 0u32 { surface_id = st.surface_id }
+        if st.zone_id != 0u32 { zone_id = st.zone_id }
+    }
+    let hw = gota.math.maxf(base_hw + extra_hw, 0.0)
+    let normal = gota.physics.heightfield_sample_normal(hdr, heights, x, z)
+    let road_raw = 1.0 - gota.math.smoothstepf((abs_d - (hw - 0.15)) / 0.30)
+    let road = gota.math.clampf(road_raw, 0.0, 1.0)
+    let shoulder_raw = (1.0 - gota.math.smoothstepf((abs_d - hw) / gota.math.maxf(blend, 0.5))) - road
+    let shoulder = gota.math.clampf(shoulder_raw, 0.0, 1.0)
+    let cliff_den = gota.math.maxf(cliff_ny_start - cliff_ny_full, 0.05)
+    let cliff_raw = gota.math.smoothstepf((cliff_ny_start - normal.y) / cliff_den) * (1.0 - road)
+    let cliff = gota.math.clampf(cliff_raw, 0.0, 1.0)
+    let grass_raw = gota.math.maxf(0.0, 1.0 - road - shoulder - cliff)
+    let sum = road + shoulder + cliff + grass_raw
+    let inv = if sum > 1.0e-6 { 1.0 / sum } else { 0.0 }
+    let road_n = road * inv
+    let shoulder_n = shoulder * inv
+    let cliff_n = cliff * inv
+    let grass_n = grass_raw * inv
+    let tunnel = terrain_stamp_weight(
+        stamps, .TunnelEnvelope, spline_index, ignore_index, n.s, abs_d, base_hw,
+    )
+    let bridge = terrain_stamp_weight(
+        stamps, .BridgeCutout, spline_index, ignore_index, n.s, abs_d, base_hw,
+    )
+    if tunnel > 0.0 {
+        for i in 0u64..stamps.len {
+            let st = stamps[i]
+            if st.kind != .TunnelEnvelope || st.zone_id == 0u32 { continue }
+            if !ignore_index && st.spline_index != spline_index { continue }
+            let w = terrain_stamp_weight(
+                [st], .TunnelEnvelope, spline_index, true, n.s, abs_d, base_hw,
+            )
+            if w > 0.0 { zone_id = st.zone_id }
+        }
+    }
+    let mask = TerrainMask {
+        road: road_n
+        shoulder: shoulder_n
+        cliff: cliff_n
+        grass: grass_n
+        tunnel
+        bridge
+        surface_id
+        zone_id
+    }
+    (mask, n.dist_sq)
+}
+
+pub fn apply_stamps_to_heightfield_single(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+) -> u32 fails { WorldError } {
+    terrain_validate_heightfield(hdr, heights)?
+    terrain_validate_stamps(stamps)?
+    for i in 0u64..stamps.len {
+        let st = stamps[i]
+        match st.kind {
+            .SplineCorridor => terrain_apply_spline_stamp(hdr, mut heights, spline_hdr, knots, lut, st)
+            .BridgeCutout => terrain_apply_spline_stamp(hdr, mut heights, spline_hdr, knots, lut, st)
+            .TunnelEnvelope => terrain_apply_spline_stamp(hdr, mut heights, spline_hdr, knots, lut, st)
+            .Plateau => terrain_apply_radial_stamp(hdr, mut heights, st)
+            .Basin => terrain_apply_radial_stamp(hdr, mut heights, st)
+            .NoiseMask => terrain_apply_noise_stamp_single(hdr, mut heights, spline_hdr, knots, lut, st)
+        }
+    }
+    let total: u32 = 0u32
+    for _pass in 0u32..4u32 {
+        let pass_max: f32 = 0.0
+        for i in 0u64..stamps.len {
+            let st = stamps[i]
+            if st.kind != .SplineCorridor { continue }
+            let (mp, adj) = terrain_chord_pass_stamp(
+                hdr, mut heights, spline_hdr, knots, lut, stamps, st, st.spline_index,
+            )
+            if mp > pass_max { pass_max = mp }
+            total += adj
+        }
+        if pass_max <= 0.0 { break }
+    }
+    total
+}
+
+pub fn apply_stamps_to_heightfield(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    splines: [Spline3D],
+    stamps: [TerrainStamp],
+) -> u32 fails { WorldError } {
+    terrain_validate_heightfield(hdr, heights)?
+    terrain_validate_stamps(stamps)?
+    for i in 0u64..stamps.len {
+        let st = stamps[i]
+        match st.kind {
+            .SplineCorridor => {
+                if st.spline_index.to_u64() >= splines.len { fail WorldError.InvalidParam }
+                let sp = splines[st.spline_index.to_u64()]
+                terrain_apply_spline_stamp(hdr, mut heights, sp.header, sp.knots, sp.lut, st)
+            }
+            .BridgeCutout => {
+                if st.spline_index.to_u64() >= splines.len { fail WorldError.InvalidParam }
+                let sp = splines[st.spline_index.to_u64()]
+                terrain_apply_spline_stamp(hdr, mut heights, sp.header, sp.knots, sp.lut, st)
+            }
+            .TunnelEnvelope => {
+                if st.spline_index.to_u64() >= splines.len { fail WorldError.InvalidParam }
+                let sp = splines[st.spline_index.to_u64()]
+                terrain_apply_spline_stamp(hdr, mut heights, sp.header, sp.knots, sp.lut, st)
+            }
+            .Plateau => terrain_apply_radial_stamp(hdr, mut heights, st)
+            .Basin => terrain_apply_radial_stamp(hdr, mut heights, st)
+            .NoiseMask => terrain_apply_noise_stamp_multi(hdr, mut heights, splines, st)
+        }
+    }
+    let total: u32 = 0u32
+    for _pass in 0u32..4u32 {
+        let pass_max: f32 = 0.0
+        for i in 0u64..stamps.len {
+            let st = stamps[i]
+            if st.kind != .SplineCorridor { continue }
+            if st.spline_index.to_u64() >= splines.len { continue }
+            let sp = splines[st.spline_index.to_u64()]
+            let (mp, adj) = terrain_chord_pass_stamp(
+                hdr, mut heights, sp.header, sp.knots, sp.lut, stamps, st, st.spline_index,
+            )
+            if mp > pass_max { pass_max = mp }
+            total += adj
+        }
+        if pass_max <= 0.0 { break }
+    }
+    total
+}
+
+priv fn terrain_bbox_lut(
+    lut: [SplineLutEntry],
+    lut_count: u32,
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    xlo: f32,
+    xhi: f32,
+    zlo: f32,
+    zhi: f32,
+) -> (f32, f32, f32, f32) {
+    let lo_x = xlo
+    let hi_x = xhi
+    let lo_z = zlo
+    let hi_z = zhi
+    let n = std.num.min(lut_count.to_u64(), lut.len)
+    if n == 0u64 {
+        return (x0, x1, z0, z1)
+    }
+    for i in 0u64..n {
+        let e = lut[i]
+        if e.pos_x < lo_x { lo_x = e.pos_x }
+        if e.pos_x > hi_x { hi_x = e.pos_x }
+        if e.pos_z < lo_z { lo_z = e.pos_z }
+        if e.pos_z > hi_z { hi_z = e.pos_z }
+    }
+    (lo_x, hi_x, lo_z, hi_z)
+}
+
+priv fn terrain_chord_process_triangle(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    st: TerrainStamp,
+    spline_index: u32,
+    i0: u64,
+    i1: u64,
+    i2: u64,
+    xa: f32, za: f32,
+    xb: f32, zb: f32,
+    xc: f32, zc: f32,
+) -> (f32, u32) {
+    let pb0: [f32; 7] = [0.5, 0.5, 0.0, 0.33333334, 0.5, 0.25, 0.25]
+    let pb1: [f32; 7] = [0.5, 0.0, 0.5, 0.33333334, 0.25, 0.5, 0.25]
+    let pb2: [f32; 7] = [0.0, 0.5, 0.5, 0.33333334, 0.25, 0.25, 0.5]
+    let max_pen: f32 = 0.0
+    let adjusted: u32 = 0u32
+    for p in 0u64..7u64 {
+        let b0 = pb0[p]
+        let b1 = pb1[p]
+        let b2 = pb2[p]
+        let px = xa * b0 + xb * b1 + xc * b2
+        let pz = za * b0 + zb * b1 + zc * b2
+        let n = spline_nearest_slice(spline_hdr, knots, lut, px, pz)
+        if n.s < st.s_start || n.s > st.s_end { continue }
+        let sample = spline_sample_slice(spline_hdr, knots, lut, n.s)
+        let base_hw = sample.width * 0.5
+        let hw = gota.math.maxf(base_hw + st.extra_half_width, 0.0)
+        let abs_d = gota.math.absf(n.d)
+        if abs_d > hw { continue }
+        let bridge_w = terrain_stamp_weight(
+            stamps, .BridgeCutout, spline_index, false, n.s, abs_d, base_hw,
+        )
+        if bridge_w > 1.0e-6 { continue }
+        let ceil_y = spline_deck_height(sample, n.d) + st.deck_offset - st.chord_safety_margin
+        let tri_y = gota.physics.heightfield_sample_height(hdr, heights, px, pz)
+        let pen = tri_y - ceil_y
+        if pen <= 1.0e-5 { continue }
+        if pen > max_pen { max_pen = pen }
+        let drop = pen + 0.005
+        let h0 = heights[i0]
+        let h1 = heights[i1]
+        let h2 = heights[i2]
+        if h0 > ceil_y {
+            heights[i0] = h0 - drop
+            adjusted += 1u32
+        }
+        if h1 > ceil_y {
+            heights[i1] = h1 - drop
+            adjusted += 1u32
+        }
+        if h2 > ceil_y {
+            heights[i2] = h2 - drop
+            adjusted += 1u32
+        }
+    }
+    (max_pen, adjusted)
+}
+
+priv fn terrain_chord_pass_stamp(
+    hdr: gota.physics.HeightfieldHeader,
+    mut heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    st: TerrainStamp,
+    spline_index: u32,
+) -> (f32, u32) {
+    if !terrain_valid_spline_slices(spline_hdr, knots, lut) { return (0.0, 0u32) }
+    let x0 = hdr.min_x
+    let z0 = hdr.min_z
+    let x1 = hdr.min_x + hdr.nx.to_f32() * hdr.cell_x
+    let z1 = hdr.min_z + hdr.nz.to_f32() * hdr.cell_z
+    let (bx0, bx1, bz0, bz1) = terrain_bbox_lut(
+        lut, spline_hdr.lut_count, x0, x1, z0, z1, x0, x1, z0, z1,
+    )
+    let max_half_w: f32 = 0.0
+    let knot_scan = std.num.min(spline_hdr.knot_count.to_u64(), knots.len)
+    for ki in 0u64..knot_scan {
+        let hw_k = knots[ki].width * 0.5
+        if hw_k > max_half_w { max_half_w = hw_k }
+    }
+    let pad = max_half_w + gota.math.maxf(st.extra_half_width, 0.0)
+        + gota.math.maxf(hdr.cell_x, hdr.cell_z) * 2.0 + 1.0
+    let lo_x = gota.math.maxf(bx0 - pad, x0)
+    let hi_x = gota.math.minf(bx1 + pad, x1)
+    let lo_z = gota.math.maxf(bz0 - pad, z0)
+    let hi_z = gota.math.minf(bz1 + pad, z1)
+    if lo_x > hi_x || lo_z > hi_z { return (0.0, 0u32) }
+    let ix_lo = gota.math.clampf(
+        gota.math.floorf((lo_x - hdr.min_x) / hdr.cell_x), 0.0, hdr.nx.to_f32() - 1.0,
+    ).to_u64()
+    let ix_hi = gota.math.clampf(
+        gota.math.floorf((hi_x - hdr.min_x) / hdr.cell_x), 0.0, hdr.nx.to_f32() - 1.0,
+    ).to_u64()
+    let iz_lo = gota.math.clampf(
+        gota.math.floorf((lo_z - hdr.min_z) / hdr.cell_z), 0.0, hdr.nz.to_f32() - 1.0,
+    ).to_u64()
+    let iz_hi = gota.math.clampf(
+        gota.math.floorf((hi_z - hdr.min_z) / hdr.cell_z), 0.0, hdr.nz.to_f32() - 1.0,
+    ).to_u64()
+    let cols = hdr.nx.to_u64() + 1u64
+    let max_pen: f32 = 0.0
+    let adjusted: u32 = 0u32
+    for iz in iz_lo..=iz_hi {
+        let zc = hdr.min_z + iz.to_f32() * hdr.cell_z
+        let zc1 = zc + hdr.cell_z
+        for ix in ix_lo..=ix_hi {
+            let xc = hdr.min_x + ix.to_f32() * hdr.cell_x
+            let xc1 = xc + hdr.cell_x
+            let i00 = iz * cols + ix
+            let i10 = i00 + 1u64
+            let i01 = i00 + cols
+            let i11 = i01 + 1u64
+            let (pa, aadj) = terrain_chord_process_triangle(
+                hdr, mut heights, spline_hdr, knots, lut, stamps, st, spline_index,
+                i00, i11, i10,
+                xc, zc, xc1, zc1, xc1, zc,
+            )
+            if pa > max_pen { max_pen = pa }
+            adjusted += aadj
+            let (pb, badj) = terrain_chord_process_triangle(
+                hdr, mut heights, spline_hdr, knots, lut, stamps, st, spline_index,
+                i00, i01, i11,
+                xc, zc, xc, zc1, xc1, zc1,
+            )
+            if pb > max_pen { max_pen = pb }
+            adjusted += badj
+        }
+    }
+    (max_pen, adjusted)
+}
+
+pub fn terrain_mask_at_single(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    x: f32,
+    z: f32,
+    cliff_ny_start: f32 = 0.84,
+    cliff_ny_full: f32 = 0.62,
+) -> TerrainMask {
+    if !terrain_valid_heightfield(hdr, heights) || !world_finite(x) || !world_finite(z) {
+        return EMPTY_TERRAIN_MASK
+    }
+    let (mask, _dist) = terrain_compute_mask(
+        hdr, heights, spline_hdr, knots, lut, stamps,
+        0u32, true, x, z, cliff_ny_start, cliff_ny_full,
+    )
+    mask
+}
+
+pub fn terrain_mask_at(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    splines: [Spline3D],
+    stamps: [TerrainStamp],
+    x: f32,
+    z: f32,
+    cliff_ny_start: f32 = 0.84,
+    cliff_ny_full: f32 = 0.62,
+) -> TerrainMask {
+    if !terrain_valid_heightfield(hdr, heights) || !world_finite(x) || !world_finite(z) {
+        return EMPTY_TERRAIN_MASK
+    }
+    if splines.len == 0u64 { return EMPTY_TERRAIN_MASK }
+    let has_best = false
+    let best_dist: f32 = 1.0e30
+    let best_mask = EMPTY_TERRAIN_MASK
+    let max_tunnel: f32 = 0.0
+    let max_bridge: f32 = 0.0
+    for i in 0u64..splines.len {
+        let sp = splines[i]
+        let (mask, dist) = terrain_compute_mask(
+            hdr, heights, sp.header, sp.knots, sp.lut, stamps,
+            i.to_u32(), false, x, z, cliff_ny_start, cliff_ny_full,
+        )
+        if mask.tunnel > max_tunnel { max_tunnel = mask.tunnel }
+        if mask.bridge > max_bridge { max_bridge = mask.bridge }
+        if !has_best || dist < best_dist {
+            best_dist = dist
+            best_mask = mask
+            has_best = true
+        }
+    }
+    if !has_best { return EMPTY_TERRAIN_MASK }
+    best_mask.tunnel = max_tunnel
+    best_mask.bridge = max_bridge
+    best_mask
+}
+
+priv fn terrain_gradient_normal(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    ix: u64,
+    iz: u64,
+) -> gota.math.Vec3 {
+    let nx_u = hdr.nx.to_u64()
+    let nz_u = hdr.nz.to_u64()
+    let cols = nx_u + 1u64
+    let ix_lo = if ix > 0u64 { ix - 1u64 } else { 0u64 }
+    let ix_hi = if ix < nx_u { ix + 1u64 } else { nx_u }
+    let iz_lo = if iz > 0u64 { iz - 1u64 } else { 0u64 }
+    let iz_hi = if iz < nz_u { iz + 1u64 } else { nz_u }
+    let h_xlo = heights[iz * cols + ix_lo]
+    let h_xhi = heights[iz * cols + ix_hi]
+    let h_zlo = heights[iz_lo * cols + ix]
+    let h_zhi = heights[iz_hi * cols + ix]
+    let dx = (ix_hi - ix_lo).to_f32() * hdr.cell_x
+    let dz = (iz_hi - iz_lo).to_f32() * hdr.cell_z
+    let dhdx = if dx > 0.0 { (h_xhi - h_xlo) / dx } else { 0.0 }
+    let dhdz = if dz > 0.0 { (h_zhi - h_zlo) / dz } else { 0.0 }
+    gota.math.vec3(-dhdx, 1.0, -dhdz).normalize_or(WORLD_UP)
+}
+
+priv fn terrain_blend_color(cfg: TerrainMeshConfig, mask: TerrainMask) -> gota.math.Vec3 {
+    cfg.road_rgb.scale(mask.road)
+        .add(cfg.shoulder_rgb.scale(mask.shoulder))
+        .add(cfg.cliff_rgb.scale(mask.cliff))
+        .add(cfg.grass_rgb.scale(mask.grass))
+}
+
+pub fn build_terrain_chunk_primitive(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    splines: [Spline3D],
+    stamps: [TerrainStamp],
+    ix0: u32,
+    iz0: u32,
+    ix1: u32,
+    iz1: u32,
+    cfg: TerrainMeshConfig,
+    material: i32,
+) -> gota.gltf.PrimitiveData fails { WorldError } {
+    terrain_validate_heightfield(hdr, heights)?
+    if ix0 >= ix1 || iz0 >= iz1 || ix1 > hdr.nx || iz1 > hdr.nz {
+        fail WorldError.InvalidRange
+    }
+    let prim = gota.gltf.PrimitiveData.new(material)
+    prim.color_components = 4u32
+    let cols = hdr.nx.to_u64() + 1u64
+    let uv_scale = gota.math.maxf(cfg.uv_scale, 1.0e-4)
+    let local_cols = (ix1 - ix0).to_u64() + 1u64
+    for iz in iz0.to_u64()..=iz1.to_u64() {
+        let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+        for ix in ix0.to_u64()..=ix1.to_u64() {
+            let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+            let y = heights[iz * cols + ix]
+            let normal = terrain_gradient_normal(hdr, heights, ix, iz)
+            let mask = terrain_mask_at(
+                hdr, heights, splines, stamps, x, z, cfg.cliff_ny_start, cfg.cliff_ny_full,
+            )
+            prim.positions.push(x)
+            prim.positions.push(y)
+            prim.positions.push(z)
+            prim.normals.push(normal.x)
+            prim.normals.push(normal.y)
+            prim.normals.push(normal.z)
+            prim.uvs.push(x / uv_scale)
+            prim.uvs.push(z / uv_scale)
+            if cfg.encode_mask_in_color {
+                prim.colors.push(mask.road)
+                prim.colors.push(mask.shoulder)
+                prim.colors.push(mask.cliff)
+                prim.colors.push(mask.grass)
+            } else {
+                let c = terrain_blend_color(cfg, mask)
+                prim.colors.push(c.x)
+                prim.colors.push(c.y)
+                prim.colors.push(c.z)
+                prim.colors.push(1.0)
+            }
+        }
+    }
+    let ix_cells = (ix1 - ix0).to_u64()
+    let iz_cells = (iz1 - iz0).to_u64()
+    for cz in 0u64..iz_cells {
+        for cx in 0u64..ix_cells {
+            let v00 = cz * local_cols + cx
+            let v10 = v00 + 1u64
+            let v01 = v00 + local_cols
+            let v11 = v01 + 1u64
+            prim.indices_u32.push(v00.to_u32())
+            prim.indices_u32.push(v11.to_u32())
+            prim.indices_u32.push(v10.to_u32())
+            prim.indices_u32.push(v00.to_u32())
+            prim.indices_u32.push(v01.to_u32())
+            prim.indices_u32.push(v11.to_u32())
+        }
+    }
+    let tangents = gota.gltf.compute_tangents(
+        prim.positions.view_of(),
+        prim.normals.view_of(),
+        prim.uvs.view_of(),
+        prim.indices_u32.view_of(),
+    )
+    prim.tangents = tangents
+    prim
+}
+
+pub fn build_terrain_chunk_mesh(
+    hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+    spline_hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    stamps: [TerrainStamp],
+    ix0: u32,
+    iz0: u32,
+    ix1: u32,
+    iz1: u32,
+    cfg: TerrainMeshConfig,
+    shading: f32,
+    mut mb: gota.render.MeshBuilder,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    mut idx: [u32],
+) -> bool {
+    if !terrain_valid_heightfield(hdr, heights) { return false }
+    if ix0 >= ix1 || iz0 >= iz1 || ix1 > hdr.nx || iz1 > hdr.nz { return false }
+    let cols = hdr.nx.to_u64() + 1u64
+    let uv_scale = gota.math.maxf(cfg.uv_scale, 1.0e-4)
+    let local_cols = (ix1 - ix0).to_u64() + 1u64
+    let base = mb.verts.to_u64()
+    for iz in iz0.to_u64()..=iz1.to_u64() {
+        let z = hdr.min_z + iz.to_f32() * hdr.cell_z
+        for ix in ix0.to_u64()..=ix1.to_u64() {
+            let x = hdr.min_x + ix.to_f32() * hdr.cell_x
+            let y = heights[iz * cols + ix]
+            let p = gota.math.vec3(x, y, z)
+            let normal = terrain_gradient_normal(hdr, heights, ix, iz)
+            let mask = terrain_mask_at_single(
+                hdr, heights, spline_hdr, knots, lut, stamps, x, z,
+                cfg.cliff_ny_start, cfg.cliff_ny_full,
+            )
+            let c = terrain_blend_color(cfg, mask)
+            let _vid = mb.vert_uv(
+                mut w, mut data, p, normal, c.x, c.y, c.z, shading,
+                x / uv_scale, z / uv_scale,
+            )
+            if w.overflowed || mb.overflowed { return false }
+        }
+    }
+    let ix_cells = (ix1 - ix0).to_u64()
+    let iz_cells = (iz1 - iz0).to_u64()
+    for cz in 0u64..iz_cells {
+        for cx in 0u64..ix_cells {
+            let v00 = (base + cz * local_cols + cx).to_u32()
+            let v10 = (base + cz * local_cols + cx + 1u64).to_u32()
+            let v01 = (base + (cz + 1u64) * local_cols + cx).to_u32()
+            let v11 = (base + (cz + 1u64) * local_cols + cx + 1u64).to_u32()
+            mb.tri(mut w, mut idx, v00, v11, v10)
+            if w.overflowed || mb.overflowed { return false }
+            mb.tri(mut w, mut idx, v00, v01, v11)
+            if w.overflowed || mb.overflowed { return false }
+        }
+    }
+    true
+}
