@@ -11,6 +11,9 @@ pub struct HostCli {
     pub audio: gota.audio_out.AudioBackend = .Auto
     pub frames: u64 = 0u64
     pub dump_png: str = ""
+    pub dump_every: u64 = 0u64
+    pub frames_dir: str = ""
+    pub stats_json: str = ""
     pub width: u32 = 1280u32
     pub height: u32 = 720u32
     pub vsync: bool = true
@@ -22,13 +25,102 @@ pub struct HostCli {
     pub player_name: str = ""
 }
 
+@derive(Copy, Show)
+pub struct HostBufferCaps {
+    pub cmd: u64
+    pub data: u64
+    pub idx: u64
+}
+
+pub fn validate_buffer_caps(
+    host_cmd: u64,
+    host_data: u64,
+    host_idx: u64,
+    game_cmd: u64,
+    game_data: u64,
+    game_idx: u64,
+) -> Result<(), str> {
+    if game_cmd == 0u64 {
+        return .Err("game cmd capacity export returned 0; export a non-zero game_cmd_capacity() from the game module.")
+    }
+    if game_data == 0u64 {
+        return .Err("game data capacity export returned 0; export a non-zero game_data_capacity() from the game module.")
+    }
+    if game_idx == 0u64 {
+        return .Err("game idx capacity export returned 0; export a non-zero game_idx_capacity() from the game module.")
+    }
+    if host_cmd < game_cmd {
+        return .Err("host cmd capacity $host_cmd is smaller than game export $game_cmd; allocate host buffers from the game capacity export.")
+    }
+    if host_data < game_data {
+        return .Err("host data capacity $host_data is smaller than game export $game_data; allocate host buffers from the game capacity export.")
+    }
+    if host_idx < game_idx {
+        return .Err("host idx capacity $host_idx is smaller than game export $game_idx; allocate host buffers from the game capacity export.")
+    }
+    .Ok(())
+}
+
+pub fn validate_host_buffer_caps(host: HostBufferCaps, game: HostBufferCaps) -> Result<(), str> {
+    validate_buffer_caps(host.cmd, host.data, host.idx, game.cmd, game.data, game.idx)
+}
+
+pub fn should_dump_frame(cli: HostCli, frame_idx: u64) -> bool {
+    if cli.dump_every == 0u64 || frame_idx == 0u64 {
+        return false
+    }
+    (frame_idx % cli.dump_every) == 0u64
+}
+
+priv fn format_json_number(v: f64) -> str {
+    let safe = if v == v && v > -1.0e12 && v < 1.0e12 { v } else { 0.0 }
+    let scaled = std.f64.round(safe * 1000.0).to_i64()
+    let neg = scaled < 0i64
+    let mag = if neg { (-scaled).to_u64() } else { scaled.to_u64() }
+    let whole = mag / 1000u64
+    let frac = mag % 1000u64
+    let frac_text = if frac < 10u64 {
+        "00$frac"
+    } else if frac < 100u64 {
+        "0$frac"
+    } else {
+        "$frac"
+    }
+    if neg {
+        "-$whole.$frac_text"
+    } else {
+        "$whole.$frac_text"
+    }
+}
+
+pub fn format_frame_stats_json(
+    frame_idx: u64,
+    elapsed_ms: f64,
+    fps: f64,
+    width: u32,
+    height: u32,
+) -> str {
+    let out = "{\"frame\":"
+    std.text.push_u64(mut out, frame_idx)
+    out.push(",\"elapsed_ms\":")
+    out.push(format_json_number(elapsed_ms))
+    out.push(",\"fps\":")
+    out.push(format_json_number(fps))
+    out.push(",\"width\":")
+    std.text.push_u64(mut out, width.to_u64())
+    out.push(",\"height\":")
+    std.text.push_u64(mut out, height.to_u64())
+    out.push("}")
+    out
+}
+
 pub struct HostCliExt {
     pub cli: HostCli
     pub extra_args: Vec<str>
 }
 
 pub fn HostCli.usage(bin_name: str) -> str {
-    "Usage: $bin_name [--display auto|wayland|x11|win32|headless] [--windowed|--borderless|--fullscreen|--mode windowed|borderless|fullscreen] [--audio auto|pulse|alsa|wasapi|null] [--width N] [--height N] [--frames N] [--dump-png PATH] [--assets DIR] [--vsync|--no-vsync] [--host] [--join CODE] [--port N] [--name NAME]\n"
+    "Usage: $bin_name [--display auto|wayland|x11|win32|headless] [--windowed|--borderless|--fullscreen|--mode windowed|borderless|fullscreen] [--audio auto|pulse|alsa|wasapi|null] [--width N] [--height N] [--frames N] [--dump-png PATH] [--dump-every K] [--frames-dir DIR] [--stats-json PATH] [--assets DIR] [--vsync|--no-vsync] [--host] [--join CODE] [--port N] [--name NAME]\n"
 }
 
 pub fn HostCli.startup_invite(cli: HostCli) -> str {
@@ -47,6 +139,9 @@ priv fn parse_host_cli_inner(args: [str], allow_extra: bool) -> HostCliExt fails
     let audio = gota.audio_out.AudioBackend.Auto
     let frames: u64 = 0u64
     let dump_png = ""
+    let dump_every: u64 = 0u64
+    let frames_dir = ""
+    let stats_json = ""
     let width: u32 = 1280u32
     let height: u32 = 720u32
     let vsync = true
@@ -108,6 +203,28 @@ priv fn parse_host_cli_inner(args: [str], allow_extra: bool) -> HostCliExt fails
                 fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
             }
             dump_png = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--dump-every" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
+            let k = std.num.parse_u64(args[i + 1u64])?
+            if k == 0u64 {
+                fail HostUtilError { message: "Invalid value '0' for --dump-every. Pass a positive frame interval." }
+            }
+            dump_every = k
+            i += 2u64
+        } else if a == "--frames-dir" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
+            frames_dir = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--stats-json" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
+            stats_json = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--width" {
             if i + 1u64 >= args.len {
@@ -175,6 +292,9 @@ priv fn parse_host_cli_inner(args: [str], allow_extra: bool) -> HostCliExt fails
             audio
             frames
             dump_png: move dump_png
+            dump_every
+            frames_dir: move frames_dir
+            stats_json: move stats_json
             width
             height
             vsync

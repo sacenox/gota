@@ -70,6 +70,35 @@ pub fn validate_shader_hooks_2d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.
     let p_pc = ctx.gl.link_program(FULLSCREEN_VS, pc_fs)?
     ctx.gl.delete_program(p_pc)
 }
+pub fn load_and_validate_shader_hooks_3d(dir: str) -> Result<ShaderHooks, str> needs { std.sys.Fs, std.Unsafe, gota.gl.GlSys } {
+    let hooks = try {
+        ShaderHooks.load_dir(dir)?
+    } catch {
+        std.sys.IoError { path, kind } => return .Err("shader hook IO '$path': $kind")
+        std.Malformed { .. } => return .Err("shader hook file in '$dir' holds invalid UTF-8")
+    }
+    try {
+        validate_shader_hooks_3d(hooks)?
+    } catch {
+        e => return .Err("shader hook validation failed for '$dir': ${format_gl_error(e)}")
+    }
+    .Ok(hooks)
+}
+
+pub fn load_and_validate_shader_hooks_2d(dir: str) -> Result<ShaderHooks, str> needs { std.sys.Fs, std.Unsafe, gota.gl.GlSys } {
+    let hooks = try {
+        ShaderHooks.load_dir(dir)?
+    } catch {
+        std.sys.IoError { path, kind } => return .Err("shader hook IO '$path': $kind")
+        std.Malformed { .. } => return .Err("shader hook file in '$dir' holds invalid UTF-8")
+    }
+    try {
+        validate_shader_hooks_2d(hooks)?
+    } catch {
+        e => return .Err("shader hook validation failed for '$dir': ${format_gl_error(e)}")
+    }
+    .Ok(hooks)
+}
 
 priv const DEFAULT_WORLD_CUSTOM_HOOK: str = "
 bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec4 color, vec3 emissive, float time, out vec4 result) {

@@ -1,6 +1,8 @@
 namespace gota.vfx
 
-pub const MAX_PARTICLES: u64 = 256
+pub const MAX_PARTICLES: u64 = 512
+pub const MAX_PARTICLE_QUADS: u64 = 512
+pub const MAX_PARTICLE_INDICES: u64 = 3072
 
 @repr(C)
 @derive(Copy)
@@ -26,6 +28,9 @@ pub struct Particle {
     pub lifetime: f32
     pub billboard: bool
     pub alive: bool
+    pub emissive_scale: f32
+    pub soft_sprite: bool
+    pub tex_id: u32
 }
 
 pub const DEAD_PARTICLE: Particle = Particle {
@@ -50,12 +55,15 @@ pub const DEAD_PARTICLE: Particle = Particle {
     lifetime: 0.0
     billboard: true
     alive: false
+    emissive_scale: 1.0
+    soft_sprite: false
+    tex_id: 0u32
 }
 
 @repr(C)
 @derive(Copy)
 pub struct ParticlePool {
-    pub items: [Particle; 256]
+    pub items: [Particle; 512]
     pub cursor: u32
     pub alive_count: u32
     pub rng: u32
@@ -63,10 +71,12 @@ pub struct ParticlePool {
     pub em_g: f32
     pub em_b: f32
     pub additive: bool
+    pub soft_sprite: bool
+    pub tex_id: u32
 }
 
 pub const EMPTY_PARTICLE_POOL: ParticlePool = ParticlePool {
-    items: [DEAD_PARTICLE; 256]
+    items: [DEAD_PARTICLE; 512]
     cursor: 0
     alive_count: 0
     rng: 0x243F_6A88u32
@@ -74,10 +84,16 @@ pub const EMPTY_PARTICLE_POOL: ParticlePool = ParticlePool {
     em_g: 0.0
     em_b: 0.0
     additive: false
+    soft_sprite: false
+    tex_id: 0u32
 }
 
 pub fn ParticlePool.new() -> ParticlePool {
     EMPTY_PARTICLE_POOL
+}
+
+pub fn ParticlePool.capacity() -> u64 {
+    MAX_PARTICLES
 }
 
 pub fn ParticlePool.set_additive(mut pool: ParticlePool, additive: bool) {
@@ -88,6 +104,14 @@ pub fn ParticlePool.set_emissive(mut pool: ParticlePool, r: f32, g: f32, b: f32)
     pool.em_r = sanitize_em(r)
     pool.em_g = sanitize_em(g)
     pool.em_b = sanitize_em(b)
+}
+
+pub fn ParticlePool.set_soft_sprite(mut pool: ParticlePool, soft_sprite: bool) {
+    pool.soft_sprite = soft_sprite
+}
+
+pub fn ParticlePool.set_tex_id(mut pool: ParticlePool, tex_id: u32) {
+    pool.tex_id = tex_id
 }
 
 pub fn ParticlePool.clear(mut pool: ParticlePool) {
@@ -109,18 +133,25 @@ priv fn ParticlePool.next_unit(mut pool: ParticlePool) -> f32 {
 }
 
 pub fn ParticlePool.spawn(mut pool: ParticlePool, p: Particle) {
+    let q = p
+    if q.tex_id == 0u32 {
+        q.tex_id = pool.tex_id
+    }
+    if pool.soft_sprite {
+        q.soft_sprite = true
+    }
     let slot = pool.cursor.to_u64() % MAX_PARTICLES
     for step in 0u64..MAX_PARTICLES {
         let idx = (slot + step) % MAX_PARTICLES
         if !pool.items[idx].alive {
-            pool.items[idx] = p
+            pool.items[idx] = q
             pool.items[idx].alive = true
             pool.cursor = ((idx + 1) % MAX_PARTICLES).to_u32()
             pool.alive_count += 1
             return
         }
     }
-    pool.items[slot] = p
+    pool.items[slot] = q
     pool.items[slot].alive = true
     pool.cursor = ((slot + 1) % MAX_PARTICLES).to_u32()
 }
@@ -189,6 +220,9 @@ pub fn ParticlePool.spawn_burst_uv(
             lifetime: gota.math.maxf(life, 0.02)
             billboard
             alive: true
+            emissive_scale: 1.0
+            soft_sprite: false
+            tex_id: 0u32
         })
     }
 }
@@ -241,6 +275,143 @@ pub fn ParticlePool.step(mut pool: ParticlePool, dt: f32) -> u32 {
     alive
 }
 
+priv fn particle_tex_id(p: Particle, default_tex_id: u32) -> u32 {
+    if p.tex_id > 0u32 { p.tex_id } else { default_tex_id }
+}
+
+priv fn particle_is_soft(p: Particle, default_soft: bool, default_tex_id: u32) -> bool {
+    p.soft_sprite || default_soft || particle_tex_id(p, default_tex_id) > 0u32
+}
+
+priv fn particle_uvs(p: Particle, soft: bool) -> (f32, f32, f32, f32) {
+    let has_range = p.u0 != p.u1 || p.v0 != p.v1
+    if !has_range && soft {
+        (0.0, 0.0, 1.0, 1.0)
+    } else if has_range {
+        (p.u0, p.v0, p.u1, p.v1)
+    } else {
+        (0.0, 0.0, 1.0, 1.0)
+    }
+}
+
+priv fn emit_particle_quad(
+    p: Particle,
+    default_soft: bool,
+    default_tex_id: u32,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mut mb: gota.render.MeshBuilder,
+) -> bool {
+    if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+        return false
+    }
+    let t = gota.math.clampf(p.age / gota.math.maxf(p.lifetime, 1.0e-5), 0.0, 1.0)
+    let size = gota.math.lerpf(p.start_size, p.end_size, t)
+    if size <= 1.0e-4 { return false }
+    let em_scale = sanitize_em(p.emissive_scale)
+    let alpha = p.a * (1.0 - t * t) * em_scale
+    if alpha <= 0.002 { return false }
+    let soft = particle_is_soft(p, default_soft, default_tex_id)
+    let (u0, v0, u1, v1) = particle_uvs(p, soft)
+
+    let world_up = gota.math.vec3(0.0, 1.0, 0.0)
+    let to_cam = cam_pos.sub(p.pos).normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+    let ref_u = if gota.math.absf(to_cam.dot(world_up)) > 0.96 {
+        gota.math.vec3(1.0, 0.0, 0.0)
+    } else {
+        world_up
+    }
+    let right0 = ref_u.cross(to_cam).normalize()
+    let up0 = to_cam.cross(right0).normalize()
+    let ca = gota.math.cosf(p.angle)
+    let sa = gota.math.sinf(p.angle)
+    let rx = if p.billboard {
+        right0.scale(ca).add(up0.scale(sa))
+    } else {
+        let q = gota.math.quat_axis_angle(p.tumble_axis.x, p.tumble_axis.y, p.tumble_axis.z, p.angle)
+        gota.math.quat_rotate(q, right0)
+    }
+    let ry = if p.billboard {
+        up0.scale(ca).sub(right0.scale(sa))
+    } else {
+        let q = gota.math.quat_axis_angle(p.tumble_axis.x, p.tumble_axis.y, p.tumble_axis.z, p.angle)
+        gota.math.quat_rotate(q, up0)
+    }
+    let n = rx.cross(ry).normalize_or(to_cam)
+    let hx = rx.scale(size * 0.5)
+    let hy = ry.scale(size * 0.5)
+    let p0 = p.pos.sub(hx).sub(hy)
+    let p1 = p.pos.add(hx).sub(hy)
+    let p2 = p.pos.add(hx).add(hy)
+    let p3 = p.pos.sub(hx).add(hy)
+    mb.quad_uv(mut w, mut data, mut idx, p0, p1, p2, p3, n, p.r, p.g, p.b, alpha, u0, v0, u1, v1)
+    true
+}
+
+priv fn emit_particles_with(
+    items: [Particle],
+    default_soft: bool,
+    default_tex_id: u32,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+    flags: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
+) -> u32 {
+    if items.len == 0u64 { return 0 }
+    let tex_ids: [u32; 512] = [0u32; 512]
+    let tex_count: u64 = 0
+    for i in 0u64..items.len {
+        let p = items[i]
+        if !p.alive { continue }
+        let id = particle_tex_id(p, default_tex_id)
+        let seen = false
+        for j in 0u64..tex_count {
+            if tex_ids[j] == id { seen = true }
+        }
+        if !seen && tex_count < MAX_PARTICLES {
+            tex_ids[tex_count] = id
+            tex_count += 1
+        }
+    }
+    let emitted: u32 = 0
+    for g in 0u64..tex_count {
+        let group_tex = tex_ids[g]
+        let mb = gota.render.MeshBuilder.begin(w)
+        let group_emitted: u32 = 0
+        for i in 0u64..items.len {
+            let p = items[i]
+            if !p.alive { continue }
+            if particle_tex_id(p, default_tex_id) != group_tex { continue }
+            if !emit_particle_quad(p, default_soft, default_tex_id, mut w, mut data, mut idx, cam_pos, mut mb) {
+                if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
+                    break
+                }
+                continue
+            }
+            group_emitted += 1
+        }
+        if group_emitted == 0 { continue }
+        mb.finish_uv(mut w, mut cmd, mesh_id)
+        if group_tex > 0u32 {
+            w.emit_world_bind_tex(mut cmd, group_tex)
+        }
+        w.emit_draw_mesh(
+            mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
+            1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
+        )
+        emitted += group_emitted
+    }
+    emitted
+}
+
 priv fn ParticlePool.emit_mesh_with(
     pool: ParticlePool,
     mut w: gota.render.CmdWriter,
@@ -255,60 +426,10 @@ priv fn ParticlePool.emit_mesh_with(
     em_b: f32,
 ) -> u32 {
     if pool.alive_count == 0 { return 0 }
-    let mb = gota.render.MeshBuilder.begin(w)
-    let emitted: u32 = 0
-    let world_up = gota.math.vec3(0.0, 1.0, 0.0)
-    for i in 0u64..MAX_PARTICLES {
-        let p = pool.items[i]
-        if !p.alive { continue }
-        if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
-            break
-        }
-        let t = gota.math.clampf(p.age / gota.math.maxf(p.lifetime, 1.0e-5), 0.0, 1.0)
-        let size = gota.math.lerpf(p.start_size, p.end_size, t)
-        if size <= 1.0e-4 { continue }
-        let alpha = p.a * (1.0 - t * t)
-        if alpha <= 0.002 { continue }
-
-        let to_cam = cam_pos.sub(p.pos).normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
-        let ref_u = if gota.math.absf(to_cam.dot(world_up)) > 0.96 {
-            gota.math.vec3(1.0, 0.0, 0.0)
-        } else {
-            world_up
-        }
-        let right0 = ref_u.cross(to_cam).normalize()
-        let up0 = to_cam.cross(right0).normalize()
-        let ca = gota.math.cosf(p.angle)
-        let sa = gota.math.sinf(p.angle)
-        let rx = if p.billboard {
-            right0.scale(ca).add(up0.scale(sa))
-        } else {
-            let q = gota.math.quat_axis_angle(p.tumble_axis.x, p.tumble_axis.y, p.tumble_axis.z, p.angle)
-            gota.math.quat_rotate(q, right0)
-        }
-        let ry = if p.billboard {
-            up0.scale(ca).sub(right0.scale(sa))
-        } else {
-            let q = gota.math.quat_axis_angle(p.tumble_axis.x, p.tumble_axis.y, p.tumble_axis.z, p.angle)
-            gota.math.quat_rotate(q, up0)
-        }
-        let n = rx.cross(ry).normalize_or(to_cam)
-        let hx = rx.scale(size * 0.5)
-        let hy = ry.scale(size * 0.5)
-        let p0 = p.pos.sub(hx).sub(hy)
-        let p1 = p.pos.add(hx).sub(hy)
-        let p2 = p.pos.add(hx).add(hy)
-        let p3 = p.pos.sub(hx).add(hy)
-        mb.quad_uv(mut w, mut data, mut idx, p0, p1, p2, p3, n, p.r, p.g, p.b, alpha, p.u0, p.v0, p.u1, p.v1)
-        emitted += 1
-    }
-    if emitted == 0 { return 0 }
-    mb.finish_uv(mut w, mut cmd, mesh_id)
-    w.emit_draw_mesh(
-        mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
-        1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
+    emit_particles_with(
+        pool.items, pool.soft_sprite, pool.tex_id,
+        mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id, flags, em_r, em_g, em_b,
     )
-    emitted
 }
 
 pub fn ParticlePool.emit_mesh(
@@ -339,6 +460,68 @@ pub fn ParticlePool.emit_additive(
     em_b: f32,
 ) -> u32 {
     pool.emit_mesh_with(
+        mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id,
+        vfx_blend_flags(true), em_r, em_g, em_b,
+    )
+}
+
+pub fn ParticlePool.emit_into(
+    pool: ParticlePool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+) -> u32 {
+    pool.emit_mesh(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id)
+}
+
+pub fn ParticlePool.emit_additive_into(
+    pool: ParticlePool,
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
+) -> u32 {
+    pool.emit_additive(mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id, em_r, em_g, em_b)
+}
+
+pub fn emit_into(
+    particles: [Particle],
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+) -> u32 {
+    emit_particles_with(
+        particles, false, 0u32,
+        mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id,
+        vfx_blend_flags(false), 0.0, 0.0, 0.0,
+    )
+}
+
+pub fn emit_additive_into(
+    particles: [Particle],
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+    cam_pos: gota.math.Vec3,
+    mesh_id: u32,
+    em_r: f32,
+    em_g: f32,
+    em_b: f32,
+) -> u32 {
+    emit_particles_with(
+        particles, false, 0u32,
         mut w, mut cmd, mut data, mut idx, cam_pos, mesh_id,
         vfx_blend_flags(true), em_r, em_g, em_b,
     )

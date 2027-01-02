@@ -308,3 +308,227 @@ test "vfx pools default to alpha blend and zero emissive, and emit FLAG_ADDITIVE
     particles.clear()
     assert particles.additive
 }
+
+priv fn find_world_bind_tex(cmd: [u32], cmd_len: u64) -> Option<u32> {
+    let i: u64 = 0
+    while i + 1 < cmd_len {
+        let op = cmd[i]
+        let argc = cmd[i + 1].to_u64()
+        if op == gota.render.CMD_WORLD_BIND_TEX && argc >= 1 && i + 3 <= cmd_len {
+            return .Some(cmd[i + 2])
+        }
+        i += 2 + argc
+    }
+    .None
+}
+
+test "particle pool supports 512-particle scratch capacity and emits beyond 256 quads" {
+    assert MAX_PARTICLES == 512u64
+    assert MAX_PARTICLE_QUADS >= 512u64
+    assert MAX_PARTICLE_INDICES >= 3072u64
+    assert ParticlePool.capacity() == 512u64
+
+    let pool = ParticlePool.new()
+    let p = DEAD_PARTICLE
+    p.pos = gota.math.vec3(0.0, 1.0, 0.0)
+    p.start_size = 0.2
+    p.end_size = 0.1
+    p.lifetime = 5.0
+    for _ in 0u64..300u64 {
+        pool.spawn(p)
+    }
+    assert pool.alive_count == 300u32
+
+    let cmd = [0u32; 512]
+    let data = [0.0f32; 16384]
+    let idx = [0u32; 2048]
+    let w = gota.render.CmdWriter.new()
+    let emitted = pool.emit_mesh(mut w, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 70)
+    assert emitted == 300u32
+    assert cmd[0] == gota.render.CMD_UPLOAD_MESH
+    assert cmd[1] == 6u32
+    assert cmd[2] == 70u32
+    assert cmd[3] == 1200u32
+    assert cmd[4] == 1800u32
+
+    let full = ParticlePool.new()
+    for i in 0u32..512u32 {
+        let q = p
+        q.r = (i % 7u32).to_f32() * 0.1
+        full.spawn(q)
+    }
+    assert full.alive_count == 512u32
+    full.clear()
+    assert full.alive_count == 0u32
+}
+
+test "per-particle emissive_scale scales emitted vertex alpha and preserves legacy defaults" {
+    assert DEAD_PARTICLE.emissive_scale == 1.0
+    assert !DEAD_PARTICLE.soft_sprite
+    assert DEAD_PARTICLE.tex_id == 0u32
+
+    let pool = ParticlePool.new()
+    let bright = DEAD_PARTICLE
+    bright.pos = gota.math.vec3(-0.5, 1.0, 0.0)
+    bright.start_size = 0.4
+    bright.end_size = 0.4
+    bright.lifetime = 2.0
+    bright.a = 0.8
+    bright.emissive_scale = 1.0
+    pool.spawn(bright)
+
+    let dim = bright
+    dim.pos = gota.math.vec3(0.5, 1.0, 0.0)
+    dim.emissive_scale = 0.25
+    pool.spawn(dim)
+
+    let zero = bright
+    zero.pos = gota.math.vec3(1.5, 1.0, 0.0)
+    zero.emissive_scale = 0.0
+    pool.spawn(zero)
+
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 1024]
+    let idx = [0u32; 64]
+    let w = gota.render.CmdWriter.new()
+    let emitted = pool.emit_additive(mut w, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 71, 2.0, 1.0, 0.5)
+    assert emitted == 2u32
+    let bright_alpha = data[9u64]
+    let dim_alpha = data[48u64 + 9u64]
+    assert gota.math.absf(bright_alpha - 0.8) < 0.001
+    assert gota.math.absf(dim_alpha - 0.2) < 0.001
+
+    let w_alias = gota.render.CmdWriter.new()
+    assert pool.emit_additive_into(mut w_alias, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 72, 1.0, 2.0, 3.0) == 2u32
+    let .Some((af, ao)) = find_draw_mesh(cmd, w_alias.cmd_len, 72) else { assert false; return }
+    assert (af & gota.render.FLAG_ADDITIVE) != 0u32
+    assert data[ao + 20u64] == 1.0 && data[ao + 21u64] == 2.0 && data[ao + 22u64] == 3.0
+}
+
+test "soft sprites and textured particles emit full quad uvs and world texture binding" {
+    let pool = ParticlePool.new()
+    pool.set_soft_sprite(true)
+    pool.set_tex_id(9u32)
+    let p = DEAD_PARTICLE
+    p.pos = gota.math.vec3(0.0, 1.0, 0.0)
+    p.start_size = 0.5
+    p.end_size = 0.5
+    p.lifetime = 1.0
+    p.u0 = 0.0
+    p.v0 = 0.0
+    p.u1 = 0.0
+    p.v1 = 0.0
+    pool.spawn(p)
+    assert pool.items[0].soft_sprite
+    assert pool.items[0].tex_id == 9u32
+
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 256]
+    let idx = [0u32; 64]
+    let w = gota.render.CmdWriter.new()
+    assert pool.emit_into(mut w, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 73) == 1u32
+    assert data[10] == 0.0 && data[11] == 0.0
+    assert data[22] == 1.0 && data[23] == 0.0
+    assert data[34] == 1.0 && data[35] == 1.0
+    assert data[46] == 0.0 && data[47] == 1.0
+    assert find_world_bind_tex(cmd, w.cmd_len) is .Some(9u32)
+
+    let multi = ParticlePool.new()
+    let a = DEAD_PARTICLE
+    a.pos = gota.math.vec3(-0.5, 1.0, 0.0)
+    a.start_size = 0.3
+    a.end_size = 0.3
+    a.lifetime = 1.0
+    a.tex_id = 3u32
+    multi.spawn(a)
+    let b = a
+    b.pos = gota.math.vec3(0.5, 1.0, 0.0)
+    b.tex_id = 4u32
+    multi.spawn(b)
+    let w_multi = gota.render.CmdWriter.new()
+    let emitted = multi.emit_mesh(mut w_multi, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 74)
+    assert emitted == 2u32
+    let .Some(first_tex) = find_world_bind_tex(cmd, w_multi.cmd_len) else { assert false; return }
+    assert first_tex == 3u32
+}
+
+test "ribbon trail supports configurable taper, min width, distance fade, and texture binding" {
+    let trail = RibbonTrail.new(0.05)
+    trail.set_tex_id(11u32)
+    trail.set_soft_sprite(true)
+    trail.set_min_width(0.5)
+    trail.set_taper(0.0, 0.0)
+    trail.set_distance_fade(2.1, 3.0)
+    assert trail.tex_id == 11u32
+    assert trail.soft_sprite
+    assert trail.min_width == 0.5
+
+    assert trail.push_point_taper(gota.math.vec3(0.0, 0.0, 0.0), gota.math.vec3(0.0, 1.0, 0.0), 0.2, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    assert trail.push_point_taper(gota.math.vec3(1.0, 0.0, 0.0), gota.math.vec3(0.0, 1.0, 0.0), 0.2, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5)
+    assert trail.push_point_taper(gota.math.vec3(2.0, 0.0, 0.0), gota.math.vec3(0.0, 1.0, 0.0), 0.2, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    assert trail.points[1].alpha_taper == 0.5
+
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 1024]
+    let idx = [0u32; 64]
+    let w = gota.render.CmdWriter.new()
+    let cam = gota.math.vec3(0.0, 2.0, 0.0)
+    assert trail.emit_mesh(mut w, mut cmd, mut data, mut idx, cam, 80) == 2u32
+    let dx = data[12u64] - data[0u64]
+    let dy = data[13u64] - data[1u64]
+    let dz = data[14u64] - data[2u64]
+    let width0 = gota.math.sqrtf(dx * dx + dy * dy + dz * dz)
+    assert gota.math.absf(width0 - 0.5) < 0.001
+    let mid_alpha = data[24u64 + 9u64]
+    let far_alpha = data[48u64 + 9u64]
+    assert mid_alpha > far_alpha
+    assert far_alpha < 0.1
+    assert find_world_bind_tex(cmd, w.cmd_len) is .Some(11u32)
+
+    let fading = RibbonTrail.new(0.05)
+    fading.set_taper(0.0, 0.0)
+    let _ = fading.push_point(gota.math.vec3(0.0, 0.0, 0.0), 0.2, 2.0, 1.0, 1.0, 1.0, 1.0)
+    let _ = fading.push_point(gota.math.vec3(1.0, 0.0, 0.0), 0.2, 2.0, 1.0, 1.0, 1.0, 1.0)
+    let _ = fading.push_point(gota.math.vec3(2.0, 0.0, 0.0), 0.2, 2.0, 1.0, 1.0, 1.0, 1.0)
+    let data_clear = [0.0f32; 1024]
+    let idx_clear = [0u32; 64]
+    let w_clear = gota.render.CmdWriter.new()
+    assert fading.emit_mesh(mut w_clear, mut cmd, mut data_clear, mut idx_clear, cam, 81) == 2u32
+    assert data_clear[48u64 + 9u64] > 0.9
+    trail.clear()
+    assert trail.count == 0u32
+}
+
+test "caller-slice emit helpers accept arbitrary particle storage beyond the pool" {
+    let a = DEAD_PARTICLE
+    a.pos = gota.math.vec3(-1.0, 0.0, 0.0)
+    a.start_size = 0.4
+    a.end_size = 0.4
+    a.lifetime = 2.0
+    a.alive = true
+    a.emissive_scale = 1.0
+    let b = DEAD_PARTICLE
+    b.pos = gota.math.vec3(0.0, 0.0, 0.0)
+    b.start_size = 0.4
+    b.end_size = 0.4
+    b.lifetime = 2.0
+    b.alive = true
+    b.emissive_scale = 1.0
+    b.soft_sprite = true
+    b.tex_id = 5u32
+    let items: [Particle; 3] = [a, b, DEAD_PARTICLE]
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 512]
+    let idx = [0u32; 64]
+    let w = gota.render.CmdWriter.new()
+    let emitted = emit_into(items, mut w, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 0.0, 4.0), 90)
+    assert emitted == 2u32
+    assert find_world_bind_tex(cmd, w.cmd_len) is .Some(5u32)
+
+    let w2 = gota.render.CmdWriter.new()
+    let emitted2 = emit_additive_into(items, mut w2, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 0.0, 4.0), 91, 2.0, 3.0, 4.0)
+    assert emitted2 == 2u32
+    let .Some((f, off)) = find_draw_mesh(cmd, w2.cmd_len, 91) else { assert false; return }
+    assert (f & gota.render.FLAG_ADDITIVE) != 0u32
+    assert data[off + 20u64] == 2.0 && data[off + 21u64] == 3.0 && data[off + 22u64] == 4.0
+}

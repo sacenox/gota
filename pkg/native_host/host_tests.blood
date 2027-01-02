@@ -1688,3 +1688,167 @@ test "parse_host_cli_ext collects custom game flags alongside host flags while p
     }
     assert bad_host_val
 }
+
+test "validate_buffer_caps accepts matching or larger host capacities and rejects zero or undersized buffers" {
+    assert validate_buffer_caps(100u64, 200u64, 300u64, 100u64, 200u64, 300u64).is_ok()
+    assert validate_buffer_caps(150u64, 300u64, 600u64, 100u64, 200u64, 300u64).is_ok()
+
+    let host_caps = HostBufferCaps { cmd: 100u64, data: 200u64, idx: 300u64 }
+    let game_caps = HostBufferCaps { cmd: 100u64, data: 200u64, idx: 300u64 }
+    assert validate_host_buffer_caps(host_caps, game_caps).is_ok()
+
+    let zero_cmd = match validate_buffer_caps(100u64, 200u64, 300u64, 0u64, 200u64, 300u64) {
+        .Err(msg) => msg.contains("cmd") && msg.contains("0")
+        .Ok(_) => false
+    }
+    assert zero_cmd
+    let zero_data = match validate_buffer_caps(100u64, 200u64, 300u64, 100u64, 0u64, 300u64) {
+        .Err(msg) => msg.contains("data") && msg.contains("0")
+        .Ok(_) => false
+    }
+    assert zero_data
+    let zero_idx = match validate_buffer_caps(100u64, 200u64, 300u64, 100u64, 200u64, 0u64) {
+        .Err(msg) => msg.contains("idx") && msg.contains("0")
+        .Ok(_) => false
+    }
+    assert zero_idx
+
+    let small_cmd = match validate_buffer_caps(99u64, 200u64, 300u64, 100u64, 200u64, 300u64) {
+        .Err(msg) => msg.contains("host cmd") && msg.contains("99") && msg.contains("100")
+        .Ok(_) => false
+    }
+    assert small_cmd
+    let small_data = match validate_buffer_caps(100u64, 199u64, 300u64, 100u64, 200u64, 300u64) {
+        .Err(msg) => msg.contains("host data") && msg.contains("199") && msg.contains("200")
+        .Ok(_) => false
+    }
+    assert small_data
+    let small_idx = match validate_buffer_caps(100u64, 200u64, 299u64, 100u64, 200u64, 300u64) {
+        .Err(msg) => msg.contains("host idx") && msg.contains("299") && msg.contains("300")
+        .Ok(_) => false
+    }
+    assert small_idx
+}
+
+test "HostCli parses sequence capture flags, should_dump_frame cadence, and frame stats json" {
+    let defaults = HostCli.parse([])?
+    assert defaults.dump_every == 0u64
+    assert defaults.frames_dir.len() == 0u64
+    assert defaults.stats_json.len() == 0u64
+    assert !should_dump_frame(defaults, 5u64)
+    assert HostCli.usage("demo").contains("--dump-every")
+    assert HostCli.usage("demo").contains("--frames-dir")
+    assert HostCli.usage("demo").contains("--stats-json")
+
+    let cli = HostCli.parse([
+        "--display", "headless",
+        "--frames", "120",
+        "--dump-every", "30",
+        "--frames-dir", "build/seq",
+        "--stats-json", "build/seq/stats.json",
+    ])?
+    assert cli.frames == 120u64
+    assert cli.dump_every == 30u64
+    assert cli.frames_dir == "build/seq"
+    assert cli.stats_json == "build/seq/stats.json"
+    assert !cli.vsync
+    assert !should_dump_frame(cli, 0u64)
+    assert !should_dump_frame(cli, 1u64)
+    assert !should_dump_frame(cli, 29u64)
+    assert should_dump_frame(cli, 30u64)
+    assert should_dump_frame(cli, 60u64)
+    assert should_dump_frame(cli, 120u64)
+    assert !should_dump_frame(cli, 121u64)
+
+    let ext = parse_host_cli_ext(["--dump-every", "2", "--frames-dir", "shots", "--stats-json", "s.json", "--view", "hill", "--display", "headless"])?
+    assert ext.cli.dump_every == 2u64
+    assert ext.cli.frames_dir == "shots"
+    assert ext.cli.stats_json == "s.json"
+    assert ext.extra_args.len() == 2u64
+
+    let zero_every = match (try parse_host_cli(["--dump-every", "0"])) {
+        .Err(HostUtilError { message }) => message.contains("--dump-every")
+        .Ok(_) => false
+    }
+    assert zero_every
+    let missing_dir = match (try parse_host_cli(["--frames-dir"])) {
+        .Err(HostUtilError { message }) => message.contains("--frames-dir")
+        .Ok(_) => false
+    }
+    assert missing_dir
+    let missing_stats = match (try parse_host_cli(["--stats-json"])) {
+        .Err(HostUtilError { message }) => message.contains("--stats-json")
+        .Ok(_) => false
+    }
+    assert missing_stats
+    let bad_every = match (try parse_host_cli(["--dump-every", "abc"])) {
+        .Err(HostUtilError { .. }) => true
+        .Ok(_) => false
+    }
+    assert bad_every
+
+    let stats = format_frame_stats_json(7u64, 16.6667, 60.0, 1280u32, 720u32)
+    assert stats.contains("\"frame\":7")
+    assert stats.contains("\"elapsed_ms\":16.667")
+    assert stats.contains("\"fps\":60.000")
+    assert stats.contains("\"width\":1280")
+    assert stats.contains("\"height\":720")
+    let z = 0.0f32
+    let nan64 = (z / z).to_f64()
+    let safe = format_frame_stats_json(0u64, nan64, -1.5, 1u32, 2u32)
+    assert safe.contains("\"elapsed_ms\":0.000")
+    assert safe.contains("\"fps\":-1.500")
+}
+
+test "load_and_validate_shader_hooks_3d and 2d load valid dirs and return structured errors for broken hooks" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("gota_hook_boot_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let ok3d = match load_and_validate_shader_hooks_3d(dir) {
+            .Ok(hooks) => hooks.world_custom_fs.len() == 0u64
+            .Err(_) => false
+        }
+        assert ok3d
+        let ok2d = match load_and_validate_shader_hooks_2d(dir) {
+            .Ok(hooks) => hooks.sprite2d_custom_fs.len() == 0u64
+            .Err(_) => false
+        }
+        assert ok2d
+
+        let valid_dir = std.path.join(dir, "valid")
+        std.sys.Fs.make_dir_all(valid_dir)?
+        std.sys.write_text(
+            std.path.join(valid_dir, "post_process.glsl"),
+            "vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { return color * 0.9; }\n",
+        )?
+        let valid_3d = match load_and_validate_shader_hooks_3d(valid_dir) {
+            .Ok(hooks) => hooks.post_process_fs.contains("evalPostProcess")
+            .Err(_) => false
+        }
+        assert valid_3d
+
+        let bad_dir = std.path.join(dir, "bad")
+        std.sys.Fs.make_dir_all(bad_dir)?
+        std.sys.write_text(
+            std.path.join(bad_dir, "world_custom.glsl"),
+            "bool evalCustomWorldShading( { broken_syntax",
+        )?
+        std.sys.write_text(
+            std.path.join(bad_dir, "sprite2d_custom.glsl"),
+            "vec4 evalCustomSprite2D( { broken_syntax",
+        )?
+        let err3d = match load_and_validate_shader_hooks_3d(bad_dir) {
+            .Err(msg) => msg.contains("shader hook validation failed") && msg.contains("compile")
+            .Ok(_) => false
+        }
+        assert err3d
+        let err2d = match load_and_validate_shader_hooks_2d(bad_dir) {
+            .Err(msg) => msg.contains("shader hook validation failed") && msg.contains("compile")
+            .Ok(_) => false
+        }
+        assert err2d
+    }
+}

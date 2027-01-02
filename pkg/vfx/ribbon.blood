@@ -14,6 +14,8 @@ pub struct RibbonPoint {
     pub g: f32
     pub b: f32
     pub a: f32
+    pub width_taper: f32
+    pub alpha_taper: f32
 }
 
 pub const EMPTY_RIBBON_POINT: RibbonPoint = RibbonPoint {
@@ -26,6 +28,8 @@ pub const EMPTY_RIBBON_POINT: RibbonPoint = RibbonPoint {
     g: 0.08
     b: 0.09
     a: 0.85
+    width_taper: 1.0
+    alpha_taper: 1.0
 }
 
 @repr(C)
@@ -39,6 +43,13 @@ pub struct RibbonTrail {
     pub em_g: f32
     pub em_b: f32
     pub additive: bool
+    pub width_taper_power: f32
+    pub alpha_taper_power: f32
+    pub min_width: f32
+    pub distance_fade_start: f32
+    pub distance_fade_end: f32
+    pub soft_sprite: bool
+    pub tex_id: u32
 }
 
 pub const EMPTY_RIBBON_TRAIL: RibbonTrail = RibbonTrail {
@@ -50,6 +61,13 @@ pub const EMPTY_RIBBON_TRAIL: RibbonTrail = RibbonTrail {
     em_g: 0.0
     em_b: 0.0
     additive: false
+    width_taper_power: 1.0
+    alpha_taper_power: 2.0
+    min_width: 0.0
+    distance_fade_start: 0.0
+    distance_fade_end: 0.0
+    soft_sprite: false
+    tex_id: 0u32
 }
 
 pub fn RibbonTrail.new(min_spacing: f32) -> RibbonTrail {
@@ -68,6 +86,33 @@ pub fn RibbonTrail.set_emissive(mut trail: RibbonTrail, r: f32, g: f32, b: f32) 
     trail.em_b = sanitize_em(b)
 }
 
+pub fn RibbonTrail.set_taper(mut trail: RibbonTrail, width_power: f32, alpha_power: f32) {
+    trail.width_taper_power = if width_power >= 0.0 && width_power < 1.0e6 { width_power } else { 1.0 }
+    trail.alpha_taper_power = if alpha_power >= 0.0 && alpha_power < 1.0e6 { alpha_power } else { 2.0 }
+}
+
+pub fn RibbonTrail.set_min_width(mut trail: RibbonTrail, min_width: f32) {
+    trail.min_width = if min_width > 0.0 && min_width < 1.0e6 { min_width } else { 0.0 }
+}
+
+pub fn RibbonTrail.set_distance_fade(mut trail: RibbonTrail, start_dist: f32, end_dist: f32) {
+    if start_dist >= 0.0 && end_dist > start_dist && end_dist < 1.0e6 {
+        trail.distance_fade_start = start_dist
+        trail.distance_fade_end = end_dist
+    } else {
+        trail.distance_fade_start = 0.0
+        trail.distance_fade_end = 0.0
+    }
+}
+
+pub fn RibbonTrail.set_soft_sprite(mut trail: RibbonTrail, soft_sprite: bool) {
+    trail.soft_sprite = soft_sprite
+}
+
+pub fn RibbonTrail.set_tex_id(mut trail: RibbonTrail, tex_id: u32) {
+    trail.tex_id = tex_id
+}
+
 pub fn RibbonTrail.clear(mut trail: RibbonTrail) {
     trail.head = 0
     trail.count = 0
@@ -78,13 +123,15 @@ priv fn RibbonTrail.index_at(trail: RibbonTrail, order: u64) -> u64 {
     (start + order) % MAX_RIBBON_POINTS
 }
 
-pub fn RibbonTrail.push_point_normal(
+pub fn RibbonTrail.push_point_taper(
     mut trail: RibbonTrail,
     pos: gota.math.Vec3,
     normal: gota.math.Vec3,
     width: f32,
     lifetime: f32,
     r: f32, g: f32, b: f32, a: f32,
+    width_taper: f32,
+    alpha_taper: f32,
 ) -> bool {
     if trail.count > 0 {
         let last_idx = (trail.head.to_u64() + MAX_RIBBON_POINTS - 1) % MAX_RIBBON_POINTS
@@ -93,6 +140,8 @@ pub fn RibbonTrail.push_point_normal(
         }
     }
     let idx = trail.head.to_u64() % MAX_RIBBON_POINTS
+    let wt = if width_taper > 0.0 && width_taper < 1.0e6 { width_taper } else { 1.0 }
+    let at = if alpha_taper > 0.0 && alpha_taper < 1.0e6 { alpha_taper } else { 1.0 }
     trail.points[idx] = RibbonPoint {
         pos
         normal: normal.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
@@ -103,12 +152,25 @@ pub fn RibbonTrail.push_point_normal(
         g
         b
         a
+        width_taper: wt
+        alpha_taper: at
     }
     trail.head = ((idx + 1) % MAX_RIBBON_POINTS).to_u32()
     if trail.count.to_u64() < MAX_RIBBON_POINTS {
         trail.count += 1
     }
     true
+}
+
+pub fn RibbonTrail.push_point_normal(
+    mut trail: RibbonTrail,
+    pos: gota.math.Vec3,
+    normal: gota.math.Vec3,
+    width: f32,
+    lifetime: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> bool {
+    trail.push_point_taper(pos, normal, width, lifetime, r, g, b, a, 1.0, 1.0)
 }
 
 pub fn RibbonTrail.push_point(
@@ -151,6 +213,21 @@ priv fn ribbon_tangent(trail: RibbonTrail, i: u64, n: u64) -> gota.math.Vec3 {
     raw.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
 }
 
+priv fn ribbon_taper(base: f32, power: f32) -> f32 {
+    if base <= 0.0 { return 0.0 }
+    if power <= 0.0 { return 1.0 }
+    gota.math.powf(gota.math.minf(base, 1.0), power)
+}
+
+priv fn ribbon_distance_fade(trail: RibbonTrail, dist: f32) -> f32 {
+    if trail.distance_fade_end <= trail.distance_fade_start || trail.distance_fade_end <= 0.0 {
+        return 1.0
+    }
+    let span = trail.distance_fade_end - trail.distance_fade_start
+    let t = gota.math.clampf((dist - trail.distance_fade_start) / span, 0.0, 1.0)
+    1.0 - gota.math.smoothstepf(t)
+}
+
 priv fn RibbonTrail.emit_mesh_with(
     trail: RibbonTrail,
     mut w: gota.render.CmdWriter,
@@ -187,9 +264,12 @@ priv fn RibbonTrail.emit_mesh_with(
 
         let along = i.to_f32() / denom
         let life_frac = 1.0 - gota.math.clampf(cur.age / gota.math.maxf(cur.lifetime, 1.0e-5), 0.0, 1.0)
-        let taper = along * life_frac
-        let half_w = cur.width * 0.5 * taper
-        let alpha = cur.a * taper * taper
+        let base_taper = along * life_frac
+        let width_factor = ribbon_taper(base_taper, trail.width_taper_power) * cur.width_taper
+        let alpha_factor = ribbon_taper(base_taper, trail.alpha_taper_power) * cur.alpha_taper
+        let dist_fade = ribbon_distance_fade(trail, cur.pos.dist(cam_pos))
+        let half_w = gota.math.maxf(cur.width * 0.5 * width_factor, trail.min_width * 0.5)
+        let alpha = cur.a * alpha_factor * dist_fade
 
         let left = cur.pos.sub(side.scale(half_w))
         let right = cur.pos.add(side.scale(half_w))
@@ -204,6 +284,9 @@ priv fn RibbonTrail.emit_mesh_with(
     }
     if emitted_segs == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
+    if trail.tex_id > 0u32 {
+        w.emit_world_bind_tex(mut cmd, trail.tex_id)
+    }
     w.emit_draw_mesh(
         mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
         1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
@@ -283,9 +366,12 @@ pub fn RibbonTrail.emit_surface_mesh(
 
         let along = i.to_f32() / denom
         let life_frac = 1.0 - gota.math.clampf(cur.age / gota.math.maxf(cur.lifetime, 1.0e-5), 0.0, 1.0)
-        let taper = along * life_frac
-        let half_w = cur.width * 0.5 * taper
-        let alpha = cur.a * taper * taper
+        let base_taper = along * life_frac
+        let width_factor = ribbon_taper(base_taper, trail.width_taper_power) * cur.width_taper
+        let alpha_factor = ribbon_taper(base_taper, trail.alpha_taper_power) * cur.alpha_taper
+        let dist_fade = 1.0
+        let half_w = gota.math.maxf(cur.width * 0.5 * width_factor, trail.min_width * 0.5)
+        let alpha = cur.a * alpha_factor * dist_fade
         let u = arc_len * u_scale
 
         let left = cur.pos.sub(side.scale(half_w))
@@ -301,6 +387,9 @@ pub fn RibbonTrail.emit_surface_mesh(
     }
     if emitted_segs == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
+    if trail.tex_id > 0u32 {
+        w.emit_world_bind_tex(mut cmd, trail.tex_id)
+    }
     let draw_flags = if trail.additive {
         (flags & ~gota.render.FLAG_ALPHA_BLEND) | gota.render.FLAG_ADDITIVE
     } else {
