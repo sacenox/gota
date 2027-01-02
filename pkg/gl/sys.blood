@@ -220,6 +220,7 @@ pub shareable extern service GlSys {
     @indirect fn gl_delete_framebuffers(fp: u64, n: i32, @ptr fbs: [u32])
     @indirect fn gl_bind_framebuffer(fp: u64, target: u32, fb: u32)
     @indirect fn gl_framebuffer_texture_2d(fp: u64, target: u32, attachment: u32, textarget: u32, texture: u32, level: i32)
+    @indirect fn gl_framebuffer_texture_layer(fp: u64, target: u32, attachment: u32, texture: u32, level: i32, layer: i32)
     @indirect fn gl_framebuffer_renderbuffer(fp: u64, target: u32, attachment: u32, rb_target: u32, rb: u32)
     @indirect fn gl_check_framebuffer_status(fp: u64, target: u32) -> u32
     @indirect fn gl_draw_buffers(fp: u64, n: i32, @ptr bufs: [u32])

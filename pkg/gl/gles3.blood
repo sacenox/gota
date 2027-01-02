@@ -110,6 +110,7 @@ pub struct Gl {
     priv delete_framebuffers_fp: u64
     priv bind_framebuffer_fp: u64
     priv framebuffer_texture_2d_fp: u64
+    priv framebuffer_texture_layer_fp: u64
     priv framebuffer_renderbuffer_fp: u64
     priv check_framebuffer_status_fp: u64
     priv draw_buffers_fp: u64
@@ -287,6 +288,7 @@ priv fn load_gl_table(gpa: u64, lib: u64, is_wgl: bool, lib_name: str) -> Gl nee
         delete_framebuffers_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDeleteFramebuffers")?
         bind_framebuffer_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glBindFramebuffer")?
         framebuffer_texture_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glFramebufferTexture2D")?
+        framebuffer_texture_layer_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glFramebufferTextureLayer")?
         framebuffer_renderbuffer_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glFramebufferRenderbuffer")?
         check_framebuffer_status_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glCheckFramebufferStatus")?
         draw_buffers_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDrawBuffers")?
@@ -596,6 +598,9 @@ pub fn Gl.delete_framebuffer(gl: Gl, id: u32) needs { std.Unsafe, GlSys } {
 pub fn Gl.bind_framebuffer(gl: Gl, target: u32, fb: u32) needs { std.Unsafe, GlSys } { GlSys.gl_bind_framebuffer(gl.bind_framebuffer_fp, target, fb) }
 pub fn Gl.framebuffer_texture_2d(gl: Gl, target: u32, attachment: u32, textarget: u32, texture: u32, level: i32) needs { std.Unsafe, GlSys } {
     GlSys.gl_framebuffer_texture_2d(gl.framebuffer_texture_2d_fp, target, attachment, textarget, texture, level)
+}
+pub fn Gl.framebuffer_texture_layer(gl: Gl, target: u32, attachment: u32, texture: u32, level: i32, layer: i32) needs { std.Unsafe, GlSys } {
+    GlSys.gl_framebuffer_texture_layer(gl.framebuffer_texture_layer_fp, target, attachment, texture, level, layer)
 }
 pub fn Gl.framebuffer_renderbuffer(gl: Gl, target: u32, attachment: u32, rb_target: u32, rb: u32) needs { std.Unsafe, GlSys } {
     GlSys.gl_framebuffer_renderbuffer(gl.framebuffer_renderbuffer_fp, target, attachment, rb_target, rb)
