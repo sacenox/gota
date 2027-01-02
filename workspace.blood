@@ -11,5 +11,8 @@ Workspace {
         "examples/native_triangle"
         "examples/native_2d"
         "examples/native_3d"
+        "examples/path_a_showcase/game"
+        "examples/path_a_showcase/gen_assets"
+        "examples/path_a_showcase/native"
     ]
 }

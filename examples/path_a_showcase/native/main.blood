@@ -1,0 +1,385 @@
+namespace gota_native_path_a_showcase
+
+priv fn resolve_showcase_web_dir(override_dir: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, gota.native_host.HostUtilError } {
+    if override_dir.len() > 0u64 {
+        return override_dir.clone()
+    }
+    gota.native_host.resolve_asset_dir("assets/manifest.json", ["examples/path_a_showcase/web", "../web", "web"])?
+}
+
+priv fn parse_view_arg(extra: [str]) -> u32 fails { gota.native_host.HostUtilError } {
+    let mode: u32 = gota_path_a_showcase.VIEW_AUTO
+    let i: u64 = 0u64
+    while i < extra.len {
+        let a = extra[i]
+        if a == "--view" {
+            if i + 1u64 >= extra.len {
+                fail gota.native_host.HostUtilError { message: "--view requires hero, motion, or auto" }
+            }
+            let v = extra[i + 1u64]
+            if v == "hero" {
+                mode = gota_path_a_showcase.VIEW_HERO
+            } else if v == "motion" {
+                mode = gota_path_a_showcase.VIEW_MOTION
+            } else if v == "auto" {
+                mode = gota_path_a_showcase.VIEW_AUTO
+            } else {
+                fail gota.native_host.HostUtilError { message: "unknown --view '$v' (expected hero, motion, or auto)" }
+            }
+            i += 2u64
+        } else if a == "--view=hero" {
+            mode = gota_path_a_showcase.VIEW_HERO
+            i += 1u64
+        } else if a == "--view=motion" {
+            mode = gota_path_a_showcase.VIEW_MOTION
+            i += 1u64
+        } else if a == "--view=auto" {
+            mode = gota_path_a_showcase.VIEW_AUTO
+            i += 1u64
+        } else {
+            fail gota.native_host.HostUtilError { message: "unknown argument '$a'" }
+        }
+    }
+    mode
+}
+
+priv fn write_stats_json_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match (try std.path.parent(path)) {
+        .Ok(dir) => {
+            if dir.len() > 0u64 {
+                std.sys.Fs.make_dir_all(dir)?
+            }
+        }
+        .Err(_) => {}
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn upload_showcase_tex(
+    mut r3d: gota.native_host.Renderer3D,
+    gl: gota.gl.Gl,
+    web_dir: str,
+    rel: str,
+    slot: u32,
+    opts: gota.native_host.TextureOptions,
+) needs { std.Unsafe, std.sys.Fs, gota.gl.GlSys } fails { std.sys.IoError, gota.native_host.HostUtilError } {
+    let bytes = std.sys.Fs.read(std.path.join(web_dir, rel))?
+    try {
+        r3d.upload_texture_png(gl, slot, bytes.view_of(), opts)?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_host_error(e) }
+    }
+}
+
+priv fn run_app(cfg: gota.native_host.HostCli, view_mode: u32) -> u8 needs {
+    std.Unsafe,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    gota.window.Dl,
+    gota.window.WindowSys,
+    gota.gl.GlSys,
+} fails {
+    gota.native_host.HostUtilError,
+    std.sys.IoError,
+} {
+    let host_caps = gota.native_host.HostBufferCaps {
+        cmd: gota.render.CMD_CAPACITY.to_u64()
+        data: gota.render.DATA_CAPACITY.to_u64()
+        idx: gota.render.IDX_CAPACITY.to_u64()
+    }
+    let game_caps = gota.native_host.HostBufferCaps {
+        cmd: gota_path_a_showcase.SHOWCASE_CMD_CAPACITY.to_u64()
+        data: gota_path_a_showcase.SHOWCASE_DATA_CAPACITY.to_u64()
+        idx: gota_path_a_showcase.SHOWCASE_IDX_CAPACITY.to_u64()
+    }
+    match gota.native_host.validate_host_buffer_caps(host_caps, game_caps) {
+        .Ok(_) => {}
+        .Err(msg) => fail gota.native_host.HostUtilError { message: move msg }
+    }
+
+    let win = try {
+        gota.window.Window.open(gota.window.WindowDesc {
+            title: "Gota Path A Showcase (Native)"
+            width: cfg.width
+            height: cfg.height
+            resizable: true
+            vsync: cfg.vsync
+            backend: cfg.display
+            display_mode: cfg.display_mode
+        })?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_window_error(e) }
+    }
+    defer win.close()
+
+    let ctx = try {
+        gota.gl.GlContext.create(win.native_surface(), win.fb_width(), win.fb_height(), cfg.vsync)?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+    }
+    defer ctx.destroy()
+
+    let r3d = try {
+        gota.native_host.Renderer3D.create(ctx.gl, win.fb_width(), win.fb_height())?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+    }
+    defer r3d.destroy(ctx.gl)
+
+    let web_dir = resolve_showcase_web_dir(cfg.asset_dir)?
+    let asset_count = r3d.load_manifest_dir_host(ctx.gl, web_dir, "assets/manifest.json")?
+
+    let albedo_opts = gota.native_host.TextureOptions {
+        format: .Rgba8
+        premultiply_alpha: false
+        normal: false
+        srgb: true
+        nearest: false
+        clamp: false
+        flip_y: false
+        fix_alpha_edges: false
+        mipmaps: true
+    }
+    let normal_opts = gota.native_host.TextureOptions {
+        format: .Rgba8
+        premultiply_alpha: false
+        normal: true
+        srgb: false
+        nearest: false
+        clamp: false
+        flip_y: false
+        fix_alpha_edges: false
+        mipmaps: true
+    }
+    let decal_opts = gota.native_host.TextureOptions {
+        format: .Rgba8
+        premultiply_alpha: false
+        normal: false
+        srgb: true
+        nearest: false
+        clamp: true
+        flip_y: false
+        fix_alpha_edges: false
+        mipmaps: true
+    }
+
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/asphalt_albedo.png", gota_path_a_showcase.TEX_ASPHALT_ALBEDO, albedo_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/gravel_albedo.png", gota_path_a_showcase.TEX_GRAVEL_ALBEDO, albedo_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/cliff_albedo.png", gota_path_a_showcase.TEX_CLIFF_ALBEDO, albedo_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/grass_albedo.png", gota_path_a_showcase.TEX_GRASS_ALBEDO, albedo_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/asphalt_normal.png", gota_path_a_showcase.TEX_ASPHALT_NORMAL, normal_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/gravel_normal.png", gota_path_a_showcase.TEX_GRAVEL_NORMAL, normal_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/cliff_normal.png", gota_path_a_showcase.TEX_CLIFF_NORMAL, normal_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/grass_normal.png", gota_path_a_showcase.TEX_GRASS_NORMAL, normal_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/decal_skid.png", gota_path_a_showcase.TEX_DECAL_SKID, decal_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/decal_oil.png", gota_path_a_showcase.TEX_DECAL_OIL, decal_opts)?
+    upload_showcase_tex(mut r3d, ctx.gl, web_dir, "textures/decal_puddle.png", gota_path_a_showcase.TEX_DECAL_PUDDLE, decal_opts)?
+
+    let offscreen_fbo: u32 = 0u32
+    let offscreen_tex: u32 = 0u32
+    if !ctx.has_surface() {
+        offscreen_fbo = ctx.gl.create_framebuffer()
+        offscreen_tex = ctx.gl.create_texture()
+        ctx.gl.bind_texture(gota.gl.GL_TEXTURE_2D, offscreen_tex)
+        ctx.gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), win.fb_width().to_i32(), win.fb_height().to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, offscreen_fbo)
+        ctx.gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, offscreen_tex, 0)
+    }
+
+    let info = ctx.gl.renderer_info()
+    let backend_name = win.backend().name()
+    std.sys.Stdio.write_out("Backend: $backend_name (${win.fb_width()}x${win.fb_height()}, vsync=${cfg.vsync}, glbs=$asset_count)\n")?
+    std.sys.Stdio.write_out("GPU Renderer: ${info.renderer}\n")?
+    std.sys.Stdio.write_out("GL Version: ${info.version}\n")?
+
+    let cmd = Vec.filled<u32>(host_caps.cmd, 0u32)
+    let data = Vec.filled<f32>(host_caps.data, 0.0f32)
+    let idx = Vec.filled<u32>(host_caps.idx, 0u32)
+    let events: Vec<gota.window.Event> = []
+    let bridge = gota.native_host.InputBridge.new(win.fb_width(), win.fb_height())
+    let state = gota_path_a_showcase.State.new()
+    state.set_view(view_mode)
+    let mouse_x: f32 = win.fb_width().to_f32() * 0.5f32
+    let mouse_y: f32 = win.fb_height().to_f32() * 0.5f32
+    let rendered: u64 = 0u64
+    let start_ns = std.perf.now_ns()
+    let render_end_ns = start_ns
+    let last_ns = start_ns
+    let loop_err: Option<gota.gl.GlError> = .None
+    let io_err: Option<std.sys.IoError> = .None
+
+    while !win.should_close() {
+        events.clear()
+        win.poll_events(mut events)
+        bridge.begin_frame()
+        bridge.apply_events(events.view_of())
+
+        for ei in 0u64..events.len() {
+            match events[ei] {
+                gota.window.Event.KeyDown { keycode, mods, .. } => {
+                    if keycode == gota.window.KEY_ESCAPE {
+                        win.request_close()
+                    } else {
+                        state.handle_key(keycode, mods, 1u32, 0u32)
+                    }
+                }
+                gota.window.Event.MouseMove { x, y } => {
+                    mouse_x = x
+                    mouse_y = y
+                    state.handle_pointer(1u32, x, y, 0u32, 0.0f32)
+                }
+                gota.window.Event.MouseButton { button, down } => {
+                    let kind: u32 = if down { 2u32 } else { 3u32 }
+                    let btn: u32 = if button == gota.window.MOUSE_RIGHT { 2u32 } else if button == gota.window.MOUSE_MIDDLE { 1u32 } else { 0u32 }
+                    state.handle_pointer(kind, mouse_x, mouse_y, btn, 0.0f32)
+                }
+                gota.window.Event.MouseWheel { dy, .. } => {
+                    state.handle_pointer(4u32, mouse_x, mouse_y, 0u32, -dy * 120.0f32)
+                }
+                _ => {}
+            }
+        }
+
+        if bridge.close_requested || win.should_close() {
+            win.request_close()
+            break
+        }
+        if bridge.resized {
+            match (try ctx.resize_surface(bridge.fb_width, bridge.fb_height)) {
+                .Err(e) => {
+                    loop_err = .Some(move e)
+                    break
+                }
+                .Ok(_) => {
+                    r3d.resize(ctx.gl, bridge.fb_width, bridge.fb_height)
+                }
+            }
+        }
+
+        let now_ns = std.perf.now_ns()
+        let dt: f32 = if cfg.frames > 0u64 {
+            0.0166667f32
+        } else {
+            std.f32.clamp(((now_ns - last_ns).to_f64() / 1_000_000_000.0).to_f32(), 0.001f32, 0.05f32)
+        }
+        last_ns = now_ns
+
+        let cmd_len = state.step(
+            dt,
+            r3d.width,
+            r3d.height,
+            mut cmd.slice_mut(0u64, cmd.len()),
+            mut data.slice_mut(0u64, data.len()),
+            mut idx.slice_mut(0u64, idx.len()),
+        ).to_u64()
+
+        r3d.execute(ctx.gl, cmd.view_of(), cmd_len, data.view_of(), data.len(), idx.view_of(), offscreen_fbo)
+
+        rendered += 1u64
+        let is_final = cfg.frames > 0u64 && rendered >= cfg.frames
+        if is_final {
+            ctx.gl.finish()
+            render_end_ns = std.perf.now_ns()
+        }
+        if is_final && cfg.dump_png.len() > 0u64 {
+            match (try gota.native_host.dump_framebuffer_png(ctx.gl, offscreen_fbo, r3d.width, r3d.height, cfg.dump_png)) {
+                .Err(e) => {
+                    io_err = .Some(move e)
+                    break
+                }
+                .Ok(_) => {}
+            }
+        }
+
+        match (try ctx.swap_buffers()) {
+            .Err(e) => {
+                loop_err = .Some(move e)
+                break
+            }
+            .Ok(_) => {}
+        }
+
+        if is_final {
+            break
+        }
+    }
+
+    if offscreen_fbo != 0u32 {
+        ctx.gl.delete_framebuffer(offscreen_fbo)
+        ctx.gl.delete_texture(offscreen_tex)
+    }
+
+    match move loop_err {
+        .Some(e) => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+        .None => {}
+    }
+    match move io_err {
+        .Some(e) => fail e
+        .None => {}
+    }
+
+    let end_ns = if render_end_ns > start_ns { render_end_ns } else { std.perf.now_ns() }
+    let elapsed_ns = end_ns - start_ns
+    let secs = if elapsed_ns > 0u64 { elapsed_ns.to_f64() / 1_000_000_000.0 } else { 0.000001 }
+    let elapsed_ms = secs * 1000.0
+    let fps_f64 = rendered.to_f64() / secs
+    let ms = std.f64.round(elapsed_ms).to_u64()
+    let fps = std.f64.round(fps_f64).to_u64()
+    if cfg.stats_json.len() > 0u64 {
+        let stats_line = "${gota.native_host.format_frame_stats_json(rendered, elapsed_ms, fps_f64, r3d.width, r3d.height)}\n"
+        write_stats_json_file(cfg.stats_json, stats_line)?
+    }
+    if cfg.dump_png.len() > 0u64 {
+        std.sys.Stdio.write_out("Saved PNG: ${cfg.dump_png} (${r3d.width}x${r3d.height})\n")?
+    }
+    std.sys.Stdio.write_out("Rendered $rendered frames in $ms ms ($fps FPS)\n")?
+    try {
+        ctx.gl.check_error("shutdown")?
+    } catch {
+        e => fail gota.native_host.HostUtilError { message: gota.native_host.format_gl_error(e) }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe, gota.window.Dl, gota.window.WindowSys, gota.gl.GlSys } {
+        let args = std.os.args()
+        let ext = try { gota.native_host.parse_host_cli_ext(args.view_of())? } catch {
+            gota.native_host.HostUtilError { message } => {
+                std.sys.Stdio.eprintln("native_path_a_showcase: $message")
+                return 2u8
+            }
+        }
+
+        if ext.cli.show_help {
+            return try {
+                std.sys.Stdio.write_out(gota.native_host.HostCli.usage("native_path_a_showcase"))?
+                std.sys.Stdio.write_out("Extra flags: [--view auto|hero|motion]\n")?
+                0u8
+            } catch {
+                std.sys.IoError { .. } => 1u8
+            }
+        }
+
+        let view_mode = try { parse_view_arg(ext.extra_args.view_of())? } catch {
+            gota.native_host.HostUtilError { message } => {
+                std.sys.Stdio.eprintln("native_path_a_showcase: $message")
+                return 2u8
+            }
+        }
+
+        try {
+            run_app(ext.cli, view_mode)?
+        } catch {
+            gota.native_host.HostUtilError { message } => {
+                std.sys.Stdio.eprintln("native_path_a_showcase: $message")
+                1u8
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("native_path_a_showcase: IO error '$path': $kind")
+                1u8
+            }
+        }
+    }
+}

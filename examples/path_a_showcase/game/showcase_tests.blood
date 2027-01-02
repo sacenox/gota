@@ -1,0 +1,64 @@
+namespace gota_path_a_showcase
+
+priv fn has_opcode(cmd: [u32], written: u32, target: u32) -> bool {
+    let i: u64 = 0u64
+    let n = written.to_u64()
+    while i + 2u64 <= n {
+        let op = cmd[i]
+        let args = cmd[i + 1u64].to_u64()
+        if op == target { return true }
+        i = i + 2u64 + args
+    }
+    false
+}
+
+test "path_a showcase emits all five Path A opcodes on hero and motion frames" {
+    let s = State.new()
+    let cmd = Vec.filled<u32>(SHOWCASE_CMD_CAPACITY.to_u64(), 0u32)
+    let data = Vec.filled<f32>(SHOWCASE_DATA_CAPACITY.to_u64(), 0.0f32)
+    let idx = Vec.filled<u32>(SHOWCASE_IDX_CAPACITY.to_u64(), 0u32)
+    let n = s.step(
+        0.0166667f32,
+        1920u32,
+        1080u32,
+        mut cmd.slice_mut(0u64, cmd.len()),
+        mut data.slice_mut(0u64, data.len()),
+        mut idx.slice_mut(0u64, idx.len()),
+    )
+    assert n > 0u32
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_LIGHTING_QUALITY)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_TERRAIN_SPLAT)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_SPOT_LIGHTS)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_SPOT_SHADOW_PASS)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_CONTACT_SHADOWS)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_SSR)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_MOTION_BLUR)
+    assert has_opcode(cmd.view_of(), n, gota.render.CMD_DRAW_DECALS)
+}
+
+test "path_a showcase motion view activates camera sweep cleanly" {
+    let s = State.new()
+    s.set_view(VIEW_MOTION)
+    let cmd = Vec.filled<u32>(SHOWCASE_CMD_CAPACITY.to_u64(), 0u32)
+    let data = Vec.filled<f32>(SHOWCASE_DATA_CAPACITY.to_u64(), 0.0f32)
+    let idx = Vec.filled<u32>(SHOWCASE_IDX_CAPACITY.to_u64(), 0u32)
+    let n1 = s.step(
+        0.0166667f32,
+        1920u32,
+        1080u32,
+        mut cmd.slice_mut(0u64, cmd.len()),
+        mut data.slice_mut(0u64, data.len()),
+        mut idx.slice_mut(0u64, idx.len()),
+    )
+    let n2 = s.step(
+        0.0166667f32,
+        1920u32,
+        1080u32,
+        mut cmd.slice_mut(0u64, cmd.len()),
+        mut data.slice_mut(0u64, data.len()),
+        mut idx.slice_mut(0u64, idx.len()),
+    )
+    assert n1 > 0u32
+    assert n2 == n1
+    assert s.frame == 2u32
+}

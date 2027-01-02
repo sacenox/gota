@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gota Path A Showcase</title>
+<meta name="description" content="Twilight alpine switchback 3D renderer showcase exercising clearcoat, backlit SSS, triplanar terrain splatting, shadowed volumetric spot lights, contact shadows, SSR, motion blur, and projected decals in Blood WebAssembly and WebGL2.">
+<meta property="og:title" content="Gota Path A Showcase">
+<meta property="og:description" content="Twilight alpine switchback 3D renderer showcase in Blood WebAssembly and WebGL2.">
+<meta property="og:type" content="website">
+<link rel="icon" type="image/svg+xml" href="../../../web/favicon.svg">
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0e14; overflow: hidden; user-select: none }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none }
+  #problem, noscript p { position: fixed; inset: 0; margin: auto; height: fit-content; max-width: 60ch; color: #f0ece4; font: 16px/1.5 sans-serif; z-index: 2 }
+</style>
+<canvas id="view" aria-label="Gota Path A 3D showcase"></canvas>
+<p id="problem" role="alert" hidden></p>
+<noscript><p>Gota Path A Showcase requires JavaScript and WebGL2.</p></noscript>
+<script type="module" src="main.js"></script>
+</html>

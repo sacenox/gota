@@ -1,0 +1,13 @@
+Package {
+    name: "gota_path_a_gen"
+    src: "."
+    entry: "gota_path_a_gen.main"
+    caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.physics", caps: [] }
+        Dep { name: "gota.gltf", caps: [] }
+        Dep { name: "gota.world", caps: [] }
+    ]
+}

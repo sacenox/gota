@@ -1,0 +1,1288 @@
+namespace gota_path_a_gen
+
+priv const TEX_DIM: u32 = 256u32
+priv const PI: f32 = 3.14159265f32
+priv const TAU: f32 = 6.28318530f32
+
+priv fn write_file_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match (try std.path.parent(path)) {
+        .Ok(dir) => {
+            if dir.len() > 0u64 {
+                std.sys.Fs.make_dir_all(dir)?
+            }
+        }
+        .Err(_) => {}
+    }
+    let tmp = std.path.OsPath.from_str("$path.tmp")
+    if std.sys.Fs.exists_os(tmp)? {
+        std.sys.Fs.remove_os(tmp)?
+    }
+    let fd = std.sys.Fs.open_mode_os(tmp, .Truncate, 0o644u32)?
+    let w = try { std.sys.Fs.write_all(fd, bytes)? }
+    let c = try { std.sys.Fs.close(move fd)? }
+    w?
+    c?
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+}
+
+priv fn hash2(ix: i32, iy: i32, seed: u32) -> f32 {
+    let a = ((ix.to_i64() & 0xFFFFi64).to_u64() * 374761393u64) & 0xFFFFFFFFu64
+    let b = ((iy.to_i64() & 0xFFFFi64).to_u64() * 668265263u64) & 0xFFFFFFFFu64
+    let c = (seed.to_u64() * 2246822519u64) & 0xFFFFFFFFu64
+    let h = a ^ b ^ c
+    let m = ((h ^ (h >> 13u64)) * 1274126177u64) & 0xFFFFFFFFu64
+    let r = m ^ (m >> 16u64)
+    (r & 0xFFFFu64).to_f32() / 65535.0f32
+}
+
+priv fn tile_noise(u: f32, v: f32, period: i32, seed: u32) -> f32 {
+    let p = period.to_f32()
+    let fx = u * p
+    let fy = v * p
+    let x0 = std.f32.floor(fx).to_i32()
+    let y0 = std.f32.floor(fy).to_i32()
+    let tx = fx - x0.to_f32()
+    let ty = fy - y0.to_f32()
+    let sx = tx * tx * (3.0f32 - 2.0f32 * tx)
+    let sy = ty * ty * (3.0f32 - 2.0f32 * ty)
+    let ax = ((x0 % period) + period) % period
+    let ay = ((y0 % period) + period) % period
+    let bx = (ax + 1i32) % period
+    let by = (ay + 1i32) % period
+    let v00 = hash2(ax, ay, seed)
+    let v10 = hash2(bx, ay, seed)
+    let v01 = hash2(ax, by, seed)
+    let v11 = hash2(bx, by, seed)
+    let a = v00 + (v10 - v00) * sx
+    let b = v01 + (v11 - v01) * sx
+    a + (b - a) * sy
+}
+
+priv fn tile_fbm(u: f32, v: f32, base_p: i32, octaves: u32, seed: u32) -> f32 {
+    let sum: f32 = 0.0f32
+    let amp: f32 = 0.5f32
+    let norm: f32 = 0.0f32
+    let per = base_p
+    for o in 0u32..octaves {
+        sum += amp * tile_noise(u, v, per, seed + o * 97u32)
+        norm += amp
+        amp *= 0.5f32
+        per *= 2i32
+    }
+    if norm > 1.0e-5f32 { sum / norm } else { 0.5f32 }
+}
+
+priv fn to_u8_clamped(v: f32) -> u8 {
+    let c = std.f32.clamp(v, 0.0f32, 1.0f32)
+    std.f32.round(c * 255.0f32).to_u8()
+}
+
+priv fn make_height_rgba(h_vals: [f32]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(h_vals.len * 4u64)
+    for i in 0u64..h_vals.len {
+        let b = to_u8_clamped(h_vals[i])
+        out.push(b)
+        out.push(b)
+        out.push(b)
+        out.push(255u8)
+    }
+    out
+}
+
+priv fn gen_asphalt_textures() -> (Vec<u8>, Vec<u8>) {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let albedo = Vec.with_capacity<u8>(n * 4u64)
+    let heights = Vec.with_capacity<f32>(n)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let macro_n = tile_fbm(u, v, 4i32, 2u32, 11u32)
+            let grain = tile_fbm(u, v, 40i32, 3u32, 37u32)
+            let speck = tile_noise(u, v, 96i32, 71u32)
+            let h = std.f32.clamp(0.48f32 + (grain - 0.5f32) * 0.28f32 + (speck - 0.5f32) * 0.16f32, 0.0f32, 1.0f32)
+            let base = 0.16f32 + macro_n * 0.035f32 + grain * 0.045f32 + (if speck > 0.80f32 { 0.045f32 } else { 0.0f32 })
+            let lum = std.f32.clamp(base, 0.08f32, 0.34f32)
+            albedo.push(to_u8_clamped(lum * 0.90f32))
+            albedo.push(to_u8_clamped(lum * 0.94f32))
+            albedo.push(to_u8_clamped(lum * 1.06f32))
+            albedo.push(to_u8_clamped(h))
+            heights.push(h)
+        }
+    }
+    let h_rgba = make_height_rgba(heights.view_of())
+    let normal = gota.gltf.derive_normal_map_sobel(h_rgba.view_of(), TEX_DIM, TEX_DIM, 1.15f32, true)
+    (gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, albedo.view_of()), gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, normal.view_of()))
+}
+
+priv fn gen_gravel_textures() -> (Vec<u8>, Vec<u8>) {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let albedo = Vec.with_capacity<u8>(n * 4u64)
+    let heights = Vec.with_capacity<f32>(n)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let dirt = tile_fbm(u, v, 6i32, 3u32, 103u32)
+            let peb1 = tile_noise(u, v, 24i32, 131u32)
+            let peb2 = tile_noise(u, v, 48i32, 167u32)
+            let warm = tile_noise(u, v, 16i32, 193u32)
+            let h = std.f32.clamp(0.25f32 + peb1 * 0.48f32 + peb2 * 0.27f32, 0.0f32, 1.0f32)
+            let shade = 0.26f32 + dirt * 0.14f32 + peb1 * 0.20f32 + peb2 * 0.08f32
+            let r = shade * (1.06f32 + warm * 0.12f32)
+            let g = shade * (0.97f32 + warm * 0.05f32)
+            let b = shade * (0.84f32 - warm * 0.04f32)
+            albedo.push(to_u8_clamped(r))
+            albedo.push(to_u8_clamped(g))
+            albedo.push(to_u8_clamped(b))
+            albedo.push(to_u8_clamped(h))
+            heights.push(h)
+        }
+    }
+    let h_rgba = make_height_rgba(heights.view_of())
+    let normal = gota.gltf.derive_normal_map_sobel(h_rgba.view_of(), TEX_DIM, TEX_DIM, 3.4f32, true)
+    (gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, albedo.view_of()), gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, normal.view_of()))
+}
+
+priv fn gen_cliff_textures() -> (Vec<u8>, Vec<u8>) {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let albedo = Vec.with_capacity<u8>(n * 4u64)
+    let heights = Vec.with_capacity<f32>(n)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let warp = (tile_fbm(u, v, 4i32, 3u32, 211u32) - 0.5f32) * 0.12f32
+            let sv = v + warp
+            let band_a = 0.5f32 + 0.5f32 * std.f32.sin(sv * TAU * 7.0f32)
+            let band_b = 0.5f32 + 0.5f32 * std.f32.sin(sv * TAU * 15.0f32 + 1.4f32)
+            let seam = std.f32.pow(1.0f32 - std.f32.abs(std.f32.sin(sv * TAU * 6.0f32)), 8.0f32)
+            let grain = tile_fbm(u, v, 16i32, 4u32, 239u32)
+            let mineral = tile_fbm(u, v, 8i32, 3u32, 263u32)
+            let strata = band_a * 0.55f32 + band_b * 0.25f32 + grain * 0.20f32
+            let h = std.f32.clamp(0.18f32 + strata * 0.72f32 - seam * 0.45f32, 0.0f32, 1.0f32)
+            let base = (0.20f32 + strata * 0.28f32) * (1.0f32 - seam * 0.55f32)
+            let ochre = std.f32.clamp((mineral - 0.48f32) * 2.2f32, 0.0f32, 1.0f32)
+            let r = base * (0.94f32 + ochre * 0.28f32)
+            let g = base * (0.92f32 + ochre * 0.14f32)
+            let b = base * (0.98f32 - ochre * 0.12f32)
+            albedo.push(to_u8_clamped(r))
+            albedo.push(to_u8_clamped(g))
+            albedo.push(to_u8_clamped(b))
+            albedo.push(to_u8_clamped(h))
+            heights.push(h)
+        }
+    }
+    let h_rgba = make_height_rgba(heights.view_of())
+    let normal = gota.gltf.derive_normal_map_sobel(h_rgba.view_of(), TEX_DIM, TEX_DIM, 4.5f32, true)
+    (gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, albedo.view_of()), gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, normal.view_of()))
+}
+
+priv fn gen_grass_textures() -> (Vec<u8>, Vec<u8>) {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let albedo = Vec.with_capacity<u8>(n * 4u64)
+    let heights = Vec.with_capacity<f32>(n)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let patch = tile_fbm(u, v, 5i32, 3u32, 307u32)
+            let blades = tile_fbm(u, v, 28i32, 3u32, 331u32)
+            let straw = tile_noise(u, v, 40i32, 353u32)
+            let h = std.f32.clamp(0.20f32 + patch * 0.35f32 + blades * 0.45f32, 0.0f32, 1.0f32)
+            let dry = std.f32.clamp((patch - 0.56f32) * 2.4f32, 0.0f32, 1.0f32)
+            let r = 0.14f32 + blades * 0.11f32 + dry * 0.18f32 + straw * 0.04f32
+            let g = 0.25f32 + blades * 0.18f32 + dry * 0.07f32 + straw * 0.03f32
+            let b = 0.09f32 + blades * 0.06f32 + dry * 0.02f32
+            albedo.push(to_u8_clamped(r))
+            albedo.push(to_u8_clamped(g))
+            albedo.push(to_u8_clamped(b))
+            albedo.push(to_u8_clamped(h))
+            heights.push(h)
+        }
+    }
+    let h_rgba = make_height_rgba(heights.view_of())
+    let normal = gota.gltf.derive_normal_map_sobel(h_rgba.view_of(), TEX_DIM, TEX_DIM, 2.8f32, true)
+    (gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, albedo.view_of()), gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, normal.view_of()))
+}
+
+priv fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - e0) / (e1 - e0), 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn gen_decal_skid() -> Vec<u8> {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let px = Vec.with_capacity<u8>(n * 4u64)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        let end_fade = smoothstep(0.02f32, 0.18f32, v) * smoothstep(0.02f32, 0.18f32, 1.0f32 - v)
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let curve_off = 0.07f32 * std.f32.sin(v * PI)
+            let cu = u - curve_off
+            let d1 = std.f32.abs(cu - 0.30f32)
+            let d2 = std.f32.abs(cu - 0.70f32)
+            let d = if d1 < d2 { d1 } else { d2 }
+            let band = 1.0f32 - smoothstep(0.045f32, 0.085f32, d)
+            let rib = 0.72f32 + 0.28f32 * std.f32.cos(d * 190.0f32)
+            let grit = 0.65f32 + 0.35f32 * tile_fbm(u, v, 16i32, 2u32, 401u32)
+            let a = std.f32.clamp(band * rib * grit * end_fade * 0.88f32, 0.0f32, 1.0f32)
+            px.push(28u8)
+            px.push(26u8)
+            px.push(28u8)
+            px.push(to_u8_clamped(a))
+        }
+    }
+    gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, px.view_of())
+}
+
+priv fn gen_decal_oil() -> Vec<u8> {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let px = Vec.with_capacity<u8>(n * 4u64)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let dx = (u - 0.5f32) * 2.0f32
+            let dy = (v - 0.5f32) * 2.15f32
+            let ang = std.f32.atan2(dy, dx)
+            let lobe = 0.14f32 * std.f32.sin(ang * 3.0f32 + 0.7f32) + 0.08f32 * std.f32.cos(ang * 5.0f32 - 0.4f32)
+            let wobble = (tile_fbm(u, v, 6i32, 3u32, 433u32) - 0.5f32) * 0.24f32
+            let rad = std.f32.sqrt(dx * dx + dy * dy) + lobe + wobble
+            let a = (1.0f32 - smoothstep(0.54f32, 0.86f32, rad)) * 0.92f32
+            let sheen = 0.5f32 + 0.5f32 * std.f32.sin(rad * 16.0f32 + ang * 2.0f32)
+            let r = 0.16f32 + sheen * 0.09f32
+            let g = 0.14f32 + (1.0f32 - sheen) * 0.08f32
+            let b = 0.22f32 + sheen * 0.12f32
+            px.push(to_u8_clamped(r))
+            px.push(to_u8_clamped(g))
+            px.push(to_u8_clamped(b))
+            px.push(to_u8_clamped(a))
+        }
+    }
+    gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, px.view_of())
+}
+
+priv fn gen_decal_puddle() -> Vec<u8> {
+    let n = TEX_DIM.to_u64() * TEX_DIM.to_u64()
+    let px = Vec.with_capacity<u8>(n * 4u64)
+    let inv = 1.0f32 / TEX_DIM.to_f32()
+    for y in 0u32..TEX_DIM {
+        let v = y.to_f32() * inv
+        for x in 0u32..TEX_DIM {
+            let u = x.to_f32() * inv
+            let dx = (u - 0.5f32) * 2.05f32
+            let dy = (v - 0.5f32) * 2.05f32
+            let ang = std.f32.atan2(dy, dx)
+            let lobe = 0.12f32 * std.f32.sin(ang * 2.0f32 + 0.5f32)
+                + 0.09f32 * std.f32.cos(ang * 3.0f32 - 1.1f32)
+                + 0.05f32 * std.f32.sin(ang * 5.0f32 + 2.0f32)
+            let wobble = (tile_fbm(u, v, 5i32, 3u32, 467u32) - 0.5f32) * 0.18f32
+            let rad = std.f32.sqrt(dx * dx + dy * dy) + lobe + wobble
+            let a = (1.0f32 - smoothstep(0.64f32, 0.92f32, rad)) * 0.96f32
+            px.push(168u8)
+            px.push(176u8)
+            px.push(192u8)
+            px.push(to_u8_clamped(a))
+        }
+    }
+    gota.gltf.encode_rgba_png(TEX_DIM, TEX_DIM, px.view_of())
+}
+
+priv fn gen_wood_barrier_tex() -> Vec<u8> {
+    let dim: u32 = 128u32
+    let n = dim.to_u64() * dim.to_u64()
+    let px = Vec.with_capacity<u8>(n * 4u64)
+    let inv = 1.0f32 / dim.to_f32()
+    for y in 0u32..dim {
+        let v = y.to_f32() * inv
+        for x in 0u32..dim {
+            let u = x.to_f32() * inv
+            let grain = tile_fbm(u * 0.5f32, v * 2.0f32, 8i32, 3u32, 503u32)
+            let ring = 0.5f32 + 0.5f32 * std.f32.sin((v * 14.0f32 + grain * 2.5f32) * TAU)
+            let r = 0.36f32 + ring * 0.14f32 + grain * 0.08f32
+            let g = 0.24f32 + ring * 0.09f32 + grain * 0.05f32
+            let b = 0.13f32 + ring * 0.05f32 + grain * 0.03f32
+            px.push(to_u8_clamped(r))
+            px.push(to_u8_clamped(g))
+            px.push(to_u8_clamped(b))
+            px.push(255u8)
+        }
+    }
+    gota.gltf.encode_rgba_png(dim, dim, px.view_of())
+}
+
+priv fn gen_boulder_textures() -> (Vec<u8>, Vec<u8>) {
+    let dim: u32 = 128u32
+    let n = dim.to_u64() * dim.to_u64()
+    let albedo = Vec.with_capacity<u8>(n * 4u64)
+    let heights = Vec.with_capacity<f32>(n)
+    let inv = 1.0f32 / dim.to_f32()
+    for y in 0u32..dim {
+        let v = y.to_f32() * inv
+        for x in 0u32..dim {
+            let u = x.to_f32() * inv
+            let f = tile_fbm(u, v, 8i32, 4u32, 541u32)
+            let lichen = smoothstep(0.68f32, 0.85f32, tile_fbm(u, v, 6i32, 2u32, 577u32))
+            let base = 0.24f32 + f * 0.26f32
+            let r = base * (1.0f32 - lichen * 0.15f32) + lichen * 0.16f32
+            let g = base * (0.98f32 - lichen * 0.05f32) + lichen * 0.22f32
+            let b = base * (1.02f32 - lichen * 0.25f32) + lichen * 0.08f32
+            albedo.push(to_u8_clamped(r))
+            albedo.push(to_u8_clamped(g))
+            albedo.push(to_u8_clamped(b))
+            albedo.push(255u8)
+            heights.push(f)
+        }
+    }
+    let h_rgba = make_height_rgba(heights.view_of())
+    let normal = gota.gltf.derive_normal_map_sobel(h_rgba.view_of(), dim, dim, 3.0f32, true)
+    (gota.gltf.encode_rgba_png(dim, dim, albedo.view_of()), gota.gltf.encode_rgba_png(dim, dim, normal.view_of()))
+}
+
+priv fn push_vert(mut prim: gota.gltf.PrimitiveData, p: gota.math.Vec3, n: gota.math.Vec3, u: f32, v: f32) -> u16 {
+    let idx = (prim.positions.len() / 3u64).to_u16()
+    prim.positions.push(p.x)
+    prim.positions.push(p.y)
+    prim.positions.push(p.z)
+    prim.normals.push(n.x)
+    prim.normals.push(n.y)
+    prim.normals.push(n.z)
+    prim.uvs.push(u)
+    prim.uvs.push(v)
+    idx
+}
+
+priv fn add_tri(mut prim: gota.gltf.PrimitiveData, a: gota.math.Vec3, b: gota.math.Vec3, c: gota.math.Vec3, u0: f32, v0: f32, u1: f32, v1: f32, u2: f32, v2: f32) {
+    let e1 = b.sub(a)
+    let e2 = c.sub(a)
+    let n = e1.cross(e2).normalize()
+    let i0 = push_vert(mut prim, a, n, u0, v0)
+    let i1 = push_vert(mut prim, b, n, u1, v1)
+    let i2 = push_vert(mut prim, c, n, u2, v2)
+    prim.indices_u16.push(i0)
+    prim.indices_u16.push(i1)
+    prim.indices_u16.push(i2)
+}
+
+priv fn add_quad(mut prim: gota.gltf.PrimitiveData, a: gota.math.Vec3, b: gota.math.Vec3, c: gota.math.Vec3, d: gota.math.Vec3) {
+    let e1 = b.sub(a)
+    let e2 = c.sub(a)
+    let n = e1.cross(e2).normalize()
+    let i0 = push_vert(mut prim, a, n, 0.0f32, 0.0f32)
+    let i1 = push_vert(mut prim, b, n, 1.0f32, 0.0f32)
+    let i2 = push_vert(mut prim, c, n, 1.0f32, 1.0f32)
+    let i3 = push_vert(mut prim, d, n, 0.0f32, 1.0f32)
+    prim.indices_u16.push(i0)
+    prim.indices_u16.push(i1)
+    prim.indices_u16.push(i2)
+    prim.indices_u16.push(i0)
+    prim.indices_u16.push(i2)
+    prim.indices_u16.push(i3)
+}
+
+priv fn add_box(mut prim: gota.gltf.PrimitiveData, cx: f32, cy: f32, cz: f32, hx: f32, hy: f32, hz: f32) {
+    let x0 = cx - hx
+    let x1 = cx + hx
+    let y0 = cy - hy
+    let y1 = cy + hy
+    let z0 = cz - hz
+    let z1 = cz + hz
+    add_quad(mut prim, gota.math.vec3(x0, y0, z1), gota.math.vec3(x1, y0, z1), gota.math.vec3(x1, y1, z1), gota.math.vec3(x0, y1, z1))
+    add_quad(mut prim, gota.math.vec3(x1, y0, z0), gota.math.vec3(x0, y0, z0), gota.math.vec3(x0, y1, z0), gota.math.vec3(x1, y1, z0))
+    add_quad(mut prim, gota.math.vec3(x1, y0, z1), gota.math.vec3(x1, y0, z0), gota.math.vec3(x1, y1, z0), gota.math.vec3(x1, y1, z1))
+    add_quad(mut prim, gota.math.vec3(x0, y0, z0), gota.math.vec3(x0, y0, z1), gota.math.vec3(x0, y1, z1), gota.math.vec3(x0, y1, z0))
+    add_quad(mut prim, gota.math.vec3(x0, y1, z1), gota.math.vec3(x1, y1, z1), gota.math.vec3(x1, y1, z0), gota.math.vec3(x0, y1, z0))
+    add_quad(mut prim, gota.math.vec3(x0, y0, z0), gota.math.vec3(x1, y0, z0), gota.math.vec3(x1, y0, z1), gota.math.vec3(x0, y0, z1))
+}
+
+priv fn add_cyl_x(mut prim: gota.gltf.PrimitiveData, cx: f32, cy: f32, cz: f32, radius: f32, half_w: f32, segs: u32) {
+    let x0 = cx - half_w
+    let x1 = cx + half_w
+    for i in 0u32..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * TAU
+        let a1 = ((i + 1u32).to_f32() / segs.to_f32()) * TAU
+        let c0 = std.f32.cos(a0)
+        let s0 = std.f32.sin(a0)
+        let c1 = std.f32.cos(a1)
+        let s1 = std.f32.sin(a1)
+        let n0 = gota.math.vec3(0.0f32, c0, s0)
+        let n1 = gota.math.vec3(0.0f32, c1, s1)
+        let p00 = gota.math.vec3(x0, cy + c0 * radius, cz + s0 * radius)
+        let p01 = gota.math.vec3(x1, cy + c0 * radius, cz + s0 * radius)
+        let p11 = gota.math.vec3(x1, cy + c1 * radius, cz + s1 * radius)
+        let p10 = gota.math.vec3(x0, cy + c1 * radius, cz + s1 * radius)
+        let i0 = push_vert(mut prim, p00, n0, 0.0f32, i.to_f32() / segs.to_f32())
+        let i1 = push_vert(mut prim, p01, n0, 1.0f32, i.to_f32() / segs.to_f32())
+        let i2 = push_vert(mut prim, p11, n1, 1.0f32, (i + 1u32).to_f32() / segs.to_f32())
+        let i3 = push_vert(mut prim, p10, n1, 0.0f32, (i + 1u32).to_f32() / segs.to_f32())
+        prim.indices_u16.push(i0)
+        prim.indices_u16.push(i1)
+        prim.indices_u16.push(i2)
+        prim.indices_u16.push(i0)
+        prim.indices_u16.push(i2)
+        prim.indices_u16.push(i3)
+
+        let cap_r = gota.math.vec3(x1, cy, cz)
+        let cap_l = gota.math.vec3(x0, cy, cz)
+        add_tri(mut prim, cap_r, p11, p01, 0.5f32, 0.5f32, 1.0f32, 0.5f32, 0.5f32, 1.0f32)
+        add_tri(mut prim, cap_l, p00, p10, 0.5f32, 0.5f32, 0.5f32, 1.0f32, 1.0f32, 0.5f32)
+    }
+}
+
+priv fn add_cyl_y(mut prim: gota.gltf.PrimitiveData, cx: f32, y0: f32, y1: f32, cz: f32, r0: f32, r1: f32, segs: u32) {
+    for i in 0u32..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * TAU
+        let a1 = ((i + 1u32).to_f32() / segs.to_f32()) * TAU
+        let c0 = std.f32.cos(a0)
+        let s0 = std.f32.sin(a0)
+        let c1 = std.f32.cos(a1)
+        let s1 = std.f32.sin(a1)
+        let n0 = gota.math.vec3(c0, 0.12f32, s0)
+        let n1 = gota.math.vec3(c1, 0.12f32, s1)
+        let p00 = gota.math.vec3(cx + c0 * r0, y0, cz + s0 * r0)
+        let p10 = gota.math.vec3(cx + c1 * r0, y0, cz + s1 * r0)
+        let p11 = gota.math.vec3(cx + c1 * r1, y1, cz + s1 * r1)
+        let p01 = gota.math.vec3(cx + c0 * r1, y1, cz + s0 * r1)
+        let i0 = push_vert(mut prim, p00, n0.normalize(), i.to_f32() / segs.to_f32(), 0.0f32)
+        let i1 = push_vert(mut prim, p10, n1.normalize(), (i + 1u32).to_f32() / segs.to_f32(), 0.0f32)
+        let i2 = push_vert(mut prim, p11, n1.normalize(), (i + 1u32).to_f32() / segs.to_f32(), 1.0f32)
+        let i3 = push_vert(mut prim, p01, n0.normalize(), i.to_f32() / segs.to_f32(), 1.0f32)
+        prim.indices_u16.push(i0)
+        prim.indices_u16.push(i1)
+        prim.indices_u16.push(i2)
+        prim.indices_u16.push(i0)
+        prim.indices_u16.push(i2)
+        prim.indices_u16.push(i3)
+    }
+}
+
+priv fn add_cyl_z(mut prim: gota.gltf.PrimitiveData, cx: f32, cy: f32, z0: f32, z1: f32, r: f32, segs: u32) {
+    for i in 0u32..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * TAU
+        let a1 = ((i + 1u32).to_f32() / segs.to_f32()) * TAU
+        let c0 = std.f32.cos(a0)
+        let s0 = std.f32.sin(a0)
+        let c1 = std.f32.cos(a1)
+        let s1 = std.f32.sin(a1)
+        let n0 = gota.math.vec3(c0, s0, 0.0f32)
+        let n1 = gota.math.vec3(c1, s1, 0.0f32)
+        let p00 = gota.math.vec3(cx + c0 * r, cy + s0 * r, z0)
+        let p10 = gota.math.vec3(cx + c1 * r, cy + s1 * r, z0)
+        let p11 = gota.math.vec3(cx + c1 * r, cy + s1 * r, z1)
+        let p01 = gota.math.vec3(cx + c0 * r, cy + s0 * r, z1)
+        let i0 = push_vert(mut prim, p00, n0, 0.0f32, 0.0f32)
+        let i1 = push_vert(mut prim, p10, n1, 1.0f32, 0.0f32)
+        let i2 = push_vert(mut prim, p11, n1, 1.0f32, 1.0f32)
+        let i3 = push_vert(mut prim, p01, n0, 0.0f32, 1.0f32)
+        prim.indices_u16.push(i0)
+        prim.indices_u16.push(i2)
+        prim.indices_u16.push(i1)
+        prim.indices_u16.push(i0)
+        prim.indices_u16.push(i3)
+        prim.indices_u16.push(i2)
+    }
+}
+
+priv fn add_loft_body(mut prim: gota.gltf.PrimitiveData, stations: [[f32; 7]]) {
+    let ring_pts: u64 = 10u64
+    let n_st = stations.len
+    for si in 0u64..n_st {
+        let z = stations[si][0u64]
+        let y_bot = stations[si][1u64]
+        let y_mid = stations[si][2u64]
+        let y_belt = stations[si][3u64]
+        let y_top = stations[si][4u64]
+        let w_bot = stations[si][5u64]
+        let w_top = stations[si][6u64]
+        let w_mid = w_bot * 1.06f32
+        let w_belt = w_bot * 0.96f32
+        let ring: [gota.math.Vec3; 10] = [
+            gota.math.vec3(-w_bot, y_bot, z)
+            gota.math.vec3(-w_mid, y_mid, z)
+            gota.math.vec3(-w_belt, y_belt, z)
+            gota.math.vec3(-w_top, y_top, z)
+            gota.math.vec3(0.0f32, y_top + 0.035f32, z)
+            gota.math.vec3(w_top, y_top, z)
+            gota.math.vec3(w_belt, y_belt, z)
+            gota.math.vec3(w_mid, y_mid, z)
+            gota.math.vec3(w_bot, y_bot, z)
+            gota.math.vec3(0.0f32, y_bot - 0.01f32, z)
+        ]
+        for ri in 0u64..ring_pts {
+            let p = ring[ri]
+            let v_t = si.to_f32() / (n_st - 1u64).to_f32()
+            let u_t = ri.to_f32() / ring_pts.to_f32()
+            let _ = push_vert(mut prim, p, gota.math.vec3(0.0f32, 1.0f32, 0.0f32), u_t, v_t)
+        }
+    }
+    for si in 0u64..(n_st - 1u64) {
+        let base0 = (si * ring_pts).to_u16()
+        let base1 = ((si + 1u64) * ring_pts).to_u16()
+        for ri in 0u64..ring_pts {
+            let r_next = (ri + 1u64) % ring_pts
+            let a = base0 + ri.to_u16()
+            let b = base0 + r_next.to_u16()
+            let c = base1 + r_next.to_u16()
+            let d = base1 + ri.to_u16()
+            prim.indices_u16.push(a)
+            prim.indices_u16.push(c)
+            prim.indices_u16.push(b)
+            prim.indices_u16.push(a)
+            prim.indices_u16.push(d)
+            prim.indices_u16.push(c)
+        }
+    }
+    let rear_c = push_vert(mut prim, gota.math.vec3(0.0f32, 0.56f32, stations[0u64][0u64]), gota.math.vec3(0.0f32, 0.0f32, -1.0f32), 0.5f32, 0.0f32)
+    for ri in 0u64..ring_pts {
+        let r_next = (ri + 1u64) % ring_pts
+        prim.indices_u16.push(rear_c)
+        prim.indices_u16.push(ri.to_u16())
+        prim.indices_u16.push(r_next.to_u16())
+    }
+    let last_base = ((n_st - 1u64) * ring_pts).to_u16()
+    let front_c = push_vert(mut prim, gota.math.vec3(0.0f32, 0.42f32, stations[n_st - 1u64][0u64]), gota.math.vec3(0.0f32, 0.0f32, 1.0f32), 0.5f32, 1.0f32)
+    for ri in 0u64..ring_pts {
+        let r_next = (ri + 1u64) % ring_pts
+        prim.indices_u16.push(front_c)
+        prim.indices_u16.push(last_base + r_next.to_u16())
+        prim.indices_u16.push(last_base + ri.to_u16())
+    }
+    gota.gltf.recompute_normals(mut prim, 52.0f32)
+}
+
+priv fn build_coupe_glb() -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let mat_paint = gw.add_material(gota.gltf.MaterialSpec {
+        name: "crimson_clearcoat"
+        base_color_factor: [0.68f32, 0.042f32, 0.055f32, 1.0f32]
+        metallic_factor: 0.72f32
+        roughness_factor: 0.24f32
+        clearcoat_factor: 1.0f32
+        clearcoat_roughness: 0.08f32
+    })?
+    let mat_glass = gw.add_material(gota.gltf.MaterialSpec {
+        name: "cabin_glass"
+        base_color_factor: [0.035f32, 0.045f32, 0.065f32, 1.0f32]
+        metallic_factor: 0.15f32
+        roughness_factor: 0.08f32
+        clearcoat_factor: 1.0f32
+        clearcoat_roughness: 0.04f32
+    })?
+    let mat_chrome = gw.add_material(gota.gltf.MaterialSpec {
+        name: "chrome_trim"
+        base_color_factor: [0.92f32, 0.94f32, 0.97f32, 1.0f32]
+        metallic_factor: 0.98f32
+        roughness_factor: 0.08f32
+        clearcoat_factor: 0.6f32
+        clearcoat_roughness: 0.05f32
+    })?
+    let mat_tire = gw.add_material(gota.gltf.MaterialSpec {
+        name: "rubber_tire"
+        base_color_factor: [0.06f32, 0.06f32, 0.068f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.86f32
+    })?
+    let mat_trim = gw.add_material(gota.gltf.MaterialSpec {
+        name: "matte_diffuser"
+        base_color_factor: [0.045f32, 0.045f32, 0.052f32, 1.0f32]
+        metallic_factor: 0.1f32
+        roughness_factor: 0.72f32
+    })?
+    let mat_tail = gw.add_material(gota.gltf.MaterialSpec {
+        name: "hdr_taillight"
+        base_color_factor: [1.0f32, 0.05f32, 0.025f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.14f32
+        emissive_factor: [1.0f32, 0.06f32, 0.025f32]
+        emissive_strength: 6.5f32
+    })?
+    let mat_head = gw.add_material(gota.gltf.MaterialSpec {
+        name: "hdr_headlight"
+        base_color_factor: [1.0f32, 0.96f32, 0.86f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.12f32
+        emissive_factor: [1.0f32, 0.94f32, 0.80f32]
+        emissive_strength: 3.5f32
+    })?
+
+    let mesh_id = gw.add_mesh("coupe")
+
+    let body = gota.gltf.PrimitiveData.new(mat_paint.to_i32())
+    let stations: [[f32; 7]; 9] = [
+        [-2.22f32, 0.30f32, 0.62f32, 0.88f32, 0.93f32, 0.86f32, 0.78f32],
+        [-1.92f32, 0.25f32, 0.58f32, 0.92f32, 0.98f32, 0.95f32, 0.82f32],
+        [-1.30f32, 0.22f32, 0.55f32, 0.93f32, 1.04f32, 0.97f32, 0.80f32],
+        [-0.45f32, 0.22f32, 0.54f32, 0.92f32, 1.00f32, 0.94f32, 0.80f32],
+        [0.45f32, 0.22f32, 0.54f32, 0.90f32, 0.96f32, 0.93f32, 0.80f32],
+        [1.15f32, 0.22f32, 0.53f32, 0.86f32, 0.90f32, 0.95f32, 0.82f32],
+        [1.75f32, 0.24f32, 0.50f32, 0.76f32, 0.80f32, 0.92f32, 0.78f32],
+        [2.12f32, 0.26f32, 0.44f32, 0.62f32, 0.66f32, 0.84f32, 0.68f32],
+        [2.24f32, 0.28f32, 0.40f32, 0.54f32, 0.56f32, 0.74f32, 0.58f32],
+    ]
+    add_loft_body(mut body, stations)
+    add_box(mut body, 0.0f32, 0.97f32, -2.14f32, 0.78f32, 0.032f32, 0.12f32)
+    gw.add_primitive(mesh_id, body)?
+
+    let cabin = gota.gltf.PrimitiveData.new(mat_glass.to_i32())
+    let cab_st: [[f32; 7]; 5] = [
+        [-1.68f32, 0.90f32, 0.95f32, 0.99f32, 1.01f32, 0.70f32, 0.58f32],
+        [-0.95f32, 0.91f32, 1.08f32, 1.21f32, 1.28f32, 0.74f32, 0.56f32],
+        [-0.25f32, 0.91f32, 1.10f32, 1.24f32, 1.31f32, 0.75f32, 0.57f32],
+        [0.35f32, 0.90f32, 1.07f32, 1.19f32, 1.25f32, 0.74f32, 0.57f32],
+        [1.02f32, 0.87f32, 0.90f32, 0.92f32, 0.94f32, 0.74f32, 0.64f32],
+    ]
+    add_loft_body(mut cabin, cab_st)
+    gw.add_primitive(mesh_id, cabin)?
+
+    let chrome = gota.gltf.PrimitiveData.new(mat_chrome.to_i32())
+    add_box(mut chrome, -0.94f32, 0.96f32, 0.52f32, 0.13f32, 0.018f32, 0.022f32)
+    add_box(mut chrome, 0.94f32, 0.96f32, 0.52f32, 0.13f32, 0.018f32, 0.022f32)
+    add_box(mut chrome, -1.07f32, 0.99f32, 0.50f32, 0.075f32, 0.048f32, 0.065f32)
+    add_box(mut chrome, 1.07f32, 0.99f32, 0.50f32, 0.075f32, 0.048f32, 0.065f32)
+    add_box(mut chrome, -0.78f32, 0.93f32, -0.35f32, 0.016f32, 0.014f32, 1.25f32)
+    add_box(mut chrome, 0.78f32, 0.93f32, -0.35f32, 0.016f32, 0.014f32, 1.25f32)
+    add_box(mut chrome, 0.0f32, 0.89f32, -2.23f32, 0.80f32, 0.014f32, 0.018f32)
+    add_box(mut chrome, 0.0f32, 0.41f32, 2.25f32, 0.58f32, 0.016f32, 0.020f32)
+    add_box(mut chrome, 0.0f32, 0.48f32, 2.25f32, 0.54f32, 0.016f32, 0.020f32)
+    add_cyl_z(mut chrome, -0.52f32, 0.25f32, -2.30f32, -2.12f32, 0.055f32, 12u32)
+    add_cyl_z(mut chrome, -0.38f32, 0.25f32, -2.30f32, -2.12f32, 0.055f32, 12u32)
+    add_cyl_z(mut chrome, 0.38f32, 0.25f32, -2.30f32, -2.12f32, 0.055f32, 12u32)
+    add_cyl_z(mut chrome, 0.52f32, 0.25f32, -2.30f32, -2.12f32, 0.055f32, 12u32)
+    let w_x: [f32; 4] = [-0.99f32, 0.99f32, -0.99f32, 0.99f32]
+    let w_z: [f32; 4] = [-1.36f32, -1.36f32, 1.38f32, 1.38f32]
+    for wi in 0u64..4u64 {
+        add_cyl_x(mut chrome, w_x[wi], 0.34f32, w_z[wi], 0.22f32, 0.145f32, 16u32)
+    }
+    gw.add_primitive(mesh_id, chrome)?
+
+    let tires = gota.gltf.PrimitiveData.new(mat_tire.to_i32())
+    for wi in 0u64..4u64 {
+        add_cyl_x(mut tires, w_x[wi], 0.34f32, w_z[wi], 0.34f32, 0.140f32, 20u32)
+    }
+    gw.add_primitive(mesh_id, tires)?
+
+    let trim = gota.gltf.PrimitiveData.new(mat_trim.to_i32())
+    add_box(mut trim, 0.0f32, 0.24f32, -2.16f32, 0.78f32, 0.09f32, 0.10f32)
+    add_box(mut trim, 0.0f32, 0.19f32, 0.0f32, 0.88f32, 0.04f32, 2.08f32)
+    add_box(mut trim, 0.0f32, 0.44f32, 2.21f32, 0.60f32, 0.10f32, 0.05f32)
+    gw.add_primitive(mesh_id, trim)?
+
+    let tails = gota.gltf.PrimitiveData.new(mat_tail.to_i32())
+    add_box(mut tails, -0.58f32, 0.79f32, -2.23f32, 0.24f32, 0.062f32, 0.045f32)
+    add_box(mut tails, 0.58f32, 0.79f32, -2.23f32, 0.24f32, 0.062f32, 0.045f32)
+    add_box(mut tails, 0.0f32, 0.79f32, -2.235f32, 0.36f32, 0.024f32, 0.032f32)
+    gw.add_primitive(mesh_id, tails)?
+
+    let heads = gota.gltf.PrimitiveData.new(mat_head.to_i32())
+    add_box(mut heads, -0.62f32, 0.58f32, 2.18f32, 0.18f32, 0.055f32, 0.07f32)
+    add_box(mut heads, 0.62f32, 0.58f32, 2.18f32, 0.18f32, 0.055f32, 0.07f32)
+    gw.add_primitive(mesh_id, heads)?
+
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "coupe", mesh: mesh_id.to_i32() })?
+    gw.finish_glb_checked()?
+}
+
+priv fn build_barrier_glb() -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let wood_png = gen_wood_barrier_tex()
+    let wood_tex = gw.add_png_texture(wood_png.view_of())?
+    let mat_wood = gw.add_material(gota.gltf.MaterialSpec {
+        name: "barrier_wood"
+        base_color_factor: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.84f32
+        base_color_texture: wood_tex.to_i32()
+    })?
+    let mat_stripe = gw.add_material(gota.gltf.MaterialSpec {
+        name: "barrier_stripe"
+        base_color_factor: [0.92f32, 0.24f32, 0.12f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.42f32
+        clearcoat_factor: 0.5f32
+        clearcoat_roughness: 0.18f32
+    })?
+    let mat_white = gw.add_material(gota.gltf.MaterialSpec {
+        name: "barrier_white"
+        base_color_factor: [0.92f32, 0.90f32, 0.84f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.48f32
+    })?
+
+    let mesh_id = gw.add_mesh("barrier")
+    let wood = gota.gltf.PrimitiveData.new(mat_wood.to_i32())
+    add_box(mut wood, -1.42f32, 0.62f32, 0.0f32, 0.08f32, 0.62f32, 0.08f32)
+    add_box(mut wood, 0.0f32, 0.62f32, 0.0f32, 0.08f32, 0.62f32, 0.08f32)
+    add_box(mut wood, 1.42f32, 0.62f32, 0.0f32, 0.08f32, 0.62f32, 0.08f32)
+    add_box(mut wood, -1.42f32, 0.05f32, 0.0f32, 0.11f32, 0.05f32, 0.34f32)
+    add_box(mut wood, 0.0f32, 0.05f32, 0.0f32, 0.11f32, 0.05f32, 0.34f32)
+    add_box(mut wood, 1.42f32, 0.05f32, 0.0f32, 0.11f32, 0.05f32, 0.34f32)
+    add_box(mut wood, 0.0f32, 0.46f32, 0.09f32, 1.65f32, 0.095f32, 0.032f32)
+    add_box(mut wood, 0.0f32, 0.96f32, 0.09f32, 1.65f32, 0.105f32, 0.032f32)
+    gw.add_primitive(mesh_id, wood)?
+
+    let red_p = gota.gltf.PrimitiveData.new(mat_stripe.to_i32())
+    let wht_p = gota.gltf.PrimitiveData.new(mat_white.to_i32())
+    for k in 0u32..7u32 {
+        let sx = -1.35f32 + k.to_f32() * 0.45f32
+        if k % 2u32 == 0u32 {
+            add_box(mut red_p, sx, 0.96f32, 0.125f32, 0.19f32, 0.095f32, 0.008f32)
+        } else {
+            add_box(mut wht_p, sx, 0.96f32, 0.125f32, 0.19f32, 0.095f32, 0.008f32)
+        }
+    }
+    gw.add_primitive(mesh_id, red_p)?
+    gw.add_primitive(mesh_id, wht_p)?
+
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "barrier", mesh: mesh_id.to_i32() })?
+    gw.finish_glb_checked()?
+}
+
+priv fn build_boulder_glb() -> Vec<u8> fails { gota.world.WorldError, gota.gltf.GltfError } {
+    let b = gota.world.SdfBuilder.new()
+    let e0 = b.ellipsoid(gota.math.vec3(0.0f32, 0.56f32, 0.0f32), gota.math.vec3(0.95f32, 0.62f32, 0.78f32))
+    let e1 = b.ellipsoid(gota.math.vec3(0.45f32, 0.42f32, 0.30f32), gota.math.vec3(0.58f32, 0.46f32, 0.55f32))
+    let e2 = b.ellipsoid(gota.math.vec3(-0.48f32, 0.38f32, -0.22f32), gota.math.vec3(0.54f32, 0.44f32, 0.52f32))
+    let u0 = b.smooth_union(e0, e1, 0.22f32)
+    let u1 = b.smooth_union(u0, e2, 0.22f32)
+    let st = b.stratify_y(u1, 4.2f32, 0.075f32, 2.5f32)
+    let root = b.displace_fbm(st, 7919u32, 1.35f32, 3u32, 0.14f32, 0.12f32, 1.0f32)
+    let graph = b.into_graph()
+    let prim = gota.world.sdf_mesh_to_primitive(
+        graph,
+        root,
+        gota.world.SdfMeshOptions {
+            bounds_min: gota.math.vec3(-1.35f32, -0.15f32, -1.20f32)
+            bounds_max: gota.math.vec3(1.35f32, 1.45f32, 1.20f32)
+            voxel_size: 0.12f32
+            uv_scale: 0.75f32
+            bake_vertex_ao: true
+            ao_floor: 0.34f32
+            compute_tangents: true
+            material_index: 0i32
+        },
+    )?
+    let min_y: f32 = 1.0e9f32
+    let vcount = prim.positions.len() / 3u64
+    for vi in 0u64..vcount {
+        let py = prim.positions[vi * 3u64 + 1u64]
+        if py < min_y { min_y = py }
+    }
+    if min_y < 1.0e8f32 {
+        for vi in 0u64..vcount {
+            prim.positions[vi * 3u64 + 1u64] = prim.positions[vi * 3u64 + 1u64] - min_y - 0.04f32
+        }
+    }
+    let gw = gota.gltf.GlbWriter.new()
+    let (alb_png, nrm_png) = gen_boulder_textures()
+    let alb_tex = gw.add_png_texture(alb_png.view_of())?
+    let nrm_tex = gw.add_png_texture(nrm_png.view_of())?
+    let mat = gw.add_material(gota.gltf.MaterialSpec {
+        name: "alpine_boulder"
+        base_color_factor: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.88f32
+        base_color_texture: alb_tex.to_i32()
+        normal_texture: nrm_tex.to_i32()
+        normal_scale: 1.2f32
+    })?
+    prim.material = mat.to_i32()
+    let mesh_id = gw.add_mesh("boulder")
+    gw.add_primitive(mesh_id, prim)?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "boulder", mesh: mesh_id.to_i32() })?
+    gw.finish_glb_checked()?
+}
+
+priv fn build_pine_glb() -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let mat_bark = gw.add_material(gota.gltf.MaterialSpec {
+        name: "pine_bark"
+        base_color_factor: [0.22f32, 0.14f32, 0.09f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.92f32
+    })?
+    let mat_foliage = gw.add_material(gota.gltf.MaterialSpec {
+        name: "pine_needles"
+        base_color_factor: [0.085f32, 0.20f32, 0.068f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.74f32
+        double_sided: true
+        material_flags: gota.render.MAT_FLAG_FOLIAGE
+        subsurface_strength: 0.95f32
+    })?
+    let mesh_id = gw.add_mesh("pine")
+
+    let trunk = gota.gltf.PrimitiveData.new(mat_bark.to_i32())
+    add_cyl_y(mut trunk, 0.0f32, -0.10f32, 5.6f32, 0.0f32, 0.24f32, 0.05f32, 8u32)
+    gw.add_primitive(mesh_id, trunk)?
+
+    let foliage = gota.gltf.PrimitiveData.new(mat_foliage.to_i32())
+    let tiers: [[f32; 4]; 6] = [
+        [1.15f32, 2.35f32, 1.75f32, 9.0f32],
+        [2.05f32, 3.25f32, 1.50f32, 9.0f32],
+        [2.95f32, 4.10f32, 1.24f32, 8.0f32],
+        [3.80f32, 4.85f32, 0.98f32, 8.0f32],
+        [4.55f32, 5.55f32, 0.72f32, 7.0f32],
+        [5.25f32, 6.40f32, 0.44f32, 6.0f32],
+    ]
+    for ti in 0u64..tiers.len {
+        let y_base = tiers[ti][0u64]
+        let y_tip = tiers[ti][1u64]
+        let rad = tiers[ti][2u64]
+        let count = tiers[ti][3u64].to_u32()
+        let phase = ti.to_f32() * 0.47f32
+        let apex = gota.math.vec3(0.0f32, y_tip, 0.0f32)
+        for bi in 0u32..count {
+            let a = phase + (bi.to_f32() / count.to_f32()) * TAU
+            let half_w = 0.46f32 * rad
+            let dx = std.f32.cos(a)
+            let dz = std.f32.sin(a)
+            let px = -dz
+            let pz = dx
+            let tip = gota.math.vec3(dx * rad, y_base - 0.14f32 * rad, dz * rad)
+            let mid_l = gota.math.vec3(dx * rad * 0.48f32 + px * half_w, y_base + 0.36f32 * (y_tip - y_base), dz * rad * 0.48f32 + pz * half_w)
+            let mid_r = gota.math.vec3(dx * rad * 0.48f32 - px * half_w, y_base + 0.36f32 * (y_tip - y_base), dz * rad * 0.48f32 - pz * half_w)
+            let root = gota.math.vec3(dx * 0.08f32, y_base + 0.55f32 * (y_tip - y_base), dz * 0.08f32)
+            add_tri(mut foliage, apex, mid_l, tip, 0.5f32, 0.0f32, 0.0f32, 0.6f32, 0.5f32, 1.0f32)
+            add_tri(mut foliage, apex, tip, mid_r, 0.5f32, 0.0f32, 0.5f32, 1.0f32, 1.0f32, 0.6f32)
+            add_tri(mut foliage, root, mid_r, tip, 0.5f32, 0.2f32, 1.0f32, 0.6f32, 0.5f32, 1.0f32)
+            add_tri(mut foliage, root, tip, mid_l, 0.5f32, 0.2f32, 0.5f32, 1.0f32, 0.0f32, 0.6f32)
+        }
+    }
+    gw.add_primitive(mesh_id, foliage)?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "pine", mesh: mesh_id.to_i32() })?
+    gw.finish_glb_checked()?
+}
+
+priv fn build_fern_glb() -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let mat_fern = gw.add_material(gota.gltf.MaterialSpec {
+        name: "alpine_fern"
+        base_color_factor: [0.12f32, 0.28f32, 0.075f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.66f32
+        double_sided: true
+        material_flags: gota.render.MAT_FLAG_FOLIAGE
+        subsurface_strength: 1.15f32
+    })?
+    let mesh_id = gw.add_mesh("fern")
+    let prim = gota.gltf.PrimitiveData.new(mat_fern.to_i32())
+    let fronds: u32 = 14u32
+    for fi in 0u32..fronds {
+        let layer = if fi % 2u32 == 0u32 { 0.0f32 } else { 1.0f32 }
+        let a = (fi.to_f32() / fronds.to_f32()) * TAU + layer * 0.22f32
+        let len = 0.78f32 + layer * 0.24f32
+        let lift = 0.48f32 + (1.0f32 - layer) * 0.26f32
+        let dx = std.f32.cos(a)
+        let dz = std.f32.sin(a)
+        let px = -dz
+        let pz = dx
+        let segs: u32 = 4u32
+        for si in 0u32..segs {
+            let t0 = si.to_f32() / segs.to_f32()
+            let t1 = (si + 1u32).to_f32() / segs.to_f32()
+            let r0 = t0 * len
+            let r1 = t1 * len
+            let y0 = lift * std.f32.sin(t0 * 2.15f32) + 0.04f32
+            let y1 = lift * std.f32.sin(t1 * 2.15f32) + 0.04f32
+            let w0 = 0.16f32 * std.f32.sin(t0 * PI) + 0.025f32
+            let w1 = 0.16f32 * std.f32.sin(t1 * PI) + 0.015f32
+            let p0l = gota.math.vec3(dx * r0 + px * w0, y0, dz * r0 + pz * w0)
+            let p0r = gota.math.vec3(dx * r0 - px * w0, y0, dz * r0 - pz * w0)
+            let p1r = gota.math.vec3(dx * r1 - px * w1, y1, dz * r1 - pz * w1)
+            let p1l = gota.math.vec3(dx * r1 + px * w1, y1, dz * r1 + pz * w1)
+            add_quad(mut prim, p0l, p0r, p1r, p1l)
+        }
+    }
+    gw.add_primitive(mesh_id, prim)?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "fern", mesh: mesh_id.to_i32() })?
+    gw.finish_glb_checked()?
+}
+
+priv fn build_guardrail_glb(
+    spline: gota.world.Spline3D,
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+) -> Vec<u8> fails { gota.world.WorldError, gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let mat_chrome = gw.add_material(gota.gltf.MaterialSpec {
+        name: "guardrail_chrome"
+        base_color_factor: [0.88f32, 0.91f32, 0.95f32, 1.0f32]
+        metallic_factor: 0.96f32
+        roughness_factor: 0.11f32
+        clearcoat_factor: 0.50f32
+        clearcoat_roughness: 0.08f32
+    })?
+    let mat_post = gw.add_material(gota.gltf.MaterialSpec {
+        name: "guardrail_post"
+        base_color_factor: [0.58f32, 0.62f32, 0.66f32, 1.0f32]
+        metallic_factor: 0.85f32
+        roughness_factor: 0.34f32
+    })?
+
+    let prof = gota.world.profile_guardrail_beam(-4.35f32, 0.72f32, 0.13f32, 0.08f32, 2.0f32)
+    let rail_prim = gota.world.extrude_spline_to_primitive(
+        spline,
+        prof.view_of(),
+        2.0f32,
+        spline.length() - 2.0f32,
+        1.2f32,
+        .Level,
+        2.0f32,
+        mat_chrome.to_i32(),
+    )?
+
+    let posts = gota.gltf.PrimitiveData.new(mat_post.to_i32())
+    let s: f32 = 3.0f32
+    let s_end = spline.length() - 3.0f32
+    while s <= s_end {
+        let smp = spline.sample(s)
+        let px = smp.pos.x - smp.right.x * 4.44f32
+        let pz = smp.pos.z - smp.right.z * 4.44f32
+        let gy = gota.physics.heightfield_sample_height(hf_hdr, heights, px, pz)
+        let top_y = smp.pos.y + 0.82f32
+        let h = top_y - (gy - 0.10f32)
+        if h > 0.2f32 {
+            add_box(mut posts, px, (gy - 0.10f32) + h * 0.5f32, pz, 0.055f32, h * 0.5f32, 0.055f32)
+        }
+        s += 2.6f32
+    }
+
+    let mesh_id = gw.add_mesh("guardrail")
+    gw.add_primitive(mesh_id, rail_prim)?
+    gw.add_primitive(mesh_id, posts)?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "guardrail", mesh: mesh_id.to_i32() })?
+    gw.finish_glb_checked()?
+}
+
+priv fn make_switchback_knots() -> Vec<gota.world.SplineKnot> {
+    let pts: [[f32; 4]; 6] = [
+        [-2.0f32, 0.00f32, -16.0f32, 8.0f32],
+        [-0.4f32, 0.22f32, -5.0f32, 8.0f32],
+        [0.4f32, 0.48f32, 4.0f32, 8.0f32],
+        [2.6f32, 0.86f32, 13.5f32, 8.0f32],
+        [7.8f32, 1.38f32, 23.0f32, 8.0f32],
+        [15.5f32, 1.98f32, 33.0f32, 8.0f32],
+    ]
+    let out: Vec<gota.world.SplineKnot> = []
+    for i in 0u64..pts.len {
+        let k = gota.world.EMPTY_SPLINE_KNOT
+        k.pos = gota.math.vec3(pts[i][0u64], pts[i][1u64], pts[i][2u64])
+        k.width = pts[i][3u64]
+        out.push(k)
+    }
+    out
+}
+
+priv fn base_alpine_height(x: f32, z: f32) -> f32 {
+    let road_x_approx = if z < 4.0f32 {
+        -0.4f32 + (z + 5.0f32) * 0.088f32
+    } else {
+        0.4f32 + (z - 4.0f32) * 0.46f32
+    }
+    let road_y_approx = std.f32.clamp((z + 16.0f32) * 0.040f32, 0.0f32, 2.2f32)
+    let lat = x - road_x_approx
+    let cliff = if lat < -4.2f32 {
+        let d = (-4.2f32 - lat)
+        let ramp = 8.4f32 * smoothstep(0.0f32, 4.6f32, d)
+        let ridge = 2.8f32 * smoothstep(4.2f32, 14.0f32, d) * (0.65f32 + 0.35f32 * std.f32.sin(z * 0.18f32))
+        ramp + ridge
+    } else {
+        0.0f32
+    }
+    let meadow = if lat > 4.6f32 {
+        let d = lat - 4.6f32
+        -std.f32.min(d * 0.16f32, 1.8f32) + 0.55f32 * std.f32.sin(z * 0.14f32 + d * 0.18f32)
+    } else {
+        0.0f32
+    }
+    let back_ridge = if z > 22.0f32 {
+        let dz = z - 22.0f32
+        let peak = 0.55f32 + 0.45f32 * std.f32.sin(x * 0.14f32 + 0.6f32)
+        dz * 0.52f32 * peak
+    } else {
+        0.0f32
+    }
+    let crag = 0.32f32 * std.f32.sin(x * 0.32f32 + z * 0.21f32) * std.f32.cos(z * 0.25f32 - x * 0.19f32)
+    road_y_approx + cliff + meadow + back_ridge + crag
+}
+
+priv fn fmt_f32(v: f32) -> str {
+    let scaled = std.f32.round(v * 10000.0f32).to_i64()
+    let neg = scaled < 0i64
+    let mag = if neg { -scaled } else { scaled }
+    let whole = mag / 10000i64
+    let frac = mag % 10000i64
+    let fstr = if frac < 10i64 {
+        "000$frac"
+    } else if frac < 100i64 {
+        "00$frac"
+    } else if frac < 1000i64 {
+        "0$frac"
+    } else {
+        "$frac"
+    }
+    if neg { "-$whole.${fstr}f32" } else { "$whole.${fstr}f32" }
+}
+
+priv fn gen_scene_data_blood(
+    spline: gota.world.Spline3D,
+    hf_hdr: gota.physics.HeightfieldHeader,
+    heights: [f32],
+) -> str {
+    let out = "namespace gota_path_a_showcase\n\n"
+    let s_coupe: f32 = 16.5f32
+    let sc = spline.sample(s_coupe)
+    let cx = sc.pos.x + sc.right.x * 0.45f32
+    let cz = sc.pos.z + sc.right.z * 0.45f32
+    let cy = gota.physics.heightfield_sample_height(hf_hdr, heights, cx, cz)
+    let c_yaw = std.f32.atan2(sc.tangent.x, sc.tangent.z) + 0.14f32
+    let c_pitch = -std.f32.asin(std.f32.clamp(sc.tangent.y, -0.5f32, 0.5f32))
+    out.push("pub const COUPE_X: f32 = ${fmt_f32(cx)}\n")
+    out.push("pub const COUPE_Y: f32 = ${fmt_f32(cy)}\n")
+    out.push("pub const COUPE_Z: f32 = ${fmt_f32(cz)}\n")
+    out.push("pub const COUPE_YAW: f32 = ${fmt_f32(c_yaw)}\n")
+    out.push("pub const COUPE_PITCH: f32 = ${fmt_f32(c_pitch)}\n\n")
+
+    let s_bar: f32 = 24.8f32
+    let sb = spline.sample(s_bar)
+    let bx = sb.pos.x - sb.right.x * 0.55f32
+    let bz = sb.pos.z - sb.right.z * 0.55f32
+    let by = gota.physics.heightfield_sample_height(hf_hdr, heights, bx, bz)
+    let b_yaw = std.f32.atan2(sb.tangent.x, sb.tangent.z) - 0.12f32
+    out.push("pub const BARRIER_X: f32 = ${fmt_f32(bx)}\n")
+    out.push("pub const BARRIER_Y: f32 = ${fmt_f32(by)}\n")
+    out.push("pub const BARRIER_Z: f32 = ${fmt_f32(bz)}\n")
+    out.push("pub const BARRIER_YAW: f32 = ${fmt_f32(b_yaw)}\n\n")
+
+    let boulder_specs: [[f32; 4]; 5] = [
+        [23.2f32, 2.55f32, 1.05f32, 0.4f32],
+        [27.8f32, 2.95f32, 1.35f32, 1.7f32],
+        [22.4f32, -2.65f32, 0.85f32, 2.5f32],
+        [13.4f32, 3.85f32, 1.15f32, 0.9f32],
+        [31.5f32, 1.85f32, 1.55f32, 3.1f32],
+    ]
+    out.push("pub const BOULDERS: [[f32; 5]; 5] = [\n")
+    for i in 0u64..boulder_specs.len {
+        let sp = spline.sample(boulder_specs[i][0u64])
+        let lat = boulder_specs[i][1u64]
+        let x = sp.pos.x + sp.right.x * lat
+        let z = sp.pos.z + sp.right.z * lat
+        let y = gota.physics.heightfield_sample_height(hf_hdr, heights, x, z)
+        out.push("    [${fmt_f32(x)}, ${fmt_f32(y)}, ${fmt_f32(z)}, ${fmt_f32(boulder_specs[i][2u64])}, ${fmt_f32(boulder_specs[i][3u64])}],\n")
+    }
+    out.push("]\n\n")
+
+    let pine_specs: [[f32; 4]; 9] = [
+        [17.5f32, -6.2f32, 1.05f32, 0.3f32],
+        [22.5f32, -6.6f32, 1.24f32, 1.4f32],
+        [28.0f32, -7.2f32, 1.35f32, 2.2f32],
+        [33.5f32, -6.8f32, 1.18f32, 0.8f32],
+        [13.0f32, -6.8f32, 0.95f32, 2.9f32],
+        [21.0f32, 11.2f32, 1.20f32, 1.1f32],
+        [27.0f32, 11.8f32, 1.30f32, 2.6f32],
+        [34.0f32, 10.5f32, 1.40f32, 0.5f32],
+        [39.0f32, -4.5f32, 1.45f32, 1.9f32],
+    ]
+    out.push("pub const PINES: [[f32; 5]; 9] = [\n")
+    for i in 0u64..pine_specs.len {
+        let sp = spline.sample(pine_specs[i][0u64])
+        let lat = pine_specs[i][1u64]
+        let x = sp.pos.x + sp.right.x * lat
+        let z = sp.pos.z + sp.right.z * lat
+        let y = gota.physics.heightfield_sample_height(hf_hdr, heights, x, z)
+        out.push("    [${fmt_f32(x)}, ${fmt_f32(y)}, ${fmt_f32(z)}, ${fmt_f32(pine_specs[i][2u64])}, ${fmt_f32(pine_specs[i][3u64])}],\n")
+    }
+    out.push("]\n\n")
+
+    let fern_specs: [[f32; 4]; 8] = [
+        [14.2f32, -4.15f32, 1.15f32, 0.4f32],
+        [16.2f32, -4.25f32, 1.25f32, 1.6f32],
+        [18.6f32, -4.20f32, 1.30f32, 2.7f32],
+        [21.4f32, -4.45f32, 1.20f32, 0.9f32],
+        [24.0f32, -4.65f32, 1.15f32, 3.4f32],
+        [15.4f32, 4.10f32, 1.10f32, 1.1f32],
+        [19.5f32, 4.25f32, 1.20f32, 2.1f32],
+        [11.8f32, -4.65f32, 1.05f32, 0.2f32],
+    ]
+    out.push("pub const FERNS: [[f32; 5]; 8] = [\n")
+    for i in 0u64..fern_specs.len {
+        let sp = spline.sample(fern_specs[i][0u64])
+        let lat = fern_specs[i][1u64]
+        let x = sp.pos.x + sp.right.x * lat
+        let z = sp.pos.z + sp.right.z * lat
+        let y = gota.physics.heightfield_sample_height(hf_hdr, heights, x, z)
+        out.push("    [${fmt_f32(x)}, ${fmt_f32(y)}, ${fmt_f32(z)}, ${fmt_f32(fern_specs[i][2u64])}, ${fmt_f32(fern_specs[i][3u64])}],\n")
+    }
+    out.push("]\n\n")
+
+    let decal_specs: [[f32; 7]; 8] = [
+        [13.4f32, 0.55f32, 4.4f32, 1.0f32, 4.6f32, 11.0f32, 5.0f32],
+        [15.4f32, -0.55f32, 4.2f32, 1.0f32, 4.0f32, 11.0f32, 5.0f32],
+        [12.8f32, -1.65f32, 3.6f32, 1.0f32, 3.6f32, 11.0f32, 5.0f32],
+        [19.2f32, 0.10f32, 3.8f32, 1.0f32, 3.8f32, 11.0f32, 5.0f32],
+        [14.4f32, 3.55f32, 2.5f32, 1.2f32, 2.5f32, 11.0f32, 5.0f32],
+        [12.4f32, 0.45f32, 2.2f32, 1.0f32, 5.6f32, 9.0f32, 1.0f32],
+        [18.8f32, 0.15f32, 2.2f32, 1.0f32, 5.0f32, 9.0f32, 1.0f32],
+        [14.8f32, -1.35f32, 2.1f32, 1.0f32, 2.1f32, 10.0f32, 5.0f32],
+    ]
+    out.push("pub const DECALS: [[f32; 9]; 8] = [\n")
+    for i in 0u64..decal_specs.len {
+        let sp = spline.sample(decal_specs[i][0u64])
+        let lat = decal_specs[i][1u64]
+        let x = sp.pos.x + sp.right.x * lat
+        let z = sp.pos.z + sp.right.z * lat
+        let y = gota.physics.heightfield_sample_height(hf_hdr, heights, x, z)
+        let yaw = std.f32.atan2(sp.tangent.x, sp.tangent.z)
+        out.push("    [${fmt_f32(x)}, ${fmt_f32(y)}, ${fmt_f32(z)}, ${fmt_f32(yaw)}, ${fmt_f32(decal_specs[i][2u64])}, ${fmt_f32(decal_specs[i][3u64])}, ${fmt_f32(decal_specs[i][4u64])}, ${fmt_f32(decal_specs[i][5u64])}, ${fmt_f32(decal_specs[i][6u64])}],\n")
+    }
+    out.push("]\n")
+    out
+}
+
+priv fn run_gen() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gota.world.WorldError, gota.gltf.GltfError } {
+    let base_web = "examples/path_a_showcase/web"
+    let base_game = "examples/path_a_showcase/game"
+
+    let knots = make_switchback_knots()
+    let spline = gota.world.Spline3D.build(knots.view_of(), false, 16u32, 0.06f32, 0.15f32)?
+
+    let nx: u32 = 96u32
+    let nz: u32 = 96u32
+    let hf_hdr = gota.physics.HeightfieldHeader {
+        nx
+        nz
+        min_x: -32.0f32
+        min_z: -20.0f32
+        cell_x: 0.72f32
+        cell_z: 0.72f32
+    }
+    let cols = nx.to_u64() + 1u64
+    let rows = nz.to_u64() + 1u64
+    let heights = Vec.filled<f32>(cols * rows, 0.0f32)
+    for iz in 0u64..rows {
+        let z = hf_hdr.min_z + iz.to_f32() * hf_hdr.cell_z
+        for ix in 0u64..cols {
+            let x = hf_hdr.min_x + ix.to_f32() * hf_hdr.cell_x
+            heights[iz * cols + ix] = base_alpine_height(x, z)
+        }
+    }
+
+    let stamps: [gota.world.TerrainStamp; 2] = [
+        gota.world.stamp_spline_corridor(0u32, 0.0f32, spline.length(), 0.75f32, 2.6f32, 0.0f32, 0.02f32, 2.80f32, 0.70f32)
+        gota.world.stamp_noise_mask(42u32, 0.09f32, 3u32, 1.35f32, 5.8f32)
+    ]
+    let splines: [gota.world.Spline3D; 1] = [spline]
+    let _ = gota.world.apply_stamps_to_heightfield(hf_hdr, mut heights.slice_mut(0u64, heights.len()), splines, stamps)?
+
+    let gw_t = gota.gltf.GlbWriter.new()
+    let mat_t = gw_t.add_material(gota.gltf.MaterialSpec {
+        name: "alpine_terrain_splat"
+        base_color_factor: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.85f32
+        material_flags: gota.render.MAT_FLAG_TERRAIN_SPLAT
+    })?
+    let t_cfg = gota.world.TerrainMeshConfig {
+        uv_scale: 4.0f32
+        cliff_ny_start: 0.78f32
+        cliff_ny_full: 0.55f32
+        skirt_depth: 0.0f32
+        encode_mask_in_color: true
+        road_rgb: gota.math.vec3(0.25f32, 0.25f32, 0.28f32)
+        shoulder_rgb: gota.math.vec3(0.45f32, 0.40f32, 0.32f32)
+        cliff_rgb: gota.math.vec3(0.42f32, 0.40f32, 0.38f32)
+        grass_rgb: gota.math.vec3(0.22f32, 0.36f32, 0.16f32)
+    }
+    let t_prim = gota.world.build_terrain_chunk_primitive(hf_hdr, heights.view_of(), splines, stamps, 0u32, 0u32, nx, nz, t_cfg, mat_t.to_i32())?
+    let t_mesh = gw_t.add_mesh("alpine_terrain")
+    gw_t.add_primitive(t_mesh, t_prim)?
+    let _ = gw_t.add_node(gota.gltf.NodeSpec { name: "alpine_terrain", mesh: t_mesh.to_i32() })?
+    let terrain_glb = gw_t.finish_glb_checked()?
+    write_file_bytes("$base_web/assets/terrain.glb", terrain_glb.view_of())?
+
+    let coupe_glb = build_coupe_glb()?
+    write_file_bytes("$base_web/assets/coupe.glb", coupe_glb.view_of())?
+
+    let barrier_glb = build_barrier_glb()?
+    write_file_bytes("$base_web/assets/barrier.glb", barrier_glb.view_of())?
+
+    let boulder_glb = build_boulder_glb()?
+    write_file_bytes("$base_web/assets/boulder.glb", boulder_glb.view_of())?
+
+    let pine_glb = build_pine_glb()?
+    write_file_bytes("$base_web/assets/pine.glb", pine_glb.view_of())?
+
+    let fern_glb = build_fern_glb()?
+    write_file_bytes("$base_web/assets/fern.glb", fern_glb.view_of())?
+
+    let guardrail_glb = build_guardrail_glb(splines[0u64], hf_hdr, heights.view_of())?
+    write_file_bytes("$base_web/assets/guardrail.glb", guardrail_glb.view_of())?
+
+    let manifest = "[\n  {\"id\":1,\"path\":\"assets/terrain.glb\",\"doubleSided\":false},\n  {\"id\":2,\"path\":\"assets/coupe.glb\",\"doubleSided\":false},\n  {\"id\":3,\"path\":\"assets/barrier.glb\",\"doubleSided\":false},\n  {\"id\":4,\"path\":\"assets/boulder.glb\",\"doubleSided\":false},\n  {\"id\":5,\"path\":\"assets/pine.glb\",\"doubleSided\":\"gltf\"},\n  {\"id\":6,\"path\":\"assets/fern.glb\",\"doubleSided\":\"gltf\"},\n  {\"id\":7,\"path\":\"assets/guardrail.glb\",\"doubleSided\":false}\n]\n"
+    let manifest_bytes = std.bytes.of_str(manifest)
+    write_file_bytes("$base_web/assets/manifest.json", manifest_bytes.view_of())?
+
+    let (asph_a, asph_n) = gen_asphalt_textures()
+    write_file_bytes("$base_web/textures/asphalt_albedo.png", asph_a.view_of())?
+    write_file_bytes("$base_web/textures/asphalt_normal.png", asph_n.view_of())?
+
+    let (grav_a, grav_n) = gen_gravel_textures()
+    write_file_bytes("$base_web/textures/gravel_albedo.png", grav_a.view_of())?
+    write_file_bytes("$base_web/textures/gravel_normal.png", grav_n.view_of())?
+
+    let (clif_a, clif_n) = gen_cliff_textures()
+    write_file_bytes("$base_web/textures/cliff_albedo.png", clif_a.view_of())?
+    write_file_bytes("$base_web/textures/cliff_normal.png", clif_n.view_of())?
+
+    let (gras_a, gras_n) = gen_grass_textures()
+    write_file_bytes("$base_web/textures/grass_albedo.png", gras_a.view_of())?
+    write_file_bytes("$base_web/textures/grass_normal.png", gras_n.view_of())?
+
+    let skid = gen_decal_skid()
+    write_file_bytes("$base_web/textures/decal_skid.png", skid.view_of())?
+
+    let oil = gen_decal_oil()
+    write_file_bytes("$base_web/textures/decal_oil.png", oil.view_of())?
+
+    let puddle = gen_decal_puddle()
+    write_file_bytes("$base_web/textures/decal_puddle.png", puddle.view_of())?
+
+    let scene_blood = gen_scene_data_blood(splines[0u64], hf_hdr, heights.view_of())
+    std.sys.write_text("$base_game/scene_data.blood", scene_blood)?
+
+    std.sys.Stdio.write_out("Generated Path A showcase assets in $base_web and $base_game/scene_data.blood\n")?
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run_gen()?
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("path_a_gen: IO error '$path': $kind")
+                1u8
+            }
+            gota.world.WorldError.InvalidHeightfield => {
+                std.sys.Stdio.eprintln("path_a_gen: invalid heightfield")
+                1u8
+            }
+            gota.gltf.GltfError.MalformedGlb { detail } => {
+                std.sys.Stdio.eprintln("path_a_gen: glTF error $detail")
+                1u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("path_a_gen: generation failed")
+                1u8
+            }
+        }
+    }
+}

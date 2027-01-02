@@ -1,0 +1,488 @@
+namespace gota_path_a_showcase
+
+pub const SHOWCASE_CMD_CAPACITY: u32 = 8192u32
+pub const SHOWCASE_DATA_CAPACITY: u32 = 131072u32
+pub const SHOWCASE_IDX_CAPACITY: u32 = 32768u32
+
+pub const ASSET_TERRAIN: u32 = 1u32
+pub const ASSET_COUPE: u32 = 2u32
+pub const ASSET_BARRIER: u32 = 3u32
+pub const ASSET_BOULDER: u32 = 4u32
+pub const ASSET_PINE: u32 = 5u32
+pub const ASSET_FERN: u32 = 6u32
+pub const ASSET_GUARDRAIL: u32 = 7u32
+
+pub const TEX_ASPHALT_ALBEDO: u32 = 1u32
+pub const TEX_GRAVEL_ALBEDO: u32 = 2u32
+pub const TEX_CLIFF_ALBEDO: u32 = 3u32
+pub const TEX_GRASS_ALBEDO: u32 = 4u32
+pub const TEX_ASPHALT_NORMAL: u32 = 5u32
+pub const TEX_GRAVEL_NORMAL: u32 = 6u32
+pub const TEX_CLIFF_NORMAL: u32 = 7u32
+pub const TEX_GRASS_NORMAL: u32 = 8u32
+pub const TEX_DECAL_SKID: u32 = 9u32
+pub const TEX_DECAL_OIL: u32 = 10u32
+pub const TEX_DECAL_PUDDLE: u32 = 11u32
+
+pub const VIEW_AUTO: u32 = 0u32
+pub const VIEW_HERO: u32 = 1u32
+pub const VIEW_MOTION: u32 = 2u32
+
+@repr(C)
+@derive(Copy)
+pub struct State {
+    pub frame: u32
+    pub view_mode: u32
+    pub elapsed: f32
+    pub user_yaw: f32
+    pub user_pitch: f32
+    pub user_dist: f32
+    pub dragging: u32
+    pub last_x: f32
+    pub last_y: f32
+    pub interactive: u32
+}
+
+pub fn State.new() -> State {
+    let s = State {
+        frame: 0u32
+        view_mode: VIEW_AUTO
+        elapsed: 0.0f32
+        user_yaw: 0.0f32
+        user_pitch: 0.0f32
+        user_dist: 0.0f32
+        dragging: 0u32
+        last_x: 0.0f32
+        last_y: 0.0f32
+        interactive: 0u32
+    }
+    s.init()
+    s
+}
+
+pub fn State.init(mut s: State) {
+    s.frame = 0u32
+    s.view_mode = VIEW_AUTO
+    s.elapsed = 0.0f32
+    s.user_yaw = 0.0f32
+    s.user_pitch = 0.0f32
+    s.user_dist = 0.0f32
+    s.dragging = 0u32
+    s.last_x = 0.0f32
+    s.last_y = 0.0f32
+    s.interactive = 0u32
+}
+
+pub fn State.set_view(mut s: State, mode: u32) {
+    s.view_mode = if mode <= VIEW_MOTION { mode } else { VIEW_AUTO }
+    s.interactive = 0u32
+    s.user_yaw = 0.0f32
+    s.user_pitch = 0.0f32
+    s.user_dist = 0.0f32
+}
+
+pub fn State.handle_key(mut s: State, key_code: u32, _mods: u32, down: u32, _repeat: u32) {
+    if down == 0u32 { return }
+    if key_code == 49u32 {
+        s.set_view(VIEW_HERO)
+    } else if key_code == 50u32 {
+        s.set_view(VIEW_MOTION)
+    } else if key_code == 48u32 || key_code == 114u32 || key_code == 82u32 {
+        s.set_view(VIEW_AUTO)
+    }
+}
+
+pub fn State.handle_pointer(mut s: State, kind: u32, x: f32, y: f32, button: u32, wheel: f32) {
+    if kind == 2u32 && button == 0u32 {
+        s.dragging = 1u32
+        s.last_x = x
+        s.last_y = y
+    } else if kind == 3u32 && button == 0u32 {
+        s.dragging = 0u32
+    } else if kind == 1u32 && s.dragging != 0u32 {
+        s.interactive = 1u32
+        s.user_yaw += (x - s.last_x) * 0.006f32
+        s.user_pitch = std.f32.clamp(s.user_pitch + (y - s.last_y) * 0.004f32, -0.35f32, 0.45f32)
+        s.last_x = x
+        s.last_y = y
+    } else if kind == 4u32 {
+        s.interactive = 1u32
+        s.user_dist = std.f32.clamp(s.user_dist + wheel * 0.005f32, -3.5f32, 8.0f32)
+    }
+}
+
+priv fn make_trs_y(x: f32, y: f32, z: f32, yaw: f32, scale: f32) -> gota.math.Mat4 {
+    let t = gota.math.mat4_translation(x, y, z)
+    let r = gota.math.mat4_rotation_y(yaw)
+    let sc = gota.math.mat4_scale(scale, scale, scale)
+    gota.math.mat4_mul(gota.math.mat4_mul(t, r), sc)
+}
+
+priv fn coupe_model() -> gota.math.Mat4 {
+    let t = gota.math.mat4_translation(COUPE_X, COUPE_Y, COUPE_Z)
+    let ry = gota.math.mat4_rotation_y(COUPE_YAW)
+    let rx = gota.math.mat4_rotation_x(COUPE_PITCH)
+    gota.math.mat4_mul(gota.math.mat4_mul(t, ry), rx)
+}
+
+priv fn transform_point(m: gota.math.Mat4, p: gota.math.Vec3) -> gota.math.Vec3 {
+    gota.math.vec3(
+        m.m[0u64] * p.x + m.m[4u64] * p.y + m.m[8u64] * p.z + m.m[12u64],
+        m.m[1u64] * p.x + m.m[5u64] * p.y + m.m[9u64] * p.z + m.m[13u64],
+        m.m[2u64] * p.x + m.m[6u64] * p.y + m.m[10u64] * p.z + m.m[14u64],
+    )
+}
+
+priv fn transform_dir(m: gota.math.Mat4, d: gota.math.Vec3) -> gota.math.Vec3 {
+    gota.math.vec3(
+        m.m[0u64] * d.x + m.m[4u64] * d.y + m.m[8u64] * d.z,
+        m.m[1u64] * d.x + m.m[5u64] * d.y + m.m[9u64] * d.z,
+        m.m[2u64] * d.x + m.m[6u64] * d.y + m.m[10u64] * d.z,
+    ).normalize()
+}
+
+pub fn build_headlights() -> [gota.render.SpotLight; 2] {
+    let cm = coupe_model()
+    let left_pos = transform_point(cm, gota.math.vec3(-0.62f32, 0.64f32, 2.24f32))
+    let right_pos = transform_point(cm, gota.math.vec3(0.62f32, 0.64f32, 2.24f32))
+    let left_dir = transform_dir(cm, gota.math.vec3(0.05f32, -0.075f32, 1.0f32))
+    let right_dir = transform_dir(cm, gota.math.vec3(0.02f32, -0.075f32, 1.0f32))
+    let flags = gota.render.SPOT_CAST_SHADOW | gota.render.SPOT_VOLUMETRIC
+    [
+        gota.render.SpotLight {
+            pos: left_pos
+            range: 24.0f32
+            dir: left_dir
+            intensity: 26.0f32
+            r: 1.0f32
+            g: 0.93f32
+            b: 0.78f32
+            inner_cos: 0.965f32
+            outer_cos: 0.875f32
+            vol_density: 0.15f32
+            vol_anisotropy: 0.35f32
+            flags
+        }
+        gota.render.SpotLight {
+            pos: right_pos
+            range: 24.0f32
+            dir: right_dir
+            intensity: 26.0f32
+            r: 1.0f32
+            g: 0.93f32
+            b: 0.78f32
+            inner_cos: 0.965f32
+            outer_cos: 0.875f32
+            vol_density: 0.15f32
+            vol_anisotropy: 0.35f32
+            flags
+        }
+    ]
+}
+
+pub fn build_decals() -> [gota.render.DecalBox; 8] {
+    let out: [gota.render.DecalBox; 8] = [
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+        gota.render.EMPTY_DECAL_BOX,
+    ]
+    for i in 0u64..8u64 {
+        let x = DECALS[i][0u64]
+        let y = DECALS[i][1u64]
+        let z = DECALS[i][2u64]
+        let yaw = DECALS[i][3u64]
+        let sx = DECALS[i][4u64]
+        let sy = DECALS[i][5u64]
+        let sz = DECALS[i][6u64]
+        let tex_id = DECALS[i][7u64].to_u32()
+        let flags = DECALS[i][8u64].to_u32()
+        let box = gota.render.DecalBox.from_trs(
+            gota.math.vec3(x, y, z),
+            yaw,
+            0.0f32,
+            0.0f32,
+            gota.math.vec3(sx, sy, sz),
+            tex_id,
+            flags,
+        )
+        box.normal_fade = 0.45f32
+        if tex_id == TEX_DECAL_PUDDLE {
+            box.roughness = 0.05f32
+            box.a = 0.95f32
+        } else if tex_id == TEX_DECAL_OIL {
+            box.roughness = 0.08f32
+            box.a = 0.92f32
+        } else {
+            box.roughness = 0.85f32
+            box.a = 0.90f32
+        }
+        out[i] = box
+    }
+    out
+}
+
+priv fn draw_scene_geometry(
+    mut w: gota.render.CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    include_coupe: bool,
+) {
+    w.emit_draw_asset(
+        mut cmd, mut data,
+        ASSET_TERRAIN, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4,
+        1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+    )
+    if include_coupe {
+        w.emit_draw_asset(
+            mut cmd, mut data,
+            ASSET_COUPE, 0xFFFFFFFFu32, 0u32, coupe_model(),
+            1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+    }
+    w.emit_draw_asset(
+        mut cmd, mut data,
+        ASSET_BARRIER, 0xFFFFFFFFu32, 0u32, make_trs_y(BARRIER_X, BARRIER_Y, BARRIER_Z, BARRIER_YAW, 1.0f32),
+        1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+    )
+    w.emit_draw_asset(
+        mut cmd, mut data,
+        ASSET_GUARDRAIL, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4,
+        1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+    )
+    for i in 0u64..BOULDERS.len {
+        let m = make_trs_y(BOULDERS[i][0u64], BOULDERS[i][1u64], BOULDERS[i][2u64], BOULDERS[i][4u64], BOULDERS[i][3u64])
+        w.emit_draw_asset(
+            mut cmd, mut data,
+            ASSET_BOULDER, 0xFFFFFFFFu32, 0u32, m,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+    }
+    for i in 0u64..PINES.len {
+        let m = make_trs_y(PINES[i][0u64], PINES[i][1u64], PINES[i][2u64], PINES[i][4u64], PINES[i][3u64])
+        w.emit_draw_asset(
+            mut cmd, mut data,
+            ASSET_PINE, 0xFFFFFFFFu32, 0u32, m,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+    }
+    for i in 0u64..FERNS.len {
+        let m = make_trs_y(FERNS[i][0u64], FERNS[i][1u64], FERNS[i][2u64], FERNS[i][4u64], FERNS[i][3u64])
+        w.emit_draw_asset(
+            mut cmd, mut data,
+            ASSET_FERN, 0xFFFFFFFFu32, 0u32, m,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+    }
+}
+
+pub fn State.step(
+    mut s: State,
+    dt: f32,
+    w_px: u32,
+    h_px: u32,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut _idx: [u32],
+) -> u32 {
+    s.frame += 1u32
+    s.elapsed += dt
+
+    let in_motion = s.interactive == 0u32 && (
+        s.view_mode == VIEW_MOTION || (s.view_mode == VIEW_AUTO && s.frame > 60u32)
+    )
+    let motion_step: u32 = if s.view_mode == VIEW_MOTION {
+        s.frame
+    } else if s.frame > 60u32 {
+        s.frame - 60u32
+    } else {
+        0u32
+    }
+
+    let base_target = gota.math.vec3(COUPE_X + 0.05f32, COUPE_Y + 1.12f32, COUPE_Z + 5.6f32)
+    let hero_eye = gota.math.vec3(COUPE_X + 1.75f32, COUPE_Y + 1.56f32, COUPE_Z - 6.75f32)
+
+    let eye = hero_eye
+    let target = base_target
+    if s.interactive != 0u32 {
+        let base_off = hero_eye.sub(base_target)
+        let base_dist = base_off.len()
+        let base_yaw = std.f32.atan2(base_off.x, base_off.z)
+        let base_pitch = std.f32.asin(std.f32.clamp(base_off.y / base_dist, -0.8f32, 0.8f32))
+        let dist = std.f32.clamp(base_dist + s.user_dist, 4.0f32, 22.0f32)
+        let yw = base_yaw + s.user_yaw
+        let pt = std.f32.clamp(base_pitch + s.user_pitch, 0.05f32, 0.85f32)
+        let cp = std.f32.cos(pt)
+        eye = gota.math.vec3(
+            target.x + std.f32.sin(yw) * cp * dist,
+            target.y + std.f32.sin(pt) * dist,
+            target.z + std.f32.cos(yw) * cp * dist,
+        )
+    } else if in_motion {
+        let sweep = (motion_step.to_f32() - 30.0f32) * 0.036f32
+        let pivot = gota.math.vec3(COUPE_X + 0.25f32, COUPE_Y + 1.12f32, COUPE_Z + 4.0f32)
+        let radius: f32 = 9.9f32
+        let base_ang: f32 = 2.94f32
+        let ang = base_ang + sweep
+        eye = gota.math.vec3(
+            pivot.x + std.f32.sin(ang) * radius,
+            COUPE_Y + 1.52f32,
+            pivot.z + std.f32.cos(ang) * radius,
+        )
+        target = gota.math.vec3(
+            pivot.x - std.f32.sin(ang) * 2.2f32,
+            COUPE_Y + 1.18f32,
+            pivot.z - std.f32.cos(ang) * 2.2f32,
+        )
+    }
+
+    let aspect = if h_px > 0u32 { w_px.to_f32() / h_px.to_f32() } else { 1.7777778f32 }
+    let view = gota.math.mat4_look_at(eye, target, gota.math.vec3(0.0f32, 1.0f32, 0.0f32))
+    let proj = gota.math.mat4_perspective(0.76f32, aspect, 0.2f32, 220.0f32)
+    let vp = gota.math.mat4_mul(proj, view)
+
+    let key_dir = gota.math.vec3(0.56f32, 0.27f32, 0.78f32).normalize()
+    let sun_center = gota.math.vec3(COUPE_X + 0.5f32, COUPE_Y + 1.0f32, COUPE_Z + 5.5f32)
+    let (sun_near_vp, sun_far_vp) = gota.render.make_shadow_cascade_views(sun_center, key_dir, 22.0f32, 58.0f32, 85.0f32)
+
+    let spots = build_headlights()
+    let spot0_vp = gota.render.make_spot_light_vp(spots[0u64], 0.35f32)
+    let spot1_vp = gota.render.make_spot_light_vp(spots[1u64], 0.35f32)
+
+    let w = gota.render.CmdWriter.new()
+
+    w.emit_wind(mut cmd, mut data, 0.72f32, 0.68f32, 0.14f32, 1.35f32)
+
+    w.emit_shadow_pass(mut cmd, mut data, sun_near_vp, 0.0024f32, 1.0f32)
+    draw_scene_geometry(mut w, mut cmd, mut data, true)
+
+    w.emit_shadow_cascade_far(mut cmd, mut data, sun_far_vp, 26.0f32, 6.0f32)
+    draw_scene_geometry(mut w, mut cmd, mut data, true)
+
+    w.emit_spot_shadow_pass(mut cmd, mut data, 0u32, spot0_vp, 0.0018f32)
+    draw_scene_geometry(mut w, mut cmd, mut data, false)
+
+    w.emit_spot_shadow_pass(mut cmd, mut data, 1u32, spot1_vp, 0.0018f32)
+    draw_scene_geometry(mut w, mut cmd, mut data, false)
+
+    w.emit_clear(mut cmd, mut data, 0.04f32, 0.06f32, 0.14f32, 1.0f32)
+    w.emit_camera(mut cmd, mut data, vp, eye, s.frame.to_f32() * 0.0166667f32, key_dir, 0.22f32, 0.0038f32, 1.0f32)
+
+    w.emit_skybox_ext(
+        mut cmd, mut data,
+        gota.math.vec3(0.035f32, 0.075f32, 0.20f32),
+        gota.math.vec3(0.92f32, 0.44f32, 0.20f32),
+        gota.math.vec3(0.08f32, 0.09f32, 0.13f32),
+        key_dir,
+        gota.math.vec3(1.0f32, 0.72f32, 0.36f32),
+        0.22f32,
+        2.9f32,
+        0.40f32,
+        0.60f32,
+        0.015f32,
+        1.4f32,
+        0.34f32,
+        2.0f32,
+        0u32,
+    )
+
+    w.emit_environment(
+        mut cmd, mut data,
+        gota.math.vec3(2.25f32, 1.38f32, 0.82f32),
+        gota.math.vec3(0.30f32, 0.42f32, 0.72f32),
+        gota.math.vec3(0.11f32, 0.12f32, 0.15f32),
+        gota.math.vec3(0.36f32, 0.26f32, 0.24f32),
+        1.30f32,
+    )
+    w.emit_fog_height(mut cmd, mut data, -1.5f32, 0.10f32, 0.50f32, 0.35f32)
+
+    w.emit_lighting_quality(mut cmd, mut data, 0.82f32, 0.38f32, 0.0f32, 1.0f32)
+    w.emit_terrain_splat(mut cmd, mut data, gota.render.TerrainSplatConfig {
+        albedo_tex_ids: [TEX_ASPHALT_ALBEDO, TEX_GRAVEL_ALBEDO, TEX_CLIFF_ALBEDO, TEX_GRASS_ALBEDO]
+        normal_tex_ids: [TEX_ASPHALT_NORMAL, TEX_GRAVEL_NORMAL, TEX_CLIFF_NORMAL, TEX_GRASS_NORMAL]
+        uv_scales: [3.2f32, 4.0f32, 5.0f32, 4.2f32]
+        roughness: [0.56f32, 0.84f32, 0.86f32, 0.88f32]
+        normal_scales: [0.35f32, 1.00f32, 1.35f32, 0.85f32]
+        triplanar_ny_start: 0.78f32
+        triplanar_ny_full: 0.55f32
+        triplanar_sharpness: 4.5f32
+        height_blend_contrast: 0.25f32
+    })
+    w.emit_spot_lights(mut cmd, mut data, spots, 2u32)
+    w.emit_contact_shadows(mut cmd, mut data, 0.72f32, 0.36f32, 0.08f32, 45.0f32)
+    w.emit_ssr(mut cmd, mut data, 0.92f32, 0.45f32, 24.0f32, 0.45f32, 0.12f32, 32.0f32, 0.0f32)
+    if in_motion {
+        w.emit_motion_blur(mut cmd, mut data, 0.75f32, 22.0f32, 0.12f32, motion_step <= 1u32)
+    } else {
+        w.emit_motion_blur(mut cmd, mut data, 0.0f32, 20.0f32, 0.15f32, true)
+    }
+
+    draw_scene_geometry(mut w, mut cmd, mut data, true)
+
+    let decals = build_decals()
+    w.emit_draw_decals(mut cmd, mut data, decals, 8u32)
+
+    w.emit_ssao(mut cmd, mut data, 0.38f32, 0.65f32, 0.03f32)
+    w.emit_tonemap(mut cmd, gota.render.TONEMAP_AGX)
+    w.emit_post_grade(mut cmd, mut data, 0.0f32, 0.0f32, 1.06f32, 1.04f32, 1.0f32, 1.0f32, 1.0f32)
+    w.emit_post_process(mut cmd, mut data, 1.06f32, 0.28f32, 0.16f32, 1.15f32)
+
+    w.cmd_len.to_u32()
+}
+
+@export("path_a_state_bytes")
+pub fn path_a_state_bytes() -> u32 {
+    std.mem.size_of<State>().to_u32()
+}
+
+@export("path_a_cmd_capacity")
+pub fn path_a_cmd_capacity() -> u32 {
+    SHOWCASE_CMD_CAPACITY
+}
+
+@export("path_a_data_capacity")
+pub fn path_a_data_capacity() -> u32 {
+    SHOWCASE_DATA_CAPACITY
+}
+
+@export("path_a_idx_capacity")
+pub fn path_a_idx_capacity() -> u32 {
+    SHOWCASE_IDX_CAPACITY
+}
+
+@export("path_a_init")
+pub fn path_a_init(mut s: State) {
+    s.init()
+}
+
+@export("path_a_set_view")
+pub fn path_a_set_view(mut s: State, mode: u32) {
+    s.set_view(mode)
+}
+
+@export("path_a_step")
+pub fn path_a_step(
+    mut s: State,
+    dt: f32,
+    w_px: u32,
+    h_px: u32,
+    mut cmd: [u32],
+    mut data: [f32],
+    mut idx: [u32],
+) -> u32 {
+    s.step(dt, w_px, h_px, mut cmd, mut data, mut idx)
+}
+
+@export("path_a_input_key")
+pub fn path_a_input_key(mut s: State, key_code: u32, mods: u32, down: u32, repeat: u32) {
+    s.handle_key(key_code, mods, down, repeat)
+}
+
+@export("path_a_input_pointer")
+pub fn path_a_input_pointer(mut s: State, kind: u32, x: f32, y: f32, button: u32, wheel: f32) {
+    s.handle_pointer(kind, x, y, button, wheel)
+}

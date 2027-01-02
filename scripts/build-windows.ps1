@@ -13,7 +13,8 @@ $Targets = @(
     @{ Entry = "gota_native_2d.main"; Out = Join-Path $OutDir "native_2d.exe" },
     @{ Entry = "gota_native_3d.main"; Out = Join-Path $OutDir "native_3d.exe" },
     @{ Entry = "gota_native_sandbox.main"; Out = Join-Path $OutDir "native_sandbox.exe" },
-    @{ Entry = "gota_native_coop_lobby.main"; Out = Join-Path $OutDir "native_coop_lobby.exe" }
+    @{ Entry = "gota_native_coop_lobby.main"; Out = Join-Path $OutDir "native_coop_lobby.exe" },
+    @{ Entry = "gota_native_path_a_showcase.main"; Out = Join-Path $OutDir "native_path_a_showcase.exe" }
 )
 
 foreach ($T in $Targets) {

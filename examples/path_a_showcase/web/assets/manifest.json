@@ -1,0 +1,9 @@
+[
+  {"id":1,"path":"assets/terrain.glb","doubleSided":false},
+  {"id":2,"path":"assets/coupe.glb","doubleSided":false},
+  {"id":3,"path":"assets/barrier.glb","doubleSided":false},
+  {"id":4,"path":"assets/boulder.glb","doubleSided":false},
+  {"id":5,"path":"assets/pine.glb","doubleSided":"gltf"},
+  {"id":6,"path":"assets/fern.glb","doubleSided":"gltf"},
+  {"id":7,"path":"assets/guardrail.glb","doubleSided":false}
+]

@@ -1,0 +1,13 @@
+Package {
+    name: "gota_path_a_showcase"
+    src: "."
+    entry: "gota_path_a_showcase"
+    caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.camera", caps: [] }
+        Dep { name: "gota.input", caps: [] }
+    ]
+    ffi: Ffi { symbols: ["path_a_*"] }
+}
