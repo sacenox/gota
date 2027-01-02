@@ -277,7 +277,7 @@ test "cue manifest parser validates ids, paths, loops, and object maps" {
     assert mapped[1u64].id == 2u32 && mapped[1u64].name == "river" && mapped[1u64].looped
 
     let bad_id = try {
-        let _ = parse_cue_manifest_text("{\"cues\":[{\"id\":2,\"path\":\"a.wav\"}]}")?
+        let _ = parse_cue_manifest_text("{\"cues\":[{\"id\":2,\"path\":\"a.wav\"},{\"id\":2,\"path\":\"b.wav\"}]}")?
         false
     } catch {
         SfxError { .. } => true
@@ -323,4 +323,55 @@ test "directory scan finds nested wav files and permission check distinguishes 0
             assert perm2 == 0o600u32 || perm2 == 0o644u32
         }
     }
+}
+
+test "cue manifest parser preserves sparse null holes and explicit id jumps" {
+    let sparse = "{\"cues\":[null,null,{\"name\":\"a\",\"path\":\"a.wav\"},null,{\"id\":5,\"path\":\"b.wav\",\"loop\":true},null,{\"id\":7,\"path\":\"c.wav\",\"loop\":false}]}"
+    let specs = parse_cue_manifest_text(sparse)?
+    assert specs.len() == 3u64
+    assert specs[0u64].id == 3u32 && specs[0u64].path == "a.wav"
+    assert !specs[0u64].looped && !specs[0u64].loop_explicit
+    assert specs[1u64].id == 5u32 && specs[1u64].path == "b.wav"
+    assert specs[1u64].looped && specs[1u64].loop_explicit
+    assert specs[2u64].id == 7u32 && specs[2u64].path == "c.wav"
+    assert !specs[2u64].looped && specs[2u64].loop_explicit
+
+    let jumped = parse_cue_manifest_text("{\"cues\":[{\"id\":10,\"path\":\"a.wav\"},{\"path\":\"b.wav\"},null,{\"id\":13,\"path\":\"c.wav\"}]}")?
+    assert jumped.len() == 3u64
+    assert jumped[0u64].id == 10u32
+    assert jumped[1u64].id == 11u32
+    assert jumped[2u64].id == 13u32
+
+    let backwards = try {
+        let _ = parse_cue_manifest_text("{\"cues\":[{\"id\":5,\"path\":\"a.wav\"},{\"id\":3,\"path\":\"b.wav\"}]}")?
+        false
+    } catch {
+        SfxError { .. } => true
+    }
+    assert backwards
+
+    let sparse_map = parse_cue_manifest_text("{\"cues\":{\"a\":\"a.wav\",\"hole\":null,\"b\":{\"path\":\"b.wav\",\"loop\":true}}}")?
+    assert sparse_map.len() == 2u64
+    assert sparse_map[0u64].id == 1u32
+    assert sparse_map[1u64].id == 3u32 && sparse_map[1u64].looped && sparse_map[1u64].loop_explicit
+}
+
+test "mixed loop and one-shot selection honors explicit cue flags and loop prefixes" {
+    let specs = parse_cue_manifest_text("{\"cues\":[{\"path\":\"loop_wind.wav\",\"loop\":true},{\"path\":\"shot.wav\",\"loop\":false},{\"path\":\"loop_river.wav\"},{\"path\":\"shot_two.wav\"}]}")?
+    let prefixes: [str; 1] = ["loop_"]
+    let normal = LoopCheckOptions { global_loop: false, auto_loop: false }
+    let forced = LoopCheckOptions { global_loop: true, auto_loop: false }
+    let auto = LoopCheckOptions { global_loop: false, auto_loop: true }
+    assert select_cue_loop_mode(specs[0u64], normal, prefixes) is .Some(true)
+    assert select_cue_loop_mode(specs[1u64], normal, prefixes) is .Some(false)
+    assert select_cue_loop_mode(specs[2u64], normal, prefixes) is .Some(true)
+    assert select_cue_loop_mode(specs[3u64], normal, prefixes) is .Some(false)
+    assert select_cue_loop_mode(specs[1u64], forced, prefixes) is .Some(true)
+    assert select_cue_loop_mode(specs[3u64], auto, prefixes) is .None
+    assert select_path_loop_mode("bank/loop_rain.wav", normal, prefixes) is .Some(true)
+    assert select_path_loop_mode("bank/rail.wav", normal, prefixes) is .Some(false)
+    assert select_path_loop_mode("bank/rail.wav", forced, prefixes) is .Some(true)
+    assert select_path_loop_mode("bank/rail.wav", auto, prefixes) is .None
+    assert matches_loop_prefix("bank\\loop_rain.wav", prefixes)
+    assert !matches_loop_prefix("bank/rain.wav", prefixes)
 }

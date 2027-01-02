@@ -408,3 +408,49 @@ test "block-aligned IMA-ADPCM loop encoder writes exact blocks and fact frames" 
     let (exact_rate, _) = decode_ima_mono_for_test(exact.view_of())
     assert exact_rate == 48000u32
 }
+
+test "strict IMA-ADPCM loop helper accepts aligned frames and rejects unaligned without resampling" {
+    let frames: u64 = 1010u64
+    let mono = Vec.with_capacity<f32>(frames)
+    let stereo = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let ph = i.to_f64() * 0.045
+        let s = (std.f64.sin(ph) * 0.5).to_f32()
+        mono.push(s)
+        stereo.push(s)
+        stereo.push((std.f64.cos(ph * 0.6) * 0.4).to_f32())
+    }
+    let wav_m = encode_wav_ima_adpcm_mono_loop_exact(48000u32, mono.view_of())?
+    assert wav_m.len() == 60u64 + 2u64 * 256u64
+    let (rate_m, decoded_m) = decode_ima_mono_for_test(wav_m.view_of())
+    assert rate_m == 48000u32
+    assert decoded_m.len() == 1010u64
+
+    let wav_s = encode_wav_ima_adpcm_loop_exact(48000u32, stereo.view_of(), true)?
+    assert wav_s.len() == 60u64 + 2u64 * 512u64
+    let rate_s = wav_s[24u64].to_u32()
+        | (wav_s[25u64].to_u32() << 8)
+        | (wav_s[26u64].to_u32() << 16)
+        | (wav_s[27u64].to_u32() << 24)
+    assert rate_s == 48000u32
+
+    let short_frames: u64 = 1000u64
+    let short_mono = Vec.filled<f32>(short_frames, 0.1f32)
+    let short_stereo = Vec.filled<f32>(short_frames * 2u64, 0.1f32)
+    let mono_rejected = match (try encode_wav_ima_adpcm_mono_loop_exact(48000u32, short_mono.view_of())) {
+        .Err(WavError { message }) => message.contains("505")
+        _ => false
+    }
+    assert mono_rejected
+    let stereo_rejected = match (try encode_wav_ima_adpcm_loop_exact(48000u32, short_stereo.view_of(), true)) {
+        .Err(WavError { message }) => message.contains("1000")
+        _ => false
+    }
+    assert stereo_rejected
+    let bad_stereo_len = Vec.filled<f32>(505u64 * 2u64 + 1u64, 0.1f32)
+    let odd_rejected = match (try encode_wav_ima_adpcm_loop_exact(48000u32, bad_stereo_len.view_of(), true)) {
+        .Err(WavError { .. }) => true
+        _ => false
+    }
+    assert odd_rejected
+}
