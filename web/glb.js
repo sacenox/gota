@@ -333,6 +333,25 @@ function computePositionBounds(posInfo) {
   };
 }
 
+const GRIG_MAGIC = 0x47495247;
+
+export async function loadGrig(url, options = false) {
+  let buffer = typeof options === 'object' && options !== null && options.buffer instanceof ArrayBuffer
+    ? options.buffer
+    : null;
+  if (!buffer) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Loading rig ${url} failed with status ${response.status}.`);
+    buffer = await response.arrayBuffer();
+  }
+  if (!(buffer instanceof ArrayBuffer)) throw new Error(`${url} holds invalid rig bytes.`);
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength < 4) throw new Error(`${url} holds invalid GRIG header.`);
+  const magic = (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+  if (magic !== GRIG_MAGIC) throw new Error(`${url} holds invalid GRIG magic.`);
+  return bytes;
+}
+
 export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) {
   const doubleSidedMode = typeof options === 'object' && options !== null
     ? (options.doubleSided ?? false)
@@ -415,7 +434,8 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
 
   const materials = (gltf.materials ?? []).map((mat, materialId) => {
     const pbr = mat.pbrMetallicRoughness ?? {};
-    const rawFlags = mat.extras && typeof mat.extras === 'object' ? Number(mat.extras.gotaMaterialFlags) : 0;
+    const extras = mat.extras && typeof mat.extras === 'object' ? mat.extras : {};
+    const rawFlags = Number(extras.gotaMaterialFlags ?? extras.gota_material_flags ?? 0);
     const materialFlags = Number.isFinite(rawFlags) ? (rawFlags >>> 0) : 0;
     const emissiveStrength = mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0;
     const emissiveFactor = mat.emissiveFactor ?? [0, 0, 0];

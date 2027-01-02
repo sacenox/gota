@@ -159,12 +159,7 @@ pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fa
     }
     let ns = if cfg.namespace_name.len() > 0u64 { cfg.namespace_name.clone() } else { "game" }
     let bytes = std.sys.Fs.read(cfg.input_path)?
-    let skel = try {
-        gota.rig.Skeleton.read_glb(bytes.view_of(), cfg.skin_index)?
-    } catch {
-        std.json.Bad { .. } => fail gota.rig.RigError { message: "Input GLB '${cfg.input_path}' misses skin ${cfg.skin_index} or holds malformed glTF JSON." }
-        _ => ?
-    }
+    let skel = gota.rig.Skeleton.read_glb(bytes.view_of(), cfg.skin_index)?
     let infos = gota.rig.list_clips(bytes.view_of())?
     let clips: Vec<gota.rig.AnimClip> = []
     let names: Vec<str> = []

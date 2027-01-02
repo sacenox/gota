@@ -93,7 +93,7 @@ priv fn format_json_number(v: f64) -> str {
     }
 }
 
-pub fn format_frame_stats_json(
+priv fn format_frame_stats_prefix(
     frame_idx: u64,
     elapsed_ms: f64,
     fps: f64,
@@ -110,6 +110,38 @@ pub fn format_frame_stats_json(
     std.text.push_u64(mut out, width.to_u64())
     out.push(",\"height\":")
     std.text.push_u64(mut out, height.to_u64())
+    out
+}
+
+pub fn format_frame_stats_json(
+    frame_idx: u64,
+    elapsed_ms: f64,
+    fps: f64,
+    width: u32,
+    height: u32,
+) -> str {
+    let out = format_frame_stats_prefix(frame_idx, elapsed_ms, fps, width, height)
+    out.push("}")
+    out
+}
+
+pub fn format_frame_stats_json_ext(
+    frame_idx: u64,
+    elapsed_ms: f64,
+    fps: f64,
+    width: u32,
+    height: u32,
+    assets_loaded: u32,
+    audio_clips: u32,
+    audio_frames_mixed: u64,
+) -> str {
+    let out = format_frame_stats_prefix(frame_idx, elapsed_ms, fps, width, height)
+    out.push(",\"assets_loaded\":")
+    std.text.push_u64(mut out, assets_loaded.to_u64())
+    out.push(",\"audio_clips\":")
+    std.text.push_u64(mut out, audio_clips.to_u64())
+    out.push(",\"audio_frames_mixed\":")
+    std.text.push_u64(mut out, audio_frames_mixed)
     out.push("}")
     out
 }
@@ -456,6 +488,107 @@ pub fn format_host_error(e: HostError) -> str {
         .InvalidTextureSlot { tex_id } => "invalid texture slot $tex_id"
         .Gl { detail } => "host GL error: $detail"
     }
+}
+
+pub fn format_gltf_error(e: gota.gltf.GltfError) -> str {
+    match e {
+        .MalformedGlb { detail } => "malformed GLB: $detail"
+        .MalformedJson { detail } => "malformed glTF JSON: $detail"
+        .UnsupportedFeature { detail } => "unsupported glTF feature: $detail"
+    }
+}
+
+pub enum ManifestError {
+    Io { path: str, kind: str }
+    Gltf { err: gota.gltf.GltfError }
+    Host { err: HostError }
+}
+
+pub fn wrap_manifest_error(err: ManifestError) -> HostUtilError {
+    match err {
+        .Io { path, kind } => HostUtilError { message: "manifest IO '$path': $kind" }
+        .Gltf { err: gltf_err } => HostUtilError { message: format_gltf_error(gltf_err) }
+        .Host { err: host_err } => HostUtilError { message: format_host_error(host_err) }
+    }
+}
+
+pub struct ShaderValidateCli {
+    pub dir: str
+    pub check_2d: bool
+    pub check_3d: bool
+    pub show_help: bool
+}
+
+pub fn shader_validate_cli_usage(bin_name: str) -> str {
+    "Usage: $bin_name <shaders-dir> [--2d|--3d|--all]\n"
+}
+
+pub fn parse_shader_validate_cli(args: [str]) -> ShaderValidateCli fails { HostUtilError } {
+    let dir = ""
+    let check_2d = false
+    let check_3d = false
+    let show_help = false
+    let i: u64 = 0u64
+    while i < args.len {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            show_help = true
+            i += 1u64
+        } else if a == "--2d" {
+            check_2d = true
+            i += 1u64
+        } else if a == "--3d" {
+            check_3d = true
+            i += 1u64
+        } else if a == "--all" {
+            check_2d = true
+            check_3d = true
+            i += 1u64
+        } else if a == "--dir" || a == "--shaders-dir" || a == "--shaders" {
+            if i + 1u64 >= args.len {
+                fail HostUtilError { message: "Missing value for argument '$a'. Pass --help for usage." }
+            }
+            dir = args[i + 1u64].clone()
+            i += 2u64
+        } else if a.starts_with("--") {
+            fail HostUtilError { message: "Unknown argument '$a'. Pass --help for usage." }
+        } else if dir.len() == 0u64 {
+            dir = a.clone()
+            i += 1u64
+        } else {
+            fail HostUtilError { message: "Unexpected argument '$a'. Pass --help for usage." }
+        }
+    }
+    if !show_help {
+        if dir.len() == 0u64 {
+            fail HostUtilError { message: "Missing shaders directory. Pass --help for usage." }
+        }
+        if !check_2d && !check_3d {
+            check_2d = true
+            check_3d = true
+        }
+    }
+    ShaderValidateCli { dir: move dir, check_2d, check_3d, show_help }
+}
+
+pub fn run_shader_validate_cli(args: [str]) -> str needs { std.sys.Fs, std.Unsafe, gota.gl.GlSys } fails { HostUtilError } {
+    let cli = parse_shader_validate_cli(args)?
+    if cli.show_help {
+        return shader_validate_cli_usage("gota-shader-validate")
+    }
+    if cli.check_3d {
+        match load_and_validate_shader_hooks_3d(cli.dir) {
+            .Ok(_) => {}
+            .Err(message) => fail HostUtilError { message }
+        }
+    }
+    if cli.check_2d {
+        match load_and_validate_shader_hooks_2d(cli.dir) {
+            .Ok(_) => {}
+            .Err(message) => fail HostUtilError { message }
+        }
+    }
+    "shader hooks valid in '${cli.dir}'"
 }
 
 priv fn parse_host_cli_wrapped(args: [str], allow_extra: bool) -> HostCliExt fails { HostUtilError } {

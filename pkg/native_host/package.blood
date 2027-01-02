@@ -14,6 +14,7 @@ Package {
         Dep { name: "gota.render", caps: [] }
         Dep { name: "gota.gltf", caps: [] }
         Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.rig", caps: [] }
         Dep { name: "gota.input", caps: [] }
         Dep { name: "gota.ui", caps: [] }
         Dep { name: "gota.net", caps: [] }
