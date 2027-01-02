@@ -1,0 +1,1946 @@
+namespace gota.gltf
+
+@derive(Copy)
+pub struct SimplifyConfig {
+    pub target_ratio: f32 = 0.5f32
+    pub target_tris: u32 = 0u32
+    pub max_error: f64 = 0.0
+    pub boundary_weight: f64 = 100.0
+    pub uv_seam_weight: f64 = 25.0
+    pub lock_borders: bool = false
+    pub crease_deg: f32 = 45.0f32
+    pub recompute_normals: bool = true
+    pub compute_tangents: bool = true
+}
+
+@derive(Copy, Show)
+pub struct SimplifyResult {
+    pub input_tris: u32
+    pub output_tris: u32
+    pub input_verts: u32
+    pub output_verts: u32
+    pub max_collapse_error: f64
+}
+
+priv struct SymMat4 {
+    pub a00: f64
+    pub a01: f64
+    pub a02: f64
+    pub a03: f64
+    pub a11: f64
+    pub a12: f64
+    pub a13: f64
+    pub a22: f64
+    pub a23: f64
+    pub a33: f64
+}
+
+@derive(Copy)
+priv struct CornerAttr {
+    pub v: u32
+    pub uv: [f32; 2]
+    pub col: [f32; 4]
+    pub nrm: [f32; 3]
+    pub joints: [u16; 4]
+    pub weights: [f32; 4]
+}
+
+@derive(Copy)
+priv struct EdgePlan {
+    pub allowed: bool
+    pub cost: f64
+    pub opt: [f64; 3]
+    pub survivor: u32
+    pub dead: u32
+}
+
+@derive(Copy)
+priv struct EdgeCollapse {
+    pub cost: f64
+    pub u: u32
+    pub v: u32
+    pub u_ver: u32
+    pub v_ver: u32
+    pub opt_pos: [f32; 3]
+}
+
+priv struct MeshState {
+    pos: Vec<[f64; 3]>
+    quadrics: Vec<SymMat4>
+    flags: Vec<u32>
+    alive_v: Vec<bool>
+    version: Vec<u32>
+    inc: Vec<Vec<u32>>
+    corners: Vec<CornerAttr>
+    tri_alive: Vec<bool>
+    live_tris: u64
+    has_uv: bool
+    has_colors: bool
+    has_skin: bool
+    boundary_weight: f64
+    uv_seam_weight: f64
+    lock_borders: bool
+    edge_table: Vec<i32>
+    edge_mask: u64
+    edge_u: Vec<u32>
+    edge_v: Vec<u32>
+    edge_count: Vec<u32>
+    edge_tri0: Vec<u32>
+    edge_tri1: Vec<u32>
+}
+
+priv const FLAG_BOUNDARY: u32 = 1u32
+priv const FLAG_UV_SEAM: u32 = 2u32
+
+priv fn qem_sym_zero() -> SymMat4 {
+    SymMat4 {
+        a00: 0.0f64
+        a01: 0.0f64
+        a02: 0.0f64
+        a03: 0.0f64
+        a11: 0.0f64
+        a12: 0.0f64
+        a13: 0.0f64
+        a22: 0.0f64
+        a23: 0.0f64
+        a33: 0.0f64
+    }
+}
+
+priv fn qem_sym_add(a: SymMat4, b: SymMat4) -> SymMat4 {
+    SymMat4 {
+        a00: a.a00 + b.a00
+        a01: a.a01 + b.a01
+        a02: a.a02 + b.a02
+        a03: a.a03 + b.a03
+        a11: a.a11 + b.a11
+        a12: a.a12 + b.a12
+        a13: a.a13 + b.a13
+        a22: a.a22 + b.a22
+        a23: a.a23 + b.a23
+        a33: a.a33 + b.a33
+    }
+}
+
+priv fn qem_add_plane(q: SymMat4, a: f64, b: f64, c: f64, d: f64, w: f64) -> SymMat4 {
+    SymMat4 {
+        a00: q.a00 + w * a * a
+        a01: q.a01 + w * a * b
+        a02: q.a02 + w * a * c
+        a03: q.a03 + w * a * d
+        a11: q.a11 + w * b * b
+        a12: q.a12 + w * b * c
+        a13: q.a13 + w * b * d
+        a22: q.a22 + w * c * c
+        a23: q.a23 + w * c * d
+        a33: q.a33 + w * d * d
+    }
+}
+
+priv fn qem_eval(q: SymMat4, p: [f64; 3]) -> f64 {
+    let x = p[0u64]
+    let y = p[1u64]
+    let z = p[2u64]
+    q.a00 * x * x
+        + 2.0f64 * q.a01 * x * y
+        + 2.0f64 * q.a02 * x * z
+        + 2.0f64 * q.a03 * x
+        + q.a11 * y * y
+        + 2.0f64 * q.a12 * y * z
+        + 2.0f64 * q.a13 * y
+        + q.a22 * z * z
+        + 2.0f64 * q.a23 * z
+        + q.a33
+}
+
+priv fn qem_dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0u64] * b[0u64] + a[1u64] * b[1u64] + a[2u64] * b[2u64]
+}
+
+priv fn qem_cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1u64] * b[2u64] - a[2u64] * b[1u64],
+        a[2u64] * b[0u64] - a[0u64] * b[2u64],
+        a[0u64] * b[1u64] - a[1u64] * b[0u64],
+    ]
+}
+
+priv fn qem_sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0u64] - b[0u64], a[1u64] - b[1u64], a[2u64] - b[2u64]]
+}
+
+priv fn qem_len3(v: [f64; 3]) -> f64 {
+    std.f64.sqrt(v[0u64] * v[0u64] + v[1u64] * v[1u64] + v[2u64] * v[2u64])
+}
+
+priv fn qem_norm3(v: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
+    let len = qem_len3(v)
+    if len > 1.0e-20f64 {
+        [v[0u64] / len, v[1u64] / len, v[2u64] / len]
+    } else {
+        fallback
+    }
+}
+
+priv fn qem_bbox_eps(positions: [f32]) -> f32 {
+    if positions.len() < 3u64 {
+        return 1.0e-6f32
+    }
+    let vcount = positions.len() / 3u64
+    let min_x = positions[0u64]
+    let min_y = positions[1u64]
+    let min_z = positions[2u64]
+    let max_x = positions[0u64]
+    let max_y = positions[1u64]
+    let max_z = positions[2u64]
+    for i in 1u64..vcount {
+        let b = i * 3u64
+        if positions[b] < min_x { min_x = positions[b] }
+        if positions[b + 1u64] < min_y { min_y = positions[b + 1u64] }
+        if positions[b + 2u64] < min_z { min_z = positions[b + 2u64] }
+        if positions[b] > max_x { max_x = positions[b] }
+        if positions[b + 1u64] > max_y { max_y = positions[b + 1u64] }
+        if positions[b + 2u64] > max_z { max_z = positions[b + 2u64] }
+    }
+    let dx = max_x - min_x
+    let dy = max_y - min_y
+    let dz = max_z - min_z
+    let diag = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    std.f32.max(diag * 1.0e-5f32, 1.0e-6f32)
+}
+
+priv fn qem_next_pow2(n: u64) -> u64 {
+    let cap: u64 = 16u64
+    while cap < n {
+        cap = cap * 2u64
+    }
+    cap
+}
+
+priv fn qem_hash_mix32(x: u64) -> u64 {
+    let z = x & 0xFFFFFFFFu64
+    let z1 = ((z ^ (z >> 16u64)) * 0x85EBCA6Bu64) & 0xFFFFFFFFu64
+    let z2 = ((z1 ^ (z1 >> 13u64)) * 0xC2B2AE35u64) & 0xFFFFFFFFu64
+    (z2 ^ (z2 >> 16u64)) & 0xFFFFFFFFu64
+}
+
+priv fn qem_hash3_i64(a: i64, b: i64, c: i64) -> u64 {
+    let ha = qem_hash_mix32(a.to_u64())
+    let hb = qem_hash_mix32(b.to_u64())
+    let hc = qem_hash_mix32(c.to_u64())
+    let p0 = (ha * 0x9E3779B1u64) & 0xFFFFFFFFu64
+    let p1 = (hb * 0x85EBCA77u64) & 0xFFFFFFFFu64
+    let p2 = (hc * 0xC2B2AE3Du64) & 0xFFFFFFFFu64
+    let h0 = p0 ^ p1 ^ p2
+    let h1 = ((h0 ^ (h0 >> 15u64)) * 0x2C1B3C6Du64) & 0xFFFFFFFFu64
+    (h1 ^ (h1 >> 13u64)) & 0xFFFFFFFFu64
+}
+
+priv fn qem_weld_positions(positions: [f32], eps: f32) -> (Vec<u32>, Vec<[f64; 3]>) {
+    let vcount = positions.len() / 3u64
+    let raw_to_pos = Vec.filled<u32>(vcount, 0u32)
+    let cluster_pos: Vec<[f64; 3]> = []
+    if vcount == 0u64 {
+        return (raw_to_pos, cluster_pos)
+    }
+    let inv_eps = 1.0f64 / eps.to_f64()
+    let cap = qem_next_pow2(std.num.max(16u64, vcount * 2u64))
+    let table = Vec.filled<i32>(cap, -1i32)
+    let qx: Vec<i64> = []
+    let qy: Vec<i64> = []
+    let qz: Vec<i64> = []
+    let mask = cap - 1u64
+    for i in 0u64..vcount {
+        let b = i * 3u64
+        let px = positions[b].to_f64()
+        let py = positions[b + 1u64].to_f64()
+        let pz = positions[b + 2u64].to_f64()
+        let cx = std.f64.round(px * inv_eps).to_i64()
+        let cy = std.f64.round(py * inv_eps).to_i64()
+        let cz = std.f64.round(pz * inv_eps).to_i64()
+        let h = qem_hash3_i64(cx, cy, cz)
+        let slot: u64 = h & mask
+        let found: i64 = -1i64
+        while true {
+            let eid = table[slot]
+            if eid < 0i32 {
+                break
+            }
+            let cid = eid.to_u64()
+            if qx[cid] == cx && qy[cid] == cy && qz[cid] == cz {
+                found = cid.to_i64()
+                break
+            }
+            slot = (slot + 1u64) & mask
+        }
+        if found >= 0i64 {
+            raw_to_pos[i] = found.to_u32()
+        } else {
+            let cid = cluster_pos.len()
+            qx.push(cx)
+            qy.push(cy)
+            qz.push(cz)
+            cluster_pos.push([px, py, pz])
+            raw_to_pos[i] = cid.to_u32()
+            table[slot] = cid.to_i32()
+        }
+    }
+    (raw_to_pos, cluster_pos)
+}
+
+priv fn qem_write_indices(mut prim: PrimitiveData, indices: [u32]) {
+    let vcount = prim.positions.len() / 3u64
+    let i16: Vec<u16> = []
+    let i32v: Vec<u32> = []
+    if vcount <= 65535u64 {
+        for i in 0u64..indices.len() {
+            i16.push(indices[i].to_u16())
+        }
+    } else {
+        for i in 0u64..indices.len() {
+            i32v.push(indices[i])
+        }
+    }
+    prim.indices_u16 = move i16
+    prim.indices_u32 = move i32v
+}
+
+priv fn rn_push_pos_attrs(
+    src: PrimitiveData,
+    raw_vi: u64,
+    col_comps: u64,
+    has_uv: bool,
+    has_colors: bool,
+    has_skin: bool,
+    mut out_pos: Vec<f32>,
+    mut out_nrm: Vec<f32>,
+    mut out_uv: Vec<f32>,
+    mut out_col: Vec<f32>,
+    mut out_joints: Vec<u16>,
+    mut out_weights: Vec<f32>,
+    nx: f32,
+    ny: f32,
+    nz: f32,
+) {
+    let pb = raw_vi * 3u64
+    out_pos.push(src.positions[pb])
+    out_pos.push(src.positions[pb + 1u64])
+    out_pos.push(src.positions[pb + 2u64])
+    out_nrm.push(nx)
+    out_nrm.push(ny)
+    out_nrm.push(nz)
+    if has_uv {
+        let ub = raw_vi * 2u64
+        out_uv.push(src.uvs[ub])
+        out_uv.push(src.uvs[ub + 1u64])
+    }
+    if has_colors {
+        let cb = raw_vi * col_comps
+        for ci in 0u64..col_comps {
+            out_col.push(src.colors[cb + ci])
+        }
+    }
+    if has_skin {
+        let jb = raw_vi * 4u64
+        for ji in 0u64..4u64 {
+            out_joints.push(src.joints[jb + ji])
+            out_weights.push(src.weights[jb + ji])
+        }
+    }
+}
+
+priv fn rn_write_primitive(
+    mut prim: PrimitiveData,
+    col_comps: u64,
+    has_uv: bool,
+    has_colors: bool,
+    has_skin: bool,
+    out_vi: [u32],
+    out_nx: [f32],
+    out_ny: [f32],
+    out_nz: [f32],
+    out_indices: [u32],
+) {
+    let out_count = out_vi.len()
+    let out_pos: Vec<f32> = Vec.with_capacity<f32>(out_count * 3u64)
+    let out_nrm: Vec<f32> = Vec.with_capacity<f32>(out_count * 3u64)
+    let out_uv: Vec<f32> = Vec.with_capacity<f32>(if has_uv { out_count * 2u64 } else { 0u64 })
+    let out_col: Vec<f32> = Vec.with_capacity<f32>(if has_colors { out_count * col_comps } else { 0u64 })
+    let out_joints: Vec<u16> = Vec.with_capacity<u16>(if has_skin { out_count * 4u64 } else { 0u64 })
+    let out_weights: Vec<f32> = Vec.with_capacity<f32>(if has_skin { out_count * 4u64 } else { 0u64 })
+    for oi in 0u64..out_count {
+        let vi = out_vi[oi].to_u64()
+        let pb = vi * 3u64
+        out_pos.push(prim.positions[pb])
+        out_pos.push(prim.positions[pb + 1u64])
+        out_pos.push(prim.positions[pb + 2u64])
+        out_nrm.push(out_nx[oi])
+        out_nrm.push(out_ny[oi])
+        out_nrm.push(out_nz[oi])
+        if has_uv {
+            let ub = vi * 2u64
+            out_uv.push(prim.uvs[ub])
+            out_uv.push(prim.uvs[ub + 1u64])
+        }
+        if has_colors {
+            let cb = vi * col_comps
+            for ci in 0u64..col_comps {
+                out_col.push(prim.colors[cb + ci])
+            }
+        }
+        if has_skin {
+            let jb = vi * 4u64
+            for ji in 0u64..4u64 {
+                out_joints.push(prim.joints[jb + ji])
+                out_weights.push(prim.weights[jb + ji])
+            }
+        }
+    }
+    prim.positions = move out_pos
+    prim.normals = move out_nrm
+    prim.uvs = move out_uv
+    prim.colors = move out_col
+    prim.joints = move out_joints
+    prim.weights = move out_weights
+    prim.tangents = []
+    qem_write_indices(mut prim, out_indices)
+}
+
+priv fn qem_uf_find(mut parent: Vec<u32>, x: u64) -> u64 {
+    let r = x
+    while parent[r].to_u64() != r {
+        r = parent[r].to_u64()
+    }
+    let cur = x
+    while parent[cur].to_u64() != r {
+        let nxt = parent[cur].to_u64()
+        parent[cur] = r.to_u32()
+        cur = nxt
+    }
+    r
+}
+
+pub fn recompute_normals(mut prim: PrimitiveData, crease_deg: f32) {
+    if prim.positions.len() == 0u64 || (prim.positions.len() % 3u64) != 0u64 {
+        return
+    }
+    let vcount = prim.positions.len() / 3u64
+    if vcount < 3u64 {
+        return
+    }
+    let col_comps = if prim.color_components == 3u32 { 3u64 } else { 4u64 }
+    let has_uv = prim.uvs.len() == vcount * 2u64
+    let has_colors = prim.colors.len() == vcount * col_comps
+    let has_skin = prim.joints.len() == vcount * 4u64 && prim.weights.len() == vcount * 4u64
+
+    let tri_raw: Vec<u32> = []
+    if prim.indices_u32.len() > 0u64 {
+        if (prim.indices_u32.len() % 3u64) != 0u64 {
+            return
+        }
+        let nt = prim.indices_u32.len() / 3u64
+        for t in 0u64..nt {
+            let i0 = prim.indices_u32[t * 3u64]
+            let i1 = prim.indices_u32[t * 3u64 + 1u64]
+            let i2 = prim.indices_u32[t * 3u64 + 2u64]
+            if i0.to_u64() < vcount && i1.to_u64() < vcount && i2.to_u64() < vcount {
+                tri_raw.push(i0)
+                tri_raw.push(i1)
+                tri_raw.push(i2)
+            }
+        }
+    } else if prim.indices_u16.len() > 0u64 {
+        if (prim.indices_u16.len() % 3u64) != 0u64 {
+            return
+        }
+        let nt = prim.indices_u16.len() / 3u64
+        for t in 0u64..nt {
+            let i0 = prim.indices_u16[t * 3u64].to_u32()
+            let i1 = prim.indices_u16[t * 3u64 + 1u64].to_u32()
+            let i2 = prim.indices_u16[t * 3u64 + 2u64].to_u32()
+            if i0.to_u64() < vcount && i1.to_u64() < vcount && i2.to_u64() < vcount {
+                tri_raw.push(i0)
+                tri_raw.push(i1)
+                tri_raw.push(i2)
+            }
+        }
+    } else {
+        if (vcount % 3u64) != 0u64 {
+            return
+        }
+        for i in 0u64..vcount {
+            tri_raw.push(i.to_u32())
+        }
+    }
+    if tri_raw.len() < 3u64 {
+        return
+    }
+    let tcount = tri_raw.len() / 3u64
+    let fnx = Vec.filled<f32>(tcount, 0.0f32)
+    let fny = Vec.filled<f32>(tcount, 0.0f32)
+    let fnz = Vec.filled<f32>(tcount, 0.0f32)
+    let fwx = Vec.filled<f32>(tcount, 0.0f32)
+    let fwy = Vec.filled<f32>(tcount, 0.0f32)
+    let fwz = Vec.filled<f32>(tcount, 0.0f32)
+    for t in 0u64..tcount {
+        let i0 = tri_raw[t * 3u64].to_u64()
+        let i1 = tri_raw[t * 3u64 + 1u64].to_u64()
+        let i2 = tri_raw[t * 3u64 + 2u64].to_u64()
+        let p0 = i0 * 3u64
+        let p1 = i1 * 3u64
+        let p2 = i2 * 3u64
+                let e1x = prim.positions[p1] - prim.positions[p0]
+        let e1y = prim.positions[p1 + 1u64] - prim.positions[p0 + 1u64]
+        let e1z = prim.positions[p1 + 2u64] - prim.positions[p0 + 2u64]
+        let e2x = prim.positions[p2] - prim.positions[p0]
+        let e2y = prim.positions[p2 + 1u64] - prim.positions[p0 + 1u64]
+        let e2z = prim.positions[p2 + 2u64] - prim.positions[p0 + 2u64]
+        let cx = e1y * e2z - e1z * e2y
+        let cy = e1z * e2x - e1x * e2z
+        let cz = e1x * e2y - e1y * e2x
+        let len = std.f32.sqrt(cx * cx + cy * cy + cz * cz)
+        fwx[t] = cx * 0.5f32
+        fwy[t] = cy * 0.5f32
+        fwz[t] = cz * 0.5f32
+        if len > 1.0e-20f32 {
+            fnx[t] = cx / len
+            fny[t] = cy / len
+            fnz[t] = cz / len
+        } else {
+            fnx[t] = 0.0f32
+            fny[t] = 0.0f32
+            fnz[t] = 1.0f32
+        }
+    }
+
+    if crease_deg <= 0.0f32 {
+        let out_count = tcount * 3u64
+        let out_vi = Vec.with_capacity<u32>(out_count)
+        let out_nx = Vec.with_capacity<f32>(out_count)
+        let out_ny = Vec.with_capacity<f32>(out_count)
+        let out_nz = Vec.with_capacity<f32>(out_count)
+        let out_idx = Vec.with_capacity<u32>(out_count)
+        for t in 0u64..tcount {
+            for k in 0u64..3u64 {
+                out_vi.push(tri_raw[t * 3u64 + k])
+                out_nx.push(fnx[t])
+                out_ny.push(fny[t])
+                out_nz.push(fnz[t])
+                out_idx.push((t * 3u64 + k).to_u32())
+            }
+        }
+        rn_write_primitive(
+            mut prim,
+            col_comps,
+            has_uv,
+            has_colors,
+            has_skin,
+            out_vi.view_of(),
+            out_nx.view_of(),
+            out_ny.view_of(),
+            out_nz.view_of(),
+            out_idx.view_of(),
+        )
+        return
+    }
+
+    let eps = qem_bbox_eps(prim.positions.view_of())
+    let (raw_to_pos, cluster_pos) = qem_weld_positions(prim.positions.view_of(), eps)
+    let clusters = cluster_pos.len()
+    let corner_cl = Vec.with_capacity<u32>(tcount * 3u64)
+    let cf_count = Vec.filled<u32>(clusters, 0u32)
+    for cidx in 0u64..(tcount * 3u64) {
+        let vi = tri_raw[cidx].to_u64()
+        let cl = raw_to_pos[vi]
+        corner_cl.push(cl)
+        cf_count[cl.to_u64()] += 1u32
+    }
+    let cf_off = Vec.with_capacity<u32>(clusters + 1u64)
+    let acc: u64 = 0u64
+    for c in 0u64..clusters {
+        cf_off.push(acc.to_u32())
+        acc += cf_count[c].to_u64()
+    }
+    cf_off.push(acc.to_u32())
+    let cf_faces = Vec.filled<u32>(acc, 0u32)
+    let cf_cursor = Vec.filled<u32>(clusters, 0u32)
+    for t in 0u64..tcount {
+        for k in 0u64..3u64 {
+            let cidx = t * 3u64 + k
+            let cl = corner_cl[cidx].to_u64()
+            let slot = cf_off[cl].to_u64() + cf_cursor[cl].to_u64()
+            cf_faces[slot] = t.to_u32()
+            cf_cursor[cl] += 1u32
+        }
+    }
+
+    let mut_deg = std.f32.clamp(crease_deg, 0.0f32, 180.0f32)
+    let rad = mut_deg * 0.017453292519943295f32
+    let cos_rad = std.f32.cos(rad)
+
+    let map_cap = qem_next_pow2(std.num.max(16u64, tcount * 8u64))
+    let map_mask = map_cap - 1u64
+    let map_vi = Vec.filled<u32>(map_cap, 0xFFFFFFFFu32)
+    let map_gid = Vec.filled<u32>(map_cap, 0u32)
+    let map_out = Vec.filled<u32>(map_cap, 0u32)
+    let out_vi: Vec<u32> = Vec.with_capacity<u32>(tcount * 3u64)
+    let out_nx: Vec<f32> = []
+    let out_ny: Vec<f32> = []
+    let out_nz: Vec<f32> = []
+    let g_nx: Vec<f32> = []
+    let g_ny: Vec<f32> = []
+    let g_nz: Vec<f32> = []
+    let corner_out = Vec.filled<u32>(tcount * 3u64, 0u32)
+
+    let parent: Vec<u32> = []
+    let sumx: Vec<f32> = []
+    let sumy: Vec<f32> = []
+    let sumz: Vec<f32> = []
+    let root_gid: Vec<u32> = []
+    let face_gid: Vec<u32> = []
+
+    for c in 0u64..clusters {
+        let start = cf_off[c].to_u64()
+        let end = cf_off[c + 1u64].to_u64()
+        let m = end - start
+        if m == 0u64 {
+            continue
+        }
+        parent.clear()
+        sumx.clear()
+        sumy.clear()
+        sumz.clear()
+        root_gid.clear()
+        face_gid.clear()
+        for i in 0u64..m {
+            parent.push(i.to_u32())
+            sumx.push(0.0f32)
+            sumy.push(0.0f32)
+            sumz.push(0.0f32)
+        }
+        for i in 0u64..m {
+            let fi = cf_faces[start + i].to_u64()
+            let nix = fnx[fi]
+            let niy = fny[fi]
+            let niz = fnz[fi]
+            for j in (i + 1u64)..m {
+                let fj = cf_faces[start + j].to_u64()
+                let dot = nix * fnx[fj] + niy * fny[fj] + niz * fnz[fj]
+                if dot >= cos_rad - 1.0e-6f32 {
+                    let ri = qem_uf_find(mut parent, i)
+                    let rj = qem_uf_find(mut parent, j)
+                    if ri != rj {
+                        parent[rj] = ri.to_u32()
+                    }
+                }
+            }
+        }
+        for i in 0u64..m {
+            let fi = cf_faces[start + i].to_u64()
+            let r = qem_uf_find(mut parent, i)
+            sumx[r] += fwx[fi]
+            sumy[r] += fwy[fi]
+            sumz[r] += fwz[fi]
+        }
+        for i in 0u64..m {
+            root_gid.push(0xFFFFFFFFu32)
+        }
+        for i in 0u64..m {
+            if parent[i].to_u64() == i {
+                let sx = sumx[i]
+                let sy = sumy[i]
+                let sz = sumz[i]
+                let len = std.f32.sqrt(sx * sx + sy * sy + sz * sz)
+                let nx: f32 = if len > 1.0e-20f32 { sx / len } else { 0.0f32 }
+                let ny: f32 = if len > 1.0e-20f32 { sy / len } else { 0.0f32 }
+                let nz: f32 = if len > 1.0e-20f32 { sz / len } else { 1.0f32 }
+                let gid = g_nx.len().to_u32()
+                g_nx.push(nx)
+                g_ny.push(ny)
+                g_nz.push(nz)
+                root_gid[i] = gid
+            }
+        }
+        for i in 0u64..m {
+            let r = qem_uf_find(mut parent, i)
+            face_gid.push(root_gid[r])
+        }
+        for i in 0u64..m {
+            let fi = cf_faces[start + i].to_u64()
+            let gid = face_gid[i]
+            for k in 0u64..3u64 {
+                let cidx = fi * 3u64 + k
+                if corner_cl[cidx] != c.to_u32() {
+                    continue
+                }
+                let vi = tri_raw[cidx]
+                let mut_slot: u64 = qem_hash3_i64(vi.to_i64(), gid.to_i64(), 0i64) & map_mask
+                let found: i64 = -1i64
+                while true {
+                    let kv = map_vi[mut_slot]
+                    if kv == 0xFFFFFFFFu32 {
+                        break
+                    }
+                    if kv == vi && map_gid[mut_slot] == gid {
+                        found = map_out[mut_slot].to_i64()
+                        break
+                    }
+                    mut_slot = (mut_slot + 1u64) & map_mask
+                }
+                if found >= 0i64 {
+                    corner_out[cidx] = found.to_u32()
+                } else {
+                    let new_id = out_vi.len().to_u32()
+                    out_vi.push(vi)
+                    out_nx.push(g_nx[gid.to_u64()])
+                    out_ny.push(g_ny[gid.to_u64()])
+                    out_nz.push(g_nz[gid.to_u64()])
+                    map_vi[mut_slot] = vi
+                    map_gid[mut_slot] = gid
+                    map_out[mut_slot] = new_id
+                    corner_out[cidx] = new_id
+                }
+            }
+        }
+    }
+    let out_idx = Vec.with_capacity<u32>(tcount * 3u64)
+    for cidx in 0u64..(tcount * 3u64) {
+        out_idx.push(corner_out[cidx])
+    }
+    rn_write_primitive(
+        mut prim,
+        col_comps,
+        has_uv,
+        has_colors,
+        has_skin,
+        out_vi.view_of(),
+        out_nx.view_of(),
+        out_ny.view_of(),
+        out_nz.view_of(),
+        out_idx.view_of(),
+    )
+}
+
+priv fn qem_corner_in_tri(st: MeshState, t: u64, vertex: u32) -> bool {
+    let base = t * 3u64
+    st.corners[base].v == vertex || st.corners[base + 1u64].v == vertex || st.corners[base + 2u64].v == vertex
+}
+
+priv fn qem_tri_shared_count(st: MeshState, u: u32, v: u32) -> u64 {
+    let count: u64 = 0u64
+    let list = st.inc[u.to_u64()]
+    for i in 0u64..list.len() {
+        let t = list[i].to_u64()
+        if !st.tri_alive[t] {
+            continue
+        }
+        if qem_corner_in_tri(st, t, u) && qem_corner_in_tri(st, t, v) {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn qem_edge_is_seam_now(st: MeshState, u: u32, v: u32) -> bool {
+    if !st.has_uv {
+        return false
+    }
+    let t0: i64 = -1i64
+    let t1: i64 = -1i64
+    let list = st.inc[u.to_u64()]
+    for i in 0u64..list.len() {
+        let t = list[i].to_u64()
+        if !st.tri_alive[t] {
+            continue
+        }
+        if qem_corner_in_tri(st, t, u) && qem_corner_in_tri(st, t, v) {
+            if t0 < 0i64 {
+                t0 = t.to_i64()
+            } else if t1 < 0i64 {
+                t1 = t.to_i64()
+                break
+            }
+        }
+    }
+    if t0 < 0i64 || t1 < 0i64 {
+        return false
+    }
+    let tri0 = t0.to_u64()
+    let tri1 = t1.to_u64()
+    let u0 = qem_uv_at(st, tri0, u)
+    let v0 = qem_uv_at(st, tri0, v)
+    let u1 = qem_uv_at(st, tri1, u)
+    let v1 = qem_uv_at(st, tri1, v)
+    let du = std.f32.max(std.f32.abs(u0[0u64] - u1[0u64]), std.f32.abs(u0[1u64] - u1[1u64]))
+    let dv = std.f32.max(std.f32.abs(v0[0u64] - v1[0u64]), std.f32.abs(v0[1u64] - v1[1u64]))
+    std.f32.max(du, dv) > 1.0e-4f32
+}
+
+priv fn qem_uv_at(st: MeshState, t: u64, vertex: u32) -> [f32; 2] {
+    let base = t * 3u64
+    for k in 0u64..3u64 {
+        let c = st.corners[base + k]
+        if c.v == vertex {
+            return c.uv
+        }
+    }
+    [0.0f32, 0.0f32]
+}
+
+priv fn qem_tri_normal_unit(st: MeshState, t: u64) -> [f64; 3] {
+    let base = t * 3u64
+    let pa = st.pos[st.corners[base].v.to_u64()]
+    let pb = st.pos[st.corners[base + 1u64].v.to_u64()]
+    let pc = st.pos[st.corners[base + 2u64].v.to_u64()]
+    let e1 = qem_sub3(pb, pa)
+    let e2 = qem_sub3(pc, pa)
+    let cr = qem_cross3(e1, e2)
+    qem_norm3(cr, [0.0f64, 0.0f64, 0.0f64])
+}
+
+priv fn qem_tri_area_and_normal(st: MeshState, t: u64) -> ([f64; 3], f64) {
+    let base = t * 3u64
+    let pa = st.pos[st.corners[base].v.to_u64()]
+    let pb = st.pos[st.corners[base + 1u64].v.to_u64()]
+    let pc = st.pos[st.corners[base + 2u64].v.to_u64()]
+    let e1 = qem_sub3(pb, pa)
+    let e2 = qem_sub3(pc, pa)
+    let cr = qem_cross3(e1, e2)
+    let len = qem_len3(cr)
+    if len <= 1.0e-24f64 {
+        return ([0.0f64, 0.0f64, 0.0f64], 0.0f64)
+    }
+    ([cr[0u64] / len, cr[1u64] / len, cr[2u64] / len], len * 0.5f64)
+}
+
+priv fn qem_tri_normal_after(st: MeshState, t: u64, u: u32, v: u32, opt: [f64; 3]) -> ([f64; 3], f64) {
+    let base = t * 3u64
+    let c0 = st.corners[base]
+    let c1 = st.corners[base + 1u64]
+    let c2 = st.corners[base + 2u64]
+    let pa: [f64; 3] = if c0.v == u || c0.v == v { opt } else { st.pos[c0.v.to_u64()] }
+    let pb: [f64; 3] = if c1.v == u || c1.v == v { opt } else { st.pos[c1.v.to_u64()] }
+    let pc: [f64; 3] = if c2.v == u || c2.v == v { opt } else { st.pos[c2.v.to_u64()] }
+    let e1 = qem_sub3(pb, pa)
+    let e2 = qem_sub3(pc, pa)
+    let cr = qem_cross3(e1, e2)
+    let len = qem_len3(cr)
+    if len <= 1.0e-24f64 {
+        return ([0.0f64, 0.0f64, 0.0f64], 0.0f64)
+    }
+    ([cr[0u64] / len, cr[1u64] / len, cr[2u64] / len], len * 0.5f64)
+}
+
+priv fn qem_passes_flip(st: MeshState, u: u32, v: u32, opt: [f64; 3]) -> bool {
+    let list_u = st.inc[u.to_u64()]
+    for i in 0u64..list_u.len() {
+        let t = list_u[i].to_u64()
+        if !st.tri_alive[t] {
+            continue
+        }
+        if qem_corner_in_tri(st, t, u) && qem_corner_in_tri(st, t, v) {
+            continue
+        }
+        if !(qem_corner_in_tri(st, t, u) || qem_corner_in_tri(st, t, v)) {
+            continue
+        }
+        let (before_n, before_area) = qem_tri_normal_after(st, t, u, v, opt)
+        let (cur_n, cur_area) = qem_tri_area_and_normal(st, t)
+        if cur_area <= 1.0e-16f64 {
+            continue
+        }
+        if before_area <= 1.0e-12f64 {
+            return false
+        }
+        let dot = qem_dot3(cur_n, before_n)
+        if dot < 0.2f64 {
+            return false
+        }
+    }
+    let list_v = st.inc[v.to_u64()]
+    for i in 0u64..list_v.len() {
+        let t = list_v[i].to_u64()
+        if !st.tri_alive[t] {
+            continue
+        }
+        if qem_corner_in_tri(st, t, u) && qem_corner_in_tri(st, t, v) {
+            continue
+        }
+        if !(qem_corner_in_tri(st, t, u) || qem_corner_in_tri(st, t, v)) {
+            continue
+        }
+        let (before_n, before_area) = qem_tri_normal_after(st, t, u, v, opt)
+        let (cur_n, cur_area) = qem_tri_area_and_normal(st, t)
+        if cur_area <= 1.0e-16f64 {
+            continue
+        }
+        if before_area <= 1.0e-12f64 {
+            return false
+        }
+        let dot = qem_dot3(cur_n, before_n)
+        if dot < 0.2f64 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn qem_dist_point_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = qem_sub3(b, a)
+    let len2 = qem_dot3(d, d)
+    if len2 <= 1.0e-24f64 {
+        return qem_len3(qem_sub3(p, a))
+    }
+    let ap = qem_sub3(p, a)
+    let t = std.f64.max(0.0f64, std.f64.min(1.0f64, qem_dot3(ap, d) / len2))
+    let closest = [a[0u64] + d[0u64] * t, a[1u64] + d[1u64] * t, a[2u64] + d[2u64] * t]
+    qem_len3(qem_sub3(p, closest))
+}
+
+priv fn qem_project_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    let d = qem_sub3(b, a)
+    let len2 = qem_dot3(d, d)
+    if len2 <= 1.0e-24f64 {
+        return a
+    }
+    let ap = qem_sub3(p, a)
+    let t = std.f64.max(0.0f64, std.f64.min(1.0f64, qem_dot3(ap, d) / len2))
+    [a[0u64] + d[0u64] * t, a[1u64] + d[1u64] * t, a[2u64] + d[2u64] * t]
+}
+
+priv fn qem_solve_optimal(q: SymMat4, pu: [f64; 3], pv: [f64; 3], edge_len: f64) -> [f64; 3] {
+    let c00 = q.a11 * q.a22 - q.a12 * q.a12
+    let c01 = q.a12 * q.a02 - q.a01 * q.a22
+    let c02 = q.a01 * q.a12 - q.a11 * q.a02
+    let c11 = q.a00 * q.a22 - q.a02 * q.a02
+    let c12 = q.a01 * q.a02 - q.a00 * q.a12
+    let c22 = q.a00 * q.a11 - q.a01 * q.a01
+    let det = q.a00 * c00 + q.a01 * c01 + q.a02 * c02
+    if std.f64.abs(det) > 1.0e-10f64 {
+        let b0 = q.a03
+        let b1 = q.a13
+        let b2 = q.a23
+        let x0 = -(c00 * b0 + c01 * b1 + c02 * b2) / det
+        let x1 = -(c01 * b0 + c11 * b1 + c12 * b2) / det
+        let x2 = -(c02 * b0 + c12 * b1 + c22 * b2) / det
+        let candidate = [x0, x1, x2]
+        let finite = x0 == x0 && x1 == x1 && x2 == x2 && std.f64.abs(x0) < 1.0e30f64 && std.f64.abs(x1) < 1.0e30f64 && std.f64.abs(x2) < 1.0e30f64
+        if finite && qem_dist_point_segment(candidate, pu, pv) <= edge_len * 2.0f64 {
+            return candidate
+        }
+    }
+    let mid = [(pu[0u64] + pv[0u64]) * 0.5f64, (pu[1u64] + pv[1u64]) * 0.5f64, (pu[2u64] + pv[2u64]) * 0.5f64]
+    let cu = qem_eval(q, pu)
+    let cv = qem_eval(q, pv)
+    let cm = qem_eval(q, mid)
+    if cu <= cv && cu <= cm {
+        return pu
+    }
+    if cv <= cm {
+        return pv
+    }
+    mid
+}
+
+priv fn qem_attr_dist(a: CornerAttr, b: CornerAttr, has_uv: bool, has_colors: bool) -> f64 {
+    let mut_d: f64 = 0.0f64
+    if has_uv {
+        let du = (a.uv[0u64] - b.uv[0u64]).to_f64()
+        let dv = (a.uv[1u64] - b.uv[1u64]).to_f64()
+        mut_d += du * du + dv * dv
+    }
+    if has_colors {
+        for ci in 0u64..4u64 {
+            let dc = (a.col[ci] - b.col[ci]).to_f64()
+            mut_d += dc * dc * 0.0001f64
+        }
+    }
+    mut_d
+}
+
+priv fn qem_norm_weights(w: [f32; 4]) -> [f32; 4] {
+    let sum = w[0u64] + w[1u64] + w[2u64] + w[3u64]
+    if sum > 1.0e-8f32 {
+        [w[0u64] / sum, w[1u64] / sum, w[2u64] / sum, w[3u64] / sum]
+    } else {
+        [1.0f32, 0.0f32, 0.0f32, 0.0f32]
+    }
+}
+
+priv fn qem_interp_corner(a: CornerAttr, b: CornerAttr, t: f64, has_uv: bool, has_colors: bool, has_skin: bool) -> CornerAttr {
+    let tf = t.to_f32()
+    let r = 1.0f32 - tf
+    let uv: [f32; 2] = if has_uv {
+        [a.uv[0u64] * r + b.uv[0u64] * tf, a.uv[1u64] * r + b.uv[1u64] * tf]
+    } else {
+        [0.0f32, 0.0f32]
+    }
+    let col: [f32; 4] = if has_colors {
+        [
+            a.col[0u64] * r + b.col[0u64] * tf,
+            a.col[1u64] * r + b.col[1u64] * tf,
+            a.col[2u64] * r + b.col[2u64] * tf,
+            a.col[3u64] * r + b.col[3u64] * tf,
+        ]
+    } else {
+        [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+    }
+    let nrm: [f32; 3] = [
+        a.nrm[0u64] * r + b.nrm[0u64] * tf,
+        a.nrm[1u64] * r + b.nrm[1u64] * tf,
+        a.nrm[2u64] * r + b.nrm[2u64] * tf,
+    ]
+    let joints: [u16; 4] = if has_skin {
+        if t < 0.5f64 { a.joints } else { b.joints }
+    } else {
+        a.joints
+    }
+    let weights: [f32; 4] = if has_skin {
+        let w = [
+            a.weights[0u64] * r + b.weights[0u64] * tf,
+            a.weights[1u64] * r + b.weights[1u64] * tf,
+            a.weights[2u64] * r + b.weights[2u64] * tf,
+            a.weights[3u64] * r + b.weights[3u64] * tf,
+        ]
+        qem_norm_weights(w)
+    } else {
+        a.weights
+    }
+    CornerAttr {
+        v: a.v
+        uv
+        col
+        nrm
+        joints
+        weights
+    }
+}
+
+priv fn qem_eval_edge(st: MeshState, u_in: u32, v_in: u32) -> EdgePlan {
+    let u = if u_in < v_in { u_in } else { v_in }
+    let v = if u_in < v_in { v_in } else { u_in }
+    let reject = EdgePlan {
+        allowed: false
+        cost: 0.0f64
+        opt: [0.0f64, 0.0f64, 0.0f64]
+        survivor: u
+        dead: v
+    }
+    if u == v || !st.alive_v[u.to_u64()] || !st.alive_v[v.to_u64()] {
+        return reject
+    }
+    let pu = st.pos[u.to_u64()]
+    let pv = st.pos[v.to_u64()]
+    let fu = st.flags[u.to_u64()]
+    let fv = st.flags[v.to_u64()]
+    let bd_u = (fu & FLAG_BOUNDARY) != 0u32
+    let bd_v = (fv & FLAG_BOUNDARY) != 0u32
+    let seam_u = (fu & FLAG_UV_SEAM) != 0u32
+    let seam_v = (fv & FLAG_UV_SEAM) != 0u32
+
+    let force = false
+    let forced_pos: [f64; 3] = [0.0f64, 0.0f64, 0.0f64]
+    let restrict_seg = false
+    let survivor = u
+    let dead = v
+
+    if st.lock_borders && (bd_u || bd_v) {
+        if bd_u && bd_v {
+            return reject
+        }
+        if bd_u {
+            force = true
+            forced_pos = pu
+            survivor = u
+            dead = v
+        } else {
+            force = true
+            forced_pos = pv
+            survivor = v
+            dead = u
+        }
+    } else if seam_u && seam_v {
+        if !qem_edge_is_seam_now(st, u, v) {
+            return reject
+        }
+        restrict_seg = true
+        survivor = u
+        dead = v
+    } else if seam_u || seam_v {
+        if seam_u {
+            force = true
+            forced_pos = pu
+            survivor = u
+            dead = v
+        } else {
+            force = true
+            forced_pos = pv
+            survivor = v
+            dead = u
+        }
+    } else if bd_u || bd_v {
+        if bd_u && bd_v {
+            restrict_seg = true
+            survivor = u
+            dead = v
+        } else if bd_u {
+            force = true
+            forced_pos = pu
+            survivor = u
+            dead = v
+        } else {
+            force = true
+            forced_pos = pv
+            survivor = v
+            dead = u
+        }
+    }
+
+    let q = qem_sym_add(st.quadrics[u.to_u64()], st.quadrics[v.to_u64()])
+    let edge_len = qem_len3(qem_sub3(pv, pu))
+    let mut_opt: [f64; 3] = if force {
+        forced_pos
+    } else if restrict_seg {
+        qem_project_segment(qem_solve_optimal(q, pu, pv, edge_len), pu, pv)
+    } else {
+        qem_solve_optimal(q, pu, pv, edge_len)
+    }
+    if restrict_seg {
+        mut_opt = qem_project_segment(mut_opt, pu, pv)
+    }
+    let mut_cost = qem_eval(q, mut_opt)
+    if mut_cost < 0.0f64 {
+        mut_cost = 0.0f64
+    }
+    if !qem_passes_flip(st, u, v, mut_opt) {
+        return reject
+    }
+    EdgePlan {
+        allowed: true
+        cost: mut_cost
+        opt: mut_opt
+        survivor
+        dead
+    }
+}
+
+priv fn qem_edge_hash(u: u32, v: u32, mask: u64) -> u64 {
+    let ha = qem_hash_mix32(u.to_u64())
+    let hb = qem_hash_mix32(v.to_u64())
+    let p0 = (ha * 0x9E3779B1u64) & 0xFFFFFFFFu64
+    let p1 = (hb * 0x85EBCA77u64) & 0xFFFFFFFFu64
+    let h = p0 ^ p1
+    let h1 = ((h ^ (h >> 15u64)) * 0x2C1B3C6Du64) & 0xFFFFFFFFu64
+    (h1 ^ (h1 >> 13u64)) & mask
+}
+
+priv fn qem_edge_find_or_add(mut st: MeshState, u_in: u32, v_in: u32, tri: u32) {
+    let u = if u_in < v_in { u_in } else { v_in }
+    let v = if u_in < v_in { v_in } else { u_in }
+    let mut_slot: u64 = qem_edge_hash(u, v, st.edge_mask)
+    while true {
+        let eid = st.edge_table[mut_slot]
+        if eid < 0i32 {
+            let new_eid = st.edge_u.len().to_u32()
+            st.edge_u.push(u)
+            st.edge_v.push(v)
+            st.edge_count.push(1u32)
+            st.edge_tri0.push(tri)
+            st.edge_tri1.push(0xFFFFFFFFu32)
+            st.edge_table[mut_slot] = new_eid.to_i32()
+            return
+        }
+        let e = eid.to_u64()
+        if st.edge_u[e] == u && st.edge_v[e] == v {
+            st.edge_count[e] += 1u32
+            if st.edge_count[e] == 2u32 {
+                st.edge_tri1[e] = tri
+            }
+            return
+        }
+        mut_slot = (mut_slot + 1u64) & st.edge_mask
+    }
+}
+
+priv fn qem_add_seam_flag_and_plane(mut st: MeshState, u: u32, v: u32, plane: [f64; 3], weight: f64) {
+    let p0 = st.pos[u.to_u64()]
+    let d = -qem_dot3(plane, p0)
+    let qu = qem_add_plane(st.quadrics[u.to_u64()], plane[0u64], plane[1u64], plane[2u64], d, weight)
+    let qv = qem_add_plane(st.quadrics[v.to_u64()], plane[0u64], plane[1u64], plane[2u64], d, weight)
+    st.quadrics[u.to_u64()] = qu
+    st.quadrics[v.to_u64()] = qv
+}
+
+priv fn qem_build_edges(mut st: MeshState) {
+    let tri_total = st.tri_alive.len()
+    for t in 0u64..tri_total {
+        if !st.tri_alive[t] {
+            continue
+        }
+        let base = t * 3u64
+        let a = st.corners[base].v
+        let b = st.corners[base + 1u64].v
+        let c = st.corners[base + 2u64].v
+        let (n, area) = qem_tri_area_and_normal(st, t)
+        if area > 1.0e-20f64 {
+            let p0 = st.pos[a.to_u64()]
+            let d = -qem_dot3(n, p0)
+            let w = area
+            st.quadrics[a.to_u64()] = qem_add_plane(st.quadrics[a.to_u64()], n[0u64], n[1u64], n[2u64], d, w)
+            st.quadrics[b.to_u64()] = qem_add_plane(st.quadrics[b.to_u64()], n[0u64], n[1u64], n[2u64], d, w)
+            st.quadrics[c.to_u64()] = qem_add_plane(st.quadrics[c.to_u64()], n[0u64], n[1u64], n[2u64], d, w)
+        }
+    }
+    for t in 0u64..tri_total {
+        if !st.tri_alive[t] {
+            continue
+        }
+        let base = t * 3u64
+        let a = st.corners[base].v
+        let b = st.corners[base + 1u64].v
+        let c = st.corners[base + 2u64].v
+        qem_edge_find_or_add(mut st, a, b, t.to_u32())
+        qem_edge_find_or_add(mut st, b, c, t.to_u32())
+        qem_edge_find_or_add(mut st, c, a, t.to_u32())
+    }
+    let edge_total = st.edge_u.len()
+    for e in 0u64..edge_total {
+        let u = st.edge_u[e]
+        let v = st.edge_v[e]
+        let pu = st.pos[u.to_u64()]
+        let pv = st.pos[v.to_u64()]
+        let edge_vec = qem_sub3(pv, pu)
+        let edge_len = qem_len3(edge_vec)
+        if edge_len <= 1.0e-20f64 {
+            continue
+        }
+        let edge_dir = [edge_vec[0u64] / edge_len, edge_vec[1u64] / edge_len, edge_vec[2u64] / edge_len]
+        let count = st.edge_count[e]
+        if count == 1u32 {
+            st.flags[u.to_u64()] |= FLAG_BOUNDARY
+            st.flags[v.to_u64()] |= FLAG_BOUNDARY
+            let t0 = st.edge_tri0[e].to_u64()
+            let n0 = qem_tri_normal_unit(st, t0)
+            let plane_raw = qem_cross3(edge_dir, n0)
+            let plane = qem_norm3(plane_raw, [0.0f64, 0.0f64, 0.0f64])
+            if qem_len3(plane) > 0.5f64 {
+                qem_add_seam_flag_and_plane(mut st, u, v, plane, st.boundary_weight * edge_len)
+            }
+        } else if count == 2u32 && st.has_uv {
+            let t0 = st.edge_tri0[e].to_u64()
+            let t1 = st.edge_tri1[e].to_u64()
+            let uv0u = qem_uv_at(st, t0, u)
+            let uv0v = qem_uv_at(st, t0, v)
+            let uv1u = qem_uv_at(st, t1, u)
+            let uv1v = qem_uv_at(st, t1, v)
+            let du = std.f32.max(std.f32.abs(uv0u[0u64] - uv1u[0u64]), std.f32.abs(uv0u[1u64] - uv1u[1u64]))
+            let dv = std.f32.max(std.f32.abs(uv0v[0u64] - uv1v[0u64]), std.f32.abs(uv0v[1u64] - uv1v[1u64]))
+            if std.f32.max(du, dv) > 1.0e-4f32 {
+                st.flags[u.to_u64()] |= FLAG_UV_SEAM
+                st.flags[v.to_u64()] |= FLAG_UV_SEAM
+                let n0 = qem_tri_normal_unit(st, t0)
+                let n1 = qem_tri_normal_unit(st, t1)
+                let avg = qem_norm3([n0[0u64] + n1[0u64], n0[1u64] + n1[1u64], n0[2u64] + n1[2u64]], n0)
+                let plane_raw = qem_cross3(edge_dir, avg)
+                let plane = qem_norm3(plane_raw, [0.0f64, 0.0f64, 0.0f64])
+                if qem_len3(plane) > 0.5f64 {
+                    qem_add_seam_flag_and_plane(mut st, u, v, plane, st.uv_seam_weight * edge_len)
+                }
+            }
+        }
+    }
+}
+
+priv fn qem_collapse_less(a: EdgeCollapse, b: EdgeCollapse) -> bool {
+    if a.cost < b.cost { return true }
+    if a.cost > b.cost { return false }
+    if a.u < b.u { return true }
+    if a.u > b.u { return false }
+    if a.v < b.v { return true }
+    if a.v > b.v { return false }
+    a.opt_pos[0u64] < b.opt_pos[0u64]
+}
+
+priv fn qem_heap_push(mut heap: Vec<EdgeCollapse>, item: EdgeCollapse) {
+    let idx = heap.len()
+    heap.push(item)
+    while idx > 0u64 {
+        let par = (idx - 1u64) / 2u64
+        if qem_collapse_less(heap[idx], heap[par]) {
+            let tmp = heap[idx]
+            heap[idx] = heap[par]
+            heap[par] = tmp
+            idx = par
+        } else {
+            break
+        }
+    }
+}
+
+priv fn qem_heap_pop(mut heap: Vec<EdgeCollapse>) -> EdgeCollapse {
+    let top = heap[0u64]
+    let last = heap.len() - 1u64
+    if last == 0u64 {
+        heap.truncate(0u64)
+        return top
+    }
+    heap[0u64] = heap[last]
+    heap.truncate(last)
+    let cur: u64 = 0u64
+    while true {
+        let left = cur * 2u64 + 1u64
+        if left >= heap.len() {
+            break
+        }
+        let right = left + 1u64
+        let best = if right < heap.len() && qem_collapse_less(heap[right], heap[left]) { right } else { left }
+        if qem_collapse_less(heap[best], heap[cur]) {
+            let tmp = heap[cur]
+            heap[cur] = heap[best]
+            heap[best] = tmp
+            cur = best
+        } else {
+            break
+        }
+    }
+    top
+}
+
+priv fn qem_push_candidate(mut st: MeshState, mut heap: Vec<EdgeCollapse>, u_in: u32, v_in: u32) {
+    let u = if u_in < v_in { u_in } else { v_in }
+    let v = if u_in < v_in { v_in } else { u_in }
+    let plan = qem_eval_edge(st, u, v)
+    if !plan.allowed {
+        return
+    }
+    let su = plan.survivor
+    let dv = plan.dead
+    qem_heap_push(mut heap, EdgeCollapse {
+        cost: plan.cost
+        u: su
+        v: dv
+        u_ver: st.version[su.to_u64()]
+        v_ver: st.version[dv.to_u64()]
+        opt_pos: [plan.opt[0u64].to_f32(), plan.opt[1u64].to_f32(), plan.opt[2u64].to_f32()]
+    })
+}
+
+priv fn qem_push_vertex_ring(mut st: MeshState, mut heap: Vec<EdgeCollapse>, u: u32) {
+    let neighbors: Vec<u32> = []
+    let list = st.inc[u.to_u64()]
+    for i in 0u64..list.len() {
+        let t = list[i].to_u64()
+        if !st.tri_alive[t] {
+            continue
+        }
+        let base = t * 3u64
+        for k in 0u64..3u64 {
+            let w = st.corners[base + k].v
+            if w == u {
+                continue
+            }
+            let seen = for j in 0u64..neighbors.len() {
+                if neighbors[j] == w {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !seen {
+                neighbors.push(w)
+            }
+        }
+    }
+    for i in 0u64..neighbors.len() {
+        qem_push_candidate(mut st, mut heap, u, neighbors[i])
+    }
+}
+
+priv fn qem_collapse(mut st: MeshState, u: u32, v: u32, opt: [f64; 3]) -> bool {
+    if u == v || !st.alive_v[u.to_u64()] || !st.alive_v[v.to_u64()] {
+        return false
+    }
+    if !qem_passes_flip(st, u, v, opt) {
+        return false
+    }
+    let pu = st.pos[u.to_u64()]
+    let pv = st.pos[v.to_u64()]
+    let d = qem_sub3(pv, pu)
+    let len2 = qem_dot3(d, d)
+    let t: f64 = if len2 > 1.0e-24f64 {
+        std.f64.max(0.0f64, std.f64.min(1.0f64, qem_dot3(qem_sub3(opt, pu), d) / len2))
+    } else {
+        0.0f64
+    }
+
+    let tris: Vec<u32> = []
+    let list_u = st.inc[u.to_u64()]
+    for i in 0u64..list_u.len() {
+        let tri = list_u[i]
+        let ti = tri.to_u64()
+        if !st.tri_alive[ti] {
+            continue
+        }
+        if !qem_corner_in_tri(st, ti, u) {
+            continue
+        }
+        let dup = for j in 0u64..tris.len() {
+            if tris[j] == tri {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            tris.push(tri)
+        }
+    }
+    let list_v = st.inc[v.to_u64()]
+    for i in 0u64..list_v.len() {
+        let tri = list_v[i]
+        let ti = tri.to_u64()
+        if !st.tri_alive[ti] {
+            continue
+        }
+        if !qem_corner_in_tri(st, ti, v) {
+            continue
+        }
+        let dup = for j in 0u64..tris.len() {
+            if tris[j] == tri {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            tris.push(tri)
+        }
+    }
+
+    let cu: Vec<u64> = []
+    let cv: Vec<u64> = []
+    let all_u: Vec<u64> = []
+    let all_v: Vec<u64> = []
+    for i in 0u64..tris.len() {
+        let ti = tris[i].to_u64()
+        let has_u = qem_corner_in_tri(st, ti, u)
+        let has_v = qem_corner_in_tri(st, ti, v)
+        let base = ti * 3u64
+        for k in 0u64..3u64 {
+            let cidx = base + k
+            let c = st.corners[cidx]
+            if c.v == u {
+                all_u.push(cidx)
+                if !(has_u && has_v) {
+                    cu.push(cidx)
+                }
+            } else if c.v == v {
+                all_v.push(cidx)
+                if !(has_u && has_v) {
+                    cv.push(cidx)
+                }
+            }
+        }
+    }
+    let mu = Vec.filled<u32>(cu.len(), 0xFFFFFFFFu32)
+    let mv = Vec.filled<u32>(cv.len(), 0xFFFFFFFFu32)
+    for i in 0u64..cu.len() {
+        let a = st.corners[cu[i]]
+        let mut_best: i64 = -1i64
+        let mut_best_d: f64 = 1.0e300f64
+        for j in 0u64..all_v.len() {
+            let b = st.corners[all_v[j]]
+            let dist = qem_attr_dist(a, b, st.has_uv, st.has_colors)
+            if mut_best < 0i64 || dist < mut_best_d {
+                mut_best_d = dist
+                mut_best = j.to_i64()
+            }
+        }
+        if mut_best >= 0i64 {
+            mu[i] = mut_best.to_u32()
+        }
+    }
+    for j in 0u64..cv.len() {
+        let b = st.corners[cv[j]]
+        let mut_best: i64 = -1i64
+        let mut_best_d: f64 = 1.0e300f64
+        for i in 0u64..all_u.len() {
+            let a = st.corners[all_u[i]]
+            let dist = qem_attr_dist(b, a, st.has_uv, st.has_colors)
+            if mut_best < 0i64 || dist < mut_best_d {
+                mut_best_d = dist
+                mut_best = i.to_i64()
+            }
+        }
+        if mut_best >= 0i64 {
+            mv[j] = mut_best.to_u32()
+        }
+    }
+    let nu: Vec<CornerAttr> = Vec.with_capacity<CornerAttr>(cu.len())
+    for i in 0u64..cu.len() {
+        let a = st.corners[cu[i]]
+        let m = mu[i]
+        let b = if m != 0xFFFFFFFFu32 { st.corners[all_v[m.to_u64()]] } else { a }
+        let mut_c = qem_interp_corner(a, b, t, st.has_uv, st.has_colors, st.has_skin)
+        mut_c.v = u
+        nu.push(mut_c)
+    }
+    let nv: Vec<CornerAttr> = Vec.with_capacity<CornerAttr>(cv.len())
+    for j in 0u64..cv.len() {
+        let b = st.corners[cv[j]]
+        let m = mv[j]
+        let a = if m != 0xFFFFFFFFu32 { st.corners[all_u[m.to_u64()]] } else { b }
+        let mut_c = qem_interp_corner(a, b, t, st.has_uv, st.has_colors, st.has_skin)
+        mut_c.v = u
+        nv.push(mut_c)
+    }
+    for i in 0u64..cu.len() {
+        st.corners[cu[i]] = nu[i]
+    }
+    for j in 0u64..cv.len() {
+        st.corners[cv[j]] = nv[j]
+    }
+
+    for i in 0u64..tris.len() {
+        let ti = tris[i].to_u64()
+        if qem_corner_in_tri(st, ti, u) && qem_corner_in_tri(st, ti, v) {
+            st.tri_alive[ti] = false
+            st.live_tris -= 1u64
+        }
+    }
+
+    st.pos[u.to_u64()] = opt
+    st.quadrics[u.to_u64()] = qem_sym_add(st.quadrics[u.to_u64()], st.quadrics[v.to_u64()])
+    st.flags[u.to_u64()] |= st.flags[v.to_u64()]
+    st.version[u.to_u64()] += 1u32
+    st.version[v.to_u64()] += 1u32
+    st.alive_v[v.to_u64()] = false
+
+    let new_inc: Vec<u32> = []
+    let old_u = st.inc[u.to_u64()]
+    for i in 0u64..old_u.len() {
+        let tri = old_u[i]
+        let ti = tri.to_u64()
+        if !st.tri_alive[ti] {
+            continue
+        }
+        if !qem_corner_in_tri(st, ti, u) {
+            continue
+        }
+        let dup = for j in 0u64..new_inc.len() {
+            if new_inc[j] == tri {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            new_inc.push(tri)
+        }
+    }
+    let old_v = st.inc[v.to_u64()]
+    for i in 0u64..old_v.len() {
+        let tri = old_v[i]
+        let ti = tri.to_u64()
+        if !st.tri_alive[ti] {
+            continue
+        }
+        if !qem_corner_in_tri(st, ti, u) {
+            continue
+        }
+        let dup = for j in 0u64..new_inc.len() {
+            if new_inc[j] == tri {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            new_inc.push(tri)
+        }
+    }
+    st.inc[u.to_u64()] = move new_inc
+    st.inc[v.to_u64()].clear()
+    true
+}
+
+pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (PrimitiveData, SimplifyResult) fails { GltfError } {
+    if src.positions.len() == 0u64 || (src.positions.len() % 3u64) != 0u64 {
+        fail GltfError.MalformedGlb { detail: "simplify_primitive requires POSITION with a positive multiple of 3 components" }
+    }
+    let vcount = src.positions.len() / 3u64
+    if vcount < 3u64 {
+        fail GltfError.MalformedGlb { detail: "simplify_primitive requires at least 3 vertices" }
+    }
+    for i in 0u64..src.positions.len() {
+        let p = src.positions[i]
+        if !(p == p) || std.f32.abs(p) >= 1.0e38f32 {
+            fail GltfError.MalformedGlb { detail: "POSITION contains non-finite value" }
+        }
+    }
+    if src.indices_u16.len() > 0u64 && src.indices_u32.len() > 0u64 {
+        fail GltfError.MalformedGlb { detail: "primitive cannot set both indices_u16 and indices_u32" }
+    }
+    let raw_indices: Vec<u32> = []
+    if src.indices_u32.len() > 0u64 {
+        if (src.indices_u32.len() % 3u64) != 0u64 {
+            fail GltfError.MalformedGlb { detail: "indices_u32 length must be a multiple of 3" }
+        }
+        for i in 0u64..src.indices_u32.len() {
+            let idx = src.indices_u32[i]
+            if idx.to_u64() >= vcount {
+                fail GltfError.MalformedGlb { detail: "u32 index out of vertex bounds" }
+            }
+            raw_indices.push(idx)
+        }
+    } else if src.indices_u16.len() > 0u64 {
+        if (src.indices_u16.len() % 3u64) != 0u64 {
+            fail GltfError.MalformedGlb { detail: "indices_u16 length must be a multiple of 3" }
+        }
+        for i in 0u64..src.indices_u16.len() {
+            let idx = src.indices_u16[i].to_u32()
+            if idx.to_u64() >= vcount {
+                fail GltfError.MalformedGlb { detail: "u16 index out of vertex bounds" }
+            }
+            raw_indices.push(idx)
+        }
+    } else {
+        if (vcount % 3u64) != 0u64 {
+            fail GltfError.MalformedGlb { detail: "non-indexed primitive vertex count must be a multiple of 3" }
+        }
+        for i in 0u64..vcount {
+            raw_indices.push(i.to_u32())
+        }
+    }
+    if raw_indices.len() == 0u64 {
+        fail GltfError.MalformedGlb { detail: "primitive has no triangles" }
+    }
+    if src.normals.len() > 0u64 && src.normals.len() != vcount * 3u64 {
+        fail GltfError.MalformedGlb { detail: "NORMAL count does not match POSITION vertex count" }
+    }
+    if src.tangents.len() > 0u64 && src.tangents.len() != vcount * 4u64 {
+        fail GltfError.MalformedGlb { detail: "TANGENT count does not match POSITION vertex count" }
+    }
+    let color_components = if src.color_components == 3u32 { 3u32 } else if src.color_components == 4u32 || src.color_components == 0u32 { 4u32 } else {
+        fail GltfError.MalformedGlb { detail: "COLOR_0 color_components must be 3 or 4" }
+    }
+    let col_comps = if color_components == 3u32 { 3u64 } else { 4u64 }
+    if src.colors.len() > 0u64 && src.colors.len() != vcount * col_comps {
+        fail GltfError.MalformedGlb { detail: "COLOR_0 count does not match POSITION vertex count" }
+    }
+    let has_uv = src.uvs.len() == vcount * 2u64
+    if src.uvs.len() > 0u64 && !has_uv {
+        fail GltfError.MalformedGlb { detail: "TEXCOORD_0 count does not match POSITION vertex count" }
+    }
+    let has_colors = src.colors.len() == vcount * col_comps
+    let has_skin_j = src.joints.len() > 0u64
+    let has_skin_w = src.weights.len() > 0u64
+    if has_skin_j != has_skin_w {
+        fail GltfError.MalformedGlb { detail: "skinned primitive requires both JOINTS_0 and WEIGHTS_0" }
+    }
+    let has_skin = has_skin_j && has_skin_w
+    if has_skin && (src.joints.len() != vcount * 4u64 || src.weights.len() != vcount * 4u64) {
+        fail GltfError.MalformedGlb { detail: "JOINTS_0 and WEIGHTS_0 must hold 4 elements per vertex" }
+    }
+
+    let input_tris = raw_indices.len() / 3u64
+    let eps = qem_bbox_eps(src.positions.view_of())
+    let (raw_to_pos, cluster_pos) = qem_weld_positions(src.positions.view_of(), eps)
+    let v_spatial = cluster_pos.len()
+
+    let corners: Vec<CornerAttr> = Vec.with_capacity<CornerAttr>(raw_indices.len())
+    for ci in 0u64..raw_indices.len() {
+        let vi = raw_indices[ci].to_u64()
+        let uv: [f32; 2] = if has_uv {
+            [src.uvs[vi * 2u64], src.uvs[vi * 2u64 + 1u64]]
+        } else {
+            [0.0f32, 0.0f32]
+        }
+        let col: [f32; 4] = if has_colors {
+            let cb = vi * col_comps
+            if col_comps == 3u64 {
+                [src.colors[cb], src.colors[cb + 1u64], src.colors[cb + 2u64], 1.0f32]
+            } else {
+                [src.colors[cb], src.colors[cb + 1u64], src.colors[cb + 2u64], src.colors[cb + 3u64]]
+            }
+        } else {
+            [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        }
+        let nrm: [f32; 3] = if src.normals.len() == vcount * 3u64 {
+            [src.normals[vi * 3u64], src.normals[vi * 3u64 + 1u64], src.normals[vi * 3u64 + 2u64]]
+        } else {
+            [0.0f32, 0.0f32, 1.0f32]
+        }
+        let joints: [u16; 4] = if has_skin {
+            [src.joints[vi * 4u64], src.joints[vi * 4u64 + 1u64], src.joints[vi * 4u64 + 2u64], src.joints[vi * 4u64 + 3u64]]
+        } else {
+            [0u16, 0u16, 0u16, 0u16]
+        }
+        let weights: [f32; 4] = if has_skin {
+            [src.weights[vi * 4u64], src.weights[vi * 4u64 + 1u64], src.weights[vi * 4u64 + 2u64], src.weights[vi * 4u64 + 3u64]]
+        } else {
+            [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        }
+        corners.push(CornerAttr {
+            v: raw_to_pos[vi]
+            uv
+            col
+            nrm
+            joints
+            weights
+        })
+    }
+
+    let tri_total = input_tris
+    let tri_alive = Vec.filled<bool>(tri_total, false)
+    let inc: Vec<Vec<u32>> = []
+    for _ in 0u64..v_spatial {
+        let e: Vec<u32> = []
+        inc.push(e)
+    }
+    let mut_live: u64 = 0u64
+    for t in 0u64..tri_total {
+        let base = t * 3u64
+        let a = corners[base].v
+        let b = corners[base + 1u64].v
+        let c = corners[base + 2u64].v
+        if a == b || b == c || a == c {
+            continue
+        }
+        tri_alive[t] = true
+        inc[a.to_u64()].push(t.to_u32())
+        inc[b.to_u64()].push(t.to_u32())
+        inc[c.to_u64()].push(t.to_u32())
+        mut_live += 1u64
+    }
+    if mut_live == 0u64 {
+        fail GltfError.MalformedGlb { detail: "primitive contains no non-degenerate triangles after position welding" }
+    }
+
+    let edge_cap = qem_next_pow2(std.num.max(16u64, tri_total * 8u64))
+    let zero_quadrics: Vec<SymMat4> = Vec.with_capacity<SymMat4>(v_spatial)
+    for _ in 0u64..v_spatial {
+        zero_quadrics.push(qem_sym_zero())
+    }
+    let state = MeshState {
+        pos: move cluster_pos
+        quadrics: move zero_quadrics
+        flags: Vec.filled<u32>(v_spatial, 0u32)
+        alive_v: Vec.filled<bool>(v_spatial, true)
+        version: Vec.filled<u32>(v_spatial, 0u32)
+        inc: move inc
+        corners: move corners
+        tri_alive: move tri_alive
+        live_tris: mut_live
+        has_uv
+        has_colors
+        has_skin
+        boundary_weight: cfg.boundary_weight
+        uv_seam_weight: cfg.uv_seam_weight
+        lock_borders: cfg.lock_borders
+        edge_table: Vec.filled<i32>(edge_cap, -1i32)
+        edge_mask: edge_cap - 1u64
+        edge_u: []
+        edge_v: []
+        edge_count: []
+        edge_tri0: []
+        edge_tri1: []
+    }
+    qem_build_edges(mut state)
+
+    let heap: Vec<EdgeCollapse> = []
+    let edge_total = state.edge_u.len()
+    for e in 0u64..edge_total {
+        let u = state.edge_u[e]
+        let v = state.edge_v[e]
+        qem_push_candidate(mut state, mut heap, u, v)
+    }
+
+    let target: u64 = if cfg.target_tris > 0u32 {
+        cfg.target_tris.to_u64()
+    } else {
+        let raw_target = std.f64.round(input_tris.to_f64() * std.f64.max(0.0f64, cfg.target_ratio.to_f64())).to_u64()
+        std.num.max(1u64, raw_target)
+    }
+
+    let max_err: f64 = 0.0f64
+    while state.live_tris > target && heap.len() > 0u64 {
+        let top = qem_heap_pop(mut heap)
+        if cfg.max_error > 0.0f64 && top.cost > cfg.max_error {
+            break
+        }
+        let u = top.u
+        let v = top.v
+        if u == v {
+            continue
+        }
+        let ui = u.to_u64()
+        let vi = v.to_u64()
+        if !state.alive_v[ui] || !state.alive_v[vi] {
+            continue
+        }
+        if state.version[ui] != top.u_ver || state.version[vi] != top.v_ver {
+            continue
+        }
+        let opt = [top.opt_pos[0u64].to_f64(), top.opt_pos[1u64].to_f64(), top.opt_pos[2u64].to_f64()]
+        if !qem_collapse(mut state, u, v, opt) {
+            continue
+        }
+        if top.cost > max_err {
+            max_err = top.cost
+        }
+        qem_push_vertex_ring(mut state, mut heap, u)
+    }
+
+    let out_head = Vec.filled<i32>(v_spatial, -1i32)
+    let out_next: Vec<i32> = []
+    let out_pos: Vec<f32> = []
+    let out_nrm: Vec<f32> = []
+    let out_uv: Vec<f32> = []
+    let out_col: Vec<f32> = []
+    let out_joints: Vec<u16> = []
+    let out_weights: Vec<f32> = []
+    let out_ku0: Vec<i64> = []
+    let out_ku1: Vec<i64> = []
+    let out_kc0: Vec<i64> = []
+    let out_kc1: Vec<i64> = []
+    let out_kc2: Vec<i64> = []
+    let out_kc3: Vec<i64> = []
+    let out_idx: Vec<u32> = Vec.with_capacity<u32>(state.live_tris * 3u64)
+
+    for t in 0u64..tri_total {
+        if !state.tri_alive[t] {
+            continue
+        }
+        let base = t * 3u64
+        for k in 0u64..3u64 {
+            let c = state.corners[base + k]
+            let vid = c.v
+            let qu0: i64 = if has_uv { std.f32.round(c.uv[0u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qu1: i64 = if has_uv { std.f32.round(c.uv[1u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qc0: i64 = if has_colors { std.f32.round(c.col[0u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qc1: i64 = if has_colors { std.f32.round(c.col[1u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qc2: i64 = if has_colors { std.f32.round(c.col[2u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qc3: i64 = if has_colors { std.f32.round(c.col[3u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let mut_found: i64 = -1i64
+            let cur = out_head[vid.to_u64()]
+            let scan = cur
+            while scan >= 0i32 {
+                let idx = scan.to_u64()
+                if out_ku0[idx] == qu0 && out_ku1[idx] == qu1
+                    && out_kc0[idx] == qc0 && out_kc1[idx] == qc1
+                    && out_kc2[idx] == qc2 && out_kc3[idx] == qc3 {
+                    mut_found = idx.to_i64()
+                    break
+                }
+                scan = out_next[idx]
+            }
+            if mut_found < 0i64 {
+                let new_id = out_next.len()
+                out_next.push(out_head[vid.to_u64()])
+                out_head[vid.to_u64()] = new_id.to_i32()
+                let p = state.pos[vid.to_u64()]
+                out_pos.push(p[0u64].to_f32())
+                out_pos.push(p[1u64].to_f32())
+                out_pos.push(p[2u64].to_f32())
+                let nlen = std.f32.sqrt(c.nrm[0u64] * c.nrm[0u64] + c.nrm[1u64] * c.nrm[1u64] + c.nrm[2u64] * c.nrm[2u64])
+                if nlen > 1.0e-8f32 {
+                    out_nrm.push(c.nrm[0u64] / nlen)
+                    out_nrm.push(c.nrm[1u64] / nlen)
+                    out_nrm.push(c.nrm[2u64] / nlen)
+                } else {
+                    out_nrm.push(0.0f32)
+                    out_nrm.push(0.0f32)
+                    out_nrm.push(1.0f32)
+                }
+                if has_uv {
+                    out_uv.push(c.uv[0u64])
+                    out_uv.push(c.uv[1u64])
+                }
+                if has_colors {
+                    out_col.push(c.col[0u64])
+                    out_col.push(c.col[1u64])
+                    out_col.push(c.col[2u64])
+                    if col_comps == 4u64 {
+                        out_col.push(c.col[3u64])
+                    }
+                }
+                if has_skin {
+                    out_joints.push(c.joints[0u64])
+                    out_joints.push(c.joints[1u64])
+                    out_joints.push(c.joints[2u64])
+                    out_joints.push(c.joints[3u64])
+                    let nw = qem_norm_weights(c.weights)
+                    out_weights.push(nw[0u64])
+                    out_weights.push(nw[1u64])
+                    out_weights.push(nw[2u64])
+                    out_weights.push(nw[3u64])
+                }
+                out_ku0.push(qu0)
+                out_ku1.push(qu1)
+                out_kc0.push(qc0)
+                out_kc1.push(qc1)
+                out_kc2.push(qc2)
+                out_kc3.push(qc3)
+                mut_found = new_id.to_i64()
+            }
+            out_idx.push(mut_found.to_u32())
+        }
+    }
+
+    let out_prim = PrimitiveData {
+        positions: move out_pos
+        normals: move out_nrm
+        tangents: []
+        uvs: move out_uv
+        colors: move out_col
+        color_components
+        joints: move out_joints
+        weights: move out_weights
+        indices_u16: []
+        indices_u32: []
+        material: src.material
+    }
+    qem_write_indices(mut out_prim, out_idx.view_of())
+    if cfg.recompute_normals {
+        recompute_normals(mut out_prim, cfg.crease_deg)
+    }
+    if cfg.compute_tangents && has_uv {
+        let final_vcount = out_prim.positions.len() / 3u64
+        if out_prim.normals.len() == final_vcount * 3u64 && out_prim.uvs.len() == final_vcount * 2u64 {
+            let idx32: Vec<u32> = []
+            if out_prim.indices_u32.len() > 0u64 {
+                for i in 0u64..out_prim.indices_u32.len() {
+                    idx32.push(out_prim.indices_u32[i])
+                }
+            } else {
+                for i in 0u64..out_prim.indices_u16.len() {
+                    idx32.push(out_prim.indices_u16[i].to_u32())
+                }
+            }
+            let tan = compute_tangents(
+                out_prim.positions.view_of(),
+                out_prim.normals.view_of(),
+                out_prim.uvs.view_of(),
+                idx32.view_of(),
+            )
+            out_prim.tangents = move tan
+        }
+    }
+    let final_tris = if out_prim.indices_u16.len() > 0u64 {
+        out_prim.indices_u16.len() / 3u64
+    } else {
+        out_prim.indices_u32.len() / 3u64
+    }
+    let final_verts = out_prim.positions.len() / 3u64
+    (
+        out_prim,
+        SimplifyResult {
+            input_tris: input_tris.to_u32()
+            output_tris: final_tris.to_u32()
+            input_verts: vcount.to_u32()
+            output_verts: final_verts.to_u32()
+            max_collapse_error: max_err
+        },
+    )
+}
