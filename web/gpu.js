@@ -2319,7 +2319,7 @@ void main() {
   float stepScale = maxDist / pow(float(maxSteps), 1.35);
   for (int i = 1; i <= 48; i++) {
     if (i > maxSteps) break;
-    float t = stepScale * pow(float(i) - 0.5 + 0.5 * jitter, 1.35);
+    float t = stepScale * pow(max(float(i) - 1.0 + jitter, 0.05), 1.35);
     vec3 sp = worldPos + N * (0.025 + 0.002 * camDist) + R * t;
     vec4 proj = uWorldViewProj * vec4(sp, 1.0);
     if (proj.w <= 1e-4) break;
@@ -2332,7 +2332,8 @@ void main() {
     }
     vec3 hitPos = reconstructWorld(suv, sd);
     float delta = length(sp - uCamPos) - length(hitPos - uCamPos);
-    float thick = thickness * (1.0 + 0.04 * length(sp - uCamPos));
+    float stepSpan = max(t - tPrev, 0.02);
+    float thick = max(thickness * (1.0 + 0.04 * length(sp - uCamPos)), stepSpan * 1.45);
     if (delta > 0.01 && delta < thick) {
       hit = true;
       tHi = t;
@@ -2368,12 +2369,13 @@ void main() {
   float border = max(uSsrParamsB.x, 0.02);
   float edgeFade = smoothstep(0.0, border, hitUv.x) * smoothstep(0.0, border, 1.0 - hitUv.x) * smoothstep(0.0, border, hitUv.y) * smoothstep(0.0, border, 1.0 - hitUv.y);
   float distFade = 1.0 - smoothstep(maxDist * 0.70, maxDist, hitT);
-  float conf = hit ? (edgeFade * distFade * facingFade) : 0.0;
+  float conf = hit ? (edgeFade * distFade) : 0.0;
   vec3 ssrCol = clamp(texture(uSceneTex, hitUv).rgb, vec3(0.0), vec3(16.0));
   vec3 iblEst = textureLod(uEnvMap, R, (1.0 - reflMask) * 3.0).rgb * uEnvSpecStrength;
+  vec3 reflCol = mix(iblEst, ssrCol, conf);
   float fres = 0.04 + 0.96 * pow5(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0));
-  float w = clamp(fres * reflMask * max(uSsrParamsA.x, 0.0) * conf, 0.0, 0.92);
-  vec3 outHdr = max(baseHdr + (ssrCol - iblEst * 0.65) * w, vec3(0.0));
+  float w = clamp(fres * reflMask * max(uSsrParamsA.x, 0.0) * facingFade, 0.0, 0.88);
+  vec3 outHdr = mix(baseHdr, reflCol, w);
   fragColor = vec4(outHdr, 1.0);
 }
 `;
