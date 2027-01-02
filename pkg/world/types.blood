@@ -135,12 +135,19 @@ priv fn stamp_kind_weight(
     if !world_finite(s) || !world_finite(abs_d) || !world_finite(half_width) {
         return 0.0
     }
+    let d_abs = gota.math.absf(abs_d)
     let best: f32 = 0.0
     for i in 0u64..stamps.len {
         let st = stamps[i]
         if st.kind != kind || st.spline_index != spline_index { continue }
+        if !world_finite(st.s_start) || !world_finite(st.s_end)
+            || !world_finite(st.feather_s) || !world_finite(st.extra_half_width)
+            || !world_finite(st.blend_width) {
+            continue
+        }
+        if st.s_end <= st.s_start { continue }
         if s < st.s_start || s > st.s_end { continue }
-        let span = gota.math.maxf(st.s_end - st.s_start, 1.0e-4)
+        let span = st.s_end - st.s_start
         let feather = gota.math.minf(gota.math.maxf(st.feather_s, 0.0), span * 0.5)
         let taper_s = if feather > 1.0e-5 {
             gota.math.smoothstepf(gota.math.minf(s - st.s_start, st.s_end - s) / feather)
@@ -148,8 +155,13 @@ priv fn stamp_kind_weight(
             1.0
         }
         let hw = gota.math.maxf(half_width + st.extra_half_width, 0.0)
-        let blend = gota.math.maxf(st.blend_width, 1.0e-4)
-        let taper_d = 1.0 - gota.math.smoothstepf((abs_d - hw) / blend)
+        let taper_d = if d_abs <= hw {
+            1.0
+        } else if st.blend_width <= 0.0 {
+            0.0
+        } else {
+            1.0 - gota.math.smoothstepf((d_abs - hw) / st.blend_width)
+        }
         let w = taper_s * gota.math.clampf(taper_d, 0.0, 1.0)
         if w > best { best = w }
     }

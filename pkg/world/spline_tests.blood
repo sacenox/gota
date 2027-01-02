@@ -159,19 +159,31 @@ test "spline offset frame clamps tight hairpin without tangent cusp" {
         zone_id: 0u32
         s: 0.0
     }
-    let f = spline_offset_frame_safe(sample, 6.0, 0.0)
-    assert f.inside_clamped
-    assert gota.math.absf(f.effective_lateral - 3.0) < 1.0e-4
-    assert f.tangent.dist(sample.tangent) < 1.0e-6
-    assert f.pos.dist(sample.pos.add(sample.right.scale(3.0))) < 1.0e-4
-    let fneg = spline_offset_frame_safe(sample, -6.0, 0.0)
-    assert fneg.inside_clamped
-    assert gota.math.absf(fneg.effective_lateral + 3.0) < 1.0e-4
-    let f_ok = spline_offset_frame_safe(sample, 2.0, 0.5)
+    let f_out = spline_offset_frame_safe(sample, 6.0, 0.0)
+    assert !f_out.inside_clamped
+    assert gota.math.absf(f_out.effective_lateral - 6.0) < 1.0e-4
+    assert f_out.tangent.dist(sample.tangent) < 1.0e-6
+    assert f_out.pos.dist(sample.pos.add(sample.right.scale(6.0))) < 1.0e-4
+    let f_in = spline_offset_frame_safe(sample, -6.0, 0.0)
+    assert f_in.inside_clamped
+    assert gota.math.absf(f_in.effective_lateral + 3.0) < 1.0e-4
+    assert f_in.pos.dist(sample.pos.add(sample.right.scale(-3.0))) < 1.0e-4
+    let f_ok = spline_offset_frame_safe(sample, -2.0, 0.5)
     assert !f_ok.inside_clamped
-    assert gota.math.absf(f_ok.effective_lateral - 2.0) < 1.0e-5
-    let expected = sample.pos.add(sample.right.scale(2.0)).add(sample.up.scale(0.5))
+    assert gota.math.absf(f_ok.effective_lateral + 2.0) < 1.0e-5
+    let expected = sample.pos.add(sample.right.scale(-2.0)).add(sample.up.scale(0.5))
     assert f_ok.pos.dist(expected) < 1.0e-5
+
+    let right_turn = sample
+    right_turn.curvature = -0.25
+    let rt_in = spline_offset_frame_safe(right_turn, 6.0, 0.0)
+    assert rt_in.inside_clamped
+    assert gota.math.absf(rt_in.effective_lateral - 3.0) < 1.0e-4
+    assert rt_in.pos.dist(right_turn.pos.add(right_turn.right.scale(3.0))) < 1.0e-4
+    let rt_out = spline_offset_frame_safe(right_turn, -6.0, 0.0)
+    assert !rt_out.inside_clamped
+    assert gota.math.absf(rt_out.effective_lateral + 6.0) < 1.0e-4
+    assert rt_out.pos.dist(right_turn.pos.add(right_turn.right.scale(-6.0))) < 1.0e-4
 
     let ks = sk_circle_knots(4.0, gota.math.PI * 0.5, 12u32, -4.0, 0.0, false)
     let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
@@ -182,6 +194,9 @@ test "spline offset frame clamps tight hairpin without tangent cusp" {
     assert inside.inside_clamped
     assert gota.math.absf(inside.effective_lateral * mid.curvature) < 0.76
     assert inside.tangent.dist(mid.tangent) < 1.0e-6
+    let outside = spline_offset_frame_safe(mid, 6.0, 0.0)
+    assert !outside.inside_clamped
+    assert gota.math.absf(outside.effective_lateral - 6.0) < 1.0e-4
     let fa = spline_offset_frame_safe(sp.sample(mid_s - 0.5), -6.0, 0.0)
     let fb = spline_offset_frame_safe(sp.sample(mid_s + 0.5), -6.0, 0.0)
     assert fa.tangent.dot(fb.tangent) > 0.9
@@ -339,4 +354,32 @@ test "terrain stamp interval weights taper tunnel portals and bridge spans" {
     assert stamp_bridge_weight(stamps.view_of(), 0u32, 120.0, 0.0, 3.0) > 0.999
     assert stamp_bridge_weight(stamps.view_of(), 0u32, 100.0, 0.0, 3.0) < 1.0e-4
     assert stamp_bridge_weight(stamps.view_of(), 0u32, 60.0, 0.0, 3.0) < 1.0e-4
+
+    let edge_stamps = Vec.with_capacity<TerrainStamp>(3u64)
+    let zero_span = EMPTY_TERRAIN_STAMP
+    zero_span.kind = .TunnelEnvelope
+    zero_span.s_start = 10.0
+    zero_span.s_end = 10.0
+    zero_span.feather_s = 0.0
+    zero_span.blend_width = 0.0
+    edge_stamps.push(zero_span)
+    let nan = 0.0f32 / 0.0f32
+    let nan_stamp = EMPTY_TERRAIN_STAMP
+    nan_stamp.kind = .TunnelEnvelope
+    nan_stamp.s_start = 0.0
+    nan_stamp.s_end = 50.0
+    nan_stamp.blend_width = nan
+    edge_stamps.push(nan_stamp)
+    let step_stamp = EMPTY_TERRAIN_STAMP
+    step_stamp.kind = .BridgeCutout
+    step_stamp.s_start = 20.0
+    step_stamp.s_end = 40.0
+    step_stamp.extra_half_width = 0.5
+    step_stamp.blend_width = 0.0
+    step_stamp.feather_s = 0.0
+    edge_stamps.push(step_stamp)
+    assert stamp_tunnel_weight(edge_stamps.view_of(), 0u32, 10.0, 0.0, 3.0) == 0.0
+    assert stamp_bridge_weight(edge_stamps.view_of(), 0u32, 30.0, -3.5, 3.0) == 1.0
+    assert stamp_bridge_weight(edge_stamps.view_of(), 0u32, 30.0, 3.50005, 3.0) == 0.0
+    assert stamp_bridge_weight(edge_stamps.view_of(), 0u32, 30.0, -3.50005, 3.0) == 0.0
 }

@@ -678,13 +678,16 @@ pub fn spline_offset_frame_safe(
     min_radius_ratio: f32 = DEFAULT_MIN_RADIUS_RATIO,
 ) -> OffsetFrame {
     let k = sample.curvature
-    let ratio_spec = 1.0 - k * lateral
-    let ratio_inside = 1.0 + k * lateral
+    let mrr = if world_finite(min_radius_ratio) {
+        gota.math.clampf(min_radius_ratio, 0.0, 1.0)
+    } else {
+        DEFAULT_MIN_RADIUS_RATIO
+    }
+    let ratio = 1.0 + k * lateral
     let eff_lateral = lateral
     let clamped = false
-    if gota.math.absf(k) > 1.0e-5 && (ratio_spec < min_radius_ratio || ratio_inside < min_radius_ratio) {
-        let max_abs = gota.math.maxf(1.0 - min_radius_ratio, 0.0) / gota.math.absf(k)
-        eff_lateral = if lateral < 0.0 { -max_abs } else { max_abs }
+    if gota.math.absf(k) > 1.0e-5 && ratio < mrr {
+        eff_lateral = (mrr - 1.0) / k
         clamped = true
     }
     let pos = sample.pos

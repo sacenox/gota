@@ -176,15 +176,17 @@ priv fn st_ring_min_no_sink(
 }
 
 test "scatter basis_to_instance_euler matches instRotate mirror across all forward axes" {
-    let fwds: [gota.math.Vec3; 4] = [
+    let fwds: [gota.math.Vec3; 6] = [
         gota.math.vec3(0.0, 0.0, 1.0),
         gota.math.vec3(0.35, 0.25, 0.902),
         gota.math.vec3(-0.6, 0.15, 0.786),
         gota.math.vec3(0.8, -0.2, 0.566),
+        gota.math.vec3(0.0, 1.0, 0.0),
+        gota.math.vec3(0.0, -1.0, 0.0),
     ]
     let axes: [ForwardAxis; 4] = [.PosZ, .NegZ, .PosX, .NegX]
     let banks: [f32; 3] = [-0.3, 0.0, 0.22]
-    for fi in 0u64..4u64 {
+    for fi in 0u64..6u64 {
         let f = fwds[fi].normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
         for ai in 0u64..4u64 {
             let ax = axes[ai]
@@ -476,7 +478,7 @@ test "scatter along spline excludes tunnel bridge and zone envelopes" {
         cfg,
     )
     assert all_zone.len() > 20u64
-    cfg.exclude_zone_mask = 2u32
+    cfg.exclude_zone_mask = 1u32 << 2u32
     let no_zone = place_along_spline(
         sp_zone,
         hf_hdr,
@@ -503,12 +505,12 @@ test "scatter along spline skips clamped inside hairpin fold" {
     cfg.s_start = 0.5
     cfg.s_end = sp.length() - 0.5
     cfg.step = 1.0
-    cfg.lateral_anchor = .RightEdge
+    cfg.lateral_anchor = .LeftEdge
     cfg.lateral_offset = 0.5
     cfg.skip_inside_fold = true
     cfg.scale_min = 1.0
     cfg.scale_max = 1.0
-    let skipped = place_along_spline(
+    let inside_skipped = place_along_spline(
         sp,
         hf_hdr,
         heights.view_of(),
@@ -517,7 +519,7 @@ test "scatter along spline skips clamped inside hairpin fold" {
         cfg,
     )
     cfg.skip_inside_fold = false
-    let kept = place_along_spline(
+    let inside_kept = place_along_spline(
         sp,
         hf_hdr,
         heights.view_of(),
@@ -525,11 +527,37 @@ test "scatter along spline skips clamped inside hairpin fold" {
         0u32,
         cfg,
     )
-    assert kept.len() > 8u64
-    assert skipped.len() < kept.len()
-    for i in 0u64..skipped.len() {
-        assert gota.math.absf(skipped[i].tx) < 100.0
-        assert gota.math.absf(skipped[i].tz) < 100.0
+    assert inside_kept.len() > 8u64
+    assert inside_skipped.len() < inside_kept.len()
+
+    cfg.lateral_anchor = .RightEdge
+    cfg.lateral_offset = 0.5
+    cfg.skip_inside_fold = true
+    let outside_skipped = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    cfg.skip_inside_fold = false
+    let outside_kept = place_along_spline(
+        sp,
+        hf_hdr,
+        heights.view_of(),
+        stamps.view_of(),
+        0u32,
+        cfg,
+    )
+    assert outside_skipped.len() == outside_kept.len()
+    assert outside_skipped.len() > 8u64
+    for i in 0u64..outside_skipped.len() {
+        let p = outside_skipped[i]
+        let s_i = cfg.s_start + i.to_f32() * cfg.step
+        let smp = sp.sample(s_i)
+        let d_out = gota.math.vec3(p.tx, p.ty, p.tz).sub(smp.pos).dot(smp.right)
+        assert gota.math.absf(d_out - 3.5) < 0.05
     }
 }
 
@@ -760,7 +788,7 @@ test "scatter into heightfield enforces rules and bit-identical determinism" {
     let rule_zone = rule
     rule_zone.exclude_tunnels = false
     rule_zone.exclude_bridges = false
-    rule_zone.exclude_zone_mask = 2u32
+    rule_zone.exclude_zone_mask = 1u32 << 2u32
     let sp_zone = st_line_z(0.0, 0.0, -30.0, 30.0, 6.0, 2u32)?
     let out_z = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 300]
     let n_z = scatter_on_heightfield_into(
@@ -1054,4 +1082,103 @@ test "scatter excludes road clearance tunnel and bridge envelopes" {
         unfiltered_rule,
     )
     assert unfiltered.len() > filtered.len()
+}
+
+test "scatter bitmask zone exclusion handles zone ids 0 1 2 3 and 10 cleanly" {
+    let (hf_hdr, heights) = st_hf_linear(24u32, 24u32, -12.0, -12.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    let stamps: Vec<TerrainStamp> = []
+    let zones: [u32; 5] = [0u32, 1u32, 2u32, 3u32, 10u32]
+    for zi in 0u64..5u64 {
+        let z = zones[zi]
+        let sp = st_line_z(0.0, 0.0, -10.0, 10.0, 4.0, z)?
+        let cfg = EMPTY_ALONG_SPLINE_CONFIG
+        cfg.s_start = 0.0
+        cfg.s_end = 10.0
+        cfg.step = 2.0
+        cfg.exclude_zone_mask = 1u32 << z
+        let blocked = place_along_spline(sp, hf_hdr, heights.view_of(), stamps.view_of(), 0u32, cfg)
+        assert blocked.len() == 0u64
+        let other_bit = if z == 1u32 { 1u32 << 2u32 } else { 1u32 << 1u32 }
+        cfg.exclude_zone_mask = other_bit
+        let kept = place_along_spline(sp, hf_hdr, heights.view_of(), stamps.view_of(), 0u32, cfg)
+        assert kept.len() == 6u64
+
+        let rule = EMPTY_SCATTER_RULE
+        rule.min_spacing = 3.0
+        rule.min_road_clearance = 1.0
+        rule.exclude_zone_mask = 1u32 << z
+        let out_b = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 64]
+        let nb = scatter_on_heightfield_into(
+            hf_hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 0u32, rule, mut out_b,
+        )
+        assert nb == 0u32
+        rule.exclude_zone_mask = other_bit
+        let out_k = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 64]
+        let nk = scatter_on_heightfield_into(
+            hf_hdr, heights.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), 0u32, rule, mut out_k,
+        )
+        assert nk > 0u32
+    }
+}
+
+test "scatter covers capped wide heightfield clamps open endpoints and guards invalid inputs" {
+    let (wide_hdr, wide_hs) = st_hf_linear(200u32, 1u32, 0.0, 0.0, 20.0, 2.0, 0.0, 0.0, 0.0)
+    let sp_far = st_line_z(-500.0, 0.0, 0.0, 10.0, 4.0, 0u32)?
+    let stamps: Vec<TerrainStamp> = []
+    let rule = EMPTY_SCATTER_RULE
+    rule.min_spacing = 0.5
+    rule.seed = 33u32
+    let out_wide = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 5000]
+    let n_wide = scatter_on_heightfield_into(
+        wide_hdr, wide_hs.view_of(), sp_far.header, sp_far.knots, sp_far.lut,
+        stamps.view_of(), 0u32, rule, mut out_wide,
+    )
+    assert n_wide > 100u32
+    let max_x: f32 = 0.0
+    for i in 0u64..n_wide.to_u64() {
+        if out_wide[i].tx > max_x { max_x = out_wide[i].tx }
+    }
+    assert max_x > 3500.0
+
+    let rule_zero = EMPTY_SCATTER_RULE
+    rule_zero.use_exact_count = true
+    rule_zero.density_or_count = 0.0
+    let zero_out = [gota.render.EMPTY_ASSET_INSTANCE_EXT; 16]
+    assert scatter_on_heightfield_into(
+        wide_hdr, wide_hs.view_of(), sp_far.header, sp_far.knots, sp_far.lut,
+        stamps.view_of(), 0u32, rule_zero, mut zero_out,
+    ) == 0u32
+    assert scatter_on_heightfield(
+        wide_hdr, wide_hs.view_of(), [sp_far.clone()], stamps.view_of(), rule_zero,
+    ).len() == 0u64
+
+    let bad_hdr = EMPTY_SPLINE_HEADER
+    assert scatter_on_heightfield_into(
+        wide_hdr, wide_hs.view_of(), bad_hdr, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1],
+        stamps.view_of(), 0u32, rule, mut zero_out,
+    ) == 0u32
+
+    let sp_open = st_line_z(0.0, 0.0, 0.0, 10.0, 4.0, 0u32)?
+    let cfg_clamp = EMPTY_ALONG_SPLINE_CONFIG
+    cfg_clamp.s_start = -5.0
+    cfg_clamp.s_end = 25.0
+    cfg_clamp.step = 2.0
+    let clamped = place_along_spline(
+        sp_open, wide_hdr, wide_hs.view_of(), stamps.view_of(), 0u32, cfg_clamp,
+    )
+    assert clamped.len() == 6u64
+    assert gota.math.absf(clamped[0u64].tz - 0.0) < 1.0e-3
+    assert gota.math.absf(clamped[5u64].tz - 10.0) < 1.0e-3
+
+    let cfg_oob = EMPTY_ALONG_SPLINE_CONFIG
+    cfg_oob.s_start = 15.0
+    cfg_oob.s_end = 25.0
+    cfg_oob.step = 2.0
+    assert place_along_spline(
+        sp_open, wide_hdr, wide_hs.view_of(), stamps.view_of(), 0u32, cfg_oob,
+    ).len() == 0u64
+    assert place_along_spline_into(
+        bad_hdr, [EMPTY_SPLINE_KNOT; 1], [EMPTY_SPLINE_LUT_ENTRY; 1],
+        wide_hdr, wide_hs.view_of(), stamps.view_of(), 0u32, cfg_clamp, mut zero_out,
+    ) == 0u32
 }

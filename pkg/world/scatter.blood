@@ -152,6 +152,24 @@ pub const DEFAULT_SCATTER_RULE: ScatterRule = EMPTY_SCATTER_RULE
 priv const SCATTER_JITTER_HALF: f32 = 0.35
 priv const SCATTER_HASH_BUCKETS: u32 = 8192u32
 priv const SCATTER_NO_INDEX: u32 = 0xFFFFFFFFu32
+priv const SCATTER_MAX_ALONG_SPLINE: u64 = 200000u64
+
+priv fn scatter_zone_excluded(mask: u32, zone_id: u32) -> bool {
+    mask != 0u32 && zone_id < 32u32 && (mask & (1u32 << zone_id)) != 0u32
+}
+
+priv fn scatter_spline_valid(
+    hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+) -> bool {
+    hdr.knot_count >= 2u32
+        && hdr.lut_count >= 2u32
+        && knots.len >= hdr.knot_count.to_u64()
+        && lut.len >= hdr.lut_count.to_u64()
+        && world_finite(hdr.total_length)
+        && hdr.total_length > 0.0
+}
 
 pub fn geotropic_euler(
     yaw: f32,
@@ -231,6 +249,8 @@ pub fn basis_to_instance_euler(
     let cp = gota.math.cosf(pitch)
     let yaw = if gota.math.absf(cp) > 1.0e-5 {
         gota.math.atan2f(col_z.x, col_z.z)
+    } else if col_z.y > 0.0 {
+        gota.math.atan2f(-up_b.x, -up_b.z)
     } else {
         gota.math.atan2f(up_b.x, up_b.z)
     }
@@ -324,7 +344,7 @@ priv fn scatter_eval_candidate(
     if rule.max_road_clearance > rule.min_road_clearance && edge_dist > rule.max_road_clearance {
         return .None
     }
-    if rule.exclude_zone_mask != 0u32 && (rule.exclude_zone_mask & sample.zone_id) != 0u32 {
+    if scatter_zone_excluded(rule.exclude_zone_mask, sample.zone_id) {
         return .None
     }
     if rule.exclude_tunnels
@@ -442,6 +462,12 @@ pub fn place_along_spline_into(
     cfg: AlongSplineConfig,
     mut out: [gota.render.AssetInstanceExt],
 ) -> u32 {
+    if !scatter_spline_valid(spline_hdr, knots, lut) {
+        return 0u32
+    }
+    if cfg.ground_mode != .SplineDeck && !scatter_hf_valid(hf_hdr, heights) {
+        return 0u32
+    }
     if !world_finite(cfg.s_start) || !world_finite(cfg.s_end) {
         return 0u32
     }
@@ -450,6 +476,18 @@ pub fn place_along_spline_into(
     }
     if out.len == 0u64 {
         return 0u32
+    }
+    let s_start = cfg.s_start
+    let s_end = cfg.s_end
+    if spline_hdr.closed == 0u32 {
+        if s_start > spline_hdr.total_length || s_end < 0.0 {
+            return 0u32
+        }
+        s_start = gota.math.clampf(s_start, 0.0, spline_hdr.total_length)
+        s_end = gota.math.clampf(s_end, 0.0, spline_hdr.total_length)
+        if s_end < s_start {
+            return 0u32
+        }
     }
     let max_pitch = if world_finite(cfg.max_pitch_rad) {
         gota.math.maxf(cfg.max_pitch_rad, 0.0)
@@ -463,10 +501,13 @@ pub fn place_along_spline_into(
     }
     let rng = cfg.seed
     let count: u32 = 0u32
-    let s = cfg.s_start
-    let guard: u64 = 0u64
-    while s <= cfg.s_end + 1.0e-4 && count.to_u64() < out.len && guard < 1000000u64 {
-        guard += 1u64
+    let step_idx: u64 = 0u64
+    while count.to_u64() < out.len && step_idx < SCATTER_MAX_ALONG_SPLINE {
+        let s = s_start + step_idx.to_f32() * cfg.step
+        if s > s_end + 1.0e-4 {
+            break
+        }
+        step_idx += 1u64
         let sample = spline_sample_slice(spline_hdr, knots, lut, s)
         let lateral = match cfg.lateral_anchor {
             .Center => cfg.lateral_offset
@@ -475,8 +516,7 @@ pub fn place_along_spline_into(
         }
         let abs_d = gota.math.absf(lateral)
         let half_width = sample.width * 0.5
-        let skip_zone = cfg.exclude_zone_mask != 0u32
-            && (cfg.exclude_zone_mask & sample.zone_id) != 0u32
+        let skip_zone = scatter_zone_excluded(cfg.exclude_zone_mask, sample.zone_id)
         let skip_tunnel = cfg.exclude_tunnels
             && stamp_tunnel_weight(stamps, spline_index, sample.s, abs_d, half_width) > 0.0
         let skip_bridge = cfg.exclude_bridges
@@ -571,7 +611,6 @@ pub fn place_along_spline_into(
                 }
             }
         }
-        s += cfg.step
     }
     count
 }
@@ -585,13 +624,31 @@ pub fn place_along_spline(
     cfg: AlongSplineConfig,
 ) -> Vec<gota.render.AssetInstanceExt> {
     let out: Vec<gota.render.AssetInstanceExt> = []
-    if !world_finite(cfg.s_start) || !world_finite(cfg.s_end)
-        || cfg.s_end < cfg.s_start || !(cfg.step > 1.0e-4) {
+    if !scatter_spline_valid(spline.header, spline.knots, spline.lut) {
         return out
     }
-    let est_f = gota.math.floorf((cfg.s_end - cfg.s_start) / cfg.step) + 1.0
+    if cfg.ground_mode != .SplineDeck && !scatter_hf_valid(hf_hdr, heights) {
+        return out
+    }
+    if !world_finite(cfg.s_start) || !world_finite(cfg.s_end)
+        || cfg.s_end < cfg.s_start || !(cfg.step > 1.0e-4) || !world_finite(cfg.step) {
+        return out
+    }
+    let s_start = cfg.s_start
+    let s_end = cfg.s_end
+    if spline.header.closed == 0u32 {
+        if s_start > spline.header.total_length || s_end < 0.0 {
+            return out
+        }
+        s_start = gota.math.clampf(s_start, 0.0, spline.header.total_length)
+        s_end = gota.math.clampf(s_end, 0.0, spline.header.total_length)
+        if s_end < s_start {
+            return out
+        }
+    }
+    let est_f = gota.math.floorf((s_end - s_start) / cfg.step) + 2.0
     let est = if world_finite(est_f) && est_f > 0.0 {
-        gota.math.minf(est_f, 200000.0).to_u64()
+        gota.math.minf(est_f, SCATTER_MAX_ALONG_SPLINE.to_f32()).to_u64()
     } else {
         0u64
     }
@@ -631,18 +688,22 @@ pub fn scatter_on_heightfield_into(
     rule: ScatterRule,
     mut out: [gota.render.AssetInstanceExt],
 ) -> u32 {
-    if out.len == 0u64 || !scatter_hf_valid(hf_hdr, heights) {
+    if out.len == 0u64 || !scatter_hf_valid(hf_hdr, heights)
+        || !scatter_spline_valid(spline_hdr, knots, lut) {
         return 0u32
     }
-    let (spacing, sep) = scatter_spacing(hf_hdr, rule)
+    if rule.use_exact_count && (!world_finite(rule.density_or_count) || rule.density_or_count <= 0.0) {
+        return 0u32
+    }
+    let (spacing, _sep) = scatter_spacing(hf_hdr, rule)
     let width = hf_hdr.nx.to_f32() * hf_hdr.cell_x
     let depth = hf_hdr.nz.to_f32() * hf_hdr.cell_z
-    let cells_x_f = gota.math.maxf(scatter_ceilf(width / spacing), 1.0)
-    let cells_z_f = gota.math.maxf(scatter_ceilf(depth / spacing), 1.0)
+    let cells_x_f = gota.math.clampf(scatter_ceilf(width / spacing), 1.0, 4096.0)
+    let cells_z_f = gota.math.clampf(scatter_ceilf(depth / spacing), 1.0, 4096.0)
     let step_x = width / cells_x_f
     let step_z = depth / cells_z_f
-    let cells_x = gota.math.minf(cells_x_f, 4096.0).to_u64()
-    let cells_z = gota.math.minf(cells_z_f, 4096.0).to_u64()
+    let cells_x = cells_x_f.to_u64()
+    let cells_z = cells_z_f.to_u64()
     let min_x = hf_hdr.min_x + 1.0e-3
     let max_x = hf_hdr.min_x + width - 1.0e-3
     let min_z = hf_hdr.min_z + 1.0e-3
@@ -660,8 +721,8 @@ pub fn scatter_on_heightfield_into(
     for iz in 0u64..cells_z {
         for ix in 0u64..cells_x {
             if count.to_u64() >= out.len { return count }
-            let jx = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
-            let jz = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
+            let jx = (scatter_next_unit(mut rng) - 0.5) * 0.7 * step_x
+            let jz = (scatter_next_unit(mut rng) - 0.5) * 0.7 * step_z
             let yaw01 = scatter_next_unit(mut rng)
             let scale01 = scatter_next_unit(mut rng)
             let wind01 = scatter_next_unit(mut rng)
@@ -753,15 +814,21 @@ pub fn scatter_on_heightfield(
     let spline_hdr = splines[0u64].header
     let knots = splines[0u64].knots
     let lut = splines[0u64].lut
+    if !scatter_spline_valid(spline_hdr, knots, lut) {
+        return out
+    }
+    if rule.use_exact_count && (!world_finite(rule.density_or_count) || rule.density_or_count <= 0.0) {
+        return out
+    }
     let (spacing, sep) = scatter_spacing(hf_hdr, rule)
     let width = hf_hdr.nx.to_f32() * hf_hdr.cell_x
     let depth = hf_hdr.nz.to_f32() * hf_hdr.cell_z
-    let cells_x_f = gota.math.maxf(scatter_ceilf(width / spacing), 1.0)
-    let cells_z_f = gota.math.maxf(scatter_ceilf(depth / spacing), 1.0)
+    let cells_x_f = gota.math.clampf(scatter_ceilf(width / spacing), 1.0, 4096.0)
+    let cells_z_f = gota.math.clampf(scatter_ceilf(depth / spacing), 1.0, 4096.0)
     let step_x = width / cells_x_f
     let step_z = depth / cells_z_f
-    let cells_x = gota.math.minf(cells_x_f, 4096.0).to_u64()
-    let cells_z = gota.math.minf(cells_z_f, 4096.0).to_u64()
+    let cells_x = cells_x_f.to_u64()
+    let cells_z = cells_z_f.to_u64()
     let min_x = hf_hdr.min_x + 1.0e-3
     let max_x = hf_hdr.min_x + width - 1.0e-3
     let min_z = hf_hdr.min_z + 1.0e-3
@@ -785,8 +852,8 @@ pub fn scatter_on_heightfield(
     let rng = rule.seed
     for iz in 0u64..cells_z {
         for ix in 0u64..cells_x {
-            let jx = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
-            let jz = (scatter_next_unit(mut rng) - 0.5) * 0.7 * spacing
+            let jx = (scatter_next_unit(mut rng) - 0.5) * 0.7 * step_x
+            let jz = (scatter_next_unit(mut rng) - 0.5) * 0.7 * step_z
             let yaw01 = scatter_next_unit(mut rng)
             let scale01 = scatter_next_unit(mut rng)
             let wind01 = scatter_next_unit(mut rng)

@@ -351,6 +351,27 @@ test "extrude tight hairpin clamps foldover with zero inverted triangles and fin
     for t in 0u64..prim.indices_u32.len() {
         assert prim.indices_u32[t].to_u64() < vcount
     }
+    let rn = prof.len()
+    let rings = vcount / rn
+    let mid_r = rings / 2u64
+    let mid_s = gota.math.lerpf(0.0, sp.length(), mid_r.to_f32() / (rings - 1u64).to_f32())
+    let sample = sp.sample(mid_s)
+    let v_in = mid_r * rn
+    let v_out = mid_r * rn + (rn - 1u64)
+    let p_in = gota.math.vec3(
+        prim.positions[v_in * 3u64],
+        prim.positions[v_in * 3u64 + 1u64],
+        prim.positions[v_in * 3u64 + 2u64],
+    )
+    let p_out = gota.math.vec3(
+        prim.positions[v_out * 3u64],
+        prim.positions[v_out * 3u64 + 1u64],
+        prim.positions[v_out * 3u64 + 2u64],
+    )
+    let d_in = p_in.sub(sample.pos).dot(sample.right)
+    let d_out = p_out.sub(sample.pos).dot(sample.right)
+    assert gota.math.absf(d_out - 4.5) < 0.05
+    assert d_in > -3.2 && d_in < -2.8
 }
 
 test "extrude primitives round-trip through GlbWriter and parse_glb" {
@@ -489,10 +510,8 @@ test "extrude proportional width scales profile and bank modes control roll" {
     assert gota.math.absf(d0 + 8.0) < 1.0e-3
     assert gota.math.absf(d1 - 8.0) < 1.0e-3
 
-    let opts_level = DEFAULT_EXTRUDE_OPTIONS
-    opts_level.bank_mode = .Level
     let level = extrude_spline_to_primitive(
-        sp, prof.view_of(), 0.0, 20.0, 5.0, .Level, 4.0, 0, opts_level,
+        sp, prof.view_of(), 0.0, 20.0, 5.0, .Level, 4.0, 0, DEFAULT_EXTRUDE_OPTIONS,
     )?
     assert level.normals[0u64 + 1u64] > 0.999
     assert gota.math.absf(level.normals[0u64]) < 1.0e-3
@@ -504,7 +523,6 @@ test "extrude proportional width scales profile and bank modes control roll" {
     assert follow.normals[0u64] > 0.1
 
     let opts_clamped = DEFAULT_EXTRUDE_OPTIONS
-    opts_clamped.bank_mode = .Clamped
     opts_clamped.max_bank_rad = 0.05
     let clamped = extrude_spline_to_primitive(
         sp, prof.view_of(), 0.0, 20.0, 5.0, .Clamped, 4.0, 0, opts_clamped,
@@ -526,17 +544,65 @@ test "extrude cap ends closes profile ends with valid winding and tangents" {
     )?
     let open_v = open_prim.positions.len() / 3u64
     let cap_v = cap_prim.positions.len() / 3u64
-    assert cap_v == open_v + 2u64 * guard.len()
-    assert cap_prim.indices_u32.len() > open_prim.indices_u32.len()
+    assert cap_v == open_v + 8u64
+    assert cap_prim.indices_u32.len() == open_prim.indices_u32.len() + 12u64
     assert cap_prim.tangents.len() == cap_v * 4u64
     assert ex_all_finite(cap_prim)
     let checked = ex_check_winding(cap_prim, 0.5)
     assert checked > 0u64
-    let open_check = extrude_spline_to_primitive(
-        sp, guard.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 2.0, 0,
-        DEFAULT_EXTRUDE_OPTIONS,
+
+    let bridge = profile_bridge_deck_and_parapets(5.0, 0.8, 0.4, 1.1, 4.0)
+    let bridge_open = extrude_spline_to_primitive(
+        sp, bridge.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 4.0, 0, opts_open,
     )?
-    assert ex_check_winding(open_check, 0.5) > 0u64
+    let bridge_cap = extrude_spline_to_primitive(
+        sp, bridge.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 4.0, 0, opts_cap,
+    )?
+    assert ex_all_finite(bridge_cap)
+    assert ex_check_winding(bridge_cap, 0.5) > 0u64
+    let open_idx_len = bridge_open.indices_u32.len()
+    let cap_idx_len = bridge_cap.indices_u32.len()
+    assert cap_idx_len == open_idx_len + 36u64
+    let total_cap_area: f32 = 0.0
+    for idx_off in (open_idx_len / 3u64)..(cap_idx_len / 3u64) {
+        let i0 = bridge_cap.indices_u32[idx_off * 3u64].to_u64()
+        let i1 = bridge_cap.indices_u32[idx_off * 3u64 + 1u64].to_u64()
+        let i2 = bridge_cap.indices_u32[idx_off * 3u64 + 2u64].to_u64()
+        let p0 = gota.math.vec3(
+            bridge_cap.positions[i0 * 3u64],
+            bridge_cap.positions[i0 * 3u64 + 1u64],
+            bridge_cap.positions[i0 * 3u64 + 2u64],
+        )
+        let p1 = gota.math.vec3(
+            bridge_cap.positions[i1 * 3u64],
+            bridge_cap.positions[i1 * 3u64 + 1u64],
+            bridge_cap.positions[i1 * 3u64 + 2u64],
+        )
+        let p2 = gota.math.vec3(
+            bridge_cap.positions[i2 * 3u64],
+            bridge_cap.positions[i2 * 3u64 + 1u64],
+            bridge_cap.positions[i2 * 3u64 + 2u64],
+        )
+        total_cap_area += p1.sub(p0).cross(p2.sub(p0)).len() * 0.5
+        let cx = (p0.x + p1.x + p2.x) / 3.0
+        let cy = (p0.y + p1.y + p2.y) / 3.0
+        assert !(gota.math.absf(cx) < 4.99 && cy > 0.01)
+    }
+    let single_cap_area = total_cap_area * 0.5
+    assert gota.math.absf(single_cap_area - 9.52) < 1.0e-3
+
+    let data_m = [0.0f32; 8192]
+    let idx_m = [0u32; 4096]
+    let w_m = gota.render.CmdWriter.new()
+    let mb_m = gota.render.MeshBuilder.begin(w_m)
+    let ok_m = extrude_spline_to_mesh(
+        sp.header, sp.knots, sp.lut, bridge.view_of(),
+        0.0, 20.0, 5.0, .FollowSpline, 4.0,
+        gota.math.vec3(0.5, 0.5, 0.5), 0.0,
+        mut mb_m, mut w_m, mut data_m, mut idx_m, opts_cap,
+    )
+    assert ok_m
+    assert mb_m.indices.to_u64() == bridge_cap.indices_u32.len()
 }
 
 test "extrude rejects empty profile invalid ranges and non-finite inputs" {
@@ -581,6 +647,21 @@ test "extrude rejects empty profile invalid ranges and non-finite inputs" {
     opts_bad.ref_width = 0.0
     match try extrude_spline_to_primitive(
         sp, prof.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 4.0, 0, opts_bad,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    let opts_mrr = DEFAULT_EXTRUDE_OPTIONS
+    opts_mrr.min_radius_ratio = 1.0
+    match try extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 4.0, 0, opts_mrr,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    opts_mrr.min_radius_ratio = 1.5
+    match try extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 4.0, 0, opts_mrr,
     ) {
         .Err(e) => assert e == WorldError.InvalidParam
         .Ok(_) => assert false

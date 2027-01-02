@@ -600,4 +600,143 @@ test "terrain tight coarse hairpin banked chord clearance survives five hundred 
         let deck = spline_deck_height(smp, d) + st.deck_offset
         assert hf <= deck - st.chord_safety_margin + 1.0e-3
     }
+    assert adj.to_u64() <= count
+}
+
+test "terrain barycentric chord solver avoids steep hillside cratering and counts distinct vertices" {
+    let hdr = ts_hdr(20u32, 20u32, 0.0, 0.0, 4.0, 4.0)
+    let hs = ts_sloped(20u32, 20u32, 4.0, 4.0, 0.0, 1.2, 0.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(20.0, 2.0, 0.0, 8.0))
+    ks.push(ts_knot(20.0, 2.0, 80.0, 8.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    let st = stamp_spline_corridor(0u32, 0.0, sp.length(), 0.5, 2.0, 0.0, 0.04, 1.5, 1.0)
+    stamps.push(st)
+    let count = 21u64 * 21u64
+    let adj = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    assert adj > 0u32 && adj.to_u64() <= count
+    let min_h: f32 = 1.0e30
+    for i in 0u64..count {
+        if hs[i] < min_h { min_h = hs[i] }
+    }
+    assert min_h >= 0.0 - 0.1
+    for i in 0u32..200u32 {
+        let t = i.to_f32() / 199.0
+        let z = 4.0 + t * 72.0
+        let d = gota.math.sinf(t * 29.0) * 4.0
+        let hf = gota.physics.heightfield_sample_height(hdr, hs.view_of(), 20.0 + d, z)
+        assert hf <= 2.0 - 0.04 + 1.0e-3
+    }
+}
+
+test "terrain closed loop spline carves continuously across seam and supports wrapped interval" {
+    let hdr = ts_hdr(32u32, 32u32, -32.0, -32.0, 2.0, 2.0)
+    let hs = ts_flat(32u32, 32u32, 10.0)
+    let ks = Vec.with_capacity<SplineKnot>(24u64)
+    for i in 0u32..24u32 {
+        let th = gota.math.TAU * i.to_f32() / 24.0
+        ks.push(ts_knot(16.0 * gota.math.cosf(th), 2.0, -16.0 * gota.math.sinf(th), 6.0))
+    }
+    let sp = Spline3D.build(ks.view_of(), true, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let stamps = Vec.with_capacity<TerrainStamp>(2u64)
+    let corr = stamp_spline_corridor(0u32, 0.0, sp.length(), 0.5, 3.0, 0.0, 0.04, 1.5, 1.0)
+    corr.feather_s = 6.0
+    stamps.push(corr)
+    let wrap_tun = stamp_tunnel_envelope(0u32, sp.length() - 10.0, 10.0, 0.5, 5.0, 2.0, 4.0, 4u32)
+    stamps.push(wrap_tun)
+    let count = 33u64 * 33u64
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, stamps.view_of(),
+    )?
+    let seam_p = sp.sample(0.0).pos
+    let seam_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), seam_p.x, seam_p.z)
+    assert seam_h >= 6.9
+    let mask_seam = terrain_mask_at_single(
+        hdr, hs.view_of(), sp.header, sp.knots, sp.lut, stamps.view_of(), seam_p.x, seam_p.z,
+    )
+    assert mask_seam.tunnel > 0.99
+    assert mask_seam.zone_id == 4u32
+
+    let hs2 = ts_flat(32u32, 32u32, 10.0)
+    let only_corr = Vec.with_capacity<TerrainStamp>(1u64)
+    only_corr.push(corr)
+    let _ = apply_stamps_to_heightfield_single(
+        hdr, mut hs2.slice_mut(0u64, count), sp.header, sp.knots, sp.lut, only_corr.view_of(),
+    )?
+    let seam_road = gota.physics.heightfield_sample_height(hdr, hs2.view_of(), seam_p.x, seam_p.z)
+    assert gota.math.absf(seam_road - 2.0) < 0.1
+}
+
+test "terrain chunk skirt quads build in primitive and mesh builder and mask guards NaN" {
+    let hdr = ts_hdr(2u32, 2u32, 0.0, 0.0, 2.0, 2.0)
+    let hs = ts_flat(2u32, 2u32, 3.0)
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    ks.push(ts_knot(2.0, 3.0, 0.0, 2.0))
+    ks.push(ts_knot(2.0, 3.0, 4.0, 2.0))
+    let sp = Spline3D.build(ks.view_of(), false, 8u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let empty_stamps = Vec.with_capacity<TerrainStamp>(0u64)
+    let cfg = DEFAULT_TERRAIN_MESH_CONFIG
+    cfg.skirt_depth = 1.5
+    let prim = build_terrain_chunk_primitive(
+        hdr, hs.view_of(), [sp.clone()], empty_stamps.view_of(),
+        0u32, 0u32, 2u32, 2u32, cfg, -1,
+    )?
+    assert prim.positions.len() / 3u64 == 9u64 + 12u64
+    assert prim.indices_u32.len() == 24u64 + 48u64
+    assert prim.tangents.len() == (prim.positions.len() / 3u64) * 4u64
+    let min_y: f32 = 1.0e30
+    for v in 0u64..(prim.positions.len() / 3u64) {
+        let y = prim.positions[v * 3u64 + 1u64]
+        if y < min_y { min_y = y }
+    }
+    assert gota.math.absf(min_y - 1.5) < 1.0e-4
+
+    let data = [0.0f32; 1024]
+    let idx = [0u32; 256]
+    let w = gota.render.CmdWriter.new()
+    let mb = gota.render.MeshBuilder.begin(w)
+    let ok = build_terrain_chunk_mesh(
+        hdr, hs.view_of(), sp.header, sp.knots, sp.lut, empty_stamps.view_of(),
+        0u32, 0u32, 2u32, 2u32, cfg, 0.0,
+        mut mb, mut w, mut data, mut idx,
+    )
+    assert ok
+    assert mb.verts == 21u32
+    assert mb.indices == 72u32
+
+    let nan = 0.0f32 / 0.0f32
+    let nan_hs = ts_flat(2u32, 2u32, nan)
+    let m = terrain_mask_at_single(
+        hdr, nan_hs.view_of(), sp.header, sp.knots, sp.lut, empty_stamps.view_of(), 2.0, 2.0,
+    )
+    let sum = m.road + m.shoulder + m.cliff + m.grass
+    assert world_finite(sum) && gota.math.absf(sum - 1.0) < 1.0e-4
+
+    let bad_idx_stamps = Vec.with_capacity<TerrainStamp>(1u64)
+    bad_idx_stamps.push(stamp_spline_corridor(2u32, 0.0, 4.0, 0.0, 1.0, 0.0))
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, 9u64), sp.header, sp.knots, sp.lut, bad_idx_stamps.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    let neg_ehw = Vec.with_capacity<TerrainStamp>(1u64)
+    neg_ehw.push(stamp_spline_corridor(0u32, 0.0, 4.0, -0.5, 1.0, 0.0))
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, 9u64), sp.header, sp.knots, sp.lut, neg_ehw.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    let neg_clr = Vec.with_capacity<TerrainStamp>(1u64)
+    neg_clr.push(stamp_noise_mask(1u32, 0.1, 2u32, 1.0, -1.0))
+    match try apply_stamps_to_heightfield_single(
+        hdr, mut hs.slice_mut(0u64, 9u64), sp.header, sp.knots, sp.lut, neg_clr.view_of(),
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
 }

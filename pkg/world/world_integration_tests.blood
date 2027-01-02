@@ -1,0 +1,421 @@
+namespace gota.world
+
+priv fn wi_knot(x: f32, y: f32, z: f32, width: f32) -> SplineKnot {
+    let k = EMPTY_SPLINE_KNOT
+    k.pos = gota.math.vec3(x, y, z)
+    k.width = width
+    k
+}
+
+priv fn wi_inst_up(yaw: f32, pitch: f32, roll: f32) -> gota.math.Vec3 {
+    let cr = gota.math.cosf(roll)
+    let sr = gota.math.sinf(roll)
+    let cp = gota.math.cosf(pitch)
+    let sp = gota.math.sinf(pitch)
+    let cy = gota.math.cosf(yaw)
+    let sy = gota.math.sinf(yaw)
+    let r1 = gota.math.vec3(-sr, cr, 0.0)
+    let r2 = gota.math.vec3(r1.x, r1.y * cp, r1.y * sp)
+    gota.math.vec3(
+        r2.x * cy + r2.z * sy,
+        r2.y,
+        -r2.x * sy + r2.z * cy,
+    )
+}
+
+priv fn wi_alpine_spline() -> Spline3D fails { WorldError } {
+    let ks = Vec.with_capacity<SplineKnot>(40u64)
+    ks.push(wi_knot(42.0, 10.0, 26.0, 8.0))
+    ks.push(wi_knot(42.0, 11.0, 56.0, 8.0))
+    ks.push(wi_knot(42.0, 12.0, 86.0, 8.0))
+    ks.push(wi_knot(42.0, 13.0, 116.0, 8.0))
+    ks.push(wi_knot(42.0, 14.0, 146.0, 8.0))
+    ks.push(wi_knot(42.0, 15.0, 176.0, 8.0))
+    ks.push(wi_knot(42.0, 16.0, 206.0, 8.0))
+
+    let cx: f32 = 48.0
+    let cz: f32 = 206.0
+    let r: f32 = 6.0
+    for i in 1u32..=12u32 {
+        let frac = i.to_f32() / 12.0
+        let th = gota.math.PI * (1.0 - frac)
+        let hx = cx + r * gota.math.cosf(th)
+        let hz = cz + r * gota.math.sinf(th)
+        let hy = 16.0 + frac * 1.5
+        ks.push(wi_knot(hx, hy, hz, 8.0))
+    }
+
+    ks.push(wi_knot(60.0, 18.0, 184.0, 8.0))
+    ks.push(wi_knot(78.0, 19.0, 160.0, 8.0))
+    ks.push(wi_knot(104.0, 20.0, 138.0, 8.0))
+    ks.push(wi_knot(128.0, 21.0, 116.0, 8.0))
+    ks.push(wi_knot(138.0, 22.0, 88.0, 8.0))
+    ks.push(wi_knot(122.0, 23.0, 62.0, 8.0))
+    ks.push(wi_knot(114.0, 24.0, 40.0, 8.0))
+    ks.push(wi_knot(140.0, 25.0, 32.0, 8.0))
+    ks.push(wi_knot(172.0, 26.0, 46.0, 8.0))
+    ks.push(wi_knot(196.0, 27.0, 74.0, 8.0))
+    ks.push(wi_knot(206.0, 28.0, 108.0, 8.0))
+    ks.push(wi_knot(206.0, 29.0, 142.0, 8.0))
+    ks.push(wi_knot(206.0, 30.0, 176.0, 8.0))
+    ks.push(wi_knot(204.0, 31.0, 210.0, 8.0))
+
+    Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+}
+
+priv fn wi_alpine_heightfield() -> (gota.physics.HeightfieldHeader, Vec<f32>) {
+    let hdr = gota.physics.HeightfieldHeader {
+        nx: 128u32
+        nz: 128u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 2.0
+        cell_z: 2.0
+    }
+    let cols = 129u64
+    let rows = 129u64
+    let hs = Vec.with_capacity<f32>(cols * rows)
+    for iz in 0u64..rows {
+        let z = iz.to_f32() * 2.0
+        for ix in 0u64..cols {
+            let x = ix.to_f32() * 2.0
+            let base = 10.0 + x * 0.08 + z * 0.04
+            let ridge = 7.0 * gota.math.sinf(x * 0.045) * gota.math.cosf(z * 0.035)
+            let crag = 3.5 * gota.math.sinf((x + z) * 0.09)
+            hs.push(base + ridge + crag)
+        }
+    }
+    (hdr, move hs)
+}
+
+priv fn wi_prim_pos(prim: gota.gltf.PrimitiveData, vid: u64) -> gota.math.Vec3 {
+    gota.math.vec3(
+        prim.positions[vid * 3u64],
+        prim.positions[vid * 3u64 + 1u64],
+        prim.positions[vid * 3u64 + 2u64],
+    )
+}
+
+priv fn wi_prim_nrm(prim: gota.gltf.PrimitiveData, vid: u64) -> gota.math.Vec3 {
+    gota.math.vec3(
+        prim.normals[vid * 3u64],
+        prim.normals[vid * 3u64 + 1u64],
+        prim.normals[vid * 3u64 + 2u64],
+    )
+}
+
+priv fn wi_check_glb_prim_finite(rp: gota.gltf.Primitive) {
+    assert rp.vertex_count > 0u32
+    assert rp.indices.len() > 0u64
+    assert rp.has_normals && rp.has_uvs && rp.has_tangents
+    assert rp.tangents.len() == rp.vertex_count.to_u64() * 4u64
+    for i in 0u64..rp.positions.len() {
+        assert world_finite(rp.positions[i])
+    }
+    for i in 0u64..rp.normals.len() {
+        assert world_finite(rp.normals[i])
+    }
+    for i in 0u64..rp.tangents.len() {
+        assert world_finite(rp.tangents[i])
+    }
+}
+
+test "world alpine 600m stage end-to-end stamping extrusion glb and scatter" {
+    let sp = wi_alpine_spline()?
+    let total = sp.length()
+    assert total >= 580.0 && total <= 700.0
+
+    let max_curv: f32 = 0.0
+    let max_roll: f32 = 0.0
+    for i in 0u32..300u32 {
+        let s = total * i.to_f32() / 299.0
+        let smp = sp.sample(s)
+        let ak = gota.math.absf(smp.curvature)
+        let ar = gota.math.absf(smp.roll)
+        if ak > max_curv { max_curv = ak }
+        if ar > max_roll { max_roll = ar }
+    }
+    assert max_curv > 0.14
+    assert max_roll > 0.18
+
+    let (hdr, hs) = wi_alpine_heightfield()
+    let s_br0: f32 = 55.0
+    let s_br1: f32 = 95.0
+    let s_tun0 = total - 125.0
+    let s_tun1 = total - 75.0
+
+    let stamps = Vec.with_capacity<TerrainStamp>(4u64)
+    let corr = stamp_spline_corridor(0u32, 0.0, total, 0.5, 4.0, 0.0, 0.04, 1.5, 1.0)
+    corr.feather_s = 0.0
+    stamps.push(corr)
+    let br = stamp_bridge_cutout(0u32, s_br0, s_br1, 0.5, 10.0, 4.0, 4.0)
+    stamps.push(br)
+    let tun = stamp_tunnel_envelope(0u32, s_tun0, s_tun1, 0.5, 7.0, 3.0, 6.0, 3u32)
+    stamps.push(tun)
+    let noise = stamp_noise_mask(77u32, 0.04, 3u32, 1.8, 2.5)
+    noise.blend_width = 4.0
+    stamps.push(noise)
+
+    let count = 129u64 * 129u64
+    let adj = apply_stamps_to_heightfield(
+        hdr, mut hs.slice_mut(0u64, count), [sp.clone()], stamps.view_of(),
+    )?
+    assert adj > 0u32 && adj.to_u64() <= count
+
+    let br_mid = sp.sample((s_br0 + s_br1) * 0.5)
+    let br_mid_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), br_mid.pos.x, br_mid.pos.z)
+    assert br_mid_h <= br_mid.pos.y - 9.5
+
+    let tun_mid = sp.sample((s_tun0 + s_tun1) * 0.5)
+    let tun_mid_h = gota.physics.heightfield_sample_height(hdr, hs.view_of(), tun_mid.pos.x, tun_mid.pos.z)
+    assert tun_mid_h >= tun_mid.pos.y + 6.5
+
+    let road_probes_checked: u32 = 0u32
+    for i in 0u32..1000u32 {
+        let t = i.to_f32() / 999.0
+        let s = total * t
+        if s >= s_tun0 - 1.0 && s <= s_tun1 + 1.0 { continue }
+        let smp = sp.sample(s)
+        let hw = smp.width * 0.5 + 0.5
+        let d = gota.math.sinf(t * 73.0) * (hw - 0.5)
+        let right_xz = gota.math.vec3(smp.right.x, 0.0, smp.right.z)
+            .normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+        let px = smp.pos.x + right_xz.x * d
+        let pz = smp.pos.z + right_xz.z * d
+        let hf = gota.physics.heightfield_sample_height(hdr, hs.view_of(), px, pz)
+        let deck = spline_deck_height(smp, d)
+        assert hf <= deck - corr.chord_safety_margin + 1.0e-3
+        road_probes_checked += 1u32
+    }
+    assert road_probes_checked >= 850u32
+
+    let road_prof = profile_road_ribbon(4.0, 0.0, 0.8, 0.15, 4.0)
+    let bridge_prof = profile_bridge_deck_and_parapets(4.0, 0.8, 0.4, 1.0, 4.0)
+    let tunnel_prof = profile_tunnel_arch(4.6, 3.0, 2.6, 12u32, 4.0)
+    let guard_prof = profile_guardrail_beam(4.5, 0.65, 0.16, 0.08, 2.0)
+
+    let opts_open = DEFAULT_EXTRUDE_OPTIONS
+    let opts_cap = DEFAULT_EXTRUDE_OPTIONS
+    opts_cap.cap_ends = true
+
+    let road_a = extrude_spline_to_primitive(
+        sp, road_prof.view_of(), 0.0, s_br0, 2.0, .FollowSpline, 4.0, 0, opts_open,
+    )?
+    let bridge = extrude_spline_to_primitive(
+        sp, bridge_prof.view_of(), s_br0, s_br1, 2.0, .FollowSpline, 4.0, 1, opts_cap,
+    )?
+    let road_b = extrude_spline_to_primitive(
+        sp, road_prof.view_of(), s_br1, total, 2.0, .FollowSpline, 4.0, 0, opts_open,
+    )?
+    let tunnel = extrude_spline_to_primitive(
+        sp, tunnel_prof.view_of(), s_tun0, s_tun1, 2.0, .FollowSpline, 4.0, 2, opts_open,
+    )?
+    let guardrail = extrude_spline_to_primitive(
+        sp, guard_prof.view_of(), 0.0, total, 2.0, .FollowSpline, 2.0, 3, opts_cap,
+    )?
+
+    let rn = road_prof.len()
+    let road_a_rings = (road_a.positions.len() / 3u64) / rn
+    let ra_last = (road_a_rings - 1u64) * rn
+    let ra_left = wi_prim_pos(road_a, ra_last + 1u64)
+    let ra_right = wi_prim_pos(road_a, ra_last + 3u64)
+    let br_left0 = wi_prim_pos(bridge, 6u64)
+    let br_right0 = wi_prim_pos(bridge, 7u64)
+    assert ra_left.dist(br_left0) < 1.0e-4
+    assert ra_right.dist(br_right0) < 1.0e-4
+    let ra_n = wi_prim_nrm(road_a, ra_last + 2u64)
+    let br_n0 = wi_prim_nrm(bridge, 6u64)
+    assert gota.math.acosf(gota.math.clampf(ra_n.dot(br_n0), -1.0, 1.0)) < 1.0e-4
+
+    let bn = bridge_prof.len()
+    let br_side_rings = (std.f32.ceil((s_br1 - s_br0) / 2.0).to_u64()) + 1u64
+    let br_last = (br_side_rings - 1u64) * bn
+    let br_left1 = wi_prim_pos(bridge, br_last + 6u64)
+    let br_right1 = wi_prim_pos(bridge, br_last + 7u64)
+    let rb_left0 = wi_prim_pos(road_b, 1u64)
+    let rb_right0 = wi_prim_pos(road_b, 3u64)
+    assert br_left1.dist(rb_left0) < 1.0e-4
+    assert br_right1.dist(rb_right0) < 1.0e-4
+    let br_n1 = wi_prim_nrm(bridge, br_last + 6u64)
+    let rb_n0 = wi_prim_nrm(road_b, 2u64)
+    assert gota.math.acosf(gota.math.clampf(br_n1.dot(rb_n0), -1.0, 1.0)) < 1.0e-4
+
+    let chunk_cfg = DEFAULT_TERRAIN_MESH_CONFIG
+    chunk_cfg.skirt_depth = 1.0
+    let terrain_chunk = build_terrain_chunk_primitive(
+        hdr, hs.view_of(), [sp.clone()], stamps.view_of(),
+        0u32, 0u32, 32u32, 32u32, chunk_cfg, 0,
+    )?
+
+    let gw = gota.gltf.GlbWriter.new()
+    let _m0 = gw.add_material(gota.gltf.MaterialSpec { name: "asphalt" })?
+    let _m1 = gw.add_material(gota.gltf.MaterialSpec { name: "bridge_concrete" })?
+    let _m2 = gw.add_material(gota.gltf.MaterialSpec { name: "tunnel_rock" })?
+    let _m3 = gw.add_material(gota.gltf.MaterialSpec { name: "guardrail_steel" })?
+    let mesh_id = gw.add_mesh("alpine_stage")
+    gw.add_primitive(mesh_id, road_a)?
+    gw.add_primitive(mesh_id, bridge)?
+    gw.add_primitive(mesh_id, road_b)?
+    gw.add_primitive(mesh_id, tunnel)?
+    gw.add_primitive(mesh_id, guardrail)?
+    gw.add_primitive(mesh_id, terrain_chunk)?
+    let _nid = gw.add_node(gota.gltf.NodeSpec { name: "stage", mesh: mesh_id.to_i32() })?
+    let glb_bytes = gw.finish_glb_checked()?
+    let doc = gota.gltf.parse_glb(glb_bytes.view_of())?
+    assert doc.meshes.len() == 1u64
+    assert doc.meshes[0u64].primitives.len() == 6u64
+    for pi in 0u64..6u64 {
+        wi_check_glb_prim_finite(doc.meshes[0u64].primitives[pi])
+    }
+
+    let post_cfg = EMPTY_ALONG_SPLINE_CONFIG
+    post_cfg.s_start = 2.0
+    post_cfg.s_end = total - 2.0
+    post_cfg.step = 2.5
+    post_cfg.lateral_offset = 0.5
+    post_cfg.lateral_anchor = .LeftEdge
+    post_cfg.ground_mode = .SplineDeck
+    post_cfg.follow_pitch = false
+    post_cfg.follow_bank = true
+    post_cfg.chord_span = 2.5
+    post_cfg.skip_inside_fold = true
+    post_cfg.exclude_tunnels = true
+    post_cfg.exclude_bridges = true
+    let left_posts = place_along_spline(
+        sp, hdr, hs.view_of(), stamps.view_of(), 0u32, post_cfg,
+    )
+    post_cfg.lateral_anchor = .RightEdge
+    let right_posts = place_along_spline(
+        sp, hdr, hs.view_of(), stamps.view_of(), 0u32, post_cfg,
+    )
+    assert left_posts.len() > 150u64
+    assert right_posts.len() > 150u64
+
+    let yaw_spike_limit = 28.0 * gota.math.DEG_TO_RAD
+    for side in 0u64..2u64 {
+        let posts = if side == 0u64 { left_posts.view_of() } else { right_posts.view_of() }
+        let prev_s: f32 = -100.0
+        for i in 0u64..posts.len {
+            let p = posts[i]
+            let n = sp.nearest(p.tx, p.tz)
+            let smp = sp.sample(n.s)
+            let hw = smp.width * 0.5
+            assert stamp_tunnel_weight(stamps.view_of(), 0u32, n.s, gota.math.absf(n.d), hw) <= 0.0
+            assert stamp_bridge_weight(stamps.view_of(), 0u32, n.s, gota.math.absf(n.d), hw) <= 0.0
+            if i > 0u64 && gota.math.absf(n.s - prev_s) <= post_cfg.step + 0.6 {
+                let prev = posts[i - 1u64]
+                let dyaw = p.yaw - prev.yaw
+                let wrapped = gota.math.atan2f(gota.math.sinf(dyaw), gota.math.cosf(dyaw))
+                assert gota.math.absf(wrapped) < yaw_spike_limit
+            }
+            prev_s = n.s
+        }
+    }
+
+    let lamp_cfg = EMPTY_ALONG_SPLINE_CONFIG
+    lamp_cfg.s_start = s_tun0 + 4.0
+    lamp_cfg.s_end = s_tun1 - 4.0
+    lamp_cfg.step = 8.0
+    lamp_cfg.lateral_anchor = .Center
+    lamp_cfg.lateral_offset = 0.0
+    lamp_cfg.vertical_offset = 5.2
+    lamp_cfg.ground_mode = .SplineDeck
+    let lamps = place_along_spline(
+        sp, hdr, hs.view_of(), stamps.view_of(), 0u32, lamp_cfg,
+    )
+    assert lamps.len() >= 5u64
+    for i in 0u64..lamps.len() {
+        let lp = lamps[i]
+        let n = sp.nearest(lp.tx, lp.tz)
+        let smp = sp.sample(n.s)
+        assert stamp_tunnel_weight(stamps.view_of(), 0u32, n.s, gota.math.absf(n.d), smp.width * 0.5) > 0.9
+        assert gota.math.absf(lp.ty - (smp.pos.y + 5.2)) < 0.05
+    }
+
+    let pine_rule = EMPTY_SCATTER_RULE
+    pine_rule.min_spacing = 7.0
+    pine_rule.min_road_clearance = 2.5
+    pine_rule.min_normal_y = 0.65
+    pine_rule.geotropic_blend = 0.25
+    pine_rule.max_tilt_rad = 0.12
+    pine_rule.base_radius = 0.45
+    pine_rule.sink_offset = 0.08
+    pine_rule.exclude_tunnels = true
+    pine_rule.exclude_bridges = true
+    pine_rule.scale_min = 0.85
+    pine_rule.scale_max = 1.25
+    pine_rule.wind_amp_max = 0.05
+    pine_rule.seed = 101u32
+    let pines = scatter_on_heightfield(
+        hdr, hs.view_of(), [sp.clone()], stamps.view_of(), pine_rule,
+    )
+
+    let boulder_rule = EMPTY_SCATTER_RULE
+    boulder_rule.min_spacing = 12.0
+    boulder_rule.min_road_clearance = 2.0
+    boulder_rule.min_normal_y = 0.55
+    boulder_rule.geotropic_blend = 0.80
+    boulder_rule.max_tilt_rad = 0.45
+    boulder_rule.base_radius = 0.60
+    boulder_rule.sink_offset = 0.10
+    boulder_rule.exclude_tunnels = true
+    boulder_rule.exclude_bridges = true
+    boulder_rule.scale_min = 0.70
+    boulder_rule.scale_max = 1.40
+    boulder_rule.seed = 202u32
+    let boulders = scatter_on_heightfield(
+        hdr, hs.view_of(), [sp.clone()], stamps.view_of(), boulder_rule,
+    )
+
+    assert pines.len() >= 300u64
+    assert boulders.len() >= 100u64
+    assert pines.len() + boulders.len() >= 400u64
+
+    let pine_min_up_y = gota.math.cosf(pine_rule.max_tilt_rad) - 1.0e-4
+    for i in 0u64..pines.len() {
+        let inst = pines[i]
+        let n = sp.nearest(inst.tx, inst.tz)
+        let smp = sp.sample(n.s)
+        let abs_d = gota.math.absf(n.d)
+        let hw = smp.width * 0.5
+        assert abs_d - hw >= pine_rule.min_road_clearance - 1.0e-4
+        assert stamp_tunnel_weight(stamps.view_of(), 0u32, n.s, abs_d, hw) <= 0.0
+        assert stamp_bridge_weight(stamps.view_of(), 0u32, n.s, abs_d, hw) <= 0.0
+        let up = wi_inst_up(inst.yaw, inst.pitch, inst.roll)
+        assert up.y >= pine_min_up_y
+        let ring = gota.physics.heightfield_ring_min(
+            hdr, hs.view_of(), inst.tx, inst.tz, pine_rule.base_radius, 6u32, 0.0,
+        )
+        assert inst.ty <= ring - pine_rule.sink_offset + 1.0e-4
+    }
+
+    let boulder_min_up_y = gota.math.cosf(boulder_rule.max_tilt_rad) - 1.0e-4
+    for i in 0u64..boulders.len() {
+        let inst = boulders[i]
+        let n = sp.nearest(inst.tx, inst.tz)
+        let smp = sp.sample(n.s)
+        let abs_d = gota.math.absf(n.d)
+        let hw = smp.width * 0.5
+        assert abs_d - hw >= boulder_rule.min_road_clearance - 1.0e-4
+        assert stamp_tunnel_weight(stamps.view_of(), 0u32, n.s, abs_d, hw) <= 0.0
+        assert stamp_bridge_weight(stamps.view_of(), 0u32, n.s, abs_d, hw) <= 0.0
+        let up = wi_inst_up(inst.yaw, inst.pitch, inst.roll)
+        assert up.y >= boulder_min_up_y
+        let ring = gota.physics.heightfield_ring_min(
+            hdr, hs.view_of(), inst.tx, inst.tz, boulder_rule.base_radius, 6u32, 0.0,
+        )
+        assert inst.ty <= ring - boulder_rule.sink_offset + 1.0e-4
+    }
+
+    let cmd = [0u32; 256]
+    let data = Vec.filled<f32>(65536u64, 0.0)
+    let w = gota.render.CmdWriter.new()
+    w.emit_upload_asset_instances(mut cmd, mut data.slice_mut(0u64, 65536u64), 0u32, left_posts.view_of(), left_posts.len().to_u32())
+    w.emit_upload_asset_instances(mut cmd, mut data.slice_mut(0u64, 65536u64), 1u32, right_posts.view_of(), right_posts.len().to_u32())
+    w.emit_upload_asset_instances(mut cmd, mut data.slice_mut(0u64, 65536u64), 2u32, lamps.view_of(), lamps.len().to_u32())
+    w.emit_upload_asset_instances(mut cmd, mut data.slice_mut(0u64, 65536u64), 3u32, pines.view_of(), pines.len().to_u32())
+    w.emit_upload_asset_instances(mut cmd, mut data.slice_mut(0u64, 65536u64), 4u32, boulders.view_of(), boulders.len().to_u32())
+    assert !w.overflowed
+    assert w.cmd_len > 0u64
+    assert w.data_len == (left_posts.len() + right_posts.len() + lamps.len() + pines.len() + boulders.len()) * 16u64
+}

@@ -33,7 +33,6 @@ pub enum WidthScaleMode {
 
 @derive(Copy)
 pub struct ExtrudeOptions {
-    pub bank_mode: BankMode
     pub max_bank_rad: f32
     pub width_mode: WidthScaleMode
     pub ref_width: f32
@@ -44,7 +43,6 @@ pub struct ExtrudeOptions {
 }
 
 pub const DEFAULT_EXTRUDE_OPTIONS: ExtrudeOptions = ExtrudeOptions {
-    bank_mode: .FollowSpline
     max_bank_rad: DEFAULT_MAX_BANK_RAD
     width_mode: .Fixed
     ref_width: 6.0
@@ -314,7 +312,7 @@ priv fn extrude_plan(
     if !(step > 0.0) || !(s_end > s_start) || !(v_scale > 0.0) {
         fail WorldError.InvalidParam
     }
-    if opts.max_bank_rad < 0.0 || opts.min_radius_ratio < 0.0 {
+    if opts.max_bank_rad < 0.0 || opts.min_radius_ratio < 0.0 || opts.min_radius_ratio >= 1.0 {
         fail WorldError.InvalidParam
     }
     if opts.width_mode == .ProportionalToSpline && !(opts.ref_width > 0.0) {
@@ -396,6 +394,163 @@ priv fn extrude_is_duplicate_step(a: ProfilePoint, b: ProfilePoint) -> bool {
         && gota.math.absf(a.height - b.height) <= 1.0e-9
 }
 
+priv fn extrude_cap_dedup(
+    sample: SplineSample,
+    profile: [ProfilePoint],
+    width_scale: f32,
+    min_radius_ratio: f32,
+    mut unique_idx: [u64],
+    mut cap_x: [f32],
+    mut cap_y: [f32],
+) -> u64 {
+    let limit = unique_idx.len
+    let m: u64 = 0u64
+    for j in 0u64..profile.len {
+        if m >= limit { break }
+        let pt = profile[j]
+        let of = spline_offset_frame_safe(sample, pt.lateral * width_scale, pt.height, min_radius_ratio)
+        let px = of.effective_lateral
+        let py = pt.height
+        if m > 0u64 {
+            let dl = gota.math.absf(px - cap_x[m - 1u64])
+            let dh = gota.math.absf(py - cap_y[m - 1u64])
+            if dl <= 1.0e-6 && dh <= 1.0e-6 {
+                continue
+            }
+        }
+        unique_idx[m] = j
+        cap_x[m] = px
+        cap_y[m] = py
+        m += 1u64
+    }
+    while m >= 2u64 {
+        let dl = gota.math.absf(cap_x[m - 1u64] - cap_x[0u64])
+        let dh = gota.math.absf(cap_y[m - 1u64] - cap_y[0u64])
+        if dl <= 1.0e-6 && dh <= 1.0e-6 {
+            m -= 1u64
+        } else {
+            break
+        }
+    }
+    m
+}
+
+priv fn extrude_cap_point_in_tri(
+    px: f32, py: f32,
+    ax: f32, ay: f32,
+    bx: f32, by: f32,
+    cx: f32, cy: f32,
+    orient: f32,
+) -> bool {
+    let c1 = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) * orient
+    let c2 = ((cx - bx) * (py - by) - (cy - by) * (px - bx)) * orient
+    let c3 = ((ax - cx) * (py - cy) - (ay - cy) * (px - cx)) * orient
+    c1 >= -1.0e-7 && c2 >= -1.0e-7 && c3 >= -1.0e-7
+}
+
+priv fn extrude_cap_triangulate_2d(
+    cap_x: [f32],
+    cap_y: [f32],
+    m: u64,
+    mut out_tris: [u64],
+) -> u64 {
+    if m < 3u64 || m > 256u64 {
+        return 0u64
+    }
+    let area2: f32 = 0.0
+    for i in 0u64..m {
+        let j = (i + 1u64) % m
+        area2 += cap_x[i] * cap_y[j] - cap_x[j] * cap_y[i]
+    }
+    if gota.math.absf(area2) <= 1.0e-8 {
+        return 0u64
+    }
+    let orient = if area2 > 0.0 { 1.0 } else { -1.0 }
+    let ring = [0u64; 256]
+    for i in 0u64..m {
+        ring[i] = i
+    }
+    let rem = m
+    let tri_count: u64 = 0u64
+    let max_tris = out_tris.len / 3u64
+    while rem > 3u64 && tri_count < max_tris {
+        let clipped = for i in 0u64..rem {
+            let prev = if i == 0u64 { rem - 1u64 } else { i - 1u64 }
+            let next = if i + 1u64 == rem { 0u64 } else { i + 1u64 }
+            let ia = ring[prev]
+            let ib = ring[i]
+            let ic = ring[next]
+            let ax = cap_x[ia]
+            let ay = cap_y[ia]
+            let bx = cap_x[ib]
+            let by = cap_y[ib]
+            let cx = cap_x[ic]
+            let cy = cap_y[ic]
+            let cross = ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) * orient
+            if cross <= 1.0e-8 {
+                continue
+            }
+            let has_inside = for k in 0u64..rem {
+                if k == prev || k == i || k == next { continue }
+                let ik = ring[k]
+                let px = cap_x[ik]
+                let py = cap_y[ik]
+                if (gota.math.absf(px - ax) <= 1.0e-7 && gota.math.absf(py - ay) <= 1.0e-7)
+                    || (gota.math.absf(px - bx) <= 1.0e-7 && gota.math.absf(py - by) <= 1.0e-7)
+                    || (gota.math.absf(px - cx) <= 1.0e-7 && gota.math.absf(py - cy) <= 1.0e-7) {
+                    continue
+                }
+                if extrude_cap_point_in_tri(px, py, ax, ay, bx, by, cx, cy, orient) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !has_inside {
+                out_tris[tri_count * 3u64] = ia
+                out_tris[tri_count * 3u64 + 1u64] = ib
+                out_tris[tri_count * 3u64 + 2u64] = ic
+                tri_count += 1u64
+                for s in i..(rem - 1u64) {
+                    ring[s] = ring[s + 1u64]
+                }
+                rem -= 1u64
+                break true
+            }
+        } else {
+            false
+        }
+        if !clipped {
+            let dropped = for i in 0u64..rem {
+                let prev = if i == 0u64 { rem - 1u64 } else { i - 1u64 }
+                let next = if i + 1u64 == rem { 0u64 } else { i + 1u64 }
+                let ia = ring[prev]
+                let ib = ring[i]
+                let ic = ring[next]
+                let cross = (cap_x[ib] - cap_x[ia]) * (cap_y[ic] - cap_y[ia])
+                    - (cap_y[ib] - cap_y[ia]) * (cap_x[ic] - cap_x[ia])
+                if gota.math.absf(cross) <= 1.0e-8 {
+                    for s in i..(rem - 1u64) {
+                        ring[s] = ring[s + 1u64]
+                    }
+                    rem -= 1u64
+                    break true
+                }
+            } else {
+                false
+            }
+            if !dropped { break }
+        }
+    }
+    if rem == 3u64 && tri_count < max_tris {
+        out_tris[tri_count * 3u64] = ring[0u64]
+        out_tris[tri_count * 3u64 + 1u64] = ring[1u64]
+        out_tris[tri_count * 3u64 + 2u64] = ring[2u64]
+        tri_count += 1u64
+    }
+    tri_count
+}
+
 pub fn extrude_spline_slice_to_primitive(
     hdr: SplineHeader,
     knots: [SplineKnot],
@@ -466,6 +621,10 @@ pub fn extrude_spline_slice_to_primitive(
         }
     }
     if opts.cap_ends && n >= 3u64 {
+        let unique_idx = [0u64; 256]
+        let cap_x = [0.0f32; 256]
+        let cap_y = [0.0f32; 256]
+        let cap_tris = [0u64; 768]
         for end in 0u64..2u64 {
             let is_end = end == 1u64
             let s_cap = if is_end { s_end } else { s_start }
@@ -477,9 +636,16 @@ pub fn extrude_spline_slice_to_primitive(
             } else {
                 sample.tangent.normalize_or(gota.math.vec3(0.0, 0.0, 1.0)).scale(-1.0)
             }
+            let m = extrude_cap_dedup(
+                sample, profile, width_scale, opts.min_radius_ratio,
+                mut unique_idx, mut cap_x, mut cap_y,
+            )
+            if m < 3u64 { continue }
+            let tri_count = extrude_cap_triangulate_2d(cap_x, cap_y, m, mut cap_tris)
+            if tri_count == 0u64 { continue }
             let cap_base = prim.positions.len() / 3u64
-            for j in 0u64..n {
-                let pt = profile[j]
+            for k in 0u64..m {
+                let pt = profile[unique_idx[k]]
                 let (pos, _) = extrude_vertex_eval(
                     sample, frame_right, frame_up, pt, width_scale, opts.min_radius_ratio,
                 )
@@ -489,39 +655,43 @@ pub fn extrude_spline_slice_to_primitive(
                 prim.normals.push(cap_n.x)
                 prim.normals.push(cap_n.y)
                 prim.normals.push(cap_n.z)
-                prim.uvs.push(pt.lateral)
-                prim.uvs.push(pt.height)
+                prim.uvs.push(cap_x[k])
+                prim.uvs.push(cap_y[k])
             }
-            for j in 1u64..(n - 1u64) {
-                let p0 = profile[0u64]
-                let p1 = profile[j]
-                let p2 = profile[j + 1u64]
-                let (q0, _) = extrude_vertex_eval(
-                    sample, frame_right, frame_up, p0, width_scale, opts.min_radius_ratio,
+            for t in 0u64..tri_count {
+                let k0 = cap_tris[t * 3u64]
+                let k1 = cap_tris[t * 3u64 + 1u64]
+                let k2 = cap_tris[t * 3u64 + 2u64]
+                let v0 = cap_base + k0
+                let v1 = cap_base + k1
+                let v2 = cap_base + k2
+                let q0 = gota.math.vec3(
+                    prim.positions[v0 * 3u64],
+                    prim.positions[v0 * 3u64 + 1u64],
+                    prim.positions[v0 * 3u64 + 2u64],
                 )
-                let (q1, _) = extrude_vertex_eval(
-                    sample, frame_right, frame_up, p1, width_scale, opts.min_radius_ratio,
+                let q1 = gota.math.vec3(
+                    prim.positions[v1 * 3u64],
+                    prim.positions[v1 * 3u64 + 1u64],
+                    prim.positions[v1 * 3u64 + 2u64],
                 )
-                let (q2, _) = extrude_vertex_eval(
-                    sample, frame_right, frame_up, p2, width_scale, opts.min_radius_ratio,
+                let q2 = gota.math.vec3(
+                    prim.positions[v2 * 3u64],
+                    prim.positions[v2 * 3u64 + 1u64],
+                    prim.positions[v2 * 3u64 + 2u64],
                 )
-                let e1 = q1.sub(q0)
-                let e2 = q2.sub(q0)
-                let cross = e1.cross(e2)
+                let cross = q1.sub(q0).cross(q2.sub(q0))
                 if cross.len() <= 1.0e-10 {
                     continue
                 }
-                let i0 = cap_base.to_u32()
-                let i1 = (cap_base + j).to_u32()
-                let i2 = (cap_base + j + 1u64).to_u32()
                 if cross.dot(cap_n) >= 0.0 {
-                    prim.indices_u32.push(i0)
-                    prim.indices_u32.push(i1)
-                    prim.indices_u32.push(i2)
+                    prim.indices_u32.push(v0.to_u32())
+                    prim.indices_u32.push(v1.to_u32())
+                    prim.indices_u32.push(v2.to_u32())
                 } else {
-                    prim.indices_u32.push(i0)
-                    prim.indices_u32.push(i2)
-                    prim.indices_u32.push(i1)
+                    prim.indices_u32.push(v0.to_u32())
+                    prim.indices_u32.push(v2.to_u32())
+                    prim.indices_u32.push(v1.to_u32())
                 }
             }
         }
@@ -637,6 +807,10 @@ pub fn extrude_spline_to_mesh(
         }
     }
     if has_caps {
+        let unique_idx = [0u64; 256]
+        let cap_x = [0.0f32; 256]
+        let cap_y = [0.0f32; 256]
+        let cap_tris = [0u64; 768]
         for end in 0u64..2u64 {
             let is_end = end == 1u64
             let s_cap = if is_end { s_end } else { s_start }
@@ -648,21 +822,31 @@ pub fn extrude_spline_to_mesh(
             } else {
                 sample.tangent.normalize_or(gota.math.vec3(0.0, 0.0, 1.0)).scale(-1.0)
             }
+            let m = extrude_cap_dedup(
+                sample, profile, width_scale, opts.min_radius_ratio,
+                mut unique_idx, mut cap_x, mut cap_y,
+            )
+            if m < 3u64 { continue }
+            let tri_count = extrude_cap_triangulate_2d(cap_x, cap_y, m, mut cap_tris)
+            if tri_count == 0u64 { continue }
             let cap_base = mb.verts.to_u64()
-            for j in 0u64..n {
-                let pt = profile[j]
+            for k in 0u64..m {
+                let pt = profile[unique_idx[k]]
                 let (pos, _) = extrude_vertex_eval(
                     sample, frame_right, frame_up, pt, width_scale, opts.min_radius_ratio,
                 )
                 let _ = mb.vert_uv(
                     mut w, mut data, pos, cap_n,
-                    color.x, color.y, color.z, shading, pt.lateral, pt.height,
+                    color.x, color.y, color.z, shading, cap_x[k], cap_y[k],
                 )
             }
-            for j in 1u64..(n - 1u64) {
-                let p0 = profile[0u64]
-                let p1 = profile[j]
-                let p2 = profile[j + 1u64]
+            for t in 0u64..tri_count {
+                let k0 = cap_tris[t * 3u64]
+                let k1 = cap_tris[t * 3u64 + 1u64]
+                let k2 = cap_tris[t * 3u64 + 2u64]
+                let p0 = profile[unique_idx[k0]]
+                let p1 = profile[unique_idx[k1]]
+                let p2 = profile[unique_idx[k2]]
                 let (q0, _) = extrude_vertex_eval(
                     sample, frame_right, frame_up, p0, width_scale, opts.min_radius_ratio,
                 )
@@ -676,9 +860,9 @@ pub fn extrude_spline_to_mesh(
                 if cross.len() <= 1.0e-10 {
                     continue
                 }
-                let i0 = cap_base.to_u32()
-                let i1 = (cap_base + j).to_u32()
-                let i2 = (cap_base + j + 1u64).to_u32()
+                let i0 = (cap_base + k0).to_u32()
+                let i1 = (cap_base + k1).to_u32()
+                let i2 = (cap_base + k2).to_u32()
                 if cross.dot(cap_n) >= 0.0 {
                     mb.tri(mut w, mut idx, i0, i1, i2)
                 } else {
