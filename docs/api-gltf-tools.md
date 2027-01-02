@@ -25,7 +25,7 @@
 | Type / Method | Role / Behavior |
 | :--- | :--- |
 | `GlbWriter.new() -> GlbWriter` | Creates an empty glTF 2.0 writer with 4-byte aligned binary buffer packing |
-| `MaterialSpec` | PBR material fields with defaults: `name`, `base_color_factor` (`[1,1,1,1]`), `metallic_factor` (`0.0`), `roughness_factor` (`0.8`), `emissive_factor` (`[0,0,0]`), `emissive_strength` (`1.0`, writes `KHR_materials_emissive_strength` when `!= 1.0`), `alpha_mode` (`.Opaque`, `.Mask`, `.Blend`), `alpha_cutoff` (`0.5`), `double_sided` (`false`), `base_color_texture` (`-1`), `normal_texture` (`-1`), `normal_scale` (`1.0`), `metallic_roughness_texture` (`-1`), `occlusion_texture` (`-1`), `occlusion_strength` (`1.0`), `emissive_texture` (`-1`), and `material_flags` (`0`, written to `extras.gota_material_flags`) |
+| `MaterialSpec` | PBR material fields with defaults: `name`, `base_color_factor` (`[1,1,1,1]`), `metallic_factor` (`0.0`), `roughness_factor` (`0.8`), `emissive_factor` (`[0,0,0]`), `emissive_strength` (`1.0`, writes `KHR_materials_emissive_strength` when `!= 1.0`), `alpha_mode` (`.Opaque`, `.Mask`, `.Blend`), `alpha_cutoff` (`0.5`), `double_sided` (`false`), `base_color_texture` (`-1`), `normal_texture` (`-1`), `normal_scale` (`1.0`), `metallic_roughness_texture` (`-1`), `occlusion_texture` (`-1`), `occlusion_strength` (`1.0`), `emissive_texture` (`-1`), and `material_flags` (`0`, written to `extras.gotaMaterialFlags`) |
 | `SamplerSpec` | Texture sampler wrap (`WRAP_REPEAT`, `WRAP_CLAMP_TO_EDGE`, `WRAP_MIRRORED_REPEAT`) and filter (`FILTER_NEAREST`, `FILTER_LINEAR`, `FILTER_*_MIPMAP_*`) settings registered via `add_sampler(spec)` and attached with `add_png_texture_with_sampler` or `add_image_texture_with_sampler` |
 | `PrimitiveData.new(material: i32) -> PrimitiveData` | Mesh primitive container holding `positions` (`3*N`), optional `normals` (`3*N`), `tangents` (`4*N` `VEC4`, or generate via `compute_tangents(positions, normals, uvs, indices)`), `uvs` (`2*N`), `colors` (`COLOR_0` with `color_components: 3` or `4`), `joints` (`4*N` `u16`), `weights` (`4*N` `f32`), and `indices_u16` or `indices_u32` |
 | `NodeSpec` | Scene node descriptor: `name`, `mesh` (`-1`), `skin` (`-1`), `parent` (`-1`), `translation`, `rotation` (XYZW quaternion), and `scale` |
@@ -35,15 +35,18 @@
 | `w.add_node(spec: NodeSpec) -> u32` / `w.add_child(parent, child)` / `w.set_node_skin(node_idx, skin_idx)` | Builds the scene hierarchy and attaches meshes or skins to nodes |
 | `w.add_skin(name, joints: [u32], inverse_bind_matrices: [f32]) -> u32 fails { GltfError }` | Validates parent-before-child topological joint order and optional `16 * joints.len` inverse bind matrices |
 | `w.add_animation(name: str) -> u32` / `w.add_anim_channel(anim_idx, target_node, path: AnimPath, times, values, interpolation: AnimInterpolation)` | Writes TRS animation clips (`AnimPath.Translation` / `.Rotation` / `.Scale`, `AnimInterpolation.Linear` / `.Step`) with keyframe min/max time bounds |
-| `w.finish_glb() -> Vec<u8>` | Emits a spec-compliant 12-byte GLB header + padded JSON and BIN chunks that round-trip cleanly through `gota.gltf.parse_glb`, `gota.rig`, `web/glb.js`, and `Renderer3D` |
+| `w.finish_glb_checked() -> Vec<u8> fails { GltfError }` / `w.finish_glb() -> Vec<u8>` | `finish_glb_checked` rejects meshes or mesh-bearing nodes with zero primitives (`GltfError.MalformedGlb`), then emits a spec-compliant 12-byte GLB header + padded JSON and BIN chunks that round-trip through `gota.gltf.parse_glb`, `gota.rig`, `web/glb.js`, and `Renderer3D`. `finish_glb` wraps `finish_glb_checked` and returns an empty `Vec` on error |
 
-## Pure `caps: []` PNG Codec (`pkg/gltf/png.blood`)
+## Pure `caps: []` PNG Codec & Image Helpers (`pkg/gltf/png.blood`)
 
-`gota.gltf` exports a zero-capability PNG encoder/decoder for procedural Blood texture generators and runtime decoders:
+`gota.gltf` exports a zero-capability PNG encoder/decoder and image-processing helpers for procedural Blood texture generators and runtime decoders:
 
 - `encode_rgba_png(width, height, rgba_top_down) -> Vec<u8>` / `encode_rgba_png_flipped(width, height, rgba_bottom_up) -> Vec<u8>` / `encode_gray_png(width, height, gray_top_down) -> Vec<u8>`
 - `decode_rgba_png(bytes: [u8]) -> DecodedPng fails { PngError }` (`DecodedPng { width, height, pixels: Vec<u8> }`)
-- `premultiply_rgba(mut rgba)`, `fix_alpha_edges_rgba(mut rgba, width, height)`, `flip_rows_y(width, height, bpp, src)`, `crc32_bytes(data)`
+- `premultiply_rgba(mut rgba)`, `fix_alpha_edges_rgba(mut rgba, width, height)` (1-pass bleed), `fix_alpha_edges_rgba_ex(mut rgba, width, height, passes: u32)` (multi-pass bleed with optional premultiplied mipmap fringe cleanup), `flip_rows_y(width, height, bpp, src)`, `crc32_bytes(data)`
+- `derive_normal_map_sobel(height: [f32], width: u32, height_px: u32, strength: f32, wrap: bool) -> Vec<u8>`: converts a heightmap into a tangent-space RGBA8 normal map (wrapping edges when `wrap == true`)
+- `pack_orm_map(ao: [u8], roughness: [u8], metallic: [u8], width: u32, height: u32) -> Vec<u8>`: packs R=occlusion, G=roughness, B=metallic, A=255 into RGBA8
+- `resize_rgba_bilinear(src: [u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8>`: bilinearly resizes RGBA8 buffers without host dependencies
 
 ## `.gcol` Binary Collision Format (`pkg/physics`)
 
@@ -61,7 +64,18 @@
 
 ## `tools/glb_tools` CLI
 
-Always run `blood run gota.glb_tools.main -- <subcommand> ...` from a `gota` checkout and pass paths to your game files. Running `blood run gota.glb_tools.main` inside an external game workspace fails with `expected exactly one build entry` because `gota.glb_tools` lives in the `gota` workspace rather than the game workspace:
+Always run `blood run gota.glb_tools.main -- <subcommand> ...` from a `gota` checkout and pass paths to your game files. Running `blood run gota.glb_tools.main` inside an external game workspace fails with `expected exactly one build entry` because `gota.glb_tools` lives in the `gota` workspace rather than the game workspace.
+
+For standalone procedural generator packages (such as `tools/gen_car/` or `tools/gen_env/`) that sit outside a game's `workspace.blood`, declare pinned `.Git` dependencies (using `https://github.com/sacenox/gota.git` or a local `file:///abs/path/to/gota` URL) and run `blood pkg lock` inside that tool directory. To share math or layout constants between the game package and an offline generator without duplicating code, place the shared pure `caps: []` package as a sibling member in the root `workspace.blood` and import it from both packages.
+
+### `info`
+
+Inspects a `.glb` or `.grig` file and prints node, mesh, primitive, vertex, and triangle counts, `TANGENT`/`SKIN` presence, world-space bounds, embedded animation clips, materials (including `alphaMode`, `doubleSided`, and `gotaMaterialFlags`), embedded image sizes, and warnings (empty meshes, empty-mesh nodes, non-finite bounds):
+
+```bash
+blood run gota.glb_tools.main -- info web/assets/hero.glb
+blood run gota.glb_tools.main -- info web/assets/hero.grig
+```
 
 ### `collision`
 
@@ -85,6 +99,7 @@ blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] [--namespace
 
 - `--namespace <ns>`: overrides `"namespace"` in `assets.json` (defaults to `game`).
 - `--prefix <PREFIX>` (alias `--const-prefix <PREFIX>`): prefixes generated asset constant names (also reads `"const_prefix"` or `"prefix"` from `assets.json`), normalizing a trailing underscore without double-prefixing.
+- Tri-state `"double_sided"`: each asset entry accepts `false` (default), `true`, or `"gltf"` (respect per-material glTF `doubleSided` flags), emitted into `manifest.json` as `"doubleSided": false | true | "gltf"`. Any other value fails with an error.
 - Explicit `"id"` (`0..127`): any asset entry in `assets.json` may specify an explicit integer `"id"`; omitted IDs auto-fill the lowest free slot in `0..127`. Duplicate IDs, out-of-range IDs, and duplicate generated constant names (across asset, `_PART_*`, and rig constants) fail with an error.
 
 To locate each `.glb` for `PART_*` extraction, `gen-manifest` checks in order: `path` directly (absolute or cwd-relative), `parent(parent(manifest.json)) / path` (web root, e.g. `web/` + `assets/crate.glb`), `parent(manifest.json) / path`, and `parent(assets.json) / path`. Missing `.glb` files print a stderr warning instead of silently omitting `PART_*` constants. Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset`, `emit_draw_skinned_asset`, and `emit_draw_skinned_instanced_asset` to toggle sub-meshes without hardcoding bit indices.

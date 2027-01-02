@@ -37,17 +37,17 @@ let mono_bytes = gota.audio.encode_wav_ima_adpcm_mono(48000u32, mono_samples.vie
 std.sys.Fs.write("web/audio/ambience.wav", wav_bytes)?
 ```
 
-IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16. For click-free looping beds, align frame counts to `IMA_ADPCM_BLOCK_FRAMES` (`505`) via `align_ima_adpcm_loop_frames`, `align_ima_adpcm_loop_sample_rate`, and `validate_ima_adpcm_loop_frames` to prevent zero-pad wrap clicks. `web/audio.js` decodes mono and stereo IMA-ADPCM directly in JavaScript across Chromium, Firefox, and Safari, and `gota.audio_out.decode_wav` decodes the same format natively on Linux and Windows 11. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
+IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16. For click-free looping beds, align frame counts to `IMA_ADPCM_BLOCK_FRAMES` (`505`) via `align_ima_adpcm_loop_frames`, `align_ima_adpcm_loop_sample_rate`, `validate_ima_adpcm_loop_frames`, `encode_wav_ima_adpcm_loop`, or strict non-resampling `encode_wav_ima_adpcm_loop_exact` / `encode_wav_ima_adpcm_mono_loop_exact` to prevent zero-pad wrap clicks. `web/audio.js` decodes mono and stereo IMA-ADPCM directly in JavaScript across Chromium, Firefox, and Safari, and `gota.audio_out.decode_wav` decodes the same format natively on Linux and Windows 11. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
 
 ### Mandatory `gota.sfx_qa` Check
 
-Run `gota.sfx_qa` directly against shipped PCM16, PCM24, IEEE float32, or IMA-ADPCM (`0x0011`) WAVs (pass `--loop` for looping beds, `--dir <wav_dir>` to scan a directory, or `--cues <manifest.json>` to verify a shared cue manifest):
+Run `gota.sfx_qa` directly against shipped PCM16, PCM24, IEEE float32, or IMA-ADPCM (`0x0011`) WAVs (pass `--loop` for looping beds, `--loop-prefix <prefix>` for mixed banks where filenames starting with `<prefix>` check as loops, `--dir <wav_dir>` to scan a directory, or `--cues <manifest.json>` supporting sparse `null` slots, explicit `id` jumps, and per-cue `loop: true | false`):
 
 ```bash
 blood run gota.sfx_qa.main -- synth-click web/audio/click.wav --rate 44100
 blood run gota.sfx_qa.main -- check web/audio/sfx_*.wav
 blood run gota.sfx_qa.main -- check --loop web/audio/loop_*.wav
-blood run gota.sfx_qa.main -- check --cues web/audio/cues.json
+blood run gota.sfx_qa.main -- check --cues web/audio/cues.json --loop-prefix loop_
 ```
 
 `check` enforces strict pass criteria per file:

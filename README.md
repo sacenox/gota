@@ -9,10 +9,10 @@ Gota provides 2D and 3D game engine packages written in [Blood](https://github.c
 
 ## Status & Limitations
 
-- Pre-alpha (`v0.12.0`) targeting Blood `0.0.30`; APIs still shift between minor releases.
+- Pre-alpha (`v0.13.0`) targeting Blood `0.0.30`; APIs still shift between minor releases.
 - Ships a browser WebGL2 shell (`web/`) and native Linux and Windows 11 hosts (`pkg/native_host` + `pkg/{window,gl,audio_out}`) with zero third-party link-time dependencies; macOS remains unplanned for now.
 - Ships no visual scene editor by design; games define scenes, UI layout, and asset manifests in Blood code.
-- Current renderer ceilings: 32 dynamic 3D point lights, 32 2D point lights, 16-bone GPU skinning per pose (single or instanced crowd draws), and up to two 2048px directional shadow cascades.
+- Current renderer ceilings: 32 dynamic 3D point lights, 32 2D point lights, 32-bone GPU skinning per pose (single or instanced crowd draws), 32 persistent GPU instance slots with wind/LOD, and up to two 2048px directional shadow cascades.
 
 ## Games Built with Gota
 
@@ -37,7 +37,7 @@ python3 -m http.server 4190
 Scaffold a new external dual-target (WebAssembly + native Linux/Windows 11) project in one command, or follow the minimal 3D cube walkthrough in [docs/quickstart.md](docs/quickstart.md):
 
 ```bash
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.12.0
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.13.0
 cd /path/to/my_game && blood pkg lock && blood check && blood test && ./scripts/build.sh
 ```
 

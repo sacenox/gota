@@ -34,11 +34,11 @@ my_game/
   workspace.blood          # game, native/vendor/gota/{window,gl,audio_out,native_host}, native
   game/                    # pure caps: [] simulation + WASM @export FFI
   native/                  # Linux & Windows 11 launcher
-    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.12.0
+    vendor/gota/           # synced via scripts/sync-native.sh <dest> --tag v0.13.0
   web/                     # index.html, main.js, synced {audio,glb,gpu,net,shell}.js, assets/, shaders/
 ```
 
-Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.12.0 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
+Scaffold a new external dual-target workspace with `./scripts/new-project.sh <dest> [--2d|--3d] [--tag v0.13.0 | --branch main | --rev <sha>]`, then run `blood pkg lock` inside `<dest>` before running `blood check`, `blood test`, or `blood build`.
 
 ### `State.new()` and `State.init()` Contract
 
@@ -53,7 +53,7 @@ pub fn State.init(mut s: State) { s.elapsed = 0.0; s.uploaded = 0 }
 pub fn game_init(mut s: State) { s.init() }
 ```
 
-Browser WASM allocates zeroed linear memory and calls `${ffiPrefix}_init(mut s)` -> `s.init()`. Native desktop runners construct small `State` structs with `State.new()`, or heap-allocate multi-MB `State` structs with `gota.native_host.StateBox.alloc_zeroed<State>()` to prevent Windows 1 MB / Linux 8 MB stack overflows.
+Browser WASM allocates zeroed linear memory and calls `${ffiPrefix}_init(mut s)` -> `s.init()`. Native desktop runners construct small `State` structs with `State.new()`, or heap-allocate multi-MB `State` structs with `gota.native_host.StateBox.alloc_zeroed<State>()` (requiring `@derive(Copy)` on `State` to satisfy `T: std.Copy + std.Storable`) to prevent Windows 1 MB / Linux 8 MB stack overflows.
 
 ### External `game/package.blood` & `web/main.js`
 
@@ -67,9 +67,9 @@ Package {
     caps: []
     ffi: Ffi { symbols: ["game_*"] }
     deps: [
-        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/math" }, caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/camera" }, caps: [] }
+        Dep { name: "gota.math",   source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.13.0", path: "pkg/math" }, caps: [] }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.13.0", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.camera", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.13.0", path: "pkg/camera" }, caps: [] }
     ]
 }
 ```
@@ -97,7 +97,7 @@ Avoid browser `404` console noise for unused shader hooks by passing `shaders: {
 Export these symbols with your `ffiPrefix` (default `"game"` in `bootGame({ wasmUrl, ffiPrefix })`):
 
 - Required: `${ffiPrefix}_state_bytes() -> u32`, `${ffiPrefix}_cmd_capacity() -> u32`, `${ffiPrefix}_data_capacity() -> u32`, `${ffiPrefix}_idx_capacity() -> u32`, `${ffiPrefix}_init(mut s: State)`, `${ffiPrefix}_step(mut s: State, dt: f32, w: u32, h: u32, mut cmd: [u32], mut data: [f32], mut idx: [u32]) -> u32`
-- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`, `KEY_CTRL = 1 << 27`; read held/latched taps via `ctrl_down()`, `ctrl_pressed()`, `consume_pressed(KEY_1)`, or `take_pressed()`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
+- Input & context-loss: `_reset_gpu_uploads(mut s)`, `_input_key(mut s, key_code: u32, mods: u32, down: u32, repeat: u32)` (ASCII `32..126` plus special codes `256..263`: arrows, Enter, Escape, Tab, Backspace), `_input_char(mut s, ascii_code: u32, down: u32)` (printable ASCII `32..126` forwarding into `InputState.on_ascii_key`; query `is_char_down`/`is_char_pressed` and clear via `end_frame()`), `_input_scancode(mut s, mask: u32, down: u32)` (`KEY_W..KEY_M`, `KEY_1..KEY_9`, `KEY_0`, `KEY_CTRL = 1 << 27`; read held/latched taps via `ctrl_down()`, `ctrl_pressed()`, `consume_pressed(KEY_1)`, or `take_pressed()`), `_input_pointer(mut s, kind: u32, x: f32, y: f32, button: u32, wheel: f32)` (`kind`: `1` move, `2` down, `3` up, `4` wheel), `_input_look(mut s, dx: f32, dy: f32)`, `_input_pointer_lock(mut s, locked: u32)`, `_input_gamepad(mut s, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, buttons: u32, connected: u32)`, `_wants_pointer_lock(s) -> u32`
 - Networking: `_net_in_capacity`, `_net_out_capacity`, `_net_apply`, `_net_drain`
 
 ### `CmdWriter` Per-Frame Emit Order
@@ -108,7 +108,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 2. Optional `emit_shadow_pass` (plus optional `emit_shadow_cascade_far` with `make_shadow_cascade_views` for a 2nd far cascade), optional `emit_wind`, and optional `emit_msaa(4)` followed by shadow-casting mesh/asset draws (both backends pre-scan `CMD_CAMERA` before shadows so wind silhouettes and cached-instance LOD splits match the current frame).
 3. `emit_clear` (ends any shadow pass and binds the HDR or MSAA scene FBO).
 4. Camera and lighting: `emit_camera` (or `emit_camera_2d`), `emit_skybox` or `emit_skybox_ext` (horizon exponent, drifting FBM clouds, haze, sun glow, or equirectangular `sky_tex_id` feeding both skybox and IBL), `emit_environment` (drives the 5-mip prefiltered IBL cubemap + Lagarde AO specular occlusion on GLBs, with grazing `specAO` attenuation for matte/foliage materials), optional `emit_fog_height`, optional `emit_custom_uniforms(slot, x, y, z, w)` (`uCustomParams[4]`), `emit_lights`, `emit_point_lights` (up to `32`; use `select_nearest_point_lights` for larger pools; or `emit_light2d_ambient`, `emit_point_lights_2d`).
-5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_draw_mesh`, `emit_draw_mesh_instances`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_asset_instances_ext`, `emit_upload_asset_instances` + `emit_draw_cached_instances` with vertex-shader wind/LOD, `emit_draw_skinned_instanced_asset[_ex]` up to `32` bones), then alpha-blended or additive (`ONE, ONE`, optional `FLAG_SOFT_SPRITE`) VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically, `MASK` textures generate coverage-preserving alpha mips + `SAMPLE_ALPHA_TO_COVERAGE` on MSAA targets, and GLB textures sample with up to 8x anisotropic filtering.
+5. Opaque world and GLB draws (`emit_world_bind_tex`, `emit_world_material`, `emit_draw_mesh`, `emit_draw_mesh_instances`, `emit_draw_asset`, `emit_draw_skinned_asset`, `emit_draw_asset_instanced`, `emit_draw_asset_instances_ext`, `emit_draw_asset_instanced_ext_masked`, `emit_upload_asset_instances` + `emit_draw_cached_instances` with vertex-shader wind/LOD, `emit_draw_skinned_instanced_asset[_ex]` up to `32` bones), then alpha-blended or additive (`SRC_ALPHA, ONE`, optional `FLAG_SOFT_SPRITE`) VFX (or `SpriteBatch.flush`). GLB normal maps use exported `TANGENT` attributes automatically, `MASK` textures generate coverage-preserving alpha mips + `SAMPLE_ALPHA_TO_COVERAGE` on MSAA targets, and GLB textures sample with up to 8x anisotropic filtering.
 6. Optional SSAO and world-lit FPS viewmodel pass: emit `emit_ssao_default()` (or `emit_ssao(strength, radius, bias)`) before `emit_clear_depth` so ground contact shadows capture world depth and skip viewmodel pixels; then emit `emit_clear_depth`, `emit_camera(make_viewmodel_camera_world(...))`, `emit_draw_asset(viewmodel_local_to_world(...))`.
 7. `emit_outline_config`, `emit_post_grade`, and optional `emit_tonemap(TONEMAP_ACES | TONEMAP_AGX | TONEMAP_PBR_NEUTRAL)` strictly before `emit_post_process` (5-mip Jimenez bloom pyramid; first `emit_ui_quads` / `emit_ui_sprites` auto-triggers 2D/3D post-composite if `emit_post_process` did not run).
 8. 2D UI overlay (`emit_ui_quads`, `emit_ui_sprites`) after post-processing.
@@ -121,17 +121,17 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | Package | Role |
 | :--- | :--- |
 | `gota.math` | `Vec3`/`Mat4`/`Quat`, `project_screen_checked`, `RayHit` (`ray_hit_sphere`, `ray_hit_capsule`), AABB intersections, easing, springs |
-| `gota.render` | `CmdWriter` (`stats`, `reset`, `alloc_indices`), `MeshBuilder`, 2D/3D/UI/audio opcodes, 2-cascade shadows, height fog, `CMD_WIND`, `AssetInstanceExt`, cached GPU instance slots (`0..31`) + LOD, `CMD_MSAA`, `CMD_SKYBOX_EXT`, `CMD_CUSTOM_UNIFORMS`, `FLAG_SOFT_SPRITE`, `MeshInstance`, `SkinnedInstance` (16 or 32 bones), `select_nearest_point_lights` |
+| `gota.render` | `CmdWriter` (`stats`, `reset`, `alloc_indices`), `MeshBuilder`, 2D/3D/UI/audio opcodes, 2-cascade shadows, height fog, `CMD_WIND`, `CMD_WORLD_MATERIAL` (`emit_world_material`), `AssetInstanceExt` (`emit_draw_asset_instanced_ext_masked`), cached GPU instance slots (`0..31`) + LOD, `CMD_MSAA`, `CMD_SKYBOX_EXT`, `CMD_CUSTOM_UNIFORMS`, `FLAG_SOFT_SPRITE`, `MeshInstance`, `SkinnedInstance` (16 or 32 bones), `select_nearest_point_lights` |
 | `gota.sprite` | `SpriteBatch`, `Tilemap2D` autotiling, `Anim2D`, `DecalRing2D` |
 | `gota.font` | SDF font measurement, optical `text_y_centered`, straight and rotated text |
-| `gota.ui` | `UiRect` layout combinators, buttons, sliders, toggles, `TextInputState`, minimaps |
+| `gota.ui` | `UiRect` layout combinators, `UiPointer` (left/right/middle buttons), buttons, sliders, toggles, `TextInputState`, minimaps |
 | `gota.rig` | Zero-alloc GLB GPU skinning (up to `32` joints), FK evaluation, auto-duration/looping clips, key decimation, reusable `PoseCacheHeader` (`pose_cache_*`), `.grig` loader |
 | `gota.camera` | `Camera2D`, `OrbitCamera`, `IsoFollowCamera`, `ChaseOrbitCamera`, `FpsCamera` (`pose_with_offset`), viewmodels |
-| `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization + distance lowpass (`air_absorption_cutoff`, `spatialize_3d_filtered`), dirty-checked `LoopBank`, pure `caps: []` PCM16/block-aligned IMA-ADPCM WAV encoders |
+| `gota.audio` | Cooldown/jitter `SoundQueue`, 3D spatialization + distance lowpass (`air_absorption_cutoff`, `spatialize_3d_filtered`), dirty-checked `LoopBank`, pure `caps: []` PCM16/block-aligned (`encode_wav_ima_adpcm_loop[_exact]`) IMA-ADPCM WAV encoders |
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, shared `HeightfieldHeader` terrain sampler/collider, sphere and FPS capsule |
-| `gota.vfx` | Fixed-capacity `ParticlePool` (`512`), `RibbonTrail` (`64`, taper/distance-fade), `DecalPool` (`64`) with per-particle alpha/emissive, `FLAG_SOFT_SPRITE`, `emit_into`, and unified `ONE, ONE` additive HDR emissive |
-| `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`, `KEY_CTRL`), `ctrl_down`/`ctrl_pressed`, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
-| `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (full PBR textures, `TANGENT`/`compute_tangents`, `SamplerSpec`, skins, TRS clips), pure `caps: []` PNG codec (`encode_rgba_png`/`decode_rgba_png`), world-triangle extractor |
+| `gota.vfx` | Fixed-capacity `ParticlePool` (`512`), `RibbonTrail` (`64`, taper/distance-fade), `DecalPool` (`64`) with per-particle alpha/emissive, `FLAG_SOFT_SPRITE`, `emit_into`, and unified `SRC_ALPHA, ONE` additive HDR emissive |
+| `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`, `KEY_CTRL`), generic ASCII bitset (`on_ascii_key`, `is_char_down`, `is_char_pressed`, `end_frame`), `ctrl_down`/`ctrl_pressed`, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
+| `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (`finish_glb_checked`, full PBR textures, `TANGENT`/`compute_tangents`, `SamplerSpec`, skins, TRS clips), pure `caps: []` PNG codec & image helpers (`encode_rgba_png`, `decode_rgba_png`, `fix_alpha_edges_rgba_ex`, `derive_normal_map_sobel`, `pack_orm_map`, `resize_rgba_bilinear`), world-triangle extractor |
 | `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, unified `1400 B` unreliable MTU (`413`), `DeltaMask256`, `NetChunkAssembler` / `send_chunked`, `SnapshotRing`, `LoopbackNet` |
 | `gota.nav` | Multi-level 3D convex-polygon NavMesh (`0.5 m` min cell), `.gnav` v1/v2 weighted areas (`NAV_AREA_TRAIL`/`BRIDGE`), funnel pathfinding, raycast, weighted flow fields, `NavObstacle` crowd steering |
 
@@ -142,10 +142,10 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.window` | `[.Env]` runtime-loaded Linux Wayland/X11/Headless and Windows 11 Win32 windowing, HiDPI, clipboard |
 | `gota.gl` | `[.Env]` runtime-loaded EGL 1.5 / GLES 3.0 and Windows WGL OpenGL 3.3 Core with ES 3.00 translator |
 | `gota.audio_out` | `[.Fs, .Scheduler]` runtime-loaded PipeWire/PulseAudio, ALSA, WASAPI, Null mixer, PCM/IMA-ADPCM WAV codec |
-| `gota.native_host` | `[.Env, .Fs, .Net, .Scheduler]` native `Renderer2D`/`Renderer3D`, `StateBox<T>`, `ShaderHooks`, `InputBridge`, `HostCli` (`--dump-every`, `--frames-dir`, `--stats-json`), `validate_buffer_caps`, `NetTransport` |
+| `gota.native_host` | `[.Env, .Fs, .Net, .Scheduler]` native `Renderer2D`/`Renderer3D` (`load_manifest_dir_host`, `load_manifest_rigs`), `StateBox<T>`, `ShaderHooks` (`validate_shader_hooks_*_current_ctx`), `InputBridge`, `HostCli` (`--dump-every`, `--frames-dir`, `--stats-json`, `format_frame_stats_json_ext`), `validate_buffer_caps`, `NetTransport` |
 | `gota.font_gen` | CLI generating R8 SDF `.png` + `.blood` `FontAtlas` from `.ttf` (`--strict` hairline guard) |
-| `gota.glb_tools` | CLI for `collision`, `gen-manifest` (`--namespace`, `--prefix`, explicit IDs), `pivots`, `pivots-pack`, `optimize-textures`, `rig` (`--fps`, `--key-tol`), `nav` (`--area-mask`, `--exclude-mask`, `--corridor-cost`) |
-| `gota.sfx_qa` | CLI for WAV mastering/QA (`check [--loop] [--dir <d>] [--cues <manifest.json>]` across PCM16/PCM24/f32/IMA-ADPCM, `synth-click`) |
+| `gota.glb_tools` | CLI for `info`, `collision`, `gen-manifest` (`--namespace`, `--prefix`, tri-state `double_sided`, explicit IDs), `pivots`, `pivots-pack`, `optimize-textures`, `rig` (`--fps`, `--key-tol`), `nav` (`--area-mask`, `--exclude-mask`, `--corridor-cost`) |
+| `gota.sfx_qa` | CLI for WAV mastering/QA (`check [--loop] [--loop-prefix <p>] [--dir <d>] [--cues <manifest.json>]` with sparse `null`/explicit-id cues across PCM16/PCM24/f32/IMA-ADPCM, `synth-click`) |
 
 ### Verified Engine Ceilings
 
@@ -179,9 +179,10 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 
 ```bash
 ./scripts/test-all.sh && ./scripts/build.sh
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.12.0
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.12.0
-./scripts/sync-native.sh /path/to/my_game --tag v0.12.0
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.13.0
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.13.0
+./scripts/sync-native.sh /path/to/my_game --tag v0.13.0
+blood run gota.glb_tools.main -- info web/assets/hero.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json

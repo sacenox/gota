@@ -11,7 +11,7 @@ Pass any subset of these keys inside `shaders` (inline GLSL or `.glsl` file URLs
 | `worldCustomFs` | `world_custom` | `world_custom.glsl` | `world3d`, `worldInst3d` (static and instanced procedural meshes) | `shadingId >= 16` (`gota.render.SHADING_CUSTOM_0..N`) |
 | `glbPreSampleFs` | `glb_pre_sample` | `glb_pre_sample.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | Start of `main()`, before texture sampling |
 | `glbCustomFs` | `glb_custom` | `glb_custom.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | After texture/normal sampling when `shadingId >= 16` |
-| `postPbrHook` | `post_pbr` | `post_pbr.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` | End of built-in `SHADING_PBR` before atmospheric fog and `fragColor` output |
+| `postPbrHook` | `post_pbr` | `post_pbr.glsl` | `world3d`, `worldInst3d`, `glb3d`, `glbInst3d`, `glbSkin3d` | End of built-in `SHADING_PBR` before atmospheric fog and `fragColor` output |
 | `postProcessFs` | `post_process` | `post_process.glsl` | `postComposite` (3D and 2D full-screen composite) | Final composite pass over the full frame (skybox + world + GLB + bloom + outlines + vignette + `CMD_POST_GRADE`) |
 | `sprite2dCustomFs` | `sprite2d_custom` | `sprite2d_custom.glsl` | `sprite2d` (2D instanced sprites) | End of 2D sprite lighting/flash pass before `fragColor` output |
 
@@ -101,7 +101,7 @@ vec3 evalPostPbr(
 
 Return the adjusted linear HDR RGB color. Built-in `SHADING_PBR` applies `max(lit, vec3(0.0))`, atmospheric distance fog (`applyFog`), and attaches `alpha` afterward.
 
-`evalPostPbr` runs on the PBR path after built-in shading finishes, before `applyFog` and `fragColor`. This hook does not share the `shadingId >= 16` guard: a custom GLB shader with `shadingId >= 16` that returns `false` from `evalCustomGlbShading` still reaches `evalPostPbr` on the PBR path.
+`evalPostPbr` runs on the PBR path of both `world3d` / `worldInst3d` and `glb*` shaders after built-in shading finishes, before `applyFog` and `fragColor`. On `world3d` / `worldInst3d`, `isSkinned` equals `0.0`, `ao` equals `1.0`, and `roughness`, `metallic`, `uMaterialId`, and `uMaterialFlags` default to `0.34`, `0.0`, `0`, and `0` unless set via `CmdWriter.emit_world_material` (`CMD_WORLD_MATERIAL = 40`). This hook does not share the `shadingId >= 16` guard: a custom shader with `shadingId >= 16` that returns `false` from `evalCustomWorldShading` or `evalCustomGlbShading` still reaches `evalPostPbr` on the PBR path.
 
 ### `postProcessFs`
 
@@ -116,19 +116,24 @@ vec3 evalPostProcess(
 
 Runs at the end of `postComposite` after FXAA, chromatic aberration, selectable tonemapping (ACES, Blender AgX, or Khronos PBR Neutral via `CMD_TONEMAP`), sRGB gamma, depth outlines, vignette, and built-in `CMD_POST_GRADE`. `color` holds display-referred sRGB `[0..1]`; return the graded RGB value (clamped to `[0..1]` on output).
 
-Inside `postProcessFs`, these uniforms and varyings stay in scope:
+Inside `postProcessFs`, the 3D composite shader defines `#define GOTA_POST_3D 1` and the 2D composite shader defines `#define GOTA_POST_2D 1`. Gate 3D-only sampler or matrix accesses with `#ifdef GOTA_POST_3D` when sharing one `post_process.glsl` across 2D and 3D targets (on WebGL2, `web/gpu.js` links `post2d` lazily on the first 2D composite pass, so 3D-only games referencing `uDepthTex` without `#ifdef GOTA_POST_3D` still boot cleanly).
+
+These uniforms and varyings stay in scope on both 3D `postComposite` and 2D `post2d`:
 
 - `vec2 vUv`: screen UV `[0..1]`
-- `float uTime`: elapsed seconds from `CMD_CAMERA`
-- `vec2 uResolution`: framebuffer pixel dimensions `(width, height)`
+- `sampler2D uSceneTex`: raw scene color
+- `sampler2D uBloomTex`: 5-mip progressive bloom texture (bound to a black fallback on 2D frames without bloom)
 - `vec2 uInvRes`: `1.0 / uResolution`
+- `vec2 uResolution`: framebuffer pixel dimensions `(width, height)`
+- `float uTime`: elapsed seconds from `CMD_CAMERA` (or frame counter in 2D)
 - `float uExposure`: effective exposure (`camExposure * postExposure`)
-- `float uVignette`: vignette strength from `CMD_POST_PROCESS`
+- `float uVignette`: vignette strength from `CMD_POST_PROCESS` (or `CMD_LIGHT2D_AMBIENT` fallback in 2D)
+- `vec4 uPostParams`: `(bloomThreshold, bloomStrength, vignette, exposure)`
 - `vec4 uPostGrade`: `rgb` color-grade tint, `w` contrast from `CMD_POST_GRADE`
 - `vec4 uPostAnalog`: `x` grain strength, `y` chromatic split px, `z` saturation, `w` frame seed
 - `vec4 uCustomParams[4]`: per-frame custom game uniforms from `CMD_CUSTOM_UNIFORMS` (`33`)
-- `sampler2D uSceneTex`: raw HDR scene color (available on both 3D `postComposite` and 2D `post2d`)
-- 3D `postComposite` only: `sampler2D uBloomTex`, `sampler2D uDepthTex` (`DEPTH_COMPONENT24`), `sampler2D uSsaoTex`, `mat4 uInvViewProj`, `vec3 uKeyDirView`, `vec3 uCamForward`, and `vec4 uSunScreenPos` (`xy` sun UV `[0..1]`, `z` facing visibility `[0..1]`, `w` sun direction Y). 2D `post2d` uses its own fragment head without `uDepthTex`, so 2D games never sample an unbound depth attachment.
+
+3D `postComposite` (`GOTA_POST_3D`) additionally exposes: `sampler2D uDepthTex` (`DEPTH_COMPONENT24`), `sampler2D uSsaoTex`, `mat4 uInvViewProj`, `vec3 uKeyDirView`, `vec3 uCamForward`, and `vec4 uSunScreenPos` (`xy` sun UV `[0..1]`, `z` facing visibility `[0..1]`, `w` sun direction Y). 2D `post2d` (`GOTA_POST_2D`) omits `uDepthTex` and `uSsaoTex` so 2D games never sample an unbound depth attachment.
 
 If `postProcessFs` omits an explicit `evalPostProcess` function declaration, `web/gpu.js` and `pkg/native_host` wrap the snippet body inside `vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { ... return color; }`.
 
@@ -187,6 +192,8 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform sampler2D uShadowMap`: near 2048px directional depth map (texture unit `4`).
 - `uniform sampler2D uShadowMapFar`: far 2048px directional depth map (texture unit `8`, bound to a white dummy texture when single-cascade).
 - `uniform mat4 uInvViewProj`, `uniform vec3 uKeyDirView`, `uniform vec3 uCamForward`, `uniform vec4 uSunScreenPos`, `uniform vec4 uCustomParams[4]`: inverse camera matrix, view-space key light direction, world camera forward vector, projected sun screen coordinates (`xy` UV, `z` facing weight, `w` sun Y), and 4 per-frame custom game `vec4` uniforms (`CMD_CUSTOM_UNIFORMS = 33`).
+- `uniform vec3 uEnvZenith`, `uEnvHorizon`, `uEnvNadir`, `uniform float uEnvSpecStrength`, `uniform samplerCube uEnvMap`: linear environment colors, specular multiplier, and lazily updated 5-mip GGX-prefiltered procedural environment cubemap on texture unit `5`.
+- `uniform int uMaterialId`, `uniform int uMaterialFlags`: on GLB passes, populated from glTF material index and `extras.gotaMaterialFlags`; on `world3d` / `worldInst3d`, populated from `CMD_WORLD_MATERIAL` (`40`, defaults `0`, `0` each frame).
 
 ### GLB-Only Uniforms
 
@@ -196,12 +203,9 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform vec2 uNormalInfo`: `x` `1.0` when a normal map binds, `y` normal scale.
 - `uniform float uOcclusionStrength`: strength multiplier for `uOcclusionMap` (`1.0` default).
 - `uniform int uMaterialId`: 0-based glTF material index within the bound GLB asset (or `-1` for fallback material), usable inside `post_pbr.glsl` and `glb_custom.glsl`.
-- `uniform int uMaterialFlags`: per-material bitmask (`MAT_FLAG_MATTE = 1`, `MAT_FLAG_FOLIAGE = 2`, `MAT_FLAG_TRANSLUCENT = 4`, `MAT_FLAG_DOUBLE_SIDED = 8`) populated from glTF `extras.gota_material_flags` and material mode (`MASK` sets `MAT_FLAG_FOLIAGE`, high-roughness non-metals set `MAT_FLAG_MATTE`, `BLEND` sets `MAT_FLAG_TRANSLUCENT`, `doubleSided` sets `MAT_FLAG_DOUBLE_SIDED`). High-roughness matte and foliage materials automatically attenuate grazing IBL specular (`specAO`) to prevent plastic rim washout.
+- `uniform int uMaterialFlags`: per-material bitmask (`MAT_FLAG_MATTE = 1`, `MAT_FLAG_FOLIAGE = 2`, `MAT_FLAG_TRANSLUCENT = 4`, `MAT_FLAG_DOUBLE_SIDED = 8`) populated from glTF `extras.gotaMaterialFlags` and material mode (`MASK` sets `MAT_FLAG_FOLIAGE`, high-roughness non-metals set `MAT_FLAG_MATTE`, `BLEND` sets `MAT_FLAG_TRANSLUCENT`, `doubleSided` sets `MAT_FLAG_DOUBLE_SIDED`). High-roughness matte and foliage materials automatically attenuate grazing IBL specular (`specAO`) to prevent plastic rim washout.
 - `uniform float uAlphaToCoverage`: `1.0` when `MASK` materials render into an MSAA target (`emit_msaa`).
-- `uniform vec3 uEnvZenith`, `uEnvHorizon`, `uEnvNadir`: linear environment colors driving the procedural 5-mip prefiltered IBL cubemap.
-- `uniform float uEnvSpecStrength`: environment specular reflection multiplier (`1.0` default, set by `CMD_ENVIRONMENT`).
 - `uniform sampler2D uBaseMap`, `uMrMap`, `uEmissiveMap`, `uNormalMap`, `uOcclusionMap` (defaults to `uMrMap` ORM red channel when `occlusionTexture` does not appear separately).
-- `uniform samplerCube uEnvMap`: lazily updated 5-mip GGX-prefiltered procedural environment cubemap on texture unit `5`.
 
 ### Varyings
 
@@ -215,11 +219,12 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - Exported `TANGENT` attributes and anisotropy: `web/glb.js` and `pkg/native_host` bind glTF `TANGENT` (`VEC4`) at attribute location `9`, transform it through world, instanced, and skinning matrices, and fall back automatically to `dFdx`/`dFdy` cotangent frames when omitted. Both WebGL2 and native GLES/WGL apply up to 8x anisotropic filtering to mipmapped GLB textures.
 - 5-mip bloom pyramid and tonemappers (`CMD_TONEMAP = 28`): `postComposite` runs a 5-mip Jimenez progressive downsample (13-tap Karis prefilter on mip 0) and 9-tap additive tent upsample chain, then applies `TONEMAP_ACES` (`0`, default), `TONEMAP_AGX` (`1`, Blender AgX inset + 6th-order sigmoid + outset), or `TONEMAP_PBR_NEUTRAL` (`2`, Khronos PBR Neutral).
 
-### World3D Texture Uniforms
+### World3D Texture & Material Uniforms
 
 - `uniform sampler2D uWorldTex`: bound on texture unit `0` when `CMD_WORLD_BIND_TEX` selects a loaded user texture (`texId = 1..31`).
 - `uniform float uHasWorldTex`: `1.0` when `uWorldTex` binds a user texture, `0.0` for untextured draws.
 - `uniform float uWorldTexPremul`: `1.0` when the bound texture uses premultiplied alpha storage (unpremultiplied before linear albedo tinting).
+- `uniform float uWorldRoughness`, `uniform float uWorldMetallic`: procedural world material roughness (`0.34` default) and metallic (`0.0` default), overridden per draw batch via `CmdWriter.emit_world_material` (`CMD_WORLD_MATERIAL = 40`, auto-reset each frame).
 
 ## 3D Environment, Atmospheric Fog, Exposure & Grading
 
@@ -296,7 +301,7 @@ Every frame resets lighting uniforms to neutral defaults. Commands override them
 | `world_custom_fs` | `worldCustomFs` | `world_custom.glsl` | `world3d`, `worldInst3d` (`Renderer3D`) |
 | `glb_pre_sample_fs` | `glbPreSampleFs` | `glb_pre_sample.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
 | `glb_custom_fs` | `glbCustomFs` | `glb_custom.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
-| `post_pbr_hook` | `postPbrHook` | `post_pbr.glsl` | `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
+| `post_pbr_hook` | `postPbrHook` | `post_pbr.glsl` | `world3d`, `worldInst3d`, `glb3d`, `glbInst3d`, `glbSkin3d` (`Renderer3D`) |
 | `post_process_fs` | `postProcessFs` | `post_process.glsl` | `postComposite` (`Renderer3D` and `Renderer2D`) |
 | `sprite2d_custom_fs` | `sprite2dCustomFs` | `sprite2d_custom.glsl` | `sprite2d` (`Renderer2D` and `web/gpu.js`) |
 

@@ -9,22 +9,22 @@
 
 Blood `0.0.30` restricts `std.Unsafe` in `.Git` dependencies, so native launchers vendor `pkg/{window,gl,audio_out,native_host}` under `native/vendor/gota/` while the game simulation package keeps `caps: []` and imports pure runtime packages from git tags.
 
-Sync the four native packages into `native/vendor/gota/`, exclude `*_tests.blood` so external workspace `blood test` runs cleanly without `gota` repo fixtures, rewrite `native_host/package.blood`'s six pure `caps: []` dependencies to portable `.Git` refs (`--tag`, `--branch`, `--rev`, or `HEAD` rev by default; pass `--local-paths` only inside a shared monorepo workspace), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
+Sync the four native packages into `native/vendor/gota/`, exclude `*_tests.blood` so external workspace `blood test` runs cleanly without `gota` repo fixtures, rewrite `native_host/package.blood`'s seven pure `caps: []` dependencies (`gota.render`, `gota.gltf`, `gota.math`, `gota.input`, `gota.ui`, `gota.net`, `gota.rig`) to portable `.Git` refs (`--tag`, `--branch`, `--rev`, or `HEAD` rev by default; pass `--local-paths` only inside a shared monorepo workspace), and write `native/vendor/gota/gota-native.json` with `0644` permissions:
 
 ```bash
-./scripts/sync-native.sh /path/to/my_game --tag v0.12.0
+./scripts/sync-native.sh /path/to/my_game --tag v0.13.0
 ```
 
 Sync the browser shell files (`audio.js`, `glb.js`, `gpu.js`, `net.js`, `shell.js`) with `0644` permissions (`--tag`, `--branch`, or `--rev`):
 
 ```bash
-./scripts/sync-web.sh /path/to/my_game/web --tag v0.12.0
+./scripts/sync-web.sh /path/to/my_game/web --tag v0.13.0
 ```
 
 To scaffold a complete external dual-target workspace (`workspace.blood`, `game/`, `native/`, `web/`, `scripts/build.sh`, plus synced vendor packages) in one command:
 
 ```bash
-./scripts/new-project.sh /path/to/my_game --3d --tag v0.12.0
+./scripts/new-project.sh /path/to/my_game --3d --tag v0.13.0
 ```
 
 Configure the game root `workspace.blood` to cover the pure simulation package, the vendored native host packages, and the native desktop binary:
@@ -42,7 +42,7 @@ Workspace {
 }
 ```
 
-In `native/package.blood`, declare `ffi: Ffi {}`, capabilities `[.Env, .Fs, .Net, .Stdio, .Scheduler]`, and `allow_ffi: true` on `gota.window`, `gota.gl`, `gota.audio_out`, and `gota.native_host`:
+In `native/package.blood`, declare `ffi: Ffi {}`, capabilities `[.Env, .Fs, .Net, .Stdio, .Scheduler]`, and `allow_ffi: true` on `my_game` (when `game/package.blood` declares `ffi: Ffi { symbols: ["game_*"] }`) as well as `gota.window`, `gota.gl`, `gota.audio_out`, and `gota.native_host`:
 
 ```blood
 Package {
@@ -52,9 +52,9 @@ Package {
     caps: [.Env, .Fs, .Net, .Stdio, .Scheduler]
     ffi: Ffi {}
     deps: [
-        Dep { name: "my_game", caps: [] }
-        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/render" }, caps: [] }
-        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.12.0", path: "pkg/net" }, caps: [] }
+        Dep { name: "my_game", caps: [], allow_ffi: true }
+        Dep { name: "gota.render", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.13.0", path: "pkg/render" }, caps: [] }
+        Dep { name: "gota.net", source: .Git { url: "https://github.com/sacenox/gota.git", tag: "v0.13.0", path: "pkg/net" }, caps: [] }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }
@@ -97,9 +97,13 @@ blood build my_game_native.main --target windows-x64 --emit ir -o build/win-ir
 
 ## Dual-Target `State.new()` and `State.init()` Convention
 
-On WebAssembly, `web/shell.js` allocates zeroed linear memory via `blood_alloc` and invokes `${ffiPrefix}_init(mut s)`. On native desktop targets, small `State` structs live on the stack via `State.new()`, while multi-MB `State` structs allocate zeroed heap memory safely via `StateBox<T>` (`pkg/native_host/state_box.blood`) to avoid Windows 1 MB / Linux 8 MB stack overflows:
+On WebAssembly, `web/shell.js` allocates zeroed linear memory via `blood_alloc` and invokes `${ffiPrefix}_init(mut s)`. On native desktop targets, small `State` structs live on the stack via `State.new()`, while multi-MB `State` structs allocate zeroed heap memory safely via `StateBox<T: std.Copy + std.Storable>` (`pkg/native_host/state_box.blood`) to avoid Windows 1 MB / Linux 8 MB stack overflows. Annotate `State` with `@repr(C)` and `@derive(Copy)` so `StateBox.alloc_zeroed<my_game.State>()` satisfies the `T: std.Copy + std.Storable` bound:
 
 ```blood
+@repr(C)
+@derive(Copy)
+pub struct State { ... }
+
 let state = gota.native_host.StateBox.alloc_zeroed<my_game.State>()
 defer state.free()
 state.init(|mut s| { s.init() })
@@ -119,9 +123,11 @@ Create either renderer on an active `gota.gl.Gl` context and call `destroy(gl)` 
 | `Renderer2D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 2D sprite, normal-map lighting, shadow pre-pass, bloom, post, and UI pipelines |
 | `Renderer3D.create(gl, w, h)` / `create_with_shaders(gl, w, h, hooks)` | Compiles 3D PBR, instanced GPU skinning (`CMD_DRAW_SKINNED_INSTANCED`, `RGBA32F` `uBoneTex` on unit `7`), 2048px directional shadow, `MASK` cutout shadow, skybox, bloom, outline, post, and UI pipelines |
 | `r.resize(gl, w, h)` | Rebuilds scene and half-resolution bloom FBOs when framebuffer dimensions change |
-| `r.upload_texture_png(gl, tex_id, bytes, opts)` | Decodes PNG or baseline JPEG via `decode_image`; `TextureOptions { normal: true }` disables premultiplication and enables `fix_alpha_edges_rgba` automatically, while SDF fonts use `TextureOptions { format: .SdfR8, premultiply_alpha: false }` |
+| `r.upload_texture_png(gl, tex_id, bytes, opts)` | Decodes PNG or baseline JPEG via `decode_image`; honors `opts.clamp` (`true` default -> `CLAMP_TO_EDGE`, `false` -> `REPEAT`) across `Rgba8`, `SdfR8`, and `MaskR8`; `TextureOptions { normal: true }` disables premultiplication and enables `fix_alpha_edges_rgba` automatically, while SDF fonts use `TextureOptions { format: .SdfR8, premultiply_alpha: false }` |
 | `r3d.load_manifest_dir(gl, base_dir, manifest_rel)` | Loads GLB assets from `manifest.json` (`id` `0..127`; `0` works independently of texture slot `0`), honoring explicit `doubleSided` fields |
 | `r3d.load_manifest_dir_with(gl, base_dir, manifest_rel, default_ds)` | Same manifest loader with a fallback `DoubleSidedMode` (`.Off`, `.Gltf`, `.Always`) matching `bootGame({ assetOptions })` |
+| `r3d.load_manifest_dir_host(gl, base_dir, manifest_rel, default_ds = .Off)` | Wraps `load_manifest_dir_with` IO, glTF, and host errors into `HostUtilError` via `wrap_manifest_error` |
+| `parse_asset_manifest_full` / `load_manifest_rigs` | Parses `{ assets, rigs, skipped }`, validates expected asset IDs (`validate_manifest_expected_ids`, `summarize_manifest_load`), and loads `.grig` entries into `Vec<LoadedManifestRig>` (`{ id, path, rig }`) while deduplicating paths and rejecting duplicate rig IDs |
 | `r.execute(gl, cmd, cmd_len, data, data_len, [idx,] target_fbo)` | Runs the command stream into swapchain `0` or an offscreen FBO (`data_len` accepts the full backing buffer length `data.len()`) |
 | `r.execute_with_audio(..., audio_tx)` | Runs graphics and dispatches `CMD_AUDIO_EVENTS`, `CMD_AUDIO_LOOPS`, and `CMD_AUDIO_MUTE` to `gota.audio_out` |
 
@@ -142,15 +148,19 @@ Store custom GLSL ES 3.00 hooks once in `shaders/` and load the same files on We
 
 On native, call `ShaderHooks.load_dir(std.path.join(web_dir, "shaders"))?`; missing files default to empty strings. In `web/main.js`, pass `shadersDir: 'shaders'` (or explicit `shaderUrls`) to `bootGame`.
 
-Verify custom GLSL inside `blood test` without opening a window:
+Verify custom GLSL inside `blood test` without opening a window, or validate directly on an existing active GL context without creating a temporary headless context:
 
 ```blood
 let hooks = gota.native_host.ShaderHooks.load_dir("web/shaders")?
 gota.native_host.validate_shader_hooks_3d(hooks)?
 gota.native_host.validate_shader_hooks_2d(hooks)?
+gota.native_host.validate_shader_hooks_3d_current_ctx(ctx.gl, hooks)?
+gota.native_host.validate_shader_hooks_2d_current_ctx(ctx.gl, hooks)?
 ```
 
-Both `validate_shader_hooks_3d` (which compiles world, static/instanced/skinned/skinned-instanced GLB, and post shaders) and `validate_shader_hooks_2d` save and restore any active Linux EGL or Windows WGL context via `GlContext.save_current()` and `SavedGlContext.restore(...)` without terminating a shared EGL display, so calling them while a window or offscreen renderer context remains active leaves the caller's context intact (`GlContext.make_current()` also rebinds any context explicitly).
+`load_and_validate_shader_hooks_{2d,3d}_current_ctx(dir, gl)` combine directory loading and active-context validation into `Result<ShaderHooks, str>`, and `parse_shader_validate_cli` / `run_shader_validate_cli(args)` provide a ready-made CLI validator (`<shaders-dir> [--2d|--3d|--all]`) that reuses a single headless context.
+
+Both `validate_shader_hooks_3d` (which compiles world, instanced world, static/instanced/skinned/skinned-instanced GLB, and post shaders) and `validate_shader_hooks_2d` save and restore any active Linux EGL or Windows WGL context via `GlContext.save_current()` and `SavedGlContext.restore(...)` without terminating a shared EGL display, so calling them while a window or offscreen renderer context remains active leaves the caller's context intact (`GlContext.make_current()` also rebinds any context explicitly).
 
 ## Window Decorations, Display Modes, Input, and HiDPI
 
@@ -166,7 +176,8 @@ Both `validate_shader_hooks_3d` (which compiles world, static/instanced/skinned/
 
 - Call `bridge.begin_frame()` before `bridge.apply_events(events.view_of())`.
 - Call `bridge.sync_into(mut state.input)` before `state.step(...)` to copy held state and drain one-frame look deltas and queued edges without risking stuck inputs; call `bridge.commit_from(state.input)` if syncing timer state back to `bridge.input`.
-- `apply_events` ignores `MOD_CTRL | MOD_ALT | MOD_SUPER` chords on game scancodes (matching `web/shell.js`), clears all held buttons on focus loss, and tracks `right_down` / `right_pressed` / `right_released` alongside `middle_down` / `middle_pressed` / `middle_released`.
+- `apply_events` ignores `MOD_ALT | MOD_SUPER` chords on game scancodes (matching `web/shell.js`), maps shifted digit keysyms (`!@#$%^&*()`) back to `KEY_0..KEY_9`, forwards printable ASCII keys into `InputState.on_ascii_key` (clearing both shifted and unshifted keys cleanly on `KeyUp` even while Ctrl/Alt/Super stay held), clears all held buttons on focus loss, and populates `UiPointer.{right_down, right_pressed, right_released, middle_down, middle_pressed, middle_released}` alongside `InputBridge.{right_*, middle_*}`.
+- On X11, `X11State.open` calls `XkbSetDetectableAutoRepeat` when available so held keys do not emit synthetic `KeyUp`/`KeyDown` bounce pairs.
 - `keysym_to_ascii(keycode, mods) -> u8` converts printable and numpad keysyms into ASCII (`32..126`), returning `0` for non-printable keys or Ctrl/Alt/Super chords.
 
 ## Audio (`gota.audio_out`)
@@ -182,11 +193,11 @@ Run `gota.audio_out.run_audio_worker(cfg, rx)` on a background `std.tasks` task 
 
 Use `pkg/native_host/host_util.blood` as the primary launcher pattern (see `examples/native_2d/main.blood` and `scripts/new-project.sh`) to eliminate linear `Channel` scope errors and multi-arm `catch` matrices:
 
-- `parse_host_cli(args)` wraps `HostCli.parse(args)` (`--display`, `--windowed`, `--borderless`, `--fullscreen`, `--mode`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--dump-every`, `--frames-dir`, `--stats-json`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join`, `+connect_lobby`, `--port`, `--name`, `--help`) into a single `HostUtilError`, automatically disabling vsync when `--frames` runs without an explicit vsync flag. Pair `--dump-every K`, `--frames-dir DIR`, and `--stats-json PATH` with `should_dump_frame(cli, frame_idx)` and `format_frame_stats_json(frame_idx, elapsed_ms, fps, w, h)` for deterministic native sequence capture and JSON frame telemetry.
-- `validate_buffer_caps(host_cmd, host_data, host_idx, game_cmd, game_data, game_idx)` and `validate_host_buffer_caps(host: HostBufferCaps, game: HostBufferCaps)` verify at boot that native backing vectors meet or exceed `game_cmd_capacity()`, `game_data_capacity()`, and `game_idx_capacity()`. Call `validate_shader_hooks_3d` / `validate_shader_hooks_2d` alongside buffer validation on boot to surface GLSL hook errors immediately.
+- `parse_host_cli(args)` wraps `HostCli.parse(args)` (`--display`, `--windowed`, `--borderless`, `--fullscreen`, `--mode`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--dump-every`, `--frames-dir`, `--stats-json`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join`, `+connect_lobby`, `--port`, `--name`, `--help`) into a single `HostUtilError`, automatically disabling vsync when `--frames` runs without an explicit vsync flag. Pair `--dump-every K`, `--frames-dir DIR`, and `--stats-json PATH` with `should_dump_frame(cli, frame_idx)`, `format_frame_stats_json(frame_idx, elapsed_ms, fps, w, h)`, and `format_frame_stats_json_ext(..., assets_loaded, audio_clips, audio_frames_mixed)` for deterministic native sequence capture and JSON frame telemetry.
+- `validate_buffer_caps(host_cmd, host_data, host_idx, game_cmd, game_data, game_idx)` and `validate_host_buffer_caps(host: HostBufferCaps, game: HostBufferCaps)` verify at boot that native backing vectors meet or exceed `game_cmd_capacity()`, `game_data_capacity()`, and `game_idx_capacity()`. Call `validate_shader_hooks_3d_current_ctx` / `validate_shader_hooks_2d_current_ctx` alongside buffer validation on boot to surface GLSL hook errors immediately.
 - `parse_host_cli_ext(args) -> HostCliExt` (and `HostCli.parse_ext(args)`) parses the same standard host flags while collecting unknown game-specific flags (and anything after `--`) into `ext.extra_args`. Read custom options with `extra_flag_value(ext.extra_args.view_of(), "--shot") -> Option<str>` (supports `--flag VALUE` and `--flag=VALUE`) and `has_extra_flag(ext.extra_args.view_of(), "--debug") -> bool`.
 - `preload_wav_cues(base_dir, rel_paths) -> Vec<PreloadedClip>` decodes 1-indexed audio cues BEFORE opening the linear `Channel`, and non-failing `send_preloaded_cues(tx, move clips)` posts them inside `Channel.with_receiver` without requiring `?` inside the linear channel closure.
-- `format_window_error`, `format_gl_error`, `format_audio_error`, and `format_host_error` format every native error variant into a single concise string so `run_app` collapses errors into `HostUtilError` and `main()` needs only two `catch` arms.
+- `format_window_error`, `format_gl_error`, `format_audio_error`, `format_host_error`, `format_gltf_error`, and `wrap_manifest_error` format every native error variant into a single concise string so `run_app` collapses errors into `HostUtilError` and `main()` needs only two `catch` arms.
 - Inside `Channel.with_receiver`, wrap fallible loop steps (`ctx.resize_surface`, `dump_framebuffer_png`, `ctx.swap_buffers`) with `match (try ...)` into `Option<...>` variables and re-fail after `Channel.release(move ch)`.
 - `resolve_asset_dir(marker_rel, candidates)` returns the first candidate directory containing `marker_rel`, falling back to `GOTA_ASSET_DIR`.
 - `dump_framebuffer_png(gl, fbo, width, height, out_path)` reads RGBA pixels via `glReadPixels(GL_RGBA, GL_UNSIGNED_BYTE)`, flips rows top-down, creates parent directories, and writes a `0644` PNG. Both native PNG dumps and `web/shell.js` `readPixelsPng()` encode display-referred sRGB bytes from `postComposite` without an extra transfer curve, so web-vs-native parity QA compares renderer output rather than browser compositor color management (use `scripts/shots.sh --readback` for the web readback path).

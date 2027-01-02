@@ -4,7 +4,7 @@ Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, i
 
 ## Pure-Blood GLB 2.0 Authoring (`gota.gltf.GlbWriter`, `caps: []`)
 
-Never hand-roll glTF JSON, binary GLB chunk serialization, or PNG codecs in Blood. Use `gota.gltf.GlbWriter` (`pkg/gltf/writer.blood`, `caps: []`), which writes spec-compliant `.glb` files supporting `COLOR_0` vertex colors (linear space; `color_components: 3` or `4`), `TANGENT` (`compute_tangents`), full PBR texture slots (`base_color_texture`, `normal_texture`/`normal_scale`, `metallic_roughness_texture`, `occlusion_texture`/`occlusion_strength`, `emissive_texture`), `material_flags` (`extras.gota_material_flags`), `emissive_factor` + `emissive_strength` (`KHR_materials_emissive_strength`), `AlphaMode.Opaque` / `.Mask` / `.Blend`, `double_sided`, `SamplerSpec` (`WRAP_*`/`FILTER_*`, `add_sampler`, `add_png_texture_with_sampler`), embedded PNG textures (`add_png_texture` paired with pure `caps: []` `gota.gltf.encode_rgba_png` / `decode_rgba_png`), hierarchical nodes, skeletal skins (`add_skin`, validating parent-before-child topological joint order), and TRS animation clips (`add_animation` + `add_anim_channel` with `AnimPath.Translation` / `.Rotation` / `.Scale` and `AnimInterpolation.Linear` / `.Step`):
+Never hand-roll glTF JSON, binary GLB chunk serialization, or PNG codecs in Blood. Use `gota.gltf.GlbWriter` (`pkg/gltf/writer.blood`, `caps: []`), which writes spec-compliant `.glb` files supporting `COLOR_0` vertex colors (linear space; `color_components: 3` or `4`), `TANGENT` (`compute_tangents`), full PBR texture slots (`base_color_texture`, `normal_texture`/`normal_scale`, `metallic_roughness_texture`, `occlusion_texture`/`occlusion_strength`, `emissive_texture`), `material_flags` (`extras.gotaMaterialFlags`), `emissive_factor` + `emissive_strength` (`KHR_materials_emissive_strength`), `AlphaMode.Opaque` / `.Mask` / `.Blend`, `double_sided`, `SamplerSpec` (`WRAP_*`/`FILTER_*`, `add_sampler`, `add_png_texture_with_sampler`), embedded PNG textures (`add_png_texture` paired with pure `caps: []` `gota.gltf.{encode_rgba_png, decode_rgba_png, fix_alpha_edges_rgba_ex, derive_normal_map_sobel, pack_orm_map, resize_rgba_bilinear}`), hierarchical nodes, skeletal skins (`add_skin`, validating parent-before-child topological joint order), and TRS animation clips (`add_animation` + `add_anim_channel` with `AnimPath.Translation` / `.Rotation` / `.Scale` and `AnimInterpolation.Linear` / `.Step`). Call `w.finish_glb_checked()?` to fail loudly on empty zero-primitive meshes or nodes instead of emitting empty geometry:
 
 ```blood
 let w = gota.gltf.GlbWriter.new()
@@ -19,7 +19,7 @@ let prim = gota.gltf.PrimitiveData.new(mat_idx.to_i32())
 let mesh_idx = w.add_mesh("wall")
 w.add_primitive(mesh_idx, prim)?
 let _ = w.add_node(gota.gltf.NodeSpec { name: "wall", mesh: mesh_idx.to_i32() })?
-let glb_bytes = w.finish_glb()
+let glb_bytes = w.finish_glb_checked()?
 ```
 
 Output bytes round-trip cleanly through `gota.gltf.parse_glb`, `gota.rig`, `gota.glb_tools`, `web/glb.js`, and `Renderer3D`.
@@ -27,6 +27,15 @@ Output bytes round-trip cleanly through `gota.gltf.parse_glb`, `gota.rig`, `gota
 ## `gota.glb_tools` CLI Recipes
 
 Every `gota.glb_tools` command writes atomically with `0644` permissions so static web servers serve generated assets without manual `chmod`. Always run `blood run gota.glb_tools.main -- ...` from a `gota` checkout and pass paths to your external game files. Running it inside a game workspace fails with `expected exactly one build entry` because `gota.glb_tools` lives in the `gota` workspace.
+
+### 0. Asset Inspection (`info`)
+
+Inspect any `.glb` or `.grig` file for node/mesh/primitive/triangle counts, `TANGENT`/`SKIN` flags, world-space bounds, embedded clips, materials (`alphaMode`, `doubleSided`, `gotaMaterialFlags`), embedded images, and warnings (empty meshes, empty-mesh nodes, non-finite bounds):
+
+```bash
+blood run gota.glb_tools.main -- info web/assets/hero.glb
+blood run gota.glb_tools.main -- info web/assets/hero.grig
+```
 
 ### 1. Collision Extraction (`collision` + `.gcol`)
 
@@ -46,7 +55,7 @@ Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of textu
 blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
-`gen-manifest` honors explicit `"id"` (`0..127`) entries, rejects duplicate IDs or duplicate generated constants, resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order. It also scans the web root `shaders/` directory (or `--shaders-dir` / `"shaders_dir"` in `assets.json`) for the 6 shader hook filenames and records found hooks under `"shaders"` in `manifest.json` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` loads only active shaders with zero `404` requests.
+`gen-manifest` honors explicit `"id"` (`0..127`) entries and tri-state `"double_sided"` (`false` default, `true`, or `"gltf"` for per-material glTF `doubleSided`), rejects duplicate IDs or duplicate generated constants, resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order. It also scans the web root `shaders/` directory (or `--shaders-dir` / `"shaders_dir"` in `assets.json`) for the 6 shader hook filenames and records found hooks under `"shaders"` in `manifest.json` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` loads only active shaders with zero `404` requests.
 
 ### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
 

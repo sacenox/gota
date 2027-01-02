@@ -2,9 +2,9 @@
 
 Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` and native Linux and Windows 11). Runtime packages under `pkg/*` declare `caps: []` with zero frame-loop heap allocation, while `web/*.js` stays a thin zero-dependency WebGL2, Web Audio, and networking shell.
 
-## Shipped (`v0.1.0` through `v0.12.0`)
+## Shipped (`v0.1.0` through `v0.13.0`)
 
-`v0.12.0` targets Blood `0.0.30` and ships:
+`v0.13.0` targets Blood `0.0.30` and ships:
 
 - 14 pure `caps: []` runtime packages (`math`, `render`, `sprite`, `font`, `ui`, `rig`, `camera`, `audio`, `physics`, `vfx`, `input`, `gltf`, `net`, `nav`), including pure-Blood `GlbWriter`, multi-level 3D NavMesh pathfinding (`0.5 m` min cell) and `NavObstacle` crowd avoidance (`gota.nav`), auto-duration looping clips and `.grig` binaries (`gota.rig`), fail-loud BVH collision sizing (`gota.physics`), additive HDR emissive VFX (`gota.vfx`), checked screen projection and sphere/capsule rays (`gota.math`), pure-Blood PCM16 and mono/stereo IMA-ADPCM (`0x0011`) WAV encoders, physical `KEY_0..KEY_9` and `KEY_CTRL` scancodes, and sub-frame `InputState.pressed_mask` tap latching.
 - 4 standalone runtime-loaded native desktop packages (`window`, `gl`, `audio_out`, `native_host`) covering Linux (Wayland HiDPI, X11, EGL 1.5, GLES 3.0, PipeWire/PulseAudio, ALSA) and Windows 11 (Win32, WGL OpenGL 3.3 Core with automatic GLSL ES 3.00 to 330 Core translation, WASAPI, Winsock2 TCP/UDP, `scripts/build-windows.ps1`), with zero third-party link-time dependencies, custom flag parsing (`parse_host_cli_ext`), and context-preserving `validate_shader_hooks_{2d,3d}`.
@@ -13,7 +13,7 @@ Gota builds a modular 2D and 3D game engine in Blood (`wasm32-unknown-unknown` a
 - Native CLI tools (`font_gen --strict`, `glb_tools` pivots/manifests/shader-discovery/part-bitmasks/textures/collision/rig/nav, `sfx_qa` multi-codec + `--loop`), browser IMA-ADPCM decoding (`web/audio.js`), dual-target workspace scaffolding (`scripts/new-project.sh`), vendor sync (`sync-web.sh`, `sync-native.sh`), and screenshot/profiling scripts (`shots.sh --dir/--port/--query`, `bench.sh`).
 - Runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `native_triangle`, `native_2d`, `native_3d`) and five live showcase games shipping across Web, Linux, and Windows 11: Fibrin, Hemorush, Shudama, Yendor, and Droplets.
 
-See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.12.0`.
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across `v0.1.0` through `v0.13.0`.
 
 ## Upcoming Rendering & Scale Milestones
 

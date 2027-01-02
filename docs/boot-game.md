@@ -32,6 +32,7 @@ const api = await bootGame({
   net: null,
   assetOptions: null,
   onInit: null,
+  onRig: null,
   onProgress: null,
   onFrame: null,
   persistence: null,
@@ -46,9 +47,9 @@ const api = await bootGame({
 | :--- | :--- | :--- |
 | `wasmUrl` | *(required)* | URL of the compiled Blood `.wasm` module |
 | `ffiPrefix` | `'game'` | Prefix for exported WASM symbols (`${ffiPrefix}_init`, `${ffiPrefix}_step`, etc.) |
-| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided? }` GLB entries, or an object `{ assets: [...], shaders?: [...] }` produced by `glb_tools gen-manifest`, loaded via `web/glb.js` |
+| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided?, rig? }` GLB entries, or an object `{ assets: [...], rigs?: [{ id, path }], shaders?: [...] }` produced by `glb_tools gen-manifest`, loaded via `web/glb.js` (`loadGlb` and `loadGrig`) |
 | `fontUrl` | `null` | R8 SDF font atlas PNG bound to `texId = 0` |
-| `textures` | `null` | Array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or `{ [id]: url \| config }` for `texId = 1..31` |
+| `textures` | `null` | Array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or `{ [id]: url \| config }` for `texId = 1..31`. `wrap` defaults to `'clamp'` (`CLAMP_TO_EDGE`); set `wrap: 'repeat'` explicitly for tiling terrain, road, or ocean textures |
 | `audioCues` | `[]` | 1-indexed array of WAV/audio URLs (`audioCues[0] = null`; cue ID `1` maps to `audioCues[1]`) |
 | `audioOptions` | `{}` | Forwarded to `createAudioShell`: `{ masterGain?: number, debounceMs?: number, autoPreload?: boolean }` |
 | `shaders` | `{}` | Map of inline GLSL ES 3.00 snippets or `.glsl` file URLs accepting either canonical snake_case (`world_custom`, `glb_pre_sample`, `glb_custom`, `post_pbr`, `post_process`, `sprite2d_custom`) or camelCase (`worldCustomFs`, `glbPreSampleFs`, `glbCustomFs`, `postPbrHook`, `postProcessFs`, `sprite2dCustomFs`) keys; fetches only declared URLs with zero `404` requests. See [docs/shaders.md](shaders.md) |
@@ -61,12 +62,13 @@ const api = await bootGame({
 | `net` | `null` | Optional `web/net.js` config (`{ mode: 'broadcast' \| 'webrtc' \| 'ws', signalingUrl?, relayUrl?, iceServers?, onInviteOverlay? }`) bridging `NetInbox`/`NetOutbox` when net exports exist; pass `false` to disable. See [docs/api-net.md](api-net.md) |
 | `assetOptions` | `null` | Optional `(manifestEntry) => { doubleSided: 'gltf' \| true \| false }` passed to `loadGlb` |
 | `onInit` | `null` | Callback `({ blood, statePtr, canvas })` invoked immediately after `${ffiPrefix}_init` and `persistence.load` |
+| `onRig` | `null` | Optional callback `({ id, path, bytes })` invoked for each `.grig` binary declared in `manifest.rigs` or `entry.rig` after `loadGrig` validates header length (`>= 16`), `GRIG` magic, and version `1` |
 | `onProgress` | `null` | Optional callback `({ stage, loaded, total, bytesLoaded, bytesTotal, ratio, label })` firing monotonically across `'wasm'`, `'shaders'`, `'font'`, `'assets'`, `'audio'`, and `'ready'` (`ratio` clamped to `[0, 1]`, ending at `1`) using streaming `response.body.getReader()` byte counts when available |
 | `onFrame` | `null` | Callback `({ dt, blood, statePtr, gpu, audio, canvas })` invoked after each GPU frame execution |
 | `persistence` | `null` | `{ load?(blood, statePtr), isDirty?(blood, statePtr) => bool, save?(blood, statePtr) }` |
 | `debugHooks` | `null` | `({ blood, statePtr, gpu, audio, canvas }) => object` merged onto `window[globalName]` |
 | `canvasId` / `problemId` | `'view'` / `'problem'` | DOM element IDs for the WebGL2 `<canvas>` and error alert element |
-| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, qa, audioStats(), key, scancode, look, gamepad, pointer, requestPointerLock }` (`audioStats()` runs as a function, not a property) |
+| `globalName` | `'__gota'` | Global window handle exposing `{ ready, assetsLoaded, texturesLoaded, rigsLoaded, qa, audioStats(), key, char, scancode, look, gamepad, pointer, requestPointerLock }` (`audioStats()` runs as a function, not a property) |
 
 ## WASM FFI Exports
 
@@ -81,6 +83,7 @@ const api = await bootGame({
 
 - `${ffiPrefix}_reset_gpu_uploads(state_ptr)`: called automatically after `webglcontextrestored` so Blood re-uploads procedural meshes on the next frame.
 - `${ffiPrefix}_input_key(state_ptr, key_code, mods, down, repeat)`: printable ASCII (`32..126`) + arrows (`256..259`), Enter (`260`), Escape (`261`), Tab (`262`), Backspace (`263`).
+- `${ffiPrefix}_input_char(state_ptr, ascii_code, down)`: printable ASCII (`32..126`) non-repeat press (`down = 1`) and release (`down = 0`) forwarding into `InputState.on_ascii_key(ascii_code, down != 0)`; tracks held chars by physical `e.code` so shifted punctuation releases cleanly even if Shift releases first, and clears all held chars on `window.blur`.
 - `${ffiPrefix}_input_scancode(state_ptr, mask, down)`: physical `e.code` bitmask matching `gota.input.KEY_*` (including `ControlLeft`/`ControlRight` mapped to `KEY_CTRL = 1 << 27`); `window.blur` clears all bits (`0xffffffff, 0`). `ControlLeft`/`ControlRight` always forward to `fnInputScancode`; while Pointer Lock holds the canvas, Ctrl+game keys forward and call `preventDefault()` while preserving DevTools (`Ctrl+Shift+I/J/C/K`), and when unlocked, browser shortcuts (`Ctrl+R/L/T/W/N/I/J/K/P/F/H/U`) pass through to the browser.
 - `${ffiPrefix}_input_pointer(state_ptr, kind, x, y, button, wheel)`: `kind`: `1` move, `2` down, `3` up, `4` wheel; coordinates match framebuffer pixels (`canvas.width x canvas.height`).
 - `${ffiPrefix}_input_look(state_ptr, dx, dy)`: raw `movementX`/`movementY` deltas while Pointer Lock stays active.
