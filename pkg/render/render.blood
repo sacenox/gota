@@ -42,6 +42,14 @@ pub const CMD_DRAW_CACHED_INSTANCES: u32 = 37
 pub const CMD_MSAA: u32 = 38
 pub const CMD_SKYBOX_EXT: u32 = 39
 pub const CMD_WORLD_MATERIAL: u32 = 40
+pub const CMD_LIGHTING_QUALITY: u32 = 41
+pub const CMD_TERRAIN_SPLAT: u32 = 42
+pub const CMD_SPOT_LIGHTS: u32 = 43
+pub const CMD_SPOT_SHADOW_PASS: u32 = 44
+pub const CMD_CONTACT_SHADOWS: u32 = 45
+pub const CMD_SSR: u32 = 46
+pub const CMD_MOTION_BLUR: u32 = 47
+pub const CMD_DRAW_DECALS: u32 = 48
 
 pub const MAX_BONES: u64 = 32
 pub const SKINNED_BONES_PER_POSE: u64 = MAX_BONES
@@ -91,6 +99,21 @@ pub const MAT_FLAG_MATTE: u32 = 1
 pub const MAT_FLAG_FOLIAGE: u32 = 2
 pub const MAT_FLAG_TRANSLUCENT: u32 = 4
 pub const MAT_FLAG_DOUBLE_SIDED: u32 = 8
+pub const MAT_FLAG_TERRAIN_SPLAT: u32 = 16
+
+pub const MAX_SPOT_LIGHTS: u32 = 8
+pub const MAX_SPOT_SHADOWS: u32 = 4
+pub const SPOT_LIGHT_STRIDE: u64 = 16
+pub const SPOT_FLAG_NONE: u32 = 0
+pub const SPOT_CAST_SHADOW: u32 = 1
+pub const SPOT_VOLUMETRIC: u32 = 2
+
+pub const MAX_DECALS: u32 = 128
+pub const DECAL_STRIDE: u64 = 40
+pub const DECAL_FLAG_NONE: u32 = 0
+pub const DECAL_FLAG_MULTIPLY: u32 = 1
+pub const DECAL_FLAG_EMISSIVE: u32 = 2
+pub const DECAL_FLAG_WRITE_WETNESS: u32 = 4
 
 pub const VERT_STRIDE: u64 = 10
 pub const VERT_UV_STRIDE: u64 = 12
@@ -153,6 +176,92 @@ pub const EMPTY_POINT_LIGHT_2D: PointLight2D = PointLight2D {
     g: 0.0
     b: 0.0
     intensity: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct SpotLight {
+    pub pos: gota.math.Vec3
+    pub range: f32
+    pub dir: gota.math.Vec3
+    pub intensity: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub inner_cos: f32
+    pub outer_cos: f32
+    pub vol_density: f32
+    pub vol_anisotropy: f32
+    pub flags: u32
+}
+
+pub const EMPTY_SPOT_LIGHT: SpotLight = SpotLight {
+    pos: gota.math.ZERO
+    range: 12.0
+    dir: gota.math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    intensity: 0.0
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    inner_cos: 0.9063
+    outer_cos: 0.7660
+    vol_density: 0.18
+    vol_anisotropy: 0.65
+    flags: SPOT_FLAG_NONE
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainSplatConfig {
+    pub albedo_tex_ids: [u32; 4]
+    pub normal_tex_ids: [u32; 4]
+    pub uv_scales: [f32; 4]
+    pub roughness: [f32; 4]
+    pub normal_scales: [f32; 4]
+    pub triplanar_ny_start: f32
+    pub triplanar_ny_full: f32
+    pub triplanar_sharpness: f32
+    pub height_blend_contrast: f32
+}
+
+pub const DEFAULT_TERRAIN_SPLAT: TerrainSplatConfig = TerrainSplatConfig {
+    albedo_tex_ids: [0u32, 0u32, 0u32, 0u32]
+    normal_tex_ids: [0u32, 0u32, 0u32, 0u32]
+    uv_scales: [4.0, 6.0, 8.0, 5.0]
+    roughness: [0.55, 0.85, 0.88, 0.90]
+    normal_scales: [0.9, 0.9, 1.2, 0.7]
+    triplanar_ny_start: 0.78
+    triplanar_ny_full: 0.55
+    triplanar_sharpness: 4.0
+    height_blend_contrast: 0.0
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DecalBox {
+    pub model: gota.math.Mat4
+    pub inv_model: gota.math.Mat4
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+    pub tex_id: u32
+    pub roughness: f32
+    pub normal_fade: f32
+    pub flags: u32
+}
+
+pub const EMPTY_DECAL_BOX: DecalBox = DecalBox {
+    model: gota.math.IDENTITY_MAT4
+    inv_model: gota.math.IDENTITY_MAT4
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    a: 1.0
+    tex_id: 0u32
+    roughness: 0.65
+    normal_fade: 0.40
+    flags: DECAL_FLAG_NONE
 }
 
 @repr(C)
@@ -484,6 +593,94 @@ pub fn make_shadow_cascade_views(
     let near_vp = build_snapped_cascade_vp(camera_pos, dir, up, right, cam_up, near_half, depth_range)
     let far_vp = build_snapped_cascade_vp(camera_pos, dir, up, right, cam_up, far_half, depth_range)
     (near_vp, far_vp)
+}
+
+priv fn sanitize_coord(v: f32) -> f32 {
+    if v == v && gota.math.absf(v) <= 1.0e12 { v } else { 0.0 }
+}
+
+priv fn sanitize_angle(rad: f32) -> f32 {
+    if rad == rad && gota.math.absf(rad) <= 1.0e6 { rad } else { 0.0 }
+}
+
+priv fn sanitize_direction(v: gota.math.Vec3, fallback: gota.math.Vec3) -> gota.math.Vec3 {
+    let safe = gota.math.vec3(sanitize_coord(v.x), sanitize_coord(v.y), sanitize_coord(v.z))
+    safe.normalize_or(fallback)
+}
+
+priv fn transpose_mat4(m: gota.math.Mat4) -> gota.math.Mat4 {
+    let src = m.m
+    let out = [0.0f32; 16]
+    for c in 0u64..4u64 {
+        for r in 0u64..4u64 {
+            out[c * 4 + r] = src[r * 4 + c]
+        }
+    }
+    gota.math.Mat4 { m: out }
+}
+
+pub fn make_spot_light_vp(spot: SpotLight, near_plane: f32 = 0.25) -> gota.math.Mat4 {
+    let outer = gota.math.clampf(spot.outer_cos, 0.05, 0.995)
+    let fov_y = gota.math.clampf(2.0 * gota.math.acosf(outer) + 0.04, 0.1, 2.7)
+    let range = gota.math.clampf(spot.range, 0.2, 1.0e5)
+    let near = gota.math.clampf(near_plane, 0.05, range * 0.25)
+    let far = gota.math.maxf(range, near + 0.5)
+    let fallback_dir = gota.math.vec3(0.0, -1.0, 0.0)
+    let dir = sanitize_direction(spot.dir, fallback_dir)
+    let up = if gota.math.absf(dir.y) > 0.96 {
+        gota.math.vec3(0.0, 0.0, 1.0)
+    } else {
+        gota.math.vec3(0.0, 1.0, 0.0)
+    }
+    let eye = gota.math.vec3(
+        sanitize_coord(spot.pos.x),
+        sanitize_coord(spot.pos.y),
+        sanitize_coord(spot.pos.z),
+    )
+    let target = eye.add(dir)
+    let view = gota.math.mat4_look_at(eye, target, up)
+    let proj = gota.math.mat4_perspective(fov_y, 1.0, near, far)
+    gota.math.mat4_mul(proj, view)
+}
+
+pub fn DecalBox.from_trs(
+    pos: gota.math.Vec3,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    size: gota.math.Vec3,
+    tex_id: u32,
+    flags: u32,
+) -> DecalBox {
+    let sx = gota.math.clampf(size.x, 0.01, 1.0e6)
+    let sy = gota.math.clampf(size.y, 0.01, 1.0e6)
+    let sz = gota.math.clampf(size.z, 0.01, 1.0e6)
+    let px = sanitize_coord(pos.x)
+    let py = sanitize_coord(pos.y)
+    let pz = sanitize_coord(pos.z)
+    let ry = gota.math.mat4_rotation_y(sanitize_angle(yaw))
+    let rx = gota.math.mat4_rotation_x(sanitize_angle(pitch))
+    let rz = gota.math.mat4_rotation_z(sanitize_angle(roll))
+    let rot = gota.math.mat4_mul(gota.math.mat4_mul(ry, rx), rz)
+    let t = gota.math.mat4_translation(px, py, pz)
+    let s = gota.math.mat4_scale(sx, sy, sz)
+    let model = gota.math.mat4_mul(gota.math.mat4_mul(t, rot), s)
+    let rot_t = transpose_mat4(rot)
+    let s_inv = gota.math.mat4_scale(1.0 / sx, 1.0 / sy, 1.0 / sz)
+    let t_inv = gota.math.mat4_translation(-px, -py, -pz)
+    let inv_model = gota.math.mat4_mul(gota.math.mat4_mul(s_inv, rot_t), t_inv)
+    DecalBox {
+        model
+        inv_model
+        r: 1.0
+        g: 1.0
+        b: 1.0
+        a: 1.0
+        tex_id
+        roughness: 0.65
+        normal_fade: 0.40
+        flags
+    }
 }
 
 priv fn pose_stride_bones(bones_per_pose: u32) -> u64 {
@@ -1324,6 +1521,255 @@ pub fn CmdWriter.emit_world_material(
     data[w.data_len + 3] = material_flags.to_f32()
     w.data_len += 4
     w.push_cmd1(mut cmd, CMD_WORLD_MATERIAL, off)
+}
+
+pub fn CmdWriter.emit_lighting_quality(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    foliage_sss: f32,
+    sss_distortion: f32 = 0.35,
+    wet_clearcoat_boost: f32 = 0.0,
+    spec_aa_strength: f32 = 1.0,
+) {
+    if w.data_len + 4 > data.len || w.cmd_len + 3 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = gota.math.clampf(foliage_sss, 0.0, 2.0)
+    data[w.data_len + 1] = gota.math.clampf(sss_distortion, 0.0, 1.0)
+    data[w.data_len + 2] = gota.math.clampf(wet_clearcoat_boost, 0.0, 1.0)
+    data[w.data_len + 3] = gota.math.clampf(spec_aa_strength, 0.0, 4.0)
+    w.data_len += 4
+    w.push_cmd1(mut cmd, CMD_LIGHTING_QUALITY, off)
+}
+
+pub fn CmdWriter.emit_terrain_splat(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    cfg: TerrainSplatConfig,
+) {
+    if w.data_len + 16 > data.len || w.cmd_len + 5 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let albedo_packed = (cfg.albedo_tex_ids[0u64] & 0xFFu32)
+        | ((cfg.albedo_tex_ids[1u64] & 0xFFu32) << 8)
+        | ((cfg.albedo_tex_ids[2u64] & 0xFFu32) << 16)
+        | ((cfg.albedo_tex_ids[3u64] & 0xFFu32) << 24)
+    let normal_packed = (cfg.normal_tex_ids[0u64] & 0xFFu32)
+        | ((cfg.normal_tex_ids[1u64] & 0xFFu32) << 8)
+        | ((cfg.normal_tex_ids[2u64] & 0xFFu32) << 16)
+        | ((cfg.normal_tex_ids[3u64] & 0xFFu32) << 24)
+    let off = w.data_len.to_u32()
+    let at = w.data_len
+    for i in 0u64..4u64 {
+        data[at + i] = gota.math.clampf(cfg.uv_scales[i], 0.001, 256.0)
+        data[at + 4 + i] = gota.math.clampf(cfg.roughness[i], 0.08, 1.0)
+        data[at + 8 + i] = gota.math.clampf(cfg.normal_scales[i], 0.0, 4.0)
+    }
+    let ny_start = gota.math.clampf(cfg.triplanar_ny_start, 0.0, 1.0)
+    let ny_full_raw = gota.math.clampf(cfg.triplanar_ny_full, 0.0, 1.0)
+    let ny_full = gota.math.minf(ny_full_raw, gota.math.maxf(ny_start - 0.01, 0.0))
+    data[at + 12] = ny_start
+    data[at + 13] = ny_full
+    data[at + 14] = gota.math.clampf(cfg.triplanar_sharpness, 1.0, 16.0)
+    data[at + 15] = gota.math.clampf(cfg.height_blend_contrast, 0.0, 1.0)
+    w.data_len += 16
+    w.push_cmd3(mut cmd, CMD_TERRAIN_SPLAT, albedo_packed, normal_packed, off)
+}
+
+pub fn CmdWriter.emit_spot_lights(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    lights: [SpotLight],
+    count: u32,
+) {
+    let req = count.to_u64()
+    let max_u64 = MAX_SPOT_LIGHTS.to_u64()
+    if req > max_u64 || req > lights.len {
+        w.overflowed = true
+    }
+    let lim = std.num.min(lights.len, max_u64)
+    let c = std.num.min(req, lim)
+    if w.data_len + c * SPOT_LIGHT_STRIDE > data.len || w.cmd_len + 4 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    for i in 0u64..c {
+        let l = lights[i]
+        let at = w.data_len
+        let range = gota.math.clampf(l.range, 0.01, 1.0e5)
+        let dir = sanitize_direction(l.dir, gota.math.vec3(0.0, -1.0, 0.0))
+        let intensity = gota.math.clampf(l.intensity, 0.0, 1.0e5)
+        let outer = gota.math.clampf(l.outer_cos, 0.05, 0.995)
+        let inner = gota.math.clampf(l.inner_cos, outer, 0.9999)
+        data[at] = sanitize_coord(l.pos.x)
+        data[at + 1] = sanitize_coord(l.pos.y)
+        data[at + 2] = sanitize_coord(l.pos.z)
+        data[at + 3] = range
+        data[at + 4] = dir.x
+        data[at + 5] = dir.y
+        data[at + 6] = dir.z
+        data[at + 7] = intensity
+        data[at + 8] = gota.math.clampf(l.r, 0.0, 1.0)
+        data[at + 9] = gota.math.clampf(l.g, 0.0, 1.0)
+        data[at + 10] = gota.math.clampf(l.b, 0.0, 1.0)
+        data[at + 11] = inner
+        data[at + 12] = outer
+        data[at + 13] = gota.math.clampf(l.vol_density, 0.0, 4.0)
+        data[at + 14] = gota.math.clampf(l.vol_anisotropy, -0.85, 0.85)
+        data[at + 15] = (l.flags & 3u32).to_f32()
+        w.data_len += SPOT_LIGHT_STRIDE
+    }
+    w.push_cmd2(mut cmd, CMD_SPOT_LIGHTS, c.to_u32(), off)
+}
+
+pub fn CmdWriter.emit_spot_shadow_pass(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    slot: u32,
+    spot_vp: gota.math.Mat4,
+    bias: f32 = 0.0018,
+) {
+    if slot >= MAX_SPOT_SHADOWS {
+        w.overflowed = true
+        return
+    }
+    if w.data_len + 20 > data.len || w.cmd_len + 4 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    for i in 0u64..16u64 {
+        data[w.data_len + i] = spot_vp.m[i]
+    }
+    data[w.data_len + 16] = gota.math.clampf(bias, 0.0, 0.1)
+    data[w.data_len + 17] = 0.0
+    data[w.data_len + 18] = 0.0
+    data[w.data_len + 19] = 0.0
+    w.data_len += 20
+    w.push_cmd2(mut cmd, CMD_SPOT_SHADOW_PASS, slot, off)
+}
+
+pub fn CmdWriter.emit_contact_shadows(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    strength: f32 = 0.65,
+    ray_length: f32 = 0.32,
+    thickness: f32 = 0.08,
+    max_dist: f32 = 45.0,
+) {
+    if w.data_len + 4 > data.len || w.cmd_len + 3 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = gota.math.clampf(strength, 0.0, 1.0)
+    data[w.data_len + 1] = gota.math.clampf(ray_length, 0.01, 4.0)
+    data[w.data_len + 2] = gota.math.clampf(thickness, 0.001, 2.0)
+    data[w.data_len + 3] = gota.math.clampf(max_dist, 1.0, 1000.0)
+    w.data_len += 4
+    w.push_cmd1(mut cmd, CMD_CONTACT_SHADOWS, off)
+}
+
+pub fn CmdWriter.emit_ssr(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    strength: f32 = 0.85,
+    max_roughness: f32 = 0.45,
+    max_dist: f32 = 35.0,
+    thickness: f32 = 0.25,
+    border_fade: f32 = 0.12,
+    max_steps: f32 = 24.0,
+    flat_wet_boost: f32 = 0.0,
+) {
+    if w.data_len + 8 > data.len || w.cmd_len + 3 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = gota.math.clampf(strength, 0.0, 1.0)
+    data[w.data_len + 1] = gota.math.clampf(max_roughness, 0.0, 1.0)
+    data[w.data_len + 2] = gota.math.clampf(max_dist, 0.1, 1000.0)
+    data[w.data_len + 3] = gota.math.clampf(thickness, 0.01, 4.0)
+    data[w.data_len + 4] = gota.math.clampf(border_fade, 0.02, 0.5)
+    data[w.data_len + 5] = gota.math.clampf(max_steps, 8.0, 48.0)
+    data[w.data_len + 6] = gota.math.clampf(flat_wet_boost, 0.0, 1.0)
+    data[w.data_len + 7] = 0.0
+    w.data_len += 8
+    w.push_cmd1(mut cmd, CMD_SSR, off)
+}
+
+pub fn CmdWriter.emit_motion_blur(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    strength: f32 = 0.65,
+    max_radius_px: f32 = 20.0,
+    sky_factor: f32 = 0.15,
+    reset: bool = false,
+) {
+    if w.data_len + 4 > data.len || w.cmd_len + 3 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = gota.math.clampf(strength, 0.0, 1.0)
+    data[w.data_len + 1] = gota.math.clampf(max_radius_px, 1.0, 128.0)
+    data[w.data_len + 2] = gota.math.clampf(sky_factor, 0.0, 1.0)
+    data[w.data_len + 3] = if reset { 1.0 } else { 0.0 }
+    w.data_len += 4
+    w.push_cmd1(mut cmd, CMD_MOTION_BLUR, off)
+}
+
+pub fn CmdWriter.emit_draw_decals(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    decals: [DecalBox],
+    count: u32,
+) {
+    let req = count.to_u64()
+    let max_u64 = MAX_DECALS.to_u64()
+    if req > max_u64 || req > decals.len {
+        w.overflowed = true
+    }
+    let lim = std.num.min(decals.len, max_u64)
+    let c = std.num.min(req, lim)
+    if c == 0 {
+        return
+    }
+    if w.data_len + c * DECAL_STRIDE > data.len || w.cmd_len + 4 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    for i in 0u64..c {
+        let d = decals[i]
+        let at = w.data_len
+        for k in 0u64..16u64 {
+            data[at + k] = d.model.m[k]
+            data[at + 16 + k] = d.inv_model.m[k]
+        }
+        data[at + 32] = gota.math.clampf(d.r, 0.0, 1.0)
+        data[at + 33] = gota.math.clampf(d.g, 0.0, 1.0)
+        data[at + 34] = gota.math.clampf(d.b, 0.0, 1.0)
+        data[at + 35] = gota.math.clampf(d.a, 0.0, 1.0)
+        data[at + 36] = (d.tex_id & 0xFFu32).to_f32()
+        data[at + 37] = gota.math.clampf(d.roughness, 0.04, 1.0)
+        data[at + 38] = gota.math.clampf(d.normal_fade, 0.0, 1.0)
+        data[at + 39] = (d.flags & 7u32).to_f32()
+        w.data_len += DECAL_STRIDE
+    }
+    w.push_cmd2(mut cmd, CMD_DRAW_DECALS, c.to_u32(), off)
 }
 
 pub fn CmdWriter.emit_draw_mesh(

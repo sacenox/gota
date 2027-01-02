@@ -929,3 +929,655 @@ test "cmd writer encodes wave 2b wind, extended instances, cached instances, msa
     assert count_base == 1u32 && count_lod == 1u32
     assert base_out[0].tx == 5.0 && lod_out[0].tx == 70.0
 }
+
+@repr(C)
+priv struct EmbeddedSpotArray {
+    pub lights: [SpotLight; 8]
+}
+
+@repr(C)
+priv struct EmbeddedDecalArray {
+    pub decals: [DecalBox; 128]
+}
+
+test "path a wire constants and struct sizes match the specification" {
+    assert CMD_LIGHTING_QUALITY == 41
+    assert CMD_TERRAIN_SPLAT == 42
+    assert CMD_SPOT_LIGHTS == 43
+    assert CMD_SPOT_SHADOW_PASS == 44
+    assert CMD_CONTACT_SHADOWS == 45
+    assert CMD_SSR == 46
+    assert CMD_MOTION_BLUR == 47
+    assert CMD_DRAW_DECALS == 48
+    assert MAT_FLAG_TERRAIN_SPLAT == 16
+    assert MAX_SPOT_LIGHTS == 8
+    assert MAX_SPOT_SHADOWS == 4
+    assert SPOT_LIGHT_STRIDE == 16
+    assert SPOT_FLAG_NONE == 0
+    assert SPOT_CAST_SHADOW == 1
+    assert SPOT_VOLUMETRIC == 2
+    assert MAX_DECALS == 128
+    assert DECAL_STRIDE == 40
+    assert DECAL_FLAG_NONE == 0
+    assert DECAL_FLAG_MULTIPLY == 1
+    assert DECAL_FLAG_EMISSIVE == 2
+    assert DECAL_FLAG_WRITE_WETNESS == 4
+
+    let _spots = EmbeddedSpotArray { lights: [EMPTY_SPOT_LIGHT; 8] }
+    let _decals = EmbeddedDecalArray { decals: [EMPTY_DECAL_BOX; 128] }
+    assert std.mem.size_of<SpotLight>() == SPOT_LIGHT_STRIDE * 4
+    assert std.mem.size_of<DecalBox>() == DECAL_STRIDE * 4
+    assert std.mem.size_of<TerrainSplatConfig>() == 96
+    assert std.mem.size_of<EmbeddedSpotArray>() == 8 * 64
+    assert std.mem.size_of<EmbeddedDecalArray>() == 128 * 160
+
+    assert EMPTY_SPOT_LIGHT.range == 12.0
+    assert EMPTY_SPOT_LIGHT.dir.y == -1.0
+    assert EMPTY_SPOT_LIGHT.inner_cos == 0.9063
+    assert EMPTY_SPOT_LIGHT.outer_cos == 0.7660
+    assert EMPTY_SPOT_LIGHT.vol_density == 0.18
+    assert EMPTY_SPOT_LIGHT.vol_anisotropy == 0.65
+    assert EMPTY_SPOT_LIGHT.flags == SPOT_FLAG_NONE
+
+    assert DEFAULT_TERRAIN_SPLAT.uv_scales[0u64] == 4.0
+    assert DEFAULT_TERRAIN_SPLAT.uv_scales[1u64] == 6.0
+    assert DEFAULT_TERRAIN_SPLAT.uv_scales[2u64] == 8.0
+    assert DEFAULT_TERRAIN_SPLAT.uv_scales[3u64] == 5.0
+    assert DEFAULT_TERRAIN_SPLAT.roughness[0u64] == 0.55
+    assert DEFAULT_TERRAIN_SPLAT.roughness[3u64] == 0.90
+    assert DEFAULT_TERRAIN_SPLAT.normal_scales[2u64] == 1.2
+    assert DEFAULT_TERRAIN_SPLAT.triplanar_ny_start == 0.78
+    assert DEFAULT_TERRAIN_SPLAT.triplanar_ny_full == 0.55
+    assert DEFAULT_TERRAIN_SPLAT.triplanar_sharpness == 4.0
+    assert DEFAULT_TERRAIN_SPLAT.height_blend_contrast == 0.0
+
+    assert EMPTY_DECAL_BOX.roughness == 0.65
+    assert EMPTY_DECAL_BOX.normal_fade == 0.40
+    assert EMPTY_DECAL_BOX.flags == DECAL_FLAG_NONE
+}
+
+test "emit_lighting_quality encodes defaults, clamps bad inputs, and guards overflow" {
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 32]
+    let w = CmdWriter.new()
+    w.emit_lighting_quality(mut cmd, mut data, 0.72)
+    assert !w.overflowed
+    assert w.cmd_len == 3 && w.data_len == 4
+    assert cmd[0] == CMD_LIGHTING_QUALITY && cmd[1] == 1 && cmd[2] == 0
+    assert data[0] == 0.72 && data[1] == 0.35 && data[2] == 0.0 && data[3] == 1.0
+
+    let off2 = w.data_len
+    w.emit_lighting_quality(mut cmd, mut data, 9.0, -2.0, 4.0, -3.0)
+    assert cmd[3] == CMD_LIGHTING_QUALITY && cmd[5] == off2.to_u32()
+    assert data[4] == 2.0 && data[5] == 0.0 && data[6] == 1.0 && data[7] == 0.0
+
+    let z = 0.0f32
+    let nan = z / z
+    w.emit_lighting_quality(mut cmd, mut data, nan, nan, nan, nan)
+    assert data[8] == 0.0 && data[9] == 0.0 && data[10] == 0.0 && data[11] == 0.0
+
+    let tiny_cmd = [0u32; 2]
+    let ok_data = [0.0f32; 8]
+    let wc = CmdWriter.new()
+    wc.emit_lighting_quality(mut tiny_cmd, mut ok_data, 0.5)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+
+    let ok_cmd = [0u32; 8]
+    let tiny_data = [0.0f32; 3]
+    let wd = CmdWriter.new()
+    wd.emit_lighting_quality(mut ok_cmd, mut tiny_data, 0.5)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+}
+
+test "emit_terrain_splat packs texture ids and clamps terrain parameters" {
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 64]
+    let w = CmdWriter.new()
+    let cfg = DEFAULT_TERRAIN_SPLAT
+    cfg.albedo_tex_ids = [1u32, 2u32, 3u32, 4u32]
+    cfg.normal_tex_ids = [5u32, 6u32, 7u32, 8u32]
+    cfg.uv_scales = [1.0, 2.0, 3.0, 4.0]
+    cfg.roughness = [0.55, 0.85, 0.88, 0.90]
+    cfg.normal_scales = [0.9, 0.9, 1.2, 0.7]
+    w.emit_terrain_splat(mut cmd, mut data, cfg)
+    assert !w.overflowed
+    assert w.cmd_len == 5 && w.data_len == 16
+    assert cmd[0] == CMD_TERRAIN_SPLAT && cmd[1] == 3
+    assert cmd[2] == (1u32 | (2u32 << 8) | (3u32 << 16) | (4u32 << 24))
+    assert cmd[3] == (5u32 | (6u32 << 8) | (7u32 << 16) | (8u32 << 24))
+    assert cmd[4] == 0
+    assert data[0] == 1.0 && data[3] == 4.0
+    assert data[4] == 0.55 && data[7] == 0.90
+    assert data[8] == 0.9 && data[10] == 1.2 && data[11] == 0.7
+    assert data[12] == 0.78 && data[13] == 0.55
+    assert data[14] == 4.0 && data[15] == 0.0
+
+    let z = 0.0f32
+    let nan = z / z
+    let bad = DEFAULT_TERRAIN_SPLAT
+    bad.albedo_tex_ids = [255u32, 300u32, 0u32, 17u32]
+    bad.normal_tex_ids = [9u32, 9u32, 9u32, 9u32]
+    bad.uv_scales = [0.0, -5.0, nan, 1000.0]
+    bad.roughness = [-1.0, 0.0, 2.0, nan]
+    bad.normal_scales = [-1.0, 0.0, 2.0, 100.0]
+    bad.triplanar_ny_start = 2.0
+    bad.triplanar_ny_full = 2.0
+    bad.triplanar_sharpness = 0.0
+    bad.height_blend_contrast = -1.0
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_terrain_splat(mut cmd, mut data, bad)
+    assert cmd[pre] == CMD_TERRAIN_SPLAT && cmd[pre + 1] == 3
+    assert cmd[pre + 2] == (255u32 | (44u32 << 8) | (0u32 << 16) | (17u32 << 24))
+    assert data[off] == 0.001 && data[off + 1] == 0.001
+    assert data[off + 2] == 0.001 && data[off + 3] == 256.0
+    assert data[off + 4] == 0.08 && data[off + 5] == 0.08
+    assert data[off + 6] == 1.0 && data[off + 7] == 0.08
+    assert data[off + 8] == 0.0 && data[off + 9] == 0.0
+    assert data[off + 10] == 2.0 && data[off + 11] == 4.0
+    assert data[off + 12] == 1.0 && data[off + 13] == 0.99
+    assert data[off + 14] == 1.0 && data[off + 15] == 0.0
+
+    let low = DEFAULT_TERRAIN_SPLAT
+    low.triplanar_ny_start = 0.0
+    low.triplanar_ny_full = 0.5
+    low.triplanar_sharpness = 99.0
+    low.height_blend_contrast = 9.0
+    let off2 = w.data_len
+    w.emit_terrain_splat(mut cmd, mut data, low)
+    assert data[off2 + 12] == 0.0 && data[off2 + 13] == 0.0
+    assert data[off2 + 14] == 16.0 && data[off2 + 15] == 1.0
+
+    let tiny_data = [0.0f32; 15]
+    let wd = CmdWriter.new()
+    wd.emit_terrain_splat(mut cmd, mut tiny_data, cfg)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+
+    let tiny_cmd = [0u32; 4]
+    let wc = CmdWriter.new()
+    wc.emit_terrain_splat(mut tiny_cmd, mut data, cfg)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+}
+
+test "emit_spot_lights encodes layout, caps at eight, clamps values, and guards overflow" {
+    let lights = [EMPTY_SPOT_LIGHT; 10]
+    for i in 0u64..10u64 {
+        lights[i] = SpotLight {
+            pos: gota.math.vec3(i.to_f32(), 2.0, -3.0)
+            range: 12.0 + i.to_f32()
+            dir: gota.math.vec3(0.0, -5.0, 0.0)
+            intensity: 3.5
+            r: 0.9
+            g: 0.8
+            b: 0.7
+            inner_cos: 0.9063
+            outer_cos: 0.7660
+            vol_density: 0.18
+            vol_anisotropy: 0.65
+            flags: SPOT_CAST_SHADOW | SPOT_VOLUMETRIC | 8u32
+        }
+    }
+    lights[0].dir = gota.math.vec3(0.0, -5.0, 0.0)
+    lights[0].inner_cos = 0.2
+    lights[0].outer_cos = 0.5
+    lights[0].range = -1.0
+    lights[0].intensity = -2.0
+    lights[0].r = 2.0
+    lights[0].vol_density = 9.0
+    lights[0].vol_anisotropy = -3.0
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 512]
+    let w = CmdWriter.new()
+    w.emit_spot_lights(mut cmd, mut data, lights, 10)
+    assert w.overflowed
+    assert w.cmd_len == 4 && w.data_len == 8 * SPOT_LIGHT_STRIDE
+    assert cmd[0] == CMD_SPOT_LIGHTS && cmd[1] == 2
+    assert cmd[2] == MAX_SPOT_LIGHTS && cmd[3] == 0
+    assert data[0] == 0.0 && data[1] == 2.0 && data[2] == -3.0
+    assert data[3] == 0.01
+    assert gota.math.absf(data[4]) < 0.0001 && data[5] == -1.0 && gota.math.absf(data[6]) < 0.0001
+    assert data[7] == 0.0
+    assert data[8] == 1.0 && data[9] == 0.8 && data[10] == 0.7
+    assert data[11] == 0.5 && data[12] == 0.5
+    assert data[13] == 4.0 && data[14] == -0.85 && data[15] == 3.0
+    let second = SPOT_LIGHT_STRIDE
+    assert data[second] == 1.0 && data[second + 3] == 13.0
+    assert data[second + 7] == 3.5 && data[second + 11] == 0.9063 && data[second + 12] == 0.7660
+
+    let z = 0.0f32
+    let nan = z / z
+    let bad = EMPTY_SPOT_LIGHT
+    bad.pos = gota.math.vec3(nan, nan, nan)
+    bad.dir = gota.math.vec3(nan, nan, nan)
+    bad.range = nan
+    bad.intensity = nan
+    bad.inner_cos = nan
+    bad.outer_cos = nan
+    bad.vol_density = nan
+    bad.vol_anisotropy = nan
+    bad.r = nan
+    bad.flags = 0xffffffffu32
+    let bad_arr = [bad]
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_spot_lights(mut cmd, mut data, bad_arr, 1)
+    assert cmd[pre] == CMD_SPOT_LIGHTS && cmd[pre + 1] == 2 && cmd[pre + 2] == 1
+    assert cmd[pre + 3] == off.to_u32()
+    assert data[off] == 0.0 && data[off + 1] == 0.0 && data[off + 2] == 0.0
+    assert data[off + 3] == 0.01 && data[off + 5] == -1.0
+    assert data[off + 7] == 0.0 && data[off + 8] == 0.0
+    assert data[off + 11] == 0.05 && data[off + 12] == 0.05
+    assert data[off + 13] == 0.0 && data[off + 14] == -0.85 && data[off + 15] == 3.0
+
+    let zero_cmd = [0u32; 8]
+    let zero_data = [0.0f32; 8]
+    let wz = CmdWriter.new()
+    wz.emit_spot_lights(mut zero_cmd, mut zero_data, [EMPTY_SPOT_LIGHT], 0)
+    assert !wz.overflowed
+    assert wz.cmd_len == 4 && wz.data_len == 0
+    assert zero_cmd[0] == CMD_SPOT_LIGHTS && zero_cmd[1] == 2 && zero_cmd[2] == 0 && zero_cmd[3] == 0
+
+    let one_arr = [EMPTY_SPOT_LIGHT]
+    let ok_cmd = [0u32; 16]
+    let ok_data = [0.0f32; 64]
+    let w_short = CmdWriter.new()
+    w_short.emit_spot_lights(mut ok_cmd, mut ok_data, one_arr, 2)
+    assert w_short.overflowed && w_short.cmd_len == 4 && ok_cmd[2] == 1
+
+    let tiny_data = [0.0f32; 15]
+    let wd = CmdWriter.new()
+    wd.emit_spot_lights(mut ok_cmd, mut tiny_data, one_arr, 1)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+
+    let tiny_cmd = [0u32; 3]
+    let wc = CmdWriter.new()
+    wc.emit_spot_lights(mut tiny_cmd, mut ok_data, one_arr, 1)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+}
+
+test "emit_spot_shadow_pass encodes slot matrix and bias with bounds and overflow guards" {
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 128]
+    let w = CmdWriter.new()
+    let spot = EMPTY_SPOT_LIGHT
+    spot.pos = gota.math.vec3(2.0, 3.0, 4.0)
+    spot.range = 18.0
+    spot.dir = gota.math.vec3(0.0, -1.0, 0.0)
+    let vp = make_spot_light_vp(spot)
+    w.emit_spot_shadow_pass(mut cmd, mut data, 2, vp)
+    assert !w.overflowed
+    assert w.cmd_len == 4 && w.data_len == 20
+    assert cmd[0] == CMD_SPOT_SHADOW_PASS && cmd[1] == 2
+    assert cmd[2] == 2 && cmd[3] == 0
+    for i in 0u64..16u64 {
+        assert data[i] == vp.m[i]
+    }
+    assert data[16] == 0.0018 && data[17] == 0.0 && data[18] == 0.0 && data[19] == 0.0
+
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_spot_shadow_pass(mut cmd, mut data, 3, gota.math.IDENTITY_MAT4, 5.0)
+    assert cmd[pre] == CMD_SPOT_SHADOW_PASS && cmd[pre + 2] == 3 && cmd[pre + 3] == off.to_u32()
+    assert data[off + 16] == 0.1
+
+    let off2 = w.data_len
+    w.emit_spot_shadow_pass(mut cmd, mut data, 0, gota.math.IDENTITY_MAT4, -5.0)
+    assert data[off2 + 16] == 0.0
+
+    let bad_cmd = [0u32; 8]
+    let bad_data = [0.0f32; 64]
+    let wbad = CmdWriter.new()
+    wbad.emit_spot_shadow_pass(mut bad_cmd, mut bad_data, 4, vp)
+    assert wbad.overflowed && wbad.cmd_len == 0 && wbad.data_len == 0
+
+    let tiny_data = [0.0f32; 19]
+    let wd = CmdWriter.new()
+    wd.emit_spot_shadow_pass(mut bad_cmd, mut tiny_data, 0, vp)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+
+    let tiny_cmd = [0u32; 3]
+    let wc = CmdWriter.new()
+    wc.emit_spot_shadow_pass(mut tiny_cmd, mut bad_data, 0, vp)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+}
+
+test "emit_contact_shadows encodes defaults, clamps all parameters, and guards overflow" {
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 32]
+    let w = CmdWriter.new()
+    w.emit_contact_shadows(mut cmd, mut data)
+    assert !w.overflowed
+    assert w.cmd_len == 3 && w.data_len == 4
+    assert cmd[0] == CMD_CONTACT_SHADOWS && cmd[1] == 1 && cmd[2] == 0
+    assert data[0] == 0.65 && data[1] == 0.32 && data[2] == 0.08 && data[3] == 45.0
+
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_contact_shadows(mut cmd, mut data, 9.0, 99.0, 99.0, 1.0e9)
+    assert cmd[pre] == CMD_CONTACT_SHADOWS && cmd[pre + 2] == off.to_u32()
+    assert data[off] == 1.0 && data[off + 1] == 4.0 && data[off + 2] == 2.0 && data[off + 3] == 1000.0
+
+    let off2 = w.data_len
+    w.emit_contact_shadows(mut cmd, mut data, -1.0, -1.0, 0.0, 0.0)
+    assert data[off2] == 0.0 && data[off2 + 1] == 0.01 && data[off2 + 2] == 0.001 && data[off2 + 3] == 1.0
+
+    let z = 0.0f32
+    let nan = z / z
+    let off3 = w.data_len
+    w.emit_contact_shadows(mut cmd, mut data, nan, nan, nan, nan)
+    assert data[off3] == 0.0 && data[off3 + 1] == 0.01 && data[off3 + 2] == 0.001 && data[off3 + 3] == 1.0
+
+    let tiny_cmd = [0u32; 2]
+    let ok_data = [0.0f32; 8]
+    let wc = CmdWriter.new()
+    wc.emit_contact_shadows(mut tiny_cmd, mut ok_data)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+
+    let ok_cmd = [0u32; 8]
+    let tiny_data = [0.0f32; 3]
+    let wd = CmdWriter.new()
+    wd.emit_contact_shadows(mut ok_cmd, mut tiny_data)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+}
+
+test "emit_ssr encodes defaults, clamps steps and parameters, and guards overflow" {
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 64]
+    let w = CmdWriter.new()
+    w.emit_ssr(mut cmd, mut data)
+    assert !w.overflowed
+    assert w.cmd_len == 3 && w.data_len == 8
+    assert cmd[0] == CMD_SSR && cmd[1] == 1 && cmd[2] == 0
+    assert data[0] == 0.85 && data[1] == 0.45 && data[2] == 35.0 && data[3] == 0.25
+    assert data[4] == 0.12 && data[5] == 24.0 && data[6] == 0.0 && data[7] == 0.0
+
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_ssr(mut cmd, mut data, 9.0, 2.0, 0.0, 0.0, -1.0, 100.0, 2.0)
+    assert cmd[pre] == CMD_SSR && cmd[pre + 2] == off.to_u32()
+    assert data[off] == 1.0 && data[off + 1] == 1.0 && data[off + 2] == 0.1 && data[off + 3] == 0.01
+    assert data[off + 4] == 0.02 && data[off + 5] == 48.0 && data[off + 6] == 1.0 && data[off + 7] == 0.0
+
+    let off2 = w.data_len
+    w.emit_ssr(mut cmd, mut data, -1.0, -1.0, -1.0, -1.0, 0.0, 1.0, -1.0)
+    assert data[off2] == 0.0 && data[off2 + 1] == 0.0 && data[off2 + 2] == 0.1 && data[off2 + 3] == 0.01
+    assert data[off2 + 4] == 0.02 && data[off2 + 5] == 8.0 && data[off2 + 6] == 0.0
+
+    let z = 0.0f32
+    let nan = z / z
+    let off3 = w.data_len
+    w.emit_ssr(mut cmd, mut data, nan, nan, nan, nan, nan, nan, nan)
+    assert data[off3] == 0.0 && data[off3 + 1] == 0.0 && data[off3 + 2] == 0.1 && data[off3 + 3] == 0.01
+    assert data[off3 + 4] == 0.02 && data[off3 + 5] == 8.0 && data[off3 + 6] == 0.0
+
+    let tiny_cmd = [0u32; 2]
+    let ok_data = [0.0f32; 16]
+    let wc = CmdWriter.new()
+    wc.emit_ssr(mut tiny_cmd, mut ok_data)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+
+    let ok_cmd = [0u32; 8]
+    let tiny_data = [0.0f32; 7]
+    let wd = CmdWriter.new()
+    wd.emit_ssr(mut ok_cmd, mut tiny_data)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+}
+
+test "emit_motion_blur encodes defaults, reset flag, clamps parameters, and guards overflow" {
+    let cmd = [0u32; 16]
+    let data = [0.0f32; 32]
+    let w = CmdWriter.new()
+    w.emit_motion_blur(mut cmd, mut data)
+    assert !w.overflowed
+    assert w.cmd_len == 3 && w.data_len == 4
+    assert cmd[0] == CMD_MOTION_BLUR && cmd[1] == 1 && cmd[2] == 0
+    assert data[0] == 0.65 && data[1] == 20.0 && data[2] == 0.15 && data[3] == 0.0
+
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_motion_blur(mut cmd, mut data, 9.0, 999.0, 9.0, true)
+    assert cmd[pre] == CMD_MOTION_BLUR && cmd[pre + 2] == off.to_u32()
+    assert data[off] == 1.0 && data[off + 1] == 128.0 && data[off + 2] == 1.0 && data[off + 3] == 1.0
+
+    let off2 = w.data_len
+    w.emit_motion_blur(mut cmd, mut data, -1.0, 0.0, -1.0, false)
+    assert data[off2] == 0.0 && data[off2 + 1] == 1.0 && data[off2 + 2] == 0.0 && data[off2 + 3] == 0.0
+
+    let z = 0.0f32
+    let nan = z / z
+    let off3 = w.data_len
+    w.emit_motion_blur(mut cmd, mut data, nan, nan, nan, false)
+    assert data[off3] == 0.0 && data[off3 + 1] == 1.0 && data[off3 + 2] == 0.0 && data[off3 + 3] == 0.0
+
+    let tiny_cmd = [0u32; 2]
+    let ok_data = [0.0f32; 8]
+    let wc = CmdWriter.new()
+    wc.emit_motion_blur(mut tiny_cmd, mut ok_data)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+
+    let ok_cmd = [0u32; 8]
+    let tiny_data = [0.0f32; 3]
+    let wd = CmdWriter.new()
+    wd.emit_motion_blur(mut ok_cmd, mut tiny_data)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+}
+
+test "emit_draw_decals encodes layout, caps at 128, clamps params, and guards overflow" {
+    let decal = DecalBox.from_trs(
+        gota.math.vec3(1.0, 2.0, 3.0),
+        0.4, 0.2, -0.1,
+        gota.math.vec3(2.0, 0.5, 4.0),
+        5,
+        DECAL_FLAG_MULTIPLY | DECAL_FLAG_WRITE_WETNESS,
+    )
+    decal.r = 2.0
+    decal.g = 0.8
+    decal.b = -1.0
+    decal.a = 0.75
+    decal.roughness = 0.0
+    decal.normal_fade = 2.0
+    decal.tex_id = 300
+    decal.flags = DECAL_FLAG_MULTIPLY | DECAL_FLAG_EMISSIVE | 8u32
+
+    let cmd = [0u32; 32]
+    let data = [0.0f32; 512]
+    let w = CmdWriter.new()
+    let one = [decal]
+    w.emit_draw_decals(mut cmd, mut data, one, 1)
+    assert !w.overflowed
+    assert w.cmd_len == 4 && w.data_len == DECAL_STRIDE
+    assert cmd[0] == CMD_DRAW_DECALS && cmd[1] == 2 && cmd[2] == 1 && cmd[3] == 0
+    for i in 0u64..16u64 {
+        assert data[i] == decal.model.m[i]
+        assert data[16 + i] == decal.inv_model.m[i]
+    }
+    assert data[32] == 1.0 && data[33] == 0.8 && data[34] == 0.0 && data[35] == 0.75
+    assert data[36] == 44.0
+    assert data[37] == 0.04 && data[38] == 1.0 && data[39] == 3.0
+
+    let z = 0.0f32
+    let nan = z / z
+    let bad = decal
+    bad.r = nan
+    bad.roughness = nan
+    bad.normal_fade = nan
+    let off = w.data_len
+    let pre = w.cmd_len
+    w.emit_draw_decals(mut cmd, mut data, [bad], 1)
+    assert cmd[pre] == CMD_DRAW_DECALS && cmd[pre + 2] == 1 && cmd[pre + 3] == off.to_u32()
+    assert data[off + 32] == 0.0 && data[off + 37] == 0.04 && data[off + 38] == 0.0
+
+    let noop_cmd = [0u32; 16]
+    let noop_data = [0.0f32; 64]
+    let wn = CmdWriter.new()
+    wn.emit_draw_decals(mut noop_cmd, mut noop_data, one, 0)
+    assert !wn.overflowed && wn.cmd_len == 0 && wn.data_len == 0
+
+    let many = [EMPTY_DECAL_BOX; 130]
+    let big_cmd = [0u32; 16]
+    let big_data = [0.0f32; 5200]
+    let wmany = CmdWriter.new()
+    wmany.emit_draw_decals(mut big_cmd, mut big_data, many, 130)
+    assert wmany.overflowed
+    assert wmany.cmd_len == 4 && wmany.data_len == MAX_DECALS.to_u64() * DECAL_STRIDE
+    assert big_cmd[0] == CMD_DRAW_DECALS && big_cmd[2] == MAX_DECALS
+    let last = (MAX_DECALS.to_u64() - 1u64) * DECAL_STRIDE
+    assert big_data[last + 37] == 0.65 && big_data[last + 39] == 0.0
+
+    let two = [EMPTY_DECAL_BOX, EMPTY_DECAL_BOX]
+    let short_cmd = [0u32; 16]
+    let short_data = [0.0f32; 128]
+    let wshort = CmdWriter.new()
+    wshort.emit_draw_decals(mut short_cmd, mut short_data, two, 3)
+    assert wshort.overflowed && wshort.cmd_len == 4 && short_cmd[2] == 2
+    assert wshort.data_len == 2 * DECAL_STRIDE
+
+    let tiny_data = [0.0f32; 39]
+    let wd = CmdWriter.new()
+    wd.emit_draw_decals(mut short_cmd, mut tiny_data, one, 1)
+    assert wd.overflowed && wd.cmd_len == 0 && wd.data_len == 0
+
+    let tiny_cmd = [0u32; 3]
+    let wc = CmdWriter.new()
+    wc.emit_draw_decals(mut tiny_cmd, mut data, one, 1)
+    assert wc.overflowed && wc.cmd_len == 0 && wc.data_len == 0
+}
+
+test "make_spot_light_vp projects center, clips near far, and handles parallel and degenerate directions" {
+    let spot = EMPTY_SPOT_LIGHT
+    spot.pos = gota.math.vec3(3.0, 4.0, 5.0)
+    spot.range = 12.0
+    spot.dir = gota.math.vec3(0.0, -1.0, 0.0)
+    let vp = make_spot_light_vp(spot)
+    let center = gota.math.mat4_transform_point(vp, gota.math.vec3(3.0, -4.0, 5.0))
+    assert gota.math.absf(center.x) < 0.0001 && gota.math.absf(center.y) < 0.0001
+    assert center.z > 0.0 && center.z < 1.0
+    let near_pt = gota.math.mat4_transform_point(vp, gota.math.vec3(3.0, 3.9, 5.0))
+    assert near_pt.z < -1.0
+    let far_pt = gota.math.mat4_transform_point(vp, gota.math.vec3(3.0, -20.0, 5.0))
+    assert far_pt.z > 1.0
+
+    let up_spot = EMPTY_SPOT_LIGHT
+    up_spot.pos = gota.math.vec3(1.0, 2.0, 3.0)
+    up_spot.range = 10.0
+    up_spot.dir = gota.math.vec3(0.0, 1.0, 0.0)
+    let up_vp = make_spot_light_vp(up_spot)
+    for i in 0u64..16u64 {
+        assert up_vp.m[i] == up_vp.m[i]
+    }
+    let up_center = gota.math.mat4_transform_point(up_vp, gota.math.vec3(1.0, 7.0, 3.0))
+    assert gota.math.absf(up_center.x) < 0.0001 && gota.math.absf(up_center.y) < 0.0001
+
+    let tilt_spot = EMPTY_SPOT_LIGHT
+    tilt_spot.pos = gota.math.vec3(0.0, 0.0, 0.0)
+    tilt_spot.range = 10.0
+    tilt_spot.dir = gota.math.vec3(0.0, -0.99, 0.141)
+    let tilt_vp = make_spot_light_vp(tilt_spot)
+    let tilt_center = gota.math.mat4_transform_point(tilt_vp, tilt_spot.dir.scale(5.0))
+    assert gota.math.absf(tilt_center.x) < 0.0001 && gota.math.absf(tilt_center.y) < 0.0001
+
+    let zero_dir = EMPTY_SPOT_LIGHT
+    zero_dir.pos = gota.math.vec3(0.0, 0.0, 0.0)
+    zero_dir.range = 10.0
+    zero_dir.dir = gota.math.ZERO
+    let zero_vp = make_spot_light_vp(zero_dir)
+    let zero_center = gota.math.mat4_transform_point(zero_vp, gota.math.vec3(0.0, -5.0, 0.0))
+    assert gota.math.absf(zero_center.x) < 0.0001 && gota.math.absf(zero_center.y) < 0.0001
+
+    let z = 0.0f32
+    let nan = z / z
+    let bad = EMPTY_SPOT_LIGHT
+    bad.pos = gota.math.vec3(nan, nan, nan)
+    bad.dir = gota.math.vec3(nan, nan, nan)
+    bad.range = nan
+    bad.outer_cos = nan
+    let bad_vp = make_spot_light_vp(bad, nan)
+    for i in 0u64..16u64 {
+        assert bad_vp.m[i] == bad_vp.m[i]
+    }
+    let bad_center = gota.math.mat4_transform_point(bad_vp, gota.math.vec3(0.0, -0.1, 0.0))
+    assert gota.math.absf(bad_center.x) < 0.0001 && gota.math.absf(bad_center.y) < 0.0001
+
+    let narrow = EMPTY_SPOT_LIGHT
+    narrow.dir = gota.math.vec3(0.0, 0.0, -1.0)
+    narrow.outer_cos = 0.95
+    let wide = EMPTY_SPOT_LIGHT
+    wide.dir = gota.math.vec3(0.0, 0.0, -1.0)
+    wide.outer_cos = 0.5
+    let narrow_vp = make_spot_light_vp(narrow)
+    let wide_vp = make_spot_light_vp(wide)
+    assert narrow_vp.m[0] > wide_vp.m[0]
+}
+
+test "DecalBox.from_trs builds exact analytical inverse across rotation, non-uniform scale, and translation" {
+    let ys = [0.4f32, -1.2, 0.0, 2.7]
+    let ps = [0.3f32, 0.8, -0.5, 1.1]
+    let rs = [-0.2f32, 1.4, 0.7, -1.9]
+    let sx = [2.0f32, 0.5, 3.0, 0.01]
+    let sy = [1.0f32, 2.5, 0.2, 4.0]
+    let sz = [0.5f32, 1.5, 2.0, 0.25]
+    let pos = gota.math.vec3(1.5, -2.0, 4.25)
+    let local = gota.math.vec3(0.25, -0.5, 0.75)
+    for i in 0u64..4u64 {
+        let d = DecalBox.from_trs(
+            pos, ys[i], ps[i], rs[i],
+            gota.math.vec3(sx[i], sy[i], sz[i]),
+            5 + i.to_u32(),
+            DECAL_FLAG_MULTIPLY | DECAL_FLAG_WRITE_WETNESS,
+        )
+        assert d.r == 1.0 && d.g == 1.0 && d.b == 1.0 && d.a == 1.0
+        assert d.roughness == 0.65 && d.normal_fade == 0.40
+        assert d.tex_id == 5 + i.to_u32()
+        assert d.flags == (DECAL_FLAG_MULTIPLY | DECAL_FLAG_WRITE_WETNESS)
+        assert gota.math.absf(d.model.m[12] - pos.x) < 0.00001
+        assert gota.math.absf(d.model.m[13] - pos.y) < 0.00001
+        assert gota.math.absf(d.model.m[14] - pos.z) < 0.00001
+        let prod = gota.math.mat4_mul(d.model, d.inv_model)
+        let prod_t = gota.math.mat4_mul(d.inv_model, d.model)
+        for k in 0u64..16u64 {
+            let expect: f32 = if k == 0u64 || k == 5u64 || k == 10u64 || k == 15u64 { 1.0 } else { 0.0 }
+            assert gota.math.absf(prod.m[k] - expect) < 0.0002
+            assert gota.math.absf(prod_t.m[k] - expect) < 0.0002
+        }
+        let world = gota.math.mat4_transform_point(d.model, local)
+        let back = gota.math.mat4_transform_point(d.inv_model, world)
+        assert gota.math.absf(back.x - local.x) < 0.0002
+        assert gota.math.absf(back.y - local.y) < 0.0002
+        assert gota.math.absf(back.z - local.z) < 0.0002
+    }
+
+    let identity = DecalBox.from_trs(
+        gota.math.ZERO, 0.0, 0.0, 0.0,
+        gota.math.ONE, 0, DECAL_FLAG_NONE,
+    )
+    for k in 0u64..16u64 {
+        let expect: f32 = if k == 0u64 || k == 5u64 || k == 10u64 || k == 15u64 { 1.0 } else { 0.0 }
+        assert identity.model.m[k] == expect
+        assert identity.inv_model.m[k] == expect
+    }
+
+    let z = 0.0f32
+    let nan = z / z
+    let guarded = DecalBox.from_trs(
+        gota.math.ZERO, 0.0, 0.0, 0.0,
+        gota.math.vec3(0.0, -5.0, nan), 0, DECAL_FLAG_NONE,
+    )
+    assert guarded.model.m[0] == 0.01 && guarded.model.m[5] == 0.01 && guarded.model.m[10] == 0.01
+    assert guarded.inv_model.m[0] == 100.0 && guarded.inv_model.m[5] == 100.0 && guarded.inv_model.m[10] == 100.0
+    let gprod = gota.math.mat4_mul(guarded.model, guarded.inv_model)
+    for k in 0u64..16u64 {
+        let expect: f32 = if k == 0u64 || k == 5u64 || k == 10u64 || k == 15u64 { 1.0 } else { 0.0 }
+        assert gota.math.absf(gprod.m[k] - expect) < 0.0001
+    }
+
+    let bad = DecalBox.from_trs(
+        gota.math.vec3(nan, 1.0, nan), nan, nan, nan,
+        gota.math.vec3(2.0, 2.0, 2.0), 7, DECAL_FLAG_EMISSIVE,
+    )
+    for k in 0u64..16u64 {
+        assert bad.model.m[k] == bad.model.m[k]
+        assert bad.inv_model.m[k] == bad.inv_model.m[k]
+    }
+    assert bad.model.m[12] == 0.0 && bad.model.m[13] == 1.0 && bad.model.m[14] == 0.0
+}
