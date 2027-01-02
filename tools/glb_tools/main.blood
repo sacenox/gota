@@ -2,10 +2,20 @@ namespace gota.glb_tools
 
 priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed, std.Overflow, gota.gltf.GltfError, gota.rig.RigError, ToolError } {
     if args.len() < 1 || args[0] == "-h" || args[0] == "--help" {
-        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|collision|rig|nav> [args...]\n")?
+        std.sys.Stdio.write_out("Usage: glb_tools <pivots|pivots-pack|optimize-textures|gen-manifest|info|collision|rig|nav> [args...]\n")?
         return if args.len() < 1 { 1 } else { 0 }
     }
     let sub = args[0]
+    if sub == "info" {
+        if args.len() < 2 || args[1] == "-h" || args[1] == "--help" {
+            std.sys.Stdio.write_out("Usage: glb_tools info <model.glb|rig.grig>\n")?
+            return if args.len() < 2 { 1u8 } else { 0u8 }
+        }
+        if args.len() > 2 {
+            fail ToolError { message: "Usage: glb_tools info <model.glb|rig.grig>" }
+        }
+        return run_info(args[1].clone())?
+    }
     if sub == "pivots" || sub == "pivots-pack" {
         if args.len() < 3 {
             fail ToolError { message: "Usage: glb_tools $sub <model.glb> <inspect.json>..." }

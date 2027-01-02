@@ -7,12 +7,19 @@ priv struct RigSpec {
     pub rest_heads: Vec<Vec<f64>>
 }
 
+@derive(Copy, Eq, Show)
+pub enum DoubleSidedMode {
+    False
+    True
+    Gltf
+}
+
 priv struct AssetDecl {
     pub id: u32
     pub const_name: str
     pub name: str
     pub path: str
-    pub double_sided: bool
+    pub double_sided: DoubleSidedMode
 }
 
 priv struct RigDecl {
@@ -219,6 +226,31 @@ pub struct ManifestConfig {
     pub const_prefix: str = ""
 }
 
+priv fn parse_double_sided_mode(item: std.json.Cursor, const_name: str) -> DoubleSidedMode fails { std.json.Bad, ToolError } {
+    match item.opt_field("double_sided")? {
+        .Some(ds) => {
+            let k = ds.kind()?
+            if k == std.json.Kind.Bool {
+                if ds.as_bool()? { .True } else { .False }
+            } else if k == std.json.Kind.Str {
+                let s = ds.as_str()?
+                if s == "gltf" {
+                    .Gltf
+                } else if s == "true" {
+                    .True
+                } else if s == "false" {
+                    .False
+                } else {
+                    fail ToolError { message: "gen-manifest: asset '${const_name}' has invalid double_sided '${s}' (expected true, false, or \"gltf\")" }
+                }
+            } else {
+                fail ToolError { message: "gen-manifest: asset '${const_name}' has invalid double_sided (expected true, false, or \"gltf\")" }
+            }
+        }
+        .None => .False
+    }
+}
+
 priv fn str_less(a: str, b: str) -> bool {
     let ab = std.bytes.of_str(a)
     let bb = std.bytes.of_str(b)
@@ -330,7 +362,11 @@ priv fn push_assets_json(mut out: std.bytes.Bytes, assets: [AssetDecl], indent: 
     out.push_str("[\n")
     for i in 0u64..assets.len() {
         let a = assets[i]
-        let ds_str = if a.double_sided { "true" } else { "false" }
+        let ds_str = match a.double_sided {
+            .False => "false"
+            .True => "true"
+            .Gltf => "\"gltf\""
+        }
         let comma = if i + 1u64 < assets.len { "," } else { "" }
         out.push_str("${indent}{\"id\": ${a.id}, \"name\": ")
         std.json.push_str(mut out, a.name)
@@ -381,7 +417,7 @@ pub fn run_gen_manifest(
             seen_consts.push(const_name.clone())
             let name = item.field("name")?.as_str()?
             let path = item.field("path")?.as_str()?
-            let double_sided = if item.opt_field("double_sided")? is .Some(ds) { ds.as_bool()? } else { false }
+            let double_sided = parse_double_sided_mode(item, const_name)?
             let explicit_id: i32 = -1i32
             match item.opt_field("id")? {
                 .Some(id_cur) => {
