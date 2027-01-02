@@ -262,6 +262,70 @@ test "headless GL queries extensions and anisotropy cleanly with zero GL errors"
     }
 }
 
+test "headless EGL renders and reads all layers of a 2D texture array with framebuffer_texture_layer" {
+    provide { std.Unsafe, GlSys } {
+        let ctx = GlContext.create(.Headless, 64u32, 64u32, false)?
+        defer ctx.destroy()
+
+        let fbo = ctx.gl.create_framebuffer()
+        let tex = ctx.gl.create_texture()
+        ctx.gl.active_texture(GL_TEXTURE0)
+        ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, tex)
+        ctx.gl.tex_storage_3d(GL_TEXTURE_2D_ARRAY, 7, GL_RGBA8, 64, 64, 4)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        ctx.gl.check_error("texture_2d_array_storage")?
+
+        let colors: [u8; 16] = [
+            255u8, 0u8, 0u8, 255u8,
+            0u8, 255u8, 0u8, 255u8,
+            0u8, 0u8, 255u8, 255u8,
+            255u8, 255u8, 0u8, 255u8,
+        ]
+        ctx.gl.viewport(0, 0, 64, 64)
+        ctx.gl.color_mask(ColorMask { r: true, g: true, b: true, a: true })
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, fbo)
+        for layer in 0i32..4i32 {
+            let base = layer.to_u64() * 4u64
+            ctx.gl.framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, 0, layer)
+            assert ctx.gl.check_framebuffer_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            ctx.gl.clear_color(
+                colors[base].to_f32() / 255.0f32,
+                colors[base + 1u64].to_f32() / 255.0f32,
+                colors[base + 2u64].to_f32() / 255.0f32,
+                colors[base + 3u64].to_f32() / 255.0f32,
+            )
+            ctx.gl.clear(GL_COLOR_BUFFER_BIT)
+        }
+        ctx.gl.check_error("clear_texture_2d_array_layers")?
+
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, 0)
+        ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, tex)
+        ctx.gl.generate_mipmap(GL_TEXTURE_2D_ARRAY)
+        ctx.gl.check_error("generate_texture_2d_array_mipmaps")?
+
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, fbo)
+        for layer in 0i32..4i32 {
+            let base = layer.to_u64() * 4u64
+            ctx.gl.framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, 0, layer)
+            assert ctx.gl.check_framebuffer_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            let pixel = ctx.gl.read_pixels_rgba(32, 32, 1u32, 1u32)
+            assert pixel[0u64] == colors[base]
+            assert pixel[1u64] == colors[base + 1u64]
+            assert pixel[2u64] == colors[base + 2u64]
+            assert pixel[3u64] == colors[base + 3u64]
+        }
+        assert ctx.gl.get_error() == GL_NO_ERROR
+
+        ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, 0u32)
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, 0u32)
+        ctx.gl.delete_framebuffer(fbo)
+        ctx.gl.delete_texture(tex)
+    }
+}
+
 test "headless EGL caches compressed texture capabilities and uploads BC1, BC3, and BC5 with zero GL errors" {
     provide { std.Unsafe, GlSys } {
         let ctx = GlContext.create(.Headless, 16u32, 16u32, false)?
