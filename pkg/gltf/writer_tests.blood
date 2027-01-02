@@ -702,3 +702,289 @@ test "GlbWriter empty mesh guard rejects zero-primitive meshes and nodes" {
     }
     assert checked_node
 }
+
+test "GlbWriter writes clearcoat-only extension without extras" {
+    let w = GlbWriter.new()
+    let id = w.add_material(MaterialSpec {
+        name: "coat_only"
+        clearcoat_factor: 0.8f32
+        clearcoat_roughness: 0.15f32
+    })?
+    assert id == 0u32
+    let glb = w.finish_glb()
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    let json_slice = glb.view_of()[20u64..(20u64 + json_len)]
+    let root = std.json.Cursor.new(json_slice)
+    let used = root.field("extensionsUsed")?
+    let cur = used
+    let used_count = 0u64
+    let saw_cc = false
+    while true {
+        match cur.next_elem()? {
+            .Some(el) => {
+                if el.as_str()? == "KHR_materials_clearcoat" { saw_cc = true }
+                used_count += 1u64
+            }
+            .None => break
+        }
+    }
+    assert used_count == 1u64
+    assert saw_cc
+    let m0 = root.field("materials")?.index(0u64)?
+    let cc = m0.field("extensions")?.field("KHR_materials_clearcoat")?
+    assert std.f64.abs(cc.field("clearcoatFactor")?.as_f64()? - 0.8) < 1.0e-5
+    assert std.f64.abs(cc.field("clearcoatRoughnessFactor")?.as_f64()? - 0.15) < 1.0e-5
+    let has_extras = match m0.opt_field("extras")? {
+        .Some(_) => true
+        .None => false
+    }
+    assert !has_extras
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 1u64
+    let m = doc.materials[0u64]
+    assert std.f32.abs(m.clearcoat_factor - 0.8f32) < 1.0e-5f32
+    assert std.f32.abs(m.clearcoat_roughness - 0.15f32) < 1.0e-5f32
+    assert m.subsurface_strength == 0.0f32
+}
+
+test "GlbWriter writes subsurface-only extras without extensions" {
+    let w = GlbWriter.new()
+    let id = w.add_material(MaterialSpec {
+        name: "sss_only"
+        subsurface_strength: 0.65f32
+    })?
+    assert id == 0u32
+    let glb = w.finish_glb()
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    let json_slice = glb.view_of()[20u64..(20u64 + json_len)]
+    let root = std.json.Cursor.new(json_slice)
+    let has_used = match root.opt_field("extensionsUsed")? {
+        .Some(_) => true
+        .None => false
+    }
+    assert !has_used
+    let m0 = root.field("materials")?.index(0u64)?
+    let has_ext = match m0.opt_field("extensions")? {
+        .Some(_) => true
+        .None => false
+    }
+    assert !has_ext
+    let extras = m0.field("extras")?
+    let has_flags = match extras.opt_field("gotaMaterialFlags")? {
+        .Some(_) => true
+        .None => false
+    }
+    assert !has_flags
+    assert std.f64.abs(extras.field("gotaSubsurface")?.as_f64()? - 0.65) < 1.0e-5
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 1u64
+    let m = doc.materials[0u64]
+    assert m.clearcoat_factor == 0.0f32
+    assert m.clearcoat_roughness == 0.0f32
+    assert std.f32.abs(m.subsurface_strength - 0.65f32) < 1.0e-5f32
+    assert m.material_flags == 0u32
+}
+
+test "GlbWriter default material omits extensions extras and extensionsUsed" {
+    let w = GlbWriter.new()
+    let _id = w.add_material(MaterialSpec {})?
+    let glb = w.finish_glb()
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    let json_slice = glb.view_of()[20u64..(20u64 + json_len)]
+    let root = std.json.Cursor.new(json_slice)
+    let has_used = match root.opt_field("extensionsUsed")? {
+        .Some(_) => true
+        .None => false
+    }
+    assert !has_used
+    let m0 = root.field("materials")?.index(0u64)?
+    let has_ext = match m0.opt_field("extensions")? {
+        .Some(_) => true
+        .None => false
+    }
+    let has_extras = match m0.opt_field("extras")? {
+        .Some(_) => true
+        .None => false
+    }
+    assert !has_ext
+    assert !has_extras
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 1u64
+    let m = doc.materials[0u64]
+    assert m.clearcoat_factor == 0.0f32
+    assert m.clearcoat_roughness == 0.0f32
+    assert m.subsurface_strength == 0.0f32
+    assert std.f32.abs(m.emissive_strength - 1.0f32) < 1.0e-5f32
+}
+
+test "GlbWriter composes clearcoat emissive and subsurface with deduplicated extensionsUsed" {
+    let w = GlbWriter.new()
+    let id0 = w.add_material(MaterialSpec {
+        name: "hero_paint"
+        clearcoat_factor: 0.94f32
+        clearcoat_roughness: 0.08f32
+        emissive_factor: [0.8f32, 0.1f32, 0.05f32]
+        emissive_strength: 4.0f32
+        material_flags: 5u32
+        subsurface_strength: 0.45f32
+    })?
+    let id1 = w.add_material(MaterialSpec {
+        name: "coat_dup"
+        clearcoat_factor: 0.5f32
+        clearcoat_roughness: 0.2f32
+    })?
+    let id2 = w.add_material(MaterialSpec {
+        name: "emissive_dup"
+        emissive_factor: [1.0f32, 0.0f32, 0.0f32]
+        emissive_strength: 2.0f32
+    })?
+    assert id0 == 0u32 && id1 == 1u32 && id2 == 2u32
+    let glb = w.finish_glb()
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    let json_slice = glb.view_of()[20u64..(20u64 + json_len)]
+    let root = std.json.Cursor.new(json_slice)
+    let used = root.field("extensionsUsed")?
+    let cur = used
+    let used_count = 0u64
+    let saw_em_used = false
+    let saw_cc_used = false
+    while true {
+        match cur.next_elem()? {
+            .Some(el) => {
+                let name = el.as_str()?
+                if name == "KHR_materials_emissive_strength" { saw_em_used = true }
+                if name == "KHR_materials_clearcoat" { saw_cc_used = true }
+                used_count += 1u64
+            }
+            .None => break
+        }
+    }
+    assert used_count == 2u64
+    assert saw_em_used && saw_cc_used
+    let mats = root.field("materials")?
+    let m0 = mats.index(0u64)?
+    let ext0 = m0.field("extensions")?
+    let ext_count = 0u64
+    let saw_em_ext = false
+    let saw_cc_ext = false
+    let ec = ext0
+    while ec.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        if k == "KHR_materials_emissive_strength" { saw_em_ext = true }
+        if k == "KHR_materials_clearcoat" { saw_cc_ext = true }
+        ext_count += 1u64
+    }
+    assert ext_count == 2u64
+    assert saw_em_ext && saw_cc_ext
+    assert std.f64.abs(ext0.field("KHR_materials_emissive_strength")?.field("emissiveStrength")?.as_f64()? - 4.0) < 1.0e-5
+    let cc0 = ext0.field("KHR_materials_clearcoat")?
+    assert std.f64.abs(cc0.field("clearcoatFactor")?.as_f64()? - 0.94) < 1.0e-5
+    assert std.f64.abs(cc0.field("clearcoatRoughnessFactor")?.as_f64()? - 0.08) < 1.0e-5
+    let extras0 = m0.field("extras")?
+    let extra_count = 0u64
+    let saw_flags = false
+    let saw_sss = false
+    let xc = extras0
+    while xc.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        if k == "gotaMaterialFlags" { saw_flags = true }
+        if k == "gotaSubsurface" { saw_sss = true }
+        extra_count += 1u64
+    }
+    assert extra_count == 2u64
+    assert saw_flags && saw_sss
+    assert extras0.field("gotaMaterialFlags")?.as_u64()? == 5u64
+    assert std.f64.abs(extras0.field("gotaSubsurface")?.as_f64()? - 0.45) < 1.0e-5
+    let m1 = mats.index(1u64)?
+    let ext1 = m1.field("extensions")?
+    assert ext1.opt_field("KHR_materials_emissive_strength")? is .None
+    assert ext1.field("KHR_materials_clearcoat")?.field("clearcoatFactor")?.as_f64()? > 0.49
+    assert m1.opt_field("extras")? is .None
+    let m2 = mats.index(2u64)?
+    let ext2 = m2.field("extensions")?
+    assert ext2.opt_field("KHR_materials_clearcoat")? is .None
+    assert std.f64.abs(ext2.field("KHR_materials_emissive_strength")?.field("emissiveStrength")?.as_f64()? - 2.0) < 1.0e-5
+    assert m2.opt_field("extras")? is .None
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 3u64
+    let rm0 = doc.materials[0u64]
+    assert std.f32.abs(rm0.clearcoat_factor - 0.94f32) < 1.0e-5f32
+    assert std.f32.abs(rm0.clearcoat_roughness - 0.08f32) < 1.0e-5f32
+    assert std.f32.abs(rm0.subsurface_strength - 0.45f32) < 1.0e-5f32
+    assert std.f32.abs(rm0.emissive_strength - 4.0f32) < 1.0e-5f32
+    assert rm0.material_flags == 5u32
+    let rm1 = doc.materials[1u64]
+    assert std.f32.abs(rm1.clearcoat_factor - 0.5f32) < 1.0e-5f32
+    assert rm1.subsurface_strength == 0.0f32
+    assert std.f32.abs(rm1.emissive_strength - 1.0f32) < 1.0e-5f32
+    let rm2 = doc.materials[2u64]
+    assert rm2.clearcoat_factor == 0.0f32
+    assert std.f32.abs(rm2.emissive_strength - 2.0f32) < 1.0e-5f32
+}
+
+test "GlbWriter rejects non-finite clearcoat and subsurface factors" {
+    let w = GlbWriter.new()
+    let z = 0.0f32
+    let bad_cc = match (try w.add_material(MaterialSpec { clearcoat_factor: z / z })) {
+        .Err(GltfError.MalformedGlb { detail }) => detail.contains("non-finite")
+        _ => false
+    }
+    assert bad_cc
+    let bad_ccr = match (try w.add_material(MaterialSpec { clearcoat_roughness: 1.0f32 / z })) {
+        .Err(GltfError.MalformedGlb { detail }) => detail.contains("non-finite")
+        _ => false
+    }
+    assert bad_ccr
+    let bad_sss = match (try w.add_material(MaterialSpec { subsurface_strength: z / z })) {
+        .Err(GltfError.MalformedGlb { detail }) => detail.contains("non-finite")
+        _ => false
+    }
+    assert bad_sss
+}
+
+test "GlbWriter clearcoat and subsurface binary GLB round-trip clamps high values" {
+    let w = GlbWriter.new()
+    let mat = w.add_material(MaterialSpec {
+        name: "clamped_coat"
+        clearcoat_factor: 2.5f32
+        clearcoat_roughness: 3.0f32
+        subsurface_strength: 5.0f32
+        material_flags: 3u32
+    })?
+    let mesh = w.add_mesh("coupe")
+    let prim = PrimitiveData.new(mat.to_i32())
+    let pos: [f32; 9] = [
+        0.0f32, 0.0f32, 0.0f32,
+        1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32,
+    ]
+    for i in 0u64..9u64 { prim.positions.push(pos[i]) }
+    let nrm: [f32; 9] = [
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+    ]
+    for i in 0u64..9u64 { prim.normals.push(nrm[i]) }
+    prim.indices_u16.push(0u16)
+    prim.indices_u16.push(1u16)
+    prim.indices_u16.push(2u16)
+    w.add_primitive(mesh, prim)?
+    let _node = w.add_node(NodeSpec { name: "coupe", mesh: mesh.to_i32() })?
+    let glb = w.finish_glb()
+    assert glb.len() >= 28u64
+    assert (glb.len() % 4u64) == 0u64
+    assert read_u32_le_test(glb.view_of(), 0u64) == GLB_MAGIC
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 1u64
+    let m = doc.materials[0u64]
+    assert std.f32.abs(m.clearcoat_factor - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(m.clearcoat_roughness - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(m.subsurface_strength - 2.0f32) < 1.0e-5f32
+    assert m.material_flags == 3u32
+    assert doc.meshes.len() == 1u64
+    assert doc.meshes[0u64].name == "coupe"
+    let rp = doc.meshes[0u64].primitives[0u64]
+    assert rp.vertex_count == 3u32
+    assert rp.indices.len() == 3u64
+    assert rp.material_index == 0
+}

@@ -342,6 +342,29 @@ priv fn tex_ref_index(tex_ref: Option<std.json.Cursor>) -> i32 fails { std.json.
     }
 }
 
+priv fn clamped_number_field(
+    c: std.json.Cursor,
+    key: str,
+    lo: f32,
+    hi: f32,
+) -> Option<f32> fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .Some(v) => {
+            if v.kind()? == std.json.Kind.Number {
+                let x = v.as_f64()?.to_f32()
+                if x == x && std.f32.abs(x) < 1.0e38f32 {
+                    .Some(std.f32.clamp(x, lo, hi))
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+}
+
 priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfError, std.json.Bad } {
     let root = std.json.Cursor.new(json_bytes)
 
@@ -570,6 +593,9 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                             }
                                         }
                                     }
+                                    let ss_canon = clamped_number_field(ex, "gotaSubsurface", 0.0f32, 2.0f32)?
+                                    let ss_legacy = clamped_number_field(ex, "gota_subsurface", 0.0f32, 2.0f32)?
+                                    m.subsurface_strength = ss_canon ?? (ss_legacy ?? 0.0f32)
                                 }
                             }
                             .None => {}
@@ -577,20 +603,31 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
 
                         match el.opt_field("extensions")? {
                             .Some(ext) => {
-                                match ext.opt_field("KHR_materials_transmission")? {
-                                    .Some(tr) => {
-                                        m.transmission_factor = tr.f64_or("transmissionFactor", 0.0)?.to_f32()
-                                        if m.transmission_factor > 0.001f32 {
-                                            m.alpha_mode = .Blend
+                                if ext.kind()? == std.json.Kind.Object {
+                                    match ext.opt_field("KHR_materials_transmission")? {
+                                        .Some(tr) => {
+                                            m.transmission_factor = tr.f64_or("transmissionFactor", 0.0)?.to_f32()
+                                            if m.transmission_factor > 0.001f32 {
+                                                m.alpha_mode = .Blend
+                                            }
                                         }
+                                        .None => {}
                                     }
-                                    .None => {}
-                                }
-                                match ext.opt_field("KHR_materials_emissive_strength")? {
-                                    .Some(es) => {
-                                        m.emissive_strength = es.f64_or("emissiveStrength", 1.0)?.to_f32()
+                                    match ext.opt_field("KHR_materials_emissive_strength")? {
+                                        .Some(es) => {
+                                            m.emissive_strength = es.f64_or("emissiveStrength", 1.0)?.to_f32()
+                                        }
+                                        .None => {}
                                     }
-                                    .None => {}
+                                    match ext.opt_field("KHR_materials_clearcoat")? {
+                                        .Some(cc) => {
+                                            if cc.kind()? == std.json.Kind.Object {
+                                                m.clearcoat_factor = (clamped_number_field(cc, "clearcoatFactor", 0.0f32, 1.0f32)?) ?? 0.0f32
+                                                m.clearcoat_roughness = (clamped_number_field(cc, "clearcoatRoughnessFactor", 0.0f32, 1.0f32)?) ?? 0.0f32
+                                            }
+                                        }
+                                        .None => {}
+                                    }
                                 }
                             }
                             .None => {}

@@ -364,3 +364,55 @@ test "parse_glb accepts legacy gota_material_flags extras and prefers gotaMateri
     assert doc.materials[0u64].material_flags == 5u32
     assert doc.materials[1u64].material_flags == 9u32
 }
+
+test "parse_glb reads KHR_materials_clearcoat and clamps clearcoat factors" {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"coat\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.75,\"clearcoatRoughnessFactor\":0.12}}},{\"name\":\"high\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":3.0,\"clearcoatRoughnessFactor\":-2.0}}},{\"name\":\"low\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":-0.25,\"clearcoatRoughnessFactor\":4.5}}},{\"name\":\"partial\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.4}}},{\"name\":\"malformed\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":\"loud\",\"clearcoatRoughnessFactor\":null}}}]}"
+    let glb = build_test_glb(json, [])
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 5u64
+    let m0 = doc.materials[0u64]
+    assert std.f32.abs(m0.clearcoat_factor - 0.75f32) < 1.0e-5f32
+    assert std.f32.abs(m0.clearcoat_roughness - 0.12f32) < 1.0e-5f32
+    assert m0.subsurface_strength == 0.0f32
+    let m1 = doc.materials[1u64]
+    assert std.f32.abs(m1.clearcoat_factor - 1.0f32) < 1.0e-5f32
+    assert m1.clearcoat_roughness == 0.0f32
+    let m2 = doc.materials[2u64]
+    assert m2.clearcoat_factor == 0.0f32
+    assert std.f32.abs(m2.clearcoat_roughness - 1.0f32) < 1.0e-5f32
+    let m3 = doc.materials[3u64]
+    assert std.f32.abs(m3.clearcoat_factor - 0.4f32) < 1.0e-5f32
+    assert m3.clearcoat_roughness == 0.0f32
+    let m4 = doc.materials[4u64]
+    assert m4.clearcoat_factor == 0.0f32
+    assert m4.clearcoat_roughness == 0.0f32
+}
+
+test "parse_glb reads gotaSubsurface extras with clamping and legacy fallback" {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"canon\",\"extras\":{\"gotaSubsurface\":0.65}},{\"name\":\"legacy\",\"extras\":{\"gota_subsurface\":1.25}},{\"name\":\"high\",\"extras\":{\"gotaSubsurface\":7.0}},{\"name\":\"low\",\"extras\":{\"gotaSubsurface\":-0.5}},{\"name\":\"both\",\"extras\":{\"gota_subsurface\":0.9,\"gotaSubsurface\":0.25}},{\"name\":\"bad_primary\",\"extras\":{\"gotaSubsurface\":\"bad\",\"gota_subsurface\":0.5}},{\"name\":\"object_primary\",\"extras\":{\"gotaSubsurface\":{\"strength\":0.8}}},{\"name\":\"bool_legacy\",\"extras\":{\"gota_subsurface\":true}},{\"name\":\"combined\",\"extras\":{\"gotaMaterialFlags\":5,\"gotaSubsurface\":0.4}}]}"
+    let glb = build_test_glb(json, [])
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 9u64
+    assert std.f32.abs(doc.materials[0u64].subsurface_strength - 0.65f32) < 1.0e-5f32
+    assert std.f32.abs(doc.materials[1u64].subsurface_strength - 1.25f32) < 1.0e-5f32
+    assert std.f32.abs(doc.materials[2u64].subsurface_strength - 2.0f32) < 1.0e-5f32
+    assert doc.materials[3u64].subsurface_strength == 0.0f32
+    assert std.f32.abs(doc.materials[4u64].subsurface_strength - 0.25f32) < 1.0e-5f32
+    assert std.f32.abs(doc.materials[5u64].subsurface_strength - 0.5f32) < 1.0e-5f32
+    assert doc.materials[6u64].subsurface_strength == 0.0f32
+    assert doc.materials[7u64].subsurface_strength == 0.0f32
+    assert std.f32.abs(doc.materials[8u64].subsurface_strength - 0.4f32) < 1.0e-5f32
+    assert doc.materials[8u64].material_flags == 5u32
+}
+
+test "parse_glb tolerates malformed clearcoat containers and missing material fields" {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"no_ext\"},{\"name\":\"str_ext\",\"extensions\":\"bad\"},{\"name\":\"arr_ext\",\"extensions\":[1,2]},{\"name\":\"num_cc\",\"extensions\":{\"KHR_materials_clearcoat\":7}},{\"name\":\"null_cc\",\"extensions\":{\"KHR_materials_clearcoat\":null}},{\"name\":\"empty_cc\",\"extensions\":{\"KHR_materials_clearcoat\":{}}}]}"
+    let glb = build_test_glb(json, [])
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 6u64
+    for i in 0u64..6u64 {
+        assert doc.materials[i].clearcoat_factor == 0.0f32
+        assert doc.materials[i].clearcoat_roughness == 0.0f32
+        assert doc.materials[i].subsurface_strength == 0.0f32
+    }
+}

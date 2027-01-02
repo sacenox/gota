@@ -51,6 +51,9 @@ pub struct MaterialSpec {
     pub occlusion_strength: f32 = 1.0f32
     pub emissive_texture: i32 = -1
     pub material_flags: u32 = 0u32
+    pub clearcoat_factor: f32 = 0.0f32
+    pub clearcoat_roughness: f32 = 0.0f32
+    pub subsurface_strength: f32 = 0.0f32
 }
 
 pub struct PrimitiveData {
@@ -321,6 +324,7 @@ pub struct GlbWriter {
     skins: Vec<WriterSkin>
     animations: Vec<WriterAnimation>
     uses_emissive_strength: bool
+    uses_clearcoat: bool
 }
 
 pub fn GlbWriter.new() -> GlbWriter {
@@ -337,6 +341,7 @@ pub fn GlbWriter.new() -> GlbWriter {
         skins: []
         animations: []
         uses_emissive_strength: false
+        uses_clearcoat: false
     }
 }
 
@@ -537,11 +542,16 @@ pub fn GlbWriter.add_material(mut w: GlbWriter, spec: MaterialSpec) -> u32 fails
     }
     if !is_finite_f32(spec.metallic_factor) || !is_finite_f32(spec.roughness_factor)
         || !is_finite_f32(spec.emissive_strength) || !is_finite_f32(spec.alpha_cutoff)
-        || !is_finite_f32(spec.normal_scale) || !is_finite_f32(spec.occlusion_strength) {
+        || !is_finite_f32(spec.normal_scale) || !is_finite_f32(spec.occlusion_strength)
+        || !is_finite_f32(spec.clearcoat_factor) || !is_finite_f32(spec.clearcoat_roughness)
+        || !is_finite_f32(spec.subsurface_strength) {
         fail GltfError.MalformedGlb { detail: "material scalar factor contains non-finite value" }
     }
     if std.f32.abs(spec.emissive_strength - 1.0f32) > 1.0e-6f32 {
         w.uses_emissive_strength = true
+    }
+    if spec.clearcoat_factor > 1.0e-6f32 {
+        w.uses_clearcoat = true
     }
     let idx = w.materials.len().to_u32()
     w.materials.push(MaterialSpec {
@@ -562,6 +572,9 @@ pub fn GlbWriter.add_material(mut w: GlbWriter, spec: MaterialSpec) -> u32 fails
         occlusion_strength: spec.occlusion_strength
         emissive_texture: spec.emissive_texture
         material_flags: spec.material_flags
+        clearcoat_factor: spec.clearcoat_factor
+        clearcoat_roughness: spec.clearcoat_roughness
+        subsurface_strength: spec.subsurface_strength
     })
     idx
 }
@@ -1054,8 +1067,18 @@ priv fn finish_glb_impl(w: GlbWriter) -> Vec<u8> {
     let json = std.bytes.Bytes.new()
     json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"gota.gltf\"}")
 
-    if w.uses_emissive_strength {
-        json.push_str(",\"extensionsUsed\":[\"KHR_materials_emissive_strength\"]")
+    if w.uses_emissive_strength || w.uses_clearcoat {
+        json.push_str(",\"extensionsUsed\":[")
+        let wrote_used = false
+        if w.uses_emissive_strength {
+            json.push_str("\"KHR_materials_emissive_strength\"")
+            wrote_used = true
+        }
+        if w.uses_clearcoat {
+            if wrote_used { json.push_byte(44u8) }
+            json.push_str("\"KHR_materials_clearcoat\"")
+        }
+        json.push_byte(93u8)
     }
 
     json.push_str(",\"scene\":0,\"scenes\":[{\"nodes\":[")
@@ -1239,10 +1262,23 @@ priv fn finish_glb_impl(w: GlbWriter) -> Vec<u8> {
                 json.push_str(",\"emissiveFactor\":")
                 push_json_f32_arr3(mut json, eff_emissive)
             }
-            if has_emissive_ext {
-                json.push_str(",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":")
-                push_json_f32(mut json, mat.emissive_strength)
-                json.push_str("}}")
+            let has_clearcoat_ext = mat.clearcoat_factor > 1.0e-6f32
+            if has_emissive_ext || has_clearcoat_ext {
+                json.push_str(",\"extensions\":{")
+                if has_emissive_ext {
+                    json.push_str("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":")
+                    push_json_f32(mut json, mat.emissive_strength)
+                    json.push_byte(125u8)
+                }
+                if has_clearcoat_ext {
+                    if has_emissive_ext { json.push_byte(44u8) }
+                    json.push_str("\"KHR_materials_clearcoat\":{\"clearcoatFactor\":")
+                    push_json_f32(mut json, mat.clearcoat_factor)
+                    json.push_str(",\"clearcoatRoughnessFactor\":")
+                    push_json_f32(mut json, mat.clearcoat_roughness)
+                    json.push_byte(125u8)
+                }
+                json.push_byte(125u8)
             }
             match mat.alpha_mode {
                 .Opaque => {}
@@ -1257,9 +1293,19 @@ priv fn finish_glb_impl(w: GlbWriter) -> Vec<u8> {
             if mat.double_sided {
                 json.push_str(",\"doubleSided\":true")
             }
-            if mat.material_flags != 0u32 {
-                json.push_str(",\"extras\":{\"gotaMaterialFlags\":")
-                json.push_u64(mat.material_flags.to_u64())
+            let has_flags_extra = mat.material_flags != 0u32
+            let has_subsurface_extra = mat.subsurface_strength > 1.0e-6f32
+            if has_flags_extra || has_subsurface_extra {
+                json.push_str(",\"extras\":{")
+                if has_flags_extra {
+                    json.push_str("\"gotaMaterialFlags\":")
+                    json.push_u64(mat.material_flags.to_u64())
+                }
+                if has_subsurface_extra {
+                    if has_flags_extra { json.push_byte(44u8) }
+                    json.push_str("\"gotaSubsurface\":")
+                    push_json_f32(mut json, mat.subsurface_strength)
+                }
                 json.push_byte(125u8)
             }
             json.push_byte(125u8)

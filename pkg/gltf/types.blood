@@ -70,6 +70,9 @@ pub struct Material {
     pub occlusion_texture: i32 = -1
     pub emissive_texture: i32 = -1
     pub material_flags: u32 = 0u32
+    pub clearcoat_factor: f32 = 0.0f32
+    pub clearcoat_roughness: f32 = 0.0f32
+    pub subsurface_strength: f32 = 0.0f32
 }
 
 pub fn default_material() -> Material {
