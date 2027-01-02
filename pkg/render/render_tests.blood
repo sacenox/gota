@@ -839,6 +839,13 @@ test "cmd writer encodes wave 2b wind, extended instances, cached instances, msa
     assert cmd[up_cmd + 2] == 5 && cmd[up_cmd + 3] == 2 && cmd[up_cmd + 4] == up_data.to_u32()
     assert w.data_len == up_data + 2 * ASSET_INSTANCE_EXT_STRIDE
 
+    let clr_cmd = w.cmd_len
+    let clr_data = w.data_len
+    w.emit_upload_asset_instances(mut cmd, mut data, 5, insts, 0)
+    assert cmd[clr_cmd] == CMD_UPLOAD_ASSET_INSTANCES
+    assert cmd[clr_cmd + 2] == 5 && cmd[clr_cmd + 3] == 0 && cmd[clr_cmd + 4] == clr_data.to_u32()
+    assert w.data_len == clr_data
+
     let bad = CmdWriter.new()
     bad.emit_upload_asset_instances(mut cmd, mut data, 32, insts, 2)
     assert bad.overflowed
@@ -884,8 +891,10 @@ test "cmd writer encodes wave 2b wind, extended instances, cached instances, msa
     assert clamp_msaa_samples(16, 4) == 4
 
     let cam = gota.math.vec3(0.0, 0.0, 0.0)
-    assert select_instance_lod(cam, gota.math.vec3(10.0, 0.0, 0.0), 100.0, 50.0) is .Base
-    assert select_instance_lod(cam, gota.math.vec3(60.0, 0.0, 0.0), 100.0, 50.0) is .Reduced
+    assert select_instance_lod(cam, gota.math.vec3(10.0, 999.0, 0.0), 100.0, 50.0) is .Base
+    assert select_instance_lod(cam, gota.math.vec3(50.0, 0.0, 0.0), 100.0, 50.0) is .Reduced
+    assert select_instance_lod(cam, gota.math.vec3(60.0, 999.0, 0.0), 100.0, 50.0) is .Reduced
+    assert select_instance_lod(cam, gota.math.vec3(100.0, 0.0, 0.0), 100.0, 50.0) is .Culled
     assert select_instance_lod(cam, gota.math.vec3(120.0, 0.0, 0.0), 100.0, 50.0) is .Culled
     assert resolve_instance_lod_asset(.Culled, 3, 9) is .None
     assert resolve_instance_lod_asset(.Base, 3, 9) == .Some(3)

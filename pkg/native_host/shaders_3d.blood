@@ -31,7 +31,7 @@ vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float 
 }
 void main() {
   float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
-  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist >= uInstanceCull.y)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -48,9 +48,6 @@ void main() {
     pitch = a1.x;
     roll = a1.y;
     sc = vec3(a1.z, a1.w, a2.x);
-    windAmp = a3.z;
-    windPhase = a3.w;
-  } else {
     windAmp = a3.z;
     windPhase = a3.w;
   }
@@ -179,7 +176,7 @@ vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float 
 void main() {
   vUv = aUv;
   float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
-  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist >= uInstanceCull.y)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -196,9 +193,6 @@ void main() {
     pitch = a1.x;
     roll = a1.y;
     sc = vec3(a1.z, a1.w, a2.x);
-    windAmp = a3.z;
-    windPhase = a3.w;
-  } else {
     windAmp = a3.z;
     windPhase = a3.w;
   }
@@ -360,7 +354,7 @@ float skyFbm(vec2 p) {
   return v;
 }
 vec3 skyEquirectUv(vec3 d) {
-  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / SKY_PI);
   return vec3(uv, 0.0);
 }
 
@@ -372,7 +366,7 @@ vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 
     : mix(horizonLin, nadirLin, pow(-y, 0.65));
   if (uSkyUseTex > 0.5) {
     vec2 uv = skyEquirectUv(dir).xy;
-    col = texture(uSkyTex, uv).rgb;
+    col = textureLod(uSkyTex, vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0)), 0.0).rgb;
   }
   float density = clamp(uSkyExtA.z, 0.0, 1.0);
   float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
@@ -867,7 +861,7 @@ vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float 
 }
 void main() {
   float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
-  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist >= uInstanceCull.y)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vWorldPos = vec3(0.0);
     vLocalPos = vec3(0.0);
@@ -896,8 +890,8 @@ void main() {
   float colG = a2.y;
   float colB = a2.z;
   float em = a2.w;
-  float windAmp = a3.z;
-  float windPhase = a3.w;
+  float windAmp = 0.0;
+  float windPhase = 0.0;
   if (uInstanceExt > 0.5) {
     pitch = a1.x;
     roll = a1.y;
@@ -1524,7 +1518,7 @@ float skyFbm(vec2 p) {
   return v;
 }
 vec3 skyEquirectUv(vec3 d) {
-  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / SKY_PI);
   return vec3(uv, 0.0);
 }
 
@@ -1536,7 +1530,7 @@ vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 
     : mix(horizonLin, nadirLin, pow(-y, 0.65));
   if (uSkyUseTex > 0.5) {
     vec2 uv = skyEquirectUv(dir).xy;
-    col = texture(uSkyTex, uv).rgb;
+    col = textureLod(uSkyTex, vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0)), 0.0).rgb;
   }
   float density = clamp(uSkyExtA.z, 0.0, 1.0);
   float coverage = clamp(uSkyExtA.y, 0.0, 1.0);

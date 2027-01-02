@@ -119,7 +119,7 @@ vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float 
 }
 void main() {
   float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
-  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist >= uInstanceCull.y)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -136,9 +136,6 @@ void main() {
     pitch = a1.x;
     roll = a1.y;
     sc = vec3(a1.z, a1.w, a2.x);
-    windAmp = a3.z;
-    windPhase = a3.w;
-  } else {
     windAmp = a3.z;
     windPhase = a3.w;
   }
@@ -277,7 +274,7 @@ vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float 
 void main() {
   vUv = aUv;
   float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
-  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist >= uInstanceCull.y)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -294,9 +291,6 @@ void main() {
     pitch = a1.x;
     roll = a1.y;
     sc = vec3(a1.z, a1.w, a2.x);
-    windAmp = a3.z;
-    windPhase = a3.w;
-  } else {
     windAmp = a3.z;
     windPhase = a3.w;
   }
@@ -877,7 +871,7 @@ vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float 
 }
 void main() {
   float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
-  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist >= uInstanceCull.y)) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vWorldPos = vec3(0.0);
     vLocalPos = vec3(0.0);
@@ -906,8 +900,8 @@ void main() {
   float colG = a2.y;
   float colB = a2.z;
   float em = a2.w;
-  float windAmp = a3.z;
-  float windPhase = a3.w;
+  float windAmp = 0.0;
+  float windPhase = 0.0;
   if (uInstanceExt > 0.5) {
     pitch = a1.x;
     roll = a1.y;
@@ -1604,7 +1598,7 @@ float skyFbm(vec2 p) {
   return v;
 }
 vec3 skyEquirectUv(vec3 d) {
-  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / SKY_PI);
   return vec3(uv, 0.0);
 }
 
@@ -1616,7 +1610,7 @@ vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 
     : mix(horizonLin, nadirLin, pow(-y, 0.65));
   if (uSkyUseTex > 0.5) {
     vec2 uv = skyEquirectUv(dir).xy;
-    col = texture(uSkyTex, uv).rgb;
+    col = textureLod(uSkyTex, vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0)), 0.0).rgb;
   }
   float density = clamp(uSkyExtA.z, 0.0, 1.0);
   float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
@@ -1719,7 +1713,7 @@ float skyFbm(vec2 p) {
   return v;
 }
 vec3 skyEquirectUv(vec3 d) {
-  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / SKY_PI);
   return vec3(uv, 0.0);
 }
 
@@ -1731,7 +1725,7 @@ vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 
     : mix(horizonLin, nadirLin, pow(-y, 0.65));
   if (uSkyUseTex > 0.5) {
     vec2 uv = skyEquirectUv(dir).xy;
-    col = texture(uSkyTex, uv).rgb;
+    col = textureLod(uSkyTex, vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0)), 0.0).rgb;
   }
   float density = clamp(uSkyExtA.z, 0.0, 1.0);
   float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
@@ -3283,7 +3277,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 4096,
     gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096,
   );
-  const maxMsaaSamples = Math.max(1, gl.getParameter(gl.MAX_SAMPLES) || 1);
+  let msaaSupportedMax = Math.max(1, gl.getParameter(gl.MAX_SAMPLES) || 1);
   let msaaSamples = 1;
   let rtSamples = 1;
   let msaaFbo = null;
@@ -3320,7 +3314,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
   function clampMsaa(requested) {
     const n = Math.max(1, Math.floor(requested || 1));
-    return Math.min(n, maxMsaaSamples);
+    return Math.min(n, msaaSupportedMax);
   }
 
   function deleteMsaaTargets() {
@@ -3336,24 +3330,25 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     const fbo = gl.createFramebuffer();
     const colorRb = gl.createRenderbuffer();
     const depthRb = gl.createRenderbuffer();
-    let colorFmt = hasHdrFbo ? gl.RGBA16F : gl.RGBA8;
+    const colorFmt = hasHdrFbo ? gl.RGBA16F : gl.RGBA8;
     gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
     gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, colorFmt, w, h);
+    const errC = gl.getError();
     gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
     gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    const errD = gl.getError();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRb);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
-    let complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-    if (!complete) {
-      colorFmt = gl.RGBA8;
-      gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, colorFmt, w, h);
-      complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-    }
+    const complete = errC === gl.NO_ERROR
+      && errD === gl.NO_ERROR
+      && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (!complete) {
+      for (let g = 0; g < 8; g++) {
+        if (gl.getError() === gl.NO_ERROR) break;
+      }
       gl.deleteFramebuffer(fbo);
       gl.deleteRenderbuffer(colorRb);
       gl.deleteRenderbuffer(depthRb);
@@ -3423,6 +3418,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     let allComplete = sceneStatus === gl.FRAMEBUFFER_COMPLETE;
     if (wantedSamples > 1) {
       if (!createMsaaTarget(w, h, wantedSamples)) {
+        msaaSupportedMax = 1;
         msaaSamples = 1;
         rtSamples = 1;
       }
@@ -4884,6 +4880,22 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     hasWorldCam = false;
     tonemapMode = TONEMAP_ACES;
 
+    let scanI = 0;
+    while (scanI + 2 <= written) {
+      const sOp = cmd[scanI];
+      const sArgs = cmd[scanI + 1];
+      const sBase = scanI + 2;
+      if (sBase + sArgs > written) break;
+      if (sOp === CMD_CAMERA && sArgs >= 1) {
+        const sOff = cmd[sBase];
+        if (sOff + 28 <= data.length) {
+          camPosTime.set(data.subarray(sOff + 16, sOff + 20));
+          break;
+        }
+      }
+      scanI = sBase + sArgs;
+    }
+
     let i = 0;
     while (i + 2 <= written) {
       const op = cmd[i];
@@ -5087,36 +5099,64 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       } else if (op === CMD_SKYBOX_EXT && argCount >= 1) {
         const off = cmd[args];
         if (!inShadowPass && off + 24 <= data.length) {
+          const finiteOr = (v, fb) => (Number.isFinite(v) ? v : fb);
+          const z0 = Math.max(0.0, finiteOr(data[off], 0.0));
+          const z1 = Math.max(0.0, finiteOr(data[off + 1], 0.0));
+          const z2 = Math.max(0.0, finiteOr(data[off + 2], 0.0));
+          const h0 = Math.max(0.0, finiteOr(data[off + 3], 0.0));
+          const h1 = Math.max(0.0, finiteOr(data[off + 4], 0.0));
+          const h2 = Math.max(0.0, finiteOr(data[off + 5], 0.0));
+          const n0 = Math.max(0.0, finiteOr(data[off + 6], 0.0));
+          const n1 = Math.max(0.0, finiteOr(data[off + 7], 0.0));
+          const n2 = Math.max(0.0, finiteOr(data[off + 8], 0.0));
+          const sdx = finiteOr(data[off + 9], 0.0);
+          const sdy = finiteOr(data[off + 10], 0.0);
+          const sdz = finiteOr(data[off + 11], 0.0);
+          const sc0 = Math.max(0.0, finiteOr(data[off + 12], 0.0));
+          const sc1 = Math.max(0.0, finiteOr(data[off + 13], 0.0));
+          const sc2 = Math.max(0.0, finiteOr(data[off + 14], 0.0));
+          const mist = Math.min(1.0, Math.max(0.0, finiteOr(data[off + 15], 0.0)));
+          const hp = Math.max(0.05, finiteOr(data[off + 16], 0.52));
+          const cCov = Math.min(1.0, Math.max(0.0, finiteOr(data[off + 17], 0.0)));
+          const cDen = Math.min(1.0, Math.max(0.0, finiteOr(data[off + 18], 0.0)));
+          const cSpd = finiteOr(data[off + 19], 0.0);
+          const cScl = Math.max(0.05, finiteOr(data[off + 20], 1.0));
+          const haze = Math.min(1.0, Math.max(0.0, finiteOr(data[off + 21], 0.0)));
+          const sGlow = Math.max(0.0, finiteOr(data[off + 22], 1.0));
+          const rawTid = finiteOr(data[off + 23], 0.0);
+          const tid = rawTid >= 1 && rawTid < MAX_TEXTURES ? Math.round(rawTid) : 0;
           used3dPass = true;
           ensureCamInverse();
           skyExtMode = 1;
-          skyExtA.set(data.subarray(off + 16, off + 20));
-          skyExtB[0] = data[off + 20];
-          skyExtB[1] = data[off + 21];
-          skyExtB[2] = data[off + 22];
+          skyExtA[0] = hp;
+          skyExtA[1] = cCov;
+          skyExtA[2] = cDen;
+          skyExtA[3] = cSpd;
+          skyExtB[0] = cScl;
+          skyExtB[1] = haze;
+          skyExtB[2] = sGlow;
           skyExtB[3] = 0;
-          const tid = Math.max(0, Math.round(data[off + 23]));
           skyTexId = tid;
           const skySlot = tid > 0 && tid < MAX_TEXTURES ? textures[tid] : null;
           skyUseTex = skySlot ? 1 : 0;
-          skyMist = data[off + 15];
-          const zR = Math.pow(Math.max(0.0, data[off]), 2.2);
-          const zG = Math.pow(Math.max(0.0, data[off + 1]), 2.2);
-          const zB = Math.pow(Math.max(0.0, data[off + 2]), 2.2);
-          const hR = Math.pow(Math.max(0.0, data[off + 3]), 2.2);
-          const hG = Math.pow(Math.max(0.0, data[off + 4]), 2.2);
-          const hB = Math.pow(Math.max(0.0, data[off + 5]), 2.2);
-          const nR = Math.pow(Math.max(0.0, data[off + 6]), 2.2);
-          const nG = Math.pow(Math.max(0.0, data[off + 7]), 2.2);
-          const nB = Math.pow(Math.max(0.0, data[off + 8]), 2.2);
-          const sR = Math.pow(Math.max(0.0, data[off + 12]), 2.2);
-          const sG = Math.pow(Math.max(0.0, data[off + 13]), 2.2);
-          const sB = Math.pow(Math.max(0.0, data[off + 14]), 2.2);
+          skyMist = mist;
+          const zR = Math.pow(z0, 2.2);
+          const zG = Math.pow(z1, 2.2);
+          const zB = Math.pow(z2, 2.2);
+          const hR = Math.pow(h0, 2.2);
+          const hG = Math.pow(h1, 2.2);
+          const hB = Math.pow(h2, 2.2);
+          const nR = Math.pow(n0, 2.2);
+          const nG = Math.pow(n1, 2.2);
+          const nB = Math.pow(n2, 2.2);
+          const sR = Math.pow(sc0, 2.2);
+          const sG = Math.pow(sc1, 2.2);
+          const sB = Math.pow(sc2, 2.2);
           skyZenithLin[0] = zR; skyZenithLin[1] = zG; skyZenithLin[2] = zB;
           skyHorizonLin[0] = hR; skyHorizonLin[1] = hG; skyHorizonLin[2] = hB;
           skyNadirLin[0] = nR; skyNadirLin[1] = nG; skyNadirLin[2] = nB;
           skySunLin[0] = sR; skySunLin[1] = sG; skySunLin[2] = sB;
-          skyExtDir[0] = data[off + 9]; skyExtDir[1] = data[off + 10]; skyExtDir[2] = data[off + 11];
+          skyExtDir[0] = sdx; skyExtDir[1] = sdy; skyExtDir[2] = sdz;
           setDepthTest(true);
           setDepthWrite(false);
           setBlend(false);
@@ -5125,19 +5165,16 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           setVao(emptyVao);
           gl.uniformMatrix4fv(skyPass.uInvViewProj, false, camInvViewProj);
           gl.uniform4fv(skyPass.uCamPosTime, camPosTime);
-          gl.uniform3f(skyPass.uSkyZenith, data[off], data[off + 1], data[off + 2]);
-          gl.uniform3f(skyPass.uSkyHorizon, data[off + 3], data[off + 4], data[off + 5]);
-          gl.uniform3f(skyPass.uSkyNadir, data[off + 6], data[off + 7], data[off + 8]);
-          gl.uniform3f(skyPass.uSkySunDir, data[off + 9], data[off + 10], data[off + 11]);
-          gl.uniform4f(skyPass.uSkySunRgbMist, data[off + 12], data[off + 13], data[off + 14], data[off + 15]);
+          gl.uniform3f(skyPass.uSkyZenith, z0, z1, z2);
+          gl.uniform3f(skyPass.uSkyHorizon, h0, h1, h2);
+          gl.uniform3f(skyPass.uSkyNadir, n0, n1, n2);
+          gl.uniform3f(skyPass.uSkySunDir, sdx, sdy, sdz);
+          gl.uniform4f(skyPass.uSkySunRgbMist, sc0, sc1, sc2, mist);
           if (skyPass.uSkyExtA) gl.uniform4fv(skyPass.uSkyExtA, skyExtA);
           if (skyPass.uSkyExtB) gl.uniform4fv(skyPass.uSkyExtB, skyExtB);
           if (skyPass.uSkyUseTex) gl.uniform1f(skyPass.uSkyUseTex, skyUseTex);
           setTexUnit(9, skySlot ? skySlot.glTex : fallbackTex);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
-          const sdx = data[off + 9];
-          const sdy = data[off + 10];
-          const sdz = data[off + 11];
           if (sdx * sdx + sdy * sdy + sdz * sdz > 1e-8) {
             skySunDir[0] = sdx;
             skySunDir[1] = sdy;
@@ -5466,6 +5503,12 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
               setCull((flags & 4) === 0);
               setProg(shadowInst.prog);
               syncShadowUniforms(shadowInst);
+              if (shadowInst.uInstanceExt !== undefined && shadowInst.uInstanceExt !== null) {
+                gl.uniform1f(shadowInst.uInstanceExt, 0.0);
+              }
+              if (shadowInst.uInstanceCull !== undefined && shadowInst.uInstanceCull !== null) {
+                gl.uniform4f(shadowInst.uInstanceCull, 0.0, 0.0, 0.0, 0.0);
+              }
               gl.uniformMatrix4fv(shadowInst.uPartModel, false, IDENTITY_MAT4);
               setVao(mesh.instVao);
               gl.drawElementsInstanced(gl.TRIANGLES, mesh.idxCount, gl.UNSIGNED_INT, 0, count);
@@ -5630,15 +5673,20 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         const count = cmd[args + 1];
         const off = cmd[args + 2];
         const needed = count * ASSET_INSTANCE_EXT_STRIDE;
-        if (slot >= 0 && slot < MAX_CACHED_INSTANCE_SLOTS && count > 0 && off + needed <= data.length) {
-          let entry = cachedInstanceSlots[slot];
-          if (!entry) {
-            entry = { vbo: gl.createBuffer(), count: 0 };
-            cachedInstanceSlots[slot] = entry;
+        if (slot >= 0 && slot < MAX_CACHED_INSTANCE_SLOTS) {
+          if (count === 0) {
+            const entry = cachedInstanceSlots[slot];
+            if (entry) entry.count = 0;
+          } else if (off + needed <= data.length) {
+            let entry = cachedInstanceSlots[slot];
+            if (!entry) {
+              entry = { vbo: gl.createBuffer(), count: 0 };
+              cachedInstanceSlots[slot] = entry;
+            }
+            gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbo);
+            gl.bufferData(gl.ARRAY_BUFFER, data.subarray(off, off + needed), gl.DYNAMIC_DRAW);
+            entry.count = count;
           }
-          gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbo);
-          gl.bufferData(gl.ARRAY_BUFFER, data.subarray(off, off + needed), gl.DYNAMIC_DRAW);
-          entry.count = count;
         }
       } else if (op === CMD_DRAW_ASSET_INSTANCED && argCount >= 4) {
         const assetId = cmd[args];
@@ -5698,9 +5746,16 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         const entry = slot >= 0 && slot < MAX_CACHED_INSTANCE_SLOTS ? cachedInstanceSlots[slot] : null;
         if (entry && entry.count > 0 && off + 4 <= data.length) {
           const count = entry.count;
-          const maxDist = data[off];
-          const lodDist = data[off + 1];
-          const useLod = lodAssetId > 0 && lodAssetId !== assetId && lodAssetId < MAX_ASSETS && assets[lodAssetId] && lodDist > 0;
+          const rawMaxDist = data[off];
+          const rawLodDist = data[off + 1];
+          const maxDist = Number.isFinite(rawMaxDist) && rawMaxDist > 0 ? rawMaxDist : 0;
+          const lodDist = Number.isFinite(rawLodDist) && rawLodDist > 0 ? rawLodDist : 0;
+          const useLod = lodAssetId > 0
+            && lodAssetId !== assetId
+            && lodAssetId < MAX_ASSETS
+            && Boolean(assets[lodAssetId])
+            && lodDist > 0
+            && (maxDist <= 0 || lodDist < maxDist);
           if (!inShadowPass) {
             used3dPass = true;
             ensureEnvCubemap();
@@ -5788,8 +5843,82 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     }
   }
 
+  function destroy() {
+    deleteMsaaTargets();
+    for (let s = 0; s < cachedInstanceSlots.length; s++) {
+      const entry = cachedInstanceSlots[s];
+      if (entry && entry.vbo) gl.deleteBuffer(entry.vbo);
+      cachedInstanceSlots[s] = null;
+    }
+    gl.deleteBuffer(instanceVbo);
+    gl.deleteBuffer(instanceExtVbo);
+    gl.deleteBuffer(skinnedInstVbo);
+    gl.deleteBuffer(uiVbo);
+    gl.deleteBuffer(uiSpriteVbo);
+    gl.deleteBuffer(sprite2dVbo);
+    gl.deleteVertexArray(emptyVao);
+    gl.deleteVertexArray(uiVao);
+    gl.deleteVertexArray(uiSpriteVao);
+    gl.deleteVertexArray(sprite2dVao);
+    if (sceneFbo) gl.deleteFramebuffer(sceneFbo);
+    if (sceneColorTex) gl.deleteTexture(sceneColorTex);
+    if (sceneDepthTex) gl.deleteTexture(sceneDepthTex);
+    sceneFbo = null;
+    sceneColorTex = null;
+    sceneDepthTex = null;
+    for (let m = 0; m < bloomMips.length; m++) {
+      gl.deleteFramebuffer(bloomMips[m].fbo);
+      gl.deleteTexture(bloomMips[m].tex);
+    }
+    bloomMips = [];
+    if (ssaoFboA) gl.deleteFramebuffer(ssaoFboA);
+    if (ssaoTexA) gl.deleteTexture(ssaoTexA);
+    if (ssaoFboB) gl.deleteFramebuffer(ssaoFboB);
+    if (ssaoTexB) gl.deleteTexture(ssaoTexB);
+    ssaoFboA = null;
+    ssaoTexA = null;
+    ssaoFboB = null;
+    ssaoTexB = null;
+    gl.deleteFramebuffer(shadowFbo);
+    gl.deleteTexture(shadowTex);
+    gl.deleteTexture(shadowFarDummyTex);
+    if (shadowFarFbo) gl.deleteFramebuffer(shadowFarFbo);
+    if (shadowFarTex) gl.deleteTexture(shadowFarTex);
+    shadowFarFbo = null;
+    shadowFarTex = null;
+    gl.deleteFramebuffer(envFbo);
+    gl.deleteTexture(envSrcCube);
+    gl.deleteTexture(envPrefilterCube);
+    gl.deleteTexture(boneTex);
+    gl.deleteTexture(fallbackTex);
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (!m) continue;
+      gl.deleteVertexArray(m.vao);
+      gl.deleteVertexArray(m.instVao);
+      gl.deleteBuffer(m.vbo);
+      gl.deleteBuffer(m.ibo);
+      meshes[i] = null;
+    }
+    for (let i = 0; i < textures.length; i++) {
+      const t = textures[i];
+      if (t && t.glTex) gl.deleteTexture(t.glTex);
+      textures[i] = null;
+    }
+    for (let i = 0; i < assets.length; i++) {
+      const prev = assets[i];
+      if (prev && prev.glResources) {
+        for (const vao of prev.glResources.vaos) gl.deleteVertexArray(vao);
+        for (const buf of prev.glResources.buffers) gl.deleteBuffer(buf);
+        for (const tex of prev.glResources.textures) gl.deleteTexture(tex);
+      }
+      assets[i] = null;
+    }
+  }
+
   return {
     execute,
+    destroy,
     setAsset,
     setTextureImage,
     getAssetCount,
