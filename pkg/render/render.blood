@@ -34,9 +34,12 @@ pub const CMD_DRAW_SKINNED_INSTANCED: u32 = 29
 pub const CMD_SHADOW_CASCADE_FAR: u32 = 30
 pub const CMD_FOG_HEIGHT: u32 = 31
 pub const CMD_DRAW_MESH_INSTANCED: u32 = 32
+pub const CMD_CUSTOM_UNIFORMS: u32 = 33
 
-pub const SKINNED_BONES_PER_POSE: u64 = 16
+pub const MAX_BONES: u64 = 32
+pub const SKINNED_BONES_PER_POSE: u64 = MAX_BONES
 pub const SKINNED_POSE_STRIDE: u64 = 256
+pub const SKINNED_POSE_STRIDE_32: u64 = 512
 pub const SKINNED_INSTANCE_STRIDE: u64 = 24
 pub const MESH_INSTANCE_STRIDE: u64 = 12
 
@@ -72,6 +75,12 @@ pub const FLAG_DOUBLE_SIDED: u32 = 4
 pub const FLAG_ADDITIVE: u32 = 8
 pub const FLAG_VERTEX_ALPHA: u32 = 16
 pub const FLAG_NO_DEPTH_WRITE: u32 = 32
+pub const FLAG_SOFT_SPRITE: u32 = 64
+
+pub const MAT_FLAG_MATTE: u32 = 1
+pub const MAT_FLAG_FOLIAGE: u32 = 2
+pub const MAT_FLAG_TRANSLUCENT: u32 = 4
+pub const MAT_FLAG_DOUBLE_SIDED: u32 = 8
 
 pub const VERT_STRIDE: u64 = 10
 pub const VERT_UV_STRIDE: u64 = 12
@@ -328,21 +337,49 @@ pub fn make_shadow_cascade_views(
     (near_vp, far_vp)
 }
 
+priv fn pose_stride_bones(bones_per_pose: u32) -> u64 {
+    if bones_per_pose > 16u32 { 32u64 } else { 16u64 }
+}
+
+priv fn pose_stride_floats(stride_bones: u64) -> u64 {
+    if stride_bones > 16u64 { SKINNED_POSE_STRIDE_32 } else { SKINNED_POSE_STRIDE }
+}
+
+priv fn resolve_pose_bones(explicit: u32, need: u32) -> u32 {
+    if explicit > 0u32 {
+        explicit
+    } else if need > 16u32 {
+        32u32
+    } else {
+        16u32
+    }
+}
+
 pub fn write_skinned_pose(
     mut bone_palettes: [f32],
     pose_slot: u32,
     bones: [gota.math.Mat4],
     bone_count: u32,
+    bones_per_pose: u32 = 0u32,
 ) -> bool {
     if bone_count.to_u64() > SKINNED_BONES_PER_POSE || bone_count.to_u64() > bones.len {
         return false
     }
-    let base = pose_slot.to_u64() * SKINNED_POSE_STRIDE
-    if base + SKINNED_POSE_STRIDE > bone_palettes.len {
+    let bp = resolve_pose_bones(bones_per_pose, bone_count)
+    if bp.to_u64() > SKINNED_BONES_PER_POSE {
+        return false
+    }
+    let stride_bones = pose_stride_bones(bp)
+    if bone_count.to_u64() > stride_bones {
+        return false
+    }
+    let stride = pose_stride_floats(stride_bones)
+    let base = pose_slot.to_u64() * stride
+    if base + stride > bone_palettes.len {
         return false
     }
     let bc = bone_count.to_u64()
-    for b in 0u64..SKINNED_BONES_PER_POSE {
+    for b in 0u64..stride_bones {
         let mat = if b < bc { bones[b] } else { gota.math.IDENTITY_MAT4 }
         let at = base + b * 16
         for i in 0u64..16u64 {
@@ -350,6 +387,15 @@ pub fn write_skinned_pose(
         }
     }
     true
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CmdStats {
+    pub cmd_used: u32
+    pub data_used: u32
+    pub idx_used: u32
+    pub overflowed: bool
 }
 
 @derive(Copy)
@@ -371,6 +417,33 @@ pub struct MeshBuilder {
 
 pub fn CmdWriter.new() -> CmdWriter {
     CmdWriter { cmd_len: 0, data_len: 0, idx_len: 0, overflowed: false }
+}
+
+pub fn CmdWriter.reset(mut w: CmdWriter) {
+    w.cmd_len = 0
+    w.data_len = 0
+    w.idx_len = 0
+    w.overflowed = false
+}
+
+pub fn CmdWriter.stats(w: CmdWriter) -> CmdStats {
+    CmdStats {
+        cmd_used: w.cmd_len.to_u32()
+        data_used: w.data_len.to_u32()
+        idx_used: w.idx_len.to_u32()
+        overflowed: w.overflowed
+    }
+}
+
+pub fn CmdWriter.alloc_indices(mut w: CmdWriter, mut idx: [u32], count: u32) -> Option<u32> {
+    let need = count.to_u64()
+    if w.idx_len + need > idx.len {
+        w.overflowed = true
+        return .None
+    }
+    let off = w.idx_len.to_u32()
+    w.idx_len += need
+    .Some(off)
 }
 
 pub fn CmdWriter.push_cmd1(mut w: CmdWriter, mut cmd: [u32], op: u32, a0: u32) {
@@ -480,6 +553,36 @@ pub fn CmdWriter.push_cmd7(
     cmd[w.cmd_len + 7] = a5
     cmd[w.cmd_len + 8] = a6
     w.cmd_len += 9
+}
+
+pub fn CmdWriter.push_cmd8(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    op: u32,
+    a0: u32,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    a4: u32,
+    a5: u32,
+    a6: u32,
+    a7: u32,
+) {
+    if w.cmd_len + 10 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    cmd[w.cmd_len] = op
+    cmd[w.cmd_len + 1] = 8
+    cmd[w.cmd_len + 2] = a0
+    cmd[w.cmd_len + 3] = a1
+    cmd[w.cmd_len + 4] = a2
+    cmd[w.cmd_len + 5] = a3
+    cmd[w.cmd_len + 6] = a4
+    cmd[w.cmd_len + 7] = a5
+    cmd[w.cmd_len + 8] = a6
+    cmd[w.cmd_len + 9] = a7
+    w.cmd_len += 10
 }
 
 pub fn CmdWriter.emit_clear(mut w: CmdWriter, mut cmd: [u32], mut data: [f32], r: f32, g: f32, b: f32, a: f32) {
@@ -627,6 +730,30 @@ pub fn CmdWriter.emit_ssao_default(
     mut data: [f32],
 ) {
     w.emit_ssao(mut cmd, mut data, 0.72, 0.48, 0.025)
+}
+
+pub fn CmdWriter.emit_custom_uniforms(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    slot: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    wf: f32,
+) {
+    if slot > 3u32 {
+        w.overflowed = true
+        return
+    }
+    if w.data_len + 4 > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = x
+    data[w.data_len + 1] = y
+    data[w.data_len + 2] = z
+    data[w.data_len + 3] = wf
+    w.data_len += 4
+    w.push_cmd2(mut cmd, CMD_CUSTOM_UNIFORMS, slot, off)
 }
 
 pub fn CmdWriter.emit_tonemap(
@@ -1057,7 +1184,7 @@ pub fn CmdWriter.emit_draw_skinned_asset(
     bones: [gota.math.Mat4],
     bone_count: u32,
 ) {
-    if bone_count > 16 { w.overflowed = true; return }
+    if bone_count.to_u64() > SKINNED_BONES_PER_POSE { w.overflowed = true; return }
     let bc = bone_count
     if bc.to_u64() > bones.len { w.overflowed = true; return }
     let needed = 24 + bc.to_u64() * 16
@@ -1182,17 +1309,29 @@ pub fn CmdWriter.push_skinned_pose(
     mut data: [f32],
     bones: [gota.math.Mat4],
     bone_count: u32,
+    bones_per_pose: u32 = 0u32,
 ) -> bool {
     if bone_count.to_u64() > SKINNED_BONES_PER_POSE || bone_count.to_u64() > bones.len {
         w.overflowed = true
         return false
     }
-    if w.data_len + SKINNED_POSE_STRIDE > data.len {
+    let bp = resolve_pose_bones(bones_per_pose, bone_count)
+    if bp.to_u64() > SKINNED_BONES_PER_POSE {
+        w.overflowed = true
+        return false
+    }
+    let stride_bones = pose_stride_bones(bp)
+    if bone_count.to_u64() > stride_bones {
+        w.overflowed = true
+        return false
+    }
+    let stride = pose_stride_floats(stride_bones)
+    if w.data_len + stride > data.len {
         w.overflowed = true
         return false
     }
     let bc = bone_count.to_u64()
-    for b in 0u64..SKINNED_BONES_PER_POSE {
+    for b in 0u64..stride_bones {
         let mat = if b < bc { bones[b] } else { gota.math.IDENTITY_MAT4 }
         let at = w.data_len
         for i in 0u64..16u64 {
@@ -1213,23 +1352,40 @@ pub fn CmdWriter.emit_draw_skinned_instanced(
     instance_off: u32,
     pose_count: u32,
     palette_off: u32,
+    bones_per_pose: u32 = 0u32,
 ) {
     if instance_count == 0 { return }
     if pose_count == 0 {
         w.overflowed = true
         return
     }
-    w.push_cmd7(
-        mut cmd,
-        CMD_DRAW_SKINNED_INSTANCED,
-        asset_id,
-        part_mask,
-        flags,
-        instance_count,
-        instance_off,
-        pose_count,
-        palette_off,
-    )
+    let bp = if bones_per_pose > 16u32 { 32u32 } else { 16u32 }
+    if bp == 32u32 {
+        w.push_cmd8(
+            mut cmd,
+            CMD_DRAW_SKINNED_INSTANCED,
+            asset_id,
+            part_mask,
+            flags,
+            instance_count,
+            instance_off,
+            pose_count,
+            palette_off,
+            bp,
+        )
+    } else {
+        w.push_cmd7(
+            mut cmd,
+            CMD_DRAW_SKINNED_INSTANCED,
+            asset_id,
+            part_mask,
+            flags,
+            instance_count,
+            instance_off,
+            pose_count,
+            palette_off,
+        )
+    }
 }
 
 pub fn CmdWriter.emit_draw_skinned_instanced_asset(
@@ -1243,6 +1399,7 @@ pub fn CmdWriter.emit_draw_skinned_instanced_asset(
     instance_count: u32,
     bone_palettes: [f32],
     pose_count: u32,
+    bones_per_pose: u32 = 0u32,
 ) {
     if instance_count == 0 { return }
     if pose_count == 0 || instance_count.to_u64() > instances.len {
@@ -1251,12 +1408,29 @@ pub fn CmdWriter.emit_draw_skinned_instanced_asset(
     }
     let ic = instance_count.to_u64()
     let inst_floats = ic * SKINNED_INSTANCE_STRIDE
-    let pal_floats = pose_count.to_u64() * SKINNED_POSE_STRIDE
+    let explicit_bad = bones_per_pose.to_u64() > SKINNED_BONES_PER_POSE
+    let auto_32 = bone_palettes.len >= pose_count.to_u64() * SKINNED_POSE_STRIDE_32
+    let bp = if explicit_bad {
+        0u32
+    } else if bones_per_pose > 0u32 {
+        if bones_per_pose > 16u32 { 32u32 } else { 16u32 }
+    } else if auto_32 {
+        32u32
+    } else {
+        16u32
+    }
+    if explicit_bad || bp == 0u32 {
+        w.overflowed = true
+        return
+    }
+    let stride = pose_stride_floats(bp.to_u64())
+    let pal_floats = pose_count.to_u64() * stride
     if pal_floats > bone_palettes.len {
         w.overflowed = true
         return
     }
-    if w.data_len + inst_floats + pal_floats > data.len || w.cmd_len + 9 > cmd.len {
+    let cmd_need = if bp == 32u32 { 10 } else { 9 }
+    if w.data_len + inst_floats + pal_floats > data.len || w.cmd_len + cmd_need > cmd.len {
         w.overflowed = true
         return
     }
@@ -1278,6 +1452,7 @@ pub fn CmdWriter.emit_draw_skinned_instanced_asset(
         inst_off,
         pose_count,
         pal_off,
+        bp,
     )
 }
 

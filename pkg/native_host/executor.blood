@@ -103,6 +103,7 @@ priv struct PostCompLocs {
     pub u_post_params: i32
     pub u_post_grade: i32
     pub u_post_analog: i32
+    pub u_custom_params: i32
 }
 
 pub struct Renderer2D {
@@ -147,6 +148,7 @@ pub struct Renderer2D {
     priv post2d_params: [f32; 4]
     priv post_grade: [f32; 4]
     priv post_analog: [f32; 4]
+    priv custom_params: [f32; 16]
     priv light2d_count: i32
     priv light2d_pos_rad: [f32; 128]
     priv light2d_col_int: [f32; 128]
@@ -291,6 +293,7 @@ pub fn Renderer2D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         u_post_params: gl.get_uniform_location(pc_p, "uPostParams")
         u_post_grade: gl.get_uniform_location(pc_p, "uPostGrade")
         u_post_analog: gl.get_uniform_location(pc_p, "uPostAnalog")
+        u_custom_params: gl.get_uniform_location(pc_p, "uCustomParams[0]")
     }
 
     let empty_vao = gl.create_vertex_array()
@@ -388,6 +391,7 @@ pub fn Renderer2D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         post2d_params: [0.0f32, 0.0f32, 0.0f32, 0.0f32]
         post_grade: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
         post_analog: [0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        custom_params: [0.0f32; 16]
         light2d_count: 0
         light2d_pos_rad: [0.0f32; 128]
         light2d_col_int: [0.0f32; 128]
@@ -699,6 +703,9 @@ priv fn run_post_process(mut r: Renderer2D, gl: gota.gl.Gl, threshold: f32, bloo
     gl.uniform4fv(r.post_comp.u_post_grade, 1, r.post_grade)
     r.post_analog[3u64] = t_sec
     gl.uniform4fv(r.post_comp.u_post_analog, 1, r.post_analog)
+    if r.post_comp.u_custom_params >= 0 {
+        gl.uniform4fv(r.post_comp.u_custom_params, 4, r.custom_params)
+    }
     gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
     gl.active_texture(gota.gl.GL_TEXTURE1)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, 0u32)
@@ -733,6 +740,7 @@ priv fn execute_graphics(
     r.post2d_params = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
     r.post_grade = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
     r.post_analog = [0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    r.custom_params = [0.0f32; 16]
     r.light2d_count = 0
 
     let n_cmd = std.num.min(cmd_len, cmd.len)
@@ -857,6 +865,15 @@ priv fn execute_graphics(
                 r.post_grade[0u64] = std.f32.max(0.0f32, data[off + 4u64])
                 r.post_grade[1u64] = std.f32.max(0.0f32, data[off + 5u64])
                 r.post_grade[2u64] = std.f32.max(0.0f32, data[off + 6u64])
+            }
+        } else if op == gota.render.CMD_CUSTOM_UNIFORMS && arg_count >= 2u64 {
+            let slot = cmd[args]
+            let off = cmd[args + 1u64].to_u64()
+            if slot < 4u32 && off + 4u64 <= n_data {
+                let base = slot.to_u64() * 4u64
+                for j in 0u64..4u64 {
+                    r.custom_params[base + j] = data[off + j]
+                }
             }
         } else if op == gota.render.CMD_POST_PROCESS && arg_count >= 1u64 {
             let off = cmd[args].to_u64()

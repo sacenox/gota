@@ -7,7 +7,7 @@ pub const SHADOW_MAP_SIZE: u32 = 2048
 pub const BLOOM_MIPS: u64 = 5
 pub const ENV_CUBE_SIZE: u32 = 128
 pub const ENV_CUBE_MIPS: i32 = 5
-pub const BONE_TEX_WIDTH: i32 = 64
+pub const BONE_TEX_WIDTH: i32 = 128
 
 @derive(Copy)
 priv struct MeshSlot {
@@ -84,6 +84,14 @@ priv struct LitProgLocs {
     pub u_mat_pbr: i32
     pub u_normal_info: i32
     pub u_occlusion_strength: i32
+    pub u_soft_sprite: i32
+    pub u_material_id: i32
+    pub u_material_flags: i32
+    pub u_inv_view_proj: i32
+    pub u_key_dir_view: i32
+    pub u_cam_forward: i32
+    pub u_sun_screen_pos: i32
+    pub u_custom_params: i32
 }
 
 @derive(Copy)
@@ -173,6 +181,11 @@ priv struct Post3dCompLocs {
     pub u_post_analog: i32
     pub u_ssao_mode: i32
     pub u_tonemap_mode: i32
+    pub u_inv_view_proj: i32
+    pub u_key_dir_view: i32
+    pub u_cam_forward: i32
+    pub u_sun_screen_pos: i32
+    pub u_custom_params: i32
 }
 
 pub struct Renderer3D {
@@ -224,6 +237,7 @@ pub struct Renderer3D {
     priv has_bone_pal: bool
     priv last_bone_pal_off: u64
     priv last_bone_pose_count: u32
+    priv last_bone_pal_bones: u32
 
     priv scene_fbo: u32
     priv scene_color_tex: u32
@@ -261,6 +275,12 @@ pub struct Renderer3D {
     priv cam_pos_time: [f32; 4]
     priv cam_key_dir_amb: [f32; 4]
     priv cam_exposure: f32
+    priv cam_forward: [f32; 3]
+    priv key_dir_view: [f32; 3]
+    priv sun_screen_pos: [f32; 4]
+    priv custom_params: [f32; 16]
+    priv sky_sun_dir: [f32; 3]
+    priv has_sky_sun_dir: bool
     priv light_vp: [f32; 16]
     priv far_light_vp: [f32; 16]
     priv active_shadow_vp: [f32; 16]
@@ -377,6 +397,14 @@ priv fn query_lit_locs(gl: gota.gl.Gl, prog: u32) -> LitProgLocs needs { std.Uns
         u_mat_pbr: gl.get_uniform_location(prog, "uMatPbr")
         u_normal_info: gl.get_uniform_location(prog, "uNormalInfo")
         u_occlusion_strength: gl.get_uniform_location(prog, "uOcclusionStrength")
+        u_soft_sprite: gl.get_uniform_location(prog, "uSoftSprite")
+        u_material_id: gl.get_uniform_location(prog, "uMaterialId")
+        u_material_flags: gl.get_uniform_location(prog, "uMaterialFlags")
+        u_inv_view_proj: gl.get_uniform_location(prog, "uInvViewProj")
+        u_key_dir_view: gl.get_uniform_location(prog, "uKeyDirView")
+        u_cam_forward: gl.get_uniform_location(prog, "uCamForward")
+        u_sun_screen_pos: gl.get_uniform_location(prog, "uSunScreenPos")
+        u_custom_params: gl.get_uniform_location(prog, "uCustomParams[0]")
     }
 }
 
@@ -553,6 +581,52 @@ priv fn invert_mat4(m: [f32; 16]) -> [f32; 16] {
     ]
 }
 
+priv fn transform_dir4(m: [f32; 16], p: gota.math.Vec3) -> [f32; 4] {
+    [
+        m[0u64] * p.x + m[4u64] * p.y + m[8u64] * p.z,
+        m[1u64] * p.x + m[5u64] * p.y + m[9u64] * p.z,
+        m[2u64] * p.x + m[6u64] * p.y + m[10u64] * p.z,
+        m[3u64] * p.x + m[7u64] * p.y + m[11u64] * p.z,
+    ]
+}
+
+priv fn update_cam_derived(mut r: Renderer3D) {
+    let inv = gota.math.Mat4 { m: r.cam_inv_vp }
+    let p_near = gota.math.mat4_unproject(inv, 0.0f32, 0.0f32, -1.0f32)
+    let p_far = gota.math.mat4_unproject(inv, 0.0f32, 0.0f32, 1.0f32)
+    let fwd = p_far.sub(p_near).normalize_or(gota.math.vec3(0.0f32, 0.0f32, -1.0f32))
+    let p_r = gota.math.mat4_unproject(inv, 1.0f32, 0.0f32, 0.0f32)
+    let p_l = gota.math.mat4_unproject(inv, -1.0f32, 0.0f32, 0.0f32)
+    let right = p_r.sub(p_l).normalize_or(gota.math.vec3(1.0f32, 0.0f32, 0.0f32))
+    let p_u = gota.math.mat4_unproject(inv, 0.0f32, 1.0f32, 0.0f32)
+    let p_d = gota.math.mat4_unproject(inv, 0.0f32, -1.0f32, 0.0f32)
+    let up = p_u.sub(p_d).normalize_or(gota.math.vec3(0.0f32, 1.0f32, 0.0f32))
+    r.cam_forward = [fwd.x, fwd.y, fwd.z]
+    let key = gota.math.vec3(r.cam_key_dir_amb[0u64], r.cam_key_dir_amb[1u64], r.cam_key_dir_amb[2u64]).normalize_or(gota.math.vec3(-0.48f32, 0.78f32, -0.38f32))
+    r.key_dir_view = [key.dot(right), key.dot(up), -key.dot(fwd)]
+    let sun = if r.has_sky_sun_dir {
+        gota.math.vec3(r.sky_sun_dir[0u64], r.sky_sun_dir[1u64], r.sky_sun_dir[2u64]).normalize_or(key)
+    } else {
+        key
+    }
+    let clip = transform_dir4(r.cam_vp, sun)
+    let sx = 0.5f32
+    let sy = 0.5f32
+    let sz = 0.0f32
+    if clip[3u64] > 1.0e-5f32 {
+        let invw = 1.0f32 / clip[3u64]
+        let nx = clip[0u64] * invw
+        let ny = clip[1u64] * invw
+        sx = gota.math.clampf(nx * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+        sy = gota.math.clampf(ny * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+        let facing = sun.dot(fwd)
+        if facing > 0.0f32 && nx >= -1.0f32 && nx <= 1.0f32 && ny >= -1.0f32 && ny <= 1.0f32 {
+            sz = gota.math.clampf(facing, 0.0f32, 1.0f32)
+        }
+    }
+    r.sun_screen_pos = [sx, sy, sz, sun.y]
+}
+
 priv fn pow22(v: f32) -> f32 {
     std.f64.pow(std.f32.max(0.0f32, v).to_f64(), 2.2).to_f32()
 }
@@ -705,6 +779,11 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         u_post_analog: gl.get_uniform_location(pc_p, "uPostAnalog")
         u_ssao_mode: gl.get_uniform_location(pc_p, "uSsaoMode")
         u_tonemap_mode: gl.get_uniform_location(pc_p, "uTonemapMode")
+        u_inv_view_proj: gl.get_uniform_location(pc_p, "uInvViewProj")
+        u_key_dir_view: gl.get_uniform_location(pc_p, "uKeyDirView")
+        u_cam_forward: gl.get_uniform_location(pc_p, "uCamForward")
+        u_sun_screen_pos: gl.get_uniform_location(pc_p, "uSunScreenPos")
+        u_custom_params: gl.get_uniform_location(pc_p, "uCustomParams[0]")
     }
 
     let ui_quad = query_ui_locs(gl, gl.link_program(UI2D_VS, UI2D_FS)?)
@@ -819,6 +898,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         has_bone_pal: false
         last_bone_pal_off: 0u64
         last_bone_pose_count: 0u32
+        last_bone_pal_bones: 0u32
         scene_fbo
         scene_color_tex
         scene_depth_tex
@@ -853,6 +933,12 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         cam_pos_time: [0.0f32, 0.0f32, 0.0f32, 0.0f32]
         cam_key_dir_amb: [-0.48f32, 0.78f32, -0.38f32, 0.08f32]
         cam_exposure: 1.0f32
+        cam_forward: [0.0f32, 0.0f32, -1.0f32]
+        key_dir_view: [-0.48f32, 0.78f32, -0.38f32]
+        sun_screen_pos: [0.5f32, 0.5f32, 0.0f32, 0.78f32]
+        custom_params: [0.0f32; 16]
+        sky_sun_dir: [0.0f32; 3]
+        has_sky_sun_dir: false
         light_vp: id4
         far_light_vp: id4
         active_shadow_vp: id4
@@ -1156,6 +1242,11 @@ priv fn sync_lit_uniforms(r: Renderer3D, gl: gota.gl.Gl, p: LitProgLocs) needs {
             gl.uniform4fv(p.u_dyn_col_int, r.dyn_count, r.dyn_col_int)
         }
     }
+    if p.u_inv_view_proj >= 0 { gl.uniform_matrix4fv(p.u_inv_view_proj, 1, false, r.cam_inv_vp) }
+    if p.u_key_dir_view >= 0 { gl.uniform3fv(p.u_key_dir_view, 1, r.key_dir_view) }
+    if p.u_cam_forward >= 0 { gl.uniform3fv(p.u_cam_forward, 1, r.cam_forward) }
+    if p.u_sun_screen_pos >= 0 { gl.uniform4fv(p.u_sun_screen_pos, 1, r.sun_screen_pos) }
+    if p.u_custom_params >= 0 { gl.uniform4fv(p.u_custom_params, 4, r.custom_params) }
 }
 
 priv fn apply_draw_flags(gl: gota.gl.Gl, flags: u32, is_blend: bool, double_sided: bool) needs { std.Unsafe, gota.gl.GlSys } {
@@ -1185,13 +1276,15 @@ priv fn upload_bone_palette(
     data: [f32],
     pal_off: u64,
     pose_count: u32,
+    bones_per_pose: u32,
 ) needs { std.Unsafe, gota.gl.GlSys } {
-    if r.has_bone_pal && r.last_bone_pal_off == pal_off && r.last_bone_pose_count == pose_count {
+    if r.has_bone_pal && r.last_bone_pal_off == pal_off && r.last_bone_pose_count == pose_count && r.last_bone_pal_bones == bones_per_pose {
         return
     }
     r.has_bone_pal = true
     r.last_bone_pal_off = pal_off
     r.last_bone_pose_count = pose_count
+    r.last_bone_pal_bones = bones_per_pose
     gl.active_texture(gota.gl.GL_TEXTURE7)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.bone_tex)
     gl.pixel_storei(gota.gl.GL_UNPACK_ALIGNMENT, 4)
@@ -1206,13 +1299,16 @@ priv fn upload_bone_palette(
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_BASE_LEVEL, 0)
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAX_LEVEL, 0)
     }
-    let pal_floats = pose_count.to_u64() * gota.render.SKINNED_POSE_STRIDE
+    let wide = bones_per_pose > 16u32
+    let stride = if wide { gota.render.SKINNED_POSE_STRIDE_32 } else { gota.render.SKINNED_POSE_STRIDE }
+    let upload_w = if wide { BONE_TEX_WIDTH } else { 64 }
+    let pal_floats = pose_count.to_u64() * stride
     gl.tex_sub_image_2d_rgba32f(
         gota.gl.GL_TEXTURE_2D,
         0,
         0,
         0,
-        BONE_TEX_WIDTH,
+        upload_w,
         pose_count.to_i32(),
         data[pal_off..(pal_off + pal_floats)],
     )
@@ -1353,6 +1449,8 @@ priv fn draw_glb_lit_parts(
             if p.u_occlusion_strength >= 0 {
                 gl.uniform1f(p.u_occlusion_strength, mat.occlusion_strength)
             }
+            if p.u_material_id >= 0 { gl.uniform1i(p.u_material_id, mat.material_id.to_i32()) }
+            if p.u_material_flags >= 0 { gl.uniform1i(p.u_material_flags, mat.material_flags.to_i32()) }
 
             draw_part_with_mode(gl, part, inst_count, skinned_inst_vbo)
         }
@@ -1570,6 +1668,11 @@ priv fn run_post_3d(mut r: Renderer3D, gl: gota.gl.Gl, threshold: f32, bloom_str
     if r.post_3d.u_tonemap_mode >= 0 {
         gl.uniform1i(r.post_3d.u_tonemap_mode, r.tonemap_mode)
     }
+    if r.post_3d.u_inv_view_proj >= 0 { gl.uniform_matrix4fv(r.post_3d.u_inv_view_proj, 1, false, r.cam_inv_vp) }
+    if r.post_3d.u_key_dir_view >= 0 { gl.uniform3fv(r.post_3d.u_key_dir_view, 1, r.key_dir_view) }
+    if r.post_3d.u_cam_forward >= 0 { gl.uniform3fv(r.post_3d.u_cam_forward, 1, r.cam_forward) }
+    if r.post_3d.u_sun_screen_pos >= 0 { gl.uniform4fv(r.post_3d.u_sun_screen_pos, 1, r.sun_screen_pos) }
+    if r.post_3d.u_custom_params >= 0 { gl.uniform4fv(r.post_3d.u_custom_params, 4, r.custom_params) }
     gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
 
     gl.active_texture(gota.gl.GL_TEXTURE3)
@@ -1596,6 +1699,7 @@ priv fn execute_3d_graphics(
     r.in_shadow_pass = false
     r.using_scene_fbo = false
     r.has_bone_pal = false
+    r.last_bone_pal_bones = 0u32
     r.world_tex_id = 0u32
     r.shadow_params[1u64] = 0.0f32
     r.shadow_cascade = [20.0f32, 4.0f32, 0.0f32, 0.0f32]
@@ -1621,6 +1725,10 @@ priv fn execute_3d_graphics(
     r.ssao_captured_before_clear = false
     r.has_world_cam = false
     r.tonemap_mode = gota.render.TONEMAP_ACES
+    r.custom_params = [0.0f32; 16]
+    r.has_sky_sun_dir = false
+    r.sky_sun_dir = [0.0f32; 3]
+    update_cam_derived(mut r)
 
     let id4 = gota.gltf.identity_mat4()
     let n_cmd = std.num.min(cmd_len, cmd.len)
@@ -1752,6 +1860,7 @@ priv fn execute_3d_graphics(
                 r.env_fog[3u64] = if fd > 0.0f32 { fd } else { 0.0f32 }
                 let ex = data[off + 26u64]
                 if ex > 0.0f32 { r.cam_exposure = ex }
+                update_cam_derived(mut r)
             }
         } else if op == gota.render.CMD_SKYBOX && arg_count >= 1u64 {
             let off = cmd[args].to_u64()
@@ -1771,6 +1880,14 @@ priv fn execute_3d_graphics(
                 gl.uniform3f(r.sky.u_sun_dir, data[off + 9u64], data[off + 10u64], data[off + 11u64])
                 gl.uniform4f(r.sky.u_sun_rgb_mist, data[off + 12u64], data[off + 13u64], data[off + 14u64], data[off + 15u64])
                 gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
+                let sdx = data[off + 9u64]
+                let sdy = data[off + 10u64]
+                let sdz = data[off + 11u64]
+                if sdx * sdx + sdy * sdy + sdz * sdz > 1.0e-8f32 {
+                    r.sky_sun_dir = [sdx, sdy, sdz]
+                    r.has_sky_sun_dir = true
+                    update_cam_derived(mut r)
+                }
 
                 let zr = pow22(data[off])
                 let zg = pow22(data[off + 1u64])
@@ -1885,6 +2002,15 @@ priv fn execute_3d_graphics(
             } else {
                 gota.render.TONEMAP_ACES
             }
+        } else if op == gota.render.CMD_CUSTOM_UNIFORMS && arg_count >= 2u64 {
+            let slot = cmd[args]
+            let off = cmd[args + 1u64].to_u64()
+            if slot < 4u32 && off + 4u64 <= n_data {
+                let base = slot.to_u64() * 4u64
+                for j in 0u64..4u64 {
+                    r.custom_params[base + j] = data[off + j]
+                }
+            }
         } else if op == gota.render.CMD_POST_PROCESS && arg_count >= 1u64 {
             let off = cmd[args].to_u64()
             if off + 4u64 <= n_data {
@@ -1922,6 +2048,9 @@ priv fn execute_3d_graphics(
                     gl.uniform4f(r.world_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
                     gl.uniform4f(r.world_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
                     gl.uniform1f(r.world_3d.u_use_vert_alpha, if (flags & gota.render.FLAG_VERTEX_ALPHA) != 0u32 { 1.0f32 } else { 0.0f32 })
+                    if r.world_3d.u_soft_sprite >= 0 {
+                        gl.uniform1f(r.world_3d.u_soft_sprite, if (flags & gota.render.FLAG_SOFT_SPRITE) != 0u32 { 1.0f32 } else { 0.0f32 })
+                    }
                     let has_wt = r.world_tex_id > 0u32 && r.world_tex_id.to_u64() < MAX_TEXTURES && r.textures[r.world_tex_id.to_u64()].gl_tex != 0u32
                     gl.active_texture(gota.gl.GL_TEXTURE0)
                     gl.bind_texture(gota.gl.GL_TEXTURE_2D, if has_wt { r.textures[r.world_tex_id.to_u64()].gl_tex } else { r.fallbacks.white_srgb })
@@ -1962,6 +2091,9 @@ priv fn execute_3d_graphics(
                     gl.use_program(r.world_inst_3d.prog)
                     sync_lit_uniforms(r, gl, r.world_inst_3d)
                     gl.uniform1f(r.world_inst_3d.u_use_vert_alpha, if (flags & gota.render.FLAG_VERTEX_ALPHA) != 0u32 { 1.0f32 } else { 0.0f32 })
+                    if r.world_inst_3d.u_soft_sprite >= 0 {
+                        gl.uniform1f(r.world_inst_3d.u_soft_sprite, if (flags & gota.render.FLAG_SOFT_SPRITE) != 0u32 { 1.0f32 } else { 0.0f32 })
+                    }
                     let has_wt = r.world_tex_id > 0u32 && r.world_tex_id.to_u64() < MAX_TEXTURES && r.textures[r.world_tex_id.to_u64()].gl_tex != 0u32
                     gl.active_texture(gota.gl.GL_TEXTURE0)
                     gl.bind_texture(gota.gl.GL_TEXTURE_2D, if has_wt { r.textures[r.world_tex_id.to_u64()].gl_tex } else { r.fallbacks.white_srgb })
@@ -1991,13 +2123,13 @@ priv fn execute_3d_graphics(
                                 if r.in_shadow_pass {
                                     let ta = data[off + 19u64]
                                     if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
-                                        let bc = std.num.min(16u64, bone_count)
+                                        let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
                                         draw_glb_shadow_parts(r, gl, r.shadow_skin, r.shadow_mask_skin, asset, part_mask, 0, model_slice, data[skin_off..(skin_off + bc * 16u64)], ta, 0u32, 0)
                                     } else {
                                         draw_glb_shadow_parts(r, gl, r.shadow_static, r.shadow_mask_static, asset, part_mask, 0, model_slice, empty_bones, ta, 0u32, 0)
                                     }
                                 } else if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
-                                    let bc = std.num.min(16u64, bone_count)
+                                    let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
                                     gl.use_program(r.glb_skin_3d.prog)
                                     sync_lit_uniforms(r, gl, r.glb_skin_3d)
                                     gl.uniform_matrix4fv(r.glb_skin_3d.u_model, 1, false, model_slice)
@@ -2063,8 +2195,11 @@ priv fn execute_3d_graphics(
             let inst_off = cmd[args + 4u64].to_u64()
             let pose_count = cmd[args + 5u64]
             let pal_off = cmd[args + 6u64].to_u64()
+            let bp_raw = if arg_count >= 8u64 { cmd[args + 7u64] } else { 16u32 }
+            let bp = if bp_raw > 16u32 { 32u32 } else { 16u32 }
+            let stride = if bp == 32u32 { gota.render.SKINNED_POSE_STRIDE_32 } else { gota.render.SKINNED_POSE_STRIDE }
             let inst_floats = inst_count * gota.render.SKINNED_INSTANCE_STRIDE
-            let pal_floats = pose_count.to_u64() * gota.render.SKINNED_POSE_STRIDE
+            let pal_floats = pose_count.to_u64() * stride
             if aid < MAX_ASSETS
                 && part_mask != 0u32
                 && inst_count > 0u64
@@ -2081,7 +2216,7 @@ priv fn execute_3d_graphics(
                     gl.buffer_data_empty(gota.gl.GL_ARRAY_BUFFER, (r.skinned_inst_cap_floats * 4u64).to_i64(), gota.gl.GL_DYNAMIC_DRAW)
                 }
                 gl.buffer_sub_data_f32(gota.gl.GL_ARRAY_BUFFER, 0i64, data[inst_off..(inst_off + inst_floats)])
-                upload_bone_palette(mut r, gl, data, pal_off, pose_count)
+                upload_bone_palette(mut r, gl, data, pal_off, pose_count, bp)
                 let max_pose_row = (pose_count - 1u32).to_i32()
                 match r.assets.get_view(aid) {
                     .Some(opt_asset) => {

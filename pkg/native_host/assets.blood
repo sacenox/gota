@@ -16,6 +16,8 @@ pub struct FallbackTextures {
 }
 
 pub struct GlbMaterialGpu {
+    pub material_id: u32
+    pub material_flags: u32
     pub base_color: [f32; 4]
     pub emissive: [f32; 3]
     pub metallic: f32
@@ -245,6 +247,8 @@ pub fn upload_glb_bytes(
             .Off => m.double_sided && (m.transmission_factor > 0.001f32 || (m.alpha_mode is .Blend))
         }
         mats.push(GlbMaterialGpu {
+            material_id: mi.to_u32()
+            material_flags: m.material_flags
             base_color: m.base_color_factor
             emissive: [
                 m.emissive_factor[0u64] * m.emissive_strength,
@@ -269,6 +273,8 @@ pub fn upload_glb_bytes(
     }
 
     let default_mat = GlbMaterialGpu {
+        material_id: 0u32
+        material_flags: 0u32
         base_color: [0.8f32, 0.8f32, 0.8f32, 1.0f32]
         emissive: [0.0f32, 0.0f32, 0.0f32]
         metallic: 0.0f32

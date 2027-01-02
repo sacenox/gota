@@ -499,7 +499,7 @@ test "cmd writer encodes CMD_SSAO, emit_ssao_default, and CMD_TONEMAP modes" {
     assert cmd[tm0 + 9] == CMD_TONEMAP && cmd[tm0 + 11] == 0
 }
 
-test "skinned asset draw signals overflow on short bones and more than sixteen joints" {
+test "skinned asset draw signals overflow on short bones and more than thirty-two joints" {
     let cmd = [0u32; 32]
     let data = [0.0f32; 256]
     let w = CmdWriter.new()
@@ -512,10 +512,11 @@ test "skinned asset draw signals overflow on short bones and more than sixteen j
     assert w.cmd_len == 0 && w.data_len == 0
 
     let w2 = CmdWriter.new()
-    let many = [gota.math.IDENTITY_MAT4; 17]
+    let many = [gota.math.IDENTITY_MAT4; 33]
+    let big_data = [0.0f32; 4096]
     w2.emit_draw_skinned_asset(
-        mut cmd, mut data, 7, 0xffffffff, 0, gota.math.IDENTITY_MAT4,
-        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, SHADING_PBR, many, 17,
+        mut cmd, mut big_data, 7, 0xffffffff, 0, gota.math.IDENTITY_MAT4,
+        1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, SHADING_PBR, many, 33,
     )
     assert w2.overflowed
     assert w2.cmd_len == 0 && w2.data_len == 0
@@ -665,11 +666,11 @@ test "cmd writer supports shared skinned pose slots and detects skinned instance
     assert !w_noop.overflowed
     assert w_noop.cmd_len == 0 && w_noop.data_len == 0
 
-    let many_bones = [gota.math.IDENTITY_MAT4; 17]
+    let many_bones = [gota.math.IDENTITY_MAT4; 33]
     let w_bones = CmdWriter.new()
-    assert !w_bones.push_skinned_pose(mut ok_data.slice_mut(0u64, 1024u64), many_bones, 17)
+    assert !w_bones.push_skinned_pose(mut ok_data.slice_mut(0u64, 1024u64), many_bones, 33)
     assert w_bones.overflowed
-    assert !write_skinned_pose(mut one_pal, 0, many_bones, 17)
+    assert !write_skinned_pose(mut one_pal, 0, many_bones, 33)
     assert !write_skinned_pose(mut one_pal, 1, [gota.math.IDENTITY_MAT4; 1], 1)
 }
 
