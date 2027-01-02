@@ -157,6 +157,7 @@ pub shareable extern service WindowSys {
     @indirect fn x_get_event_data(fp: u64, dpy: u64, cookie: u64) -> i32
     @indirect fn x_free_event_data(fp: u64, dpy: u64, cookie: u64)
     @indirect fn x_query_extension(fp: u64, dpy: u64, name: std.ffi.CStr, mut major: i32, mut first_ev: i32, mut first_err: i32) -> i32
+    @indirect fn xkb_set_detectable_auto_repeat(fp: u64, dpy: u64, detectable: i32, mut supported: i32) -> i32
     @indirect fn x_grab_pointer(fp: u64, dpy: u64, grab_win: u64, owner_events: i32, event_mask: u32, ptr_mode: i32, kbd_mode: i32, confine_to: u64, cursor: u64, time: u64) -> i32
     @indirect fn x_ungrab_pointer(fp: u64, dpy: u64, time: u64) -> i32
     @indirect fn x_warp_pointer(fp: u64, dpy: u64, src_w: u64, dst_w: u64, src_x: i32, src_y: i32, src_w_px: u32, src_h_px: u32, dst_x: i32, dst_y: i32) -> i32
@@ -211,6 +212,8 @@ pub shareable extern service WindowSys {
     @indirect fn xkb_state_update_mask(fp: u64, state: u64, dep: u32, lat: u32, locked: u32, dep_grp: u32, lat_grp: u32, locked_grp: u32) -> u32
     @indirect fn xkb_state_key_get_one_sym(fp: u64, state: u64, keycode: u32) -> u32
     @indirect fn xkb_state_mod_name_is_active(fp: u64, state: u64, name: std.ffi.CStr, mod_type: u32) -> i32
+    @indirect fn xkb_keymap_key_get_syms_by_level(fp: u64, keymap: u64, keycode: u32, layout: u32, level: u32, mut syms_out: u64) -> i32
+    @indirect fn xkb_state_key_get_layout(fp: u64, state: u64, keycode: u32) -> u32
 
     @indirect fn win_register_class_ex_w(fp: u64, wc: WndClassExW) -> u16
     @indirect fn win_unregister_class_w(fp: u64, class_name: u64, hinstance: u64) -> i32

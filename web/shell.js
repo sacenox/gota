@@ -148,6 +148,27 @@ function mapKeyCode(key) {
   return SPECIAL_KEYS[key] || 0;
 }
 
+const SHIFTED_DIGITS = '!@#$%^&*()';
+
+function mapEventAscii(e) {
+  const direct = mapKeyCode(e.key || '');
+  if (direct) return direct;
+  const code = e.code || '';
+  if (code.length === 4 && code.startsWith('Key')) {
+    const upper = code.charCodeAt(3);
+    if (upper >= 65 && upper <= 90) {
+      return e.shiftKey ? upper : upper + 32;
+    }
+  }
+  if (code.length === 6 && code.startsWith('Digit')) {
+    const digit = code.charCodeAt(5);
+    if (digit >= 48 && digit <= 57) {
+      return e.shiftKey ? SHIFTED_DIGITS.charCodeAt(digit - 48) : digit;
+    }
+  }
+  return 0;
+}
+
 function keyMods(e) {
   return (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0);
 }
@@ -704,6 +725,7 @@ export async function bootGame(config) {
     const fnStep = fn('step');
     const fnResetGpu = optFn('reset_gpu_uploads');
     const fnInputKey = optFn('input_key');
+    const fnInputChar = optFn('input_char');
     const fnInputPointer = optFn('input_pointer');
     const fnInputScancode = optFn('input_scancode');
     const fnInputLook = optFn('input_look');
@@ -1051,6 +1073,8 @@ export async function bootGame(config) {
       requestPointerLock();
     }
 
+    const heldCharCodes = new Set();
+
     window.addEventListener('keydown', e => {
       audio.unlock();
       if (e.altKey || e.metaKey) return;
@@ -1061,7 +1085,7 @@ export async function bootGame(config) {
         const locked = pointerLockHeld();
         const isCtrlKey = e.code === 'ControlLeft' || e.code === 'ControlRight';
         if (!isCtrlKey && !locked && BROWSER_CTRL_CODES.has(e.code)) return;
-        if (scanBit) {
+        if (scanBit && !e.repeat) {
           if (!isCtrlKey && (locked || PREVENT_KEYS.has(e.key) || e.code === 'Space')) {
             e.preventDefault();
           }
@@ -1072,12 +1096,16 @@ export async function bootGame(config) {
       }
       if (scanBit) {
         if (PREVENT_KEYS.has(e.key) || e.code === 'Space') e.preventDefault();
-        fnInputScancode?.(statePtr, scanBit, 1);
+        if (!e.repeat) fnInputScancode?.(statePtr, scanBit, 1);
       }
-      const code = mapKeyCode(e.key);
+      const code = mapEventAscii(e);
       if (code) {
         if (PREVENT_KEYS.has(e.key)) e.preventDefault();
         fnInputKey?.(statePtr, code, keyMods(e), 1, e.repeat ? 1 : 0);
+        if (!e.repeat) {
+          heldCharCodes.add(code);
+          fnInputChar?.(statePtr, code, 1);
+        }
       }
       syncPointerLockWants();
     });
@@ -1087,15 +1115,22 @@ export async function bootGame(config) {
       if (scanBit) {
         fnInputScancode?.(statePtr, scanBit, 0);
       }
-      const code = mapKeyCode(e.key);
+      const code = mapEventAscii(e);
       if (code) {
+        heldCharCodes.delete(code);
         fnInputKey?.(statePtr, code, keyMods(e), 0, 0);
+        fnInputChar?.(statePtr, code, 0);
       }
       syncPointerLockWants();
     });
 
     window.addEventListener('blur', () => {
       fnInputScancode?.(statePtr, 0xffffffff, 0);
+      for (const code of heldCharCodes) {
+        fnInputKey?.(statePtr, code, 0, 0, 0);
+        fnInputChar?.(statePtr, code, 0);
+      }
+      heldCharCodes.clear();
       releaseHeldPointers();
       lockRequestPending = false;
       previousWantsPointerLock = false;
@@ -1237,6 +1272,9 @@ export async function bootGame(config) {
       },
       scancode(mask, down = 1) {
         fnInputScancode?.(statePtr, mask >>> 0, down ? 1 : 0);
+      },
+      char(code, down = 1) {
+        fnInputChar?.(statePtr, code >>> 0, down ? 1 : 0);
       },
       look(dx, dy) {
         fnInputLook?.(statePtr, dx, dy);

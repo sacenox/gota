@@ -233,3 +233,82 @@ test "KEY_CTRL occupies distinct bit and tracks ctrl_down and ctrl_pressed latch
     assert s.ctrl_pressed()
     assert !s.ctrl_pressed()
 }
+
+test "ascii key bitsets track arbitrary letters case-insensitively with rising-edge latches" {
+    let s = InputState.new()
+    assert !s.is_char_down(116u8)
+    assert !s.is_char_pressed(116u8)
+
+    s.on_ascii_key(116u32, true)
+    assert s.is_char_down(116u8)
+    assert s.is_char_down(84u8)
+    assert s.is_char_pressed(116u8)
+    assert s.is_char_pressed(84u8)
+
+    s.end_frame()
+    assert s.is_char_down(116u8)
+    assert !s.is_char_pressed(116u8)
+
+    s.on_ascii_key(116u32, true)
+    assert !s.is_char_pressed(116u8)
+    s.on_ascii_key(84u32, true)
+    assert !s.is_char_pressed(116u8)
+    s.on_ascii_key(116u32, false)
+    assert !s.is_char_down(116u8)
+    s.on_ascii_key(116u32, true)
+    assert s.is_char_pressed(116u8)
+    s.clear_ascii_pressed()
+    assert !s.is_char_pressed(116u8)
+    assert s.is_char_down(116u8)
+}
+
+test "ascii key bitsets cover 0..127, ignore out of range, and reset on clear_all and reset" {
+    let s = InputState.new()
+    s.on_ascii_key(0u32, true)
+    s.on_ascii_key(127u32, true)
+    s.on_ascii_key(128u32, true)
+    assert s.ascii_down[0u64] == 1u32
+    assert (s.ascii_down[3u64] & (1u32 << 31u32)) != 0u32
+    assert !s.is_char_down(128u8)
+
+    s.on_scancode(KEY_W, true)
+    s.end_frame()
+    assert s.pressed_mask == 0u32
+    assert s.is_char_down(0u8) && s.is_char_down(127u8)
+    s.clear_pressed()
+    assert !s.is_char_pressed(127u8)
+
+    s.on_ascii_key(127u32, false)
+    assert !s.is_char_down(127u8)
+    s.on_ascii_key(97u32, true)
+    s.clear_all()
+    assert !s.is_char_down(97u8)
+    assert !s.is_char_down(0u8)
+    for i in 0u64..4u64 {
+        assert s.ascii_down[i] == 0u32
+        assert s.ascii_pressed[i] == 0u32
+    }
+    assert s.keys == 0u32 && s.pressed_mask == 0u32
+
+    s.on_ascii_key(103u32, true)
+    s.reset()
+    assert !s.is_char_down(103u8)
+    assert !s.is_char_pressed(103u8)
+}
+
+test "ascii edge latches survive sub-frame taps and separate letters from scancodes" {
+    let s = InputState.new()
+    s.on_ascii_key(111u32, true)
+    s.on_ascii_key(111u32, false)
+    s.on_ascii_key(103u32, true)
+    s.on_ascii_key(103u32, false)
+    assert s.ascii_down[0u64] == 0u32 && s.ascii_down[1u64] == 0u32 && s.ascii_down[2u64] == 0u32 && s.ascii_down[3u64] == 0u32
+    assert s.is_char_pressed(111u8)
+    assert s.is_char_pressed(103u8)
+    assert !s.is_char_down(111u8)
+    assert !s.is_char_down(103u8)
+    assert !s.is_key_down(KEY_W)
+    s.on_scancode(KEY_W, true)
+    assert !s.is_char_down(119u8)
+    assert s.is_char_pressed(119u8) == false
+}

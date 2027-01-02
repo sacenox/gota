@@ -88,6 +88,8 @@ pub struct InputState {
     pub coyote_duration: f32
     pub jump_buffer_timer: f32
     pub jump_buffer_duration: f32
+    pub ascii_down: [u32; 4]
+    pub ascii_pressed: [u32; 4]
 }
 
 pub const EMPTY_INPUT_STATE: InputState = InputState {
@@ -109,6 +111,8 @@ pub const EMPTY_INPUT_STATE: InputState = InputState {
     coyote_duration: DEFAULT_COYOTE_SEC
     jump_buffer_timer: 0.0
     jump_buffer_duration: DEFAULT_JUMP_BUFFER_SEC
+    ascii_down: [0u32; 4]
+    ascii_pressed: [0u32; 4]
 }
 
 pub fn InputState.new() -> InputState {
@@ -128,6 +132,10 @@ pub fn apply_deadzone(v: f32, deadzone: f32) -> f32 {
 pub fn InputState.clear_all(mut s: InputState) {
     s.keys = 0
     s.pressed_mask = 0
+    for i in 0u64..4u64 {
+        s.ascii_down[i] = 0u32
+        s.ascii_pressed[i] = 0u32
+    }
     s.pad.lx = 0.0
     s.pad.ly = 0.0
     s.pad.rx = 0.0
@@ -149,8 +157,62 @@ pub fn InputState.clear_all(mut s: InputState) {
     s.jump_buffer_timer = 0.0
 }
 
+pub fn InputState.reset(mut s: InputState) {
+    s.clear_all()
+}
+
+pub fn InputState.end_frame(mut s: InputState) {
+    s.pressed_mask = 0u32
+    for i in 0u64..4u64 {
+        s.ascii_pressed[i] = 0u32
+    }
+}
+
 pub fn InputState.is_key_down(s: InputState, mask: u32) -> bool {
     (s.keys & mask) != 0
+}
+
+priv fn normalize_ascii_char(ch: u8) -> u8 {
+    if ch >= 65u8 && ch <= 90u8 { ch + 32u8 } else { ch }
+}
+
+pub fn InputState.on_ascii_key(mut s: InputState, code: u32, down: bool) {
+    if code >= 128u32 {
+        return
+    }
+    let ch = normalize_ascii_char(code.to_u8())
+    let word = (ch >> 5u8).to_u64()
+    let bit = 1u32 << (ch & 31u8)
+    if down {
+        if (s.ascii_down[word] & bit) == 0u32 {
+            s.ascii_pressed[word] = s.ascii_pressed[word] | bit
+        }
+        s.ascii_down[word] = s.ascii_down[word] | bit
+    } else {
+        s.ascii_down[word] = s.ascii_down[word] & ~bit
+    }
+}
+
+pub fn InputState.is_char_down(s: InputState, ch: u8) -> bool {
+    if ch >= 128u8 { return false }
+    let n = normalize_ascii_char(ch)
+    let word = (n >> 5u8).to_u64()
+    let bit = 1u32 << (n & 31u8)
+    (s.ascii_down[word] & bit) != 0u32
+}
+
+pub fn InputState.is_char_pressed(s: InputState, ch: u8) -> bool {
+    if ch >= 128u8 { return false }
+    let n = normalize_ascii_char(ch)
+    let word = (n >> 5u8).to_u64()
+    let bit = 1u32 << (n & 31u8)
+    (s.ascii_pressed[word] & bit) != 0u32
+}
+
+pub fn InputState.clear_ascii_pressed(mut s: InputState) {
+    for i in 0u64..4u64 {
+        s.ascii_pressed[i] = 0u32
+    }
 }
 
 pub fn InputState.ctrl_down(s: InputState) -> bool {
@@ -344,6 +406,9 @@ pub fn InputState.take_pressed(mut s: InputState) -> u32 {
 
 pub fn InputState.clear_pressed(mut s: InputState) {
     s.pressed_mask = 0
+    for i in 0u64..4u64 {
+        s.ascii_pressed[i] = 0u32
+    }
 }
 
 pub fn InputState.move_axes(s: InputState) -> (f32, f32) {

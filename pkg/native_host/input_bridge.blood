@@ -70,58 +70,17 @@ pub fn map_keysym_to_mask(keycode: u32) -> u32 {
     else { 0u32 }
 }
 
-priv fn shift_ascii_us(ch: u8) -> u8 {
-    if ch >= 97u8 && ch <= 122u8 { ch - 32u8 }
-    else if ch == 48u8 { 41u8 }
-    else if ch == 49u8 { 33u8 }
-    else if ch == 50u8 { 64u8 }
-    else if ch == 51u8 { 35u8 }
-    else if ch == 52u8 { 36u8 }
-    else if ch == 53u8 { 37u8 }
-    else if ch == 54u8 { 94u8 }
-    else if ch == 55u8 { 38u8 }
-    else if ch == 56u8 { 42u8 }
-    else if ch == 57u8 { 40u8 }
-    else if ch == 96u8 { 126u8 }
-    else if ch == 45u8 { 95u8 }
-    else if ch == 61u8 { 43u8 }
-    else if ch == 91u8 { 123u8 }
-    else if ch == 93u8 { 125u8 }
-    else if ch == 92u8 { 124u8 }
-    else if ch == 59u8 { 58u8 }
-    else if ch == 39u8 { 34u8 }
-    else if ch == 44u8 { 60u8 }
-    else if ch == 46u8 { 62u8 }
-    else if ch == 47u8 { 63u8 }
-    else { ch }
-}
-
 pub fn keysym_to_ascii(keycode: u32, mods: u32) -> u8 {
-    let blocked = gota.window.MOD_CTRL | gota.window.MOD_ALT | gota.window.MOD_SUPER
-    if (mods & blocked) != 0u32 {
-        return 0u8
-    }
-    if keycode >= 0x0020u32 && keycode <= 0x007eu32 {
-        let ch = keycode.to_u8()
-        if (mods & gota.window.MOD_SHIFT) != 0u32 {
-            return shift_ascii_us(ch)
-        }
-        return ch
-    }
-    if keycode >= 0xffb0u32 && keycode <= 0xffb9u32 {
-        return (48u32 + (keycode - 0xffb0u32)).to_u8()
-    }
-    if keycode == 0xffaau32 { return 42u8 }
-    if keycode == 0xffabu32 { return 43u8 }
-    if keycode == 0xffadu32 { return 45u8 }
-    if keycode == 0xffaeu32 { return 46u8 }
-    if keycode == 0xffafu32 { return 47u8 }
-    0u8
+    gota.window.keysym_to_ascii(keycode, mods)
 }
 
 pub fn InputBridge.begin_frame(mut b: InputBridge) {
     b.pointer.pressed = false
     b.pointer.released = false
+    b.pointer.right_pressed = false
+    b.pointer.right_released = false
+    b.pointer.middle_pressed = false
+    b.pointer.middle_released = false
     b.right_pressed = false
     b.right_released = false
     b.middle_pressed = false
@@ -152,11 +111,23 @@ pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event])
                         b.input.on_scancode(mask, true)
                     }
                 }
+                let ch = keysym_to_ascii(keycode, mods)
+                if ch != 0u8 {
+                    b.input.on_ascii_key(ch.to_u32(), true)
+                }
             }
-            .KeyUp { keycode, .. } => {
+            .KeyUp { keycode, mods, .. } => {
                 let mask = map_keysym_to_mask(keycode)
                 if mask != 0u32 {
                     b.input.on_scancode(mask, false)
+                }
+                let ch = keysym_to_ascii(keycode, mods)
+                if ch != 0u8 {
+                    b.input.on_ascii_key(ch.to_u32(), false)
+                }
+                let alt = keysym_to_ascii(keycode, mods ^ gota.window.MOD_SHIFT)
+                if alt != 0u8 && alt != ch {
+                    b.input.on_ascii_key(alt.to_u32(), false)
                 }
             }
             .MouseMove { x, y } => {
@@ -177,17 +148,23 @@ pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event])
                 } else if button == gota.window.MOUSE_RIGHT {
                     if down && !b.right_down {
                         b.right_pressed = true
+                        b.pointer.right_pressed = true
                     } else if !down && b.right_down {
                         b.right_released = true
+                        b.pointer.right_released = true
                     }
                     b.right_down = down
+                    b.pointer.right_down = down
                 } else if button == gota.window.MOUSE_MIDDLE {
                     if down && !b.middle_down {
                         b.middle_pressed = true
+                        b.pointer.middle_pressed = true
                     } else if !down && b.middle_down {
                         b.middle_released = true
+                        b.pointer.middle_released = true
                     }
                     b.middle_down = down
+                    b.pointer.middle_down = down
                 }
             }
             .MouseWheel { dx, dy } => {
@@ -199,8 +176,20 @@ pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event])
                 if !focused {
                     b.input.clear_all()
                     b.pointer.down = false
+                    b.pointer.pressed = false
+                    b.pointer.released = false
+                    b.pointer.right_down = false
+                    b.pointer.right_pressed = false
+                    b.pointer.right_released = false
+                    b.pointer.middle_down = false
+                    b.pointer.middle_pressed = false
+                    b.pointer.middle_released = false
                     b.right_down = false
+                    b.right_pressed = false
+                    b.right_released = false
                     b.middle_down = false
+                    b.middle_pressed = false
+                    b.middle_released = false
                 }
             }
         }
@@ -209,6 +198,11 @@ pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event])
 
 pub fn InputBridge.sync_into(mut b: InputBridge, mut dst: gota.input.InputState) {
     dst.keys = b.input.keys
+    for i in 0u64..4u64 {
+        dst.ascii_down[i] = b.input.ascii_down[i]
+        dst.ascii_pressed[i] = dst.ascii_pressed[i] | b.input.ascii_pressed[i]
+        b.input.ascii_pressed[i] = 0u32
+    }
     dst.pad = b.input.pad
     dst.pointer_locked = b.input.pointer_locked
     dst.look_dx += b.input.look_dx
@@ -254,6 +248,9 @@ pub fn InputBridge.commit_from(mut b: InputBridge, src: gota.input.InputState) {
     b.input.pause_queued = src.pause_queued
     b.input.mute_queued = src.mute_queued
     b.input.pressed_mask = src.pressed_mask
+    for i in 0u64..4u64 {
+        b.input.ascii_pressed[i] = src.ascii_pressed[i]
+    }
     b.input.coyote_timer = src.coyote_timer
     b.input.jump_buffer_timer = src.jump_buffer_timer
 }

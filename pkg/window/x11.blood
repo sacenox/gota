@@ -45,6 +45,7 @@ priv struct X11Procs {
     pub get_event_data: u64
     pub free_event_data: u64
     pub query_extension: u64
+    pub set_detectable_auto_repeat: u64
     pub grab_pointer: u64
     pub ungrab_pointer: u64
     pub warp_pointer: u64
@@ -130,6 +131,7 @@ priv fn load_x11_procs(lib: DynLib, xi_lib: Option<DynLib>) -> X11Procs needs { 
         get_event_data: lib.sym("XGetEventData")?
         free_event_data: lib.sym("XFreeEventData")?
         query_extension: lib.sym("XQueryExtension")?
+        set_detectable_auto_repeat: lib.sym_opt("XkbSetDetectableAutoRepeat")
         grab_pointer: lib.sym("XGrabPointer")?
         ungrab_pointer: lib.sym("XUngrabPointer")?
         warp_pointer: lib.sym("XWarpPointer")?
@@ -224,6 +226,11 @@ pub fn X11State.open(desc: WindowDesc) -> X11State needs { std.Unsafe, Dl, Windo
             backend: "x11"
             detail: "XOpenDisplay returned null"
         }
+    }
+
+    if procs.set_detectable_auto_repeat != 0u64 {
+        let supported: i32 = 0
+        let _ = WindowSys.xkb_set_detectable_auto_repeat(procs.set_detectable_auto_repeat, dpy, 1, mut supported)
     }
 
     let w = if desc.width == 0 { 1u32 } else { desc.width }

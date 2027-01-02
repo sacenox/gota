@@ -306,3 +306,27 @@ test "ui buttons and toggles require owned press and slider applies release poin
     let s1 = draw_slider_captured(mut w, mut cmd, mut data, sr, 7, s0.value, 0.0, 100.0, p_srel, mut drag, DEFAULT_UI_THEME)
     assert s1.changed && gota.math.absf(s1.value - 100.0) < 0.001 && !drag.is_active(7)
 }
+
+test "ui pointer exposes right and middle button state with backward-compatible defaults" {
+    let legacy = UiPointer { x: 12.0, y: 34.0, down: true, pressed: true, released: false }
+    assert !legacy.right_down && !legacy.right_pressed && !legacy.right_released
+    assert !legacy.middle_down && !legacy.middle_pressed && !legacy.middle_released
+    assert !EMPTY_UI_POINTER.right_down && !EMPTY_UI_POINTER.middle_down
+
+    let mut_right = UiPointer {
+        x: 12.0
+        y: 34.0
+        down: false
+        pressed: false
+        released: false
+        right_down: true
+        right_pressed: true
+        right_released: false
+        middle_down: false
+        middle_pressed: false
+        middle_released: true
+    }
+    assert mut_right.right_down && mut_right.right_pressed && !mut_right.right_released
+    assert !mut_right.middle_down && !mut_right.middle_pressed && mut_right.middle_released
+    assert !mut_right.down && !mut_right.pressed && !mut_right.released
+}

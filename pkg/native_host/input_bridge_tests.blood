@@ -1,0 +1,133 @@
+namespace gota.native_host
+
+test "InputBridge forwards native KeyDown and KeyUp ascii state without manual latches" {
+    let b = InputBridge.new(800u32, 600u32)
+    b.begin_frame()
+    let downs: [gota.window.Event; 3] = [
+        gota.window.Event.KeyDown { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 34u32, keycode: 0x0067u32, mods: gota.window.MOD_SHIFT },
+        gota.window.Event.KeyDown { scancode: 24u32, keycode: 0x006fu32, mods: 0u32 },
+    ]
+    b.apply_events(downs)
+    assert b.input.is_char_down(116u8)
+    assert b.input.is_char_pressed(116u8)
+    assert b.input.is_char_down(103u8)
+    assert b.input.is_char_pressed(103u8)
+    assert b.input.is_char_down(111u8)
+    assert b.input.is_char_pressed(111u8)
+    assert b.input.is_char_pressed(84u8)
+
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+    ])
+    b.input.end_frame()
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+    ])
+    assert !b.input.is_char_pressed(116u8)
+    assert b.input.is_char_down(116u8)
+
+    let ups: [gota.window.Event; 3] = [
+        gota.window.Event.KeyUp { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 34u32, keycode: 0x0067u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 24u32, keycode: 0x006fu32, mods: 0u32 },
+    ]
+    b.apply_events(ups)
+    assert !b.input.is_char_down(116u8)
+    assert !b.input.is_char_down(103u8)
+    assert !b.input.is_char_down(111u8)
+
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 20u32, keycode: 0x0074u32, mods: gota.window.MOD_ALT },
+        gota.window.Event.KeyDown { scancode: 24u32, keycode: 0x006fu32, mods: gota.window.MOD_CTRL },
+        gota.window.Event.KeyDown { scancode: 34u32, keycode: 0x0067u32, mods: gota.window.MOD_SUPER },
+    ])
+    assert !b.input.is_char_down(116u8)
+    assert !b.input.is_char_down(111u8)
+    assert !b.input.is_char_down(103u8)
+}
+
+test "InputBridge decodes shifted unshifted digit keysyms and shifted ASCII into ascii bitsets" {
+    let b = InputBridge.new(800u32, 600u32)
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 2u32, keycode: 0x0031u32, mods: gota.window.MOD_SHIFT },
+    ])
+    assert b.input.is_char_down(33u8)
+    assert b.input.is_char_pressed(33u8)
+    assert b.input.is_key_down(gota.input.KEY_1)
+    b.apply_events([
+        gota.window.Event.KeyUp { scancode: 2u32, keycode: 0x0031u32, mods: gota.window.MOD_SHIFT },
+    ])
+    assert !b.input.is_char_down(33u8)
+    assert !b.input.is_key_down(gota.input.KEY_1)
+
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 2u32, keycode: 0x0031u32, mods: gota.window.MOD_SHIFT },
+    ])
+    assert b.input.is_char_down(33u8)
+    b.apply_events([
+        gota.window.Event.KeyUp { scancode: 2u32, keycode: 0x0031u32, mods: 0u32 },
+    ])
+    assert !b.input.is_char_down(33u8)
+    assert !b.input.is_char_down(49u8)
+}
+
+test "InputBridge maps right and middle buttons into UiPointer and clears edges each frame" {
+    let b = InputBridge.new(800u32, 600u32)
+    b.apply_events([
+        gota.window.Event.MouseMove { x: 240.0f32, y: 120.0f32 },
+        gota.window.Event.MouseButton { button: gota.window.MOUSE_RIGHT, down: true },
+        gota.window.Event.MouseButton { button: gota.window.MOUSE_MIDDLE, down: true },
+    ])
+    assert b.right_down && b.right_pressed && !b.right_released
+    assert b.middle_down && b.middle_pressed && !b.middle_released
+    assert b.pointer.right_down && b.pointer.right_pressed && !b.pointer.right_released
+    assert b.pointer.middle_down && b.pointer.middle_pressed && !b.pointer.middle_released
+    assert b.pointer.x == 240.0f32 && b.pointer.y == 120.0f32
+
+    b.begin_frame()
+    assert !b.pointer.right_pressed && !b.pointer.right_released
+    assert !b.pointer.middle_pressed && !b.pointer.middle_released
+    assert b.pointer.right_down && b.pointer.middle_down
+
+    b.apply_events([
+        gota.window.Event.MouseButton { button: gota.window.MOUSE_RIGHT, down: false },
+        gota.window.Event.MouseButton { button: gota.window.MOUSE_MIDDLE, down: false },
+    ])
+    assert !b.right_down && b.right_released
+    assert !b.middle_down && b.middle_released
+    assert !b.pointer.right_down && b.pointer.right_released
+    assert !b.pointer.middle_down && b.pointer.middle_released
+}
+
+test "InputBridge sync_into and commit_from propagate ascii edge latches and focus loss clears them" {
+    let b = InputBridge.new(800u32, 600u32)
+    let game = gota.input.InputState.new()
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+        gota.window.Event.KeyUp { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+        gota.window.Event.MouseButton { button: gota.window.MOUSE_RIGHT, down: true },
+    ])
+    b.sync_into(mut game)
+    assert game.is_char_pressed(116u8)
+    assert !game.is_char_down(116u8)
+    assert b.input.is_char_down(116u8) == false
+    b.commit_from(game)
+    assert b.input.is_char_pressed(116u8)
+    game.end_frame()
+    b.commit_from(game)
+    assert !b.input.is_char_pressed(116u8)
+
+    b.apply_events([
+        gota.window.Event.KeyDown { scancode: 20u32, keycode: 0x0074u32, mods: 0u32 },
+        gota.window.Event.KeyDown { scancode: 34u32, keycode: 0x0067u32, mods: 0u32 },
+    ])
+    assert b.input.is_char_down(116u8) && b.input.is_char_pressed(116u8)
+    b.apply_events([
+        gota.window.Event.Focus { focused: false },
+    ])
+    assert !b.input.is_char_down(116u8)
+    assert !b.input.is_char_down(103u8)
+    assert !b.input.is_char_pressed(116u8)
+    assert !b.pointer.right_down && !b.pointer.right_pressed
+}

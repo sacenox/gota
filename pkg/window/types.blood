@@ -33,12 +33,30 @@ pub fn evdev_scancode_to_keysym(scancode: u32) -> u32 {
     else if scancode == 17u32 { 0x0077u32 }
     else if scancode == 18u32 { 0x0065u32 }
     else if scancode == 19u32 { 0x0072u32 }
+    else if scancode == 20u32 { 0x0074u32 }
+    else if scancode == 21u32 { 0x0079u32 }
+    else if scancode == 22u32 { 0x0075u32 }
+    else if scancode == 23u32 { 0x0069u32 }
+    else if scancode == 24u32 { 0x006fu32 }
+    else if scancode == 25u32 { 0x0070u32 }
     else if scancode == 28u32 { KEY_RETURN }
     else if scancode == 29u32 { KEY_CONTROL_L }
     else if scancode == 30u32 { 0x0061u32 }
     else if scancode == 31u32 { 0x0073u32 }
     else if scancode == 32u32 { 0x0064u32 }
+    else if scancode == 33u32 { 0x0066u32 }
+    else if scancode == 34u32 { 0x0067u32 }
+    else if scancode == 35u32 { 0x0068u32 }
+    else if scancode == 36u32 { 0x006au32 }
+    else if scancode == 37u32 { 0x006bu32 }
+    else if scancode == 38u32 { 0x006cu32 }
     else if scancode == 42u32 { KEY_SHIFT_L }
+    else if scancode == 44u32 { 0x007au32 }
+    else if scancode == 45u32 { 0x0078u32 }
+    else if scancode == 46u32 { 0x0063u32 }
+    else if scancode == 47u32 { 0x0076u32 }
+    else if scancode == 48u32 { 0x0062u32 }
+    else if scancode == 49u32 { 0x006eu32 }
     else if scancode == 50u32 { 0x006du32 }
     else if scancode == 54u32 { KEY_SHIFT_R }
     else if scancode == 57u32 { KEY_SPACE }
@@ -48,6 +66,55 @@ pub fn evdev_scancode_to_keysym(scancode: u32) -> u32 {
     else if scancode == 106u32 { KEY_RIGHT }
     else if scancode == 108u32 { KEY_DOWN }
     else { scancode }
+}
+
+priv fn shift_ascii_us(ch: u8) -> u8 {
+    if ch >= 97u8 && ch <= 122u8 { ch - 32u8 }
+    else if ch == 48u8 { 41u8 }
+    else if ch == 49u8 { 33u8 }
+    else if ch == 50u8 { 64u8 }
+    else if ch == 51u8 { 35u8 }
+    else if ch == 52u8 { 36u8 }
+    else if ch == 53u8 { 37u8 }
+    else if ch == 54u8 { 94u8 }
+    else if ch == 55u8 { 38u8 }
+    else if ch == 56u8 { 42u8 }
+    else if ch == 57u8 { 40u8 }
+    else if ch == 96u8 { 126u8 }
+    else if ch == 45u8 { 95u8 }
+    else if ch == 61u8 { 43u8 }
+    else if ch == 91u8 { 123u8 }
+    else if ch == 93u8 { 125u8 }
+    else if ch == 92u8 { 124u8 }
+    else if ch == 59u8 { 58u8 }
+    else if ch == 39u8 { 34u8 }
+    else if ch == 44u8 { 60u8 }
+    else if ch == 46u8 { 62u8 }
+    else if ch == 47u8 { 63u8 }
+    else { ch }
+}
+
+pub fn keysym_to_ascii(keycode: u32, mods: u32) -> u8 {
+    let blocked = MOD_CTRL | MOD_ALT | MOD_SUPER
+    if (mods & blocked) != 0u32 {
+        return 0u8
+    }
+    if keycode >= 0x0020u32 && keycode <= 0x007eu32 {
+        let ch = keycode.to_u8()
+        if (mods & MOD_SHIFT) != 0u32 {
+            return shift_ascii_us(ch)
+        }
+        return ch
+    }
+    if keycode >= 0xffb0u32 && keycode <= 0xffb9u32 {
+        return (48u32 + (keycode - 0xffb0u32)).to_u8()
+    }
+    if keycode == 0xffaau32 { return 42u8 }
+    if keycode == 0xffabu32 { return 43u8 }
+    if keycode == 0xffadu32 { return 45u8 }
+    if keycode == 0xffaeu32 { return 46u8 }
+    if keycode == 0xffafu32 { return 47u8 }
+    0u8
 }
 
 @derive(Show)
