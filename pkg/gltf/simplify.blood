@@ -305,50 +305,6 @@ priv fn qem_write_indices(mut prim: PrimitiveData, indices: [u32]) {
     prim.indices_u32 = move i32v
 }
 
-priv fn rn_push_pos_attrs(
-    src: PrimitiveData,
-    raw_vi: u64,
-    col_comps: u64,
-    has_uv: bool,
-    has_colors: bool,
-    has_skin: bool,
-    mut out_pos: Vec<f32>,
-    mut out_nrm: Vec<f32>,
-    mut out_uv: Vec<f32>,
-    mut out_col: Vec<f32>,
-    mut out_joints: Vec<u16>,
-    mut out_weights: Vec<f32>,
-    nx: f32,
-    ny: f32,
-    nz: f32,
-) {
-    let pb = raw_vi * 3u64
-    out_pos.push(src.positions[pb])
-    out_pos.push(src.positions[pb + 1u64])
-    out_pos.push(src.positions[pb + 2u64])
-    out_nrm.push(nx)
-    out_nrm.push(ny)
-    out_nrm.push(nz)
-    if has_uv {
-        let ub = raw_vi * 2u64
-        out_uv.push(src.uvs[ub])
-        out_uv.push(src.uvs[ub + 1u64])
-    }
-    if has_colors {
-        let cb = raw_vi * col_comps
-        for ci in 0u64..col_comps {
-            out_col.push(src.colors[cb + ci])
-        }
-    }
-    if has_skin {
-        let jb = raw_vi * 4u64
-        for ji in 0u64..4u64 {
-            out_joints.push(src.joints[jb + ji])
-            out_weights.push(src.weights[jb + ji])
-        }
-    }
-}
-
 priv fn rn_write_primitive(
     mut prim: PrimitiveData,
     col_comps: u64,
@@ -990,19 +946,29 @@ priv fn qem_interp_corner(a: CornerAttr, b: CornerAttr, t: f64, has_uv: bool, ha
         a.nrm[1u64] * r + b.nrm[1u64] * tf,
         a.nrm[2u64] * r + b.nrm[2u64] * tf,
     ]
+    let same_joints = has_skin
+        && a.joints[0u64] == b.joints[0u64]
+        && a.joints[1u64] == b.joints[1u64]
+        && a.joints[2u64] == b.joints[2u64]
+        && a.joints[3u64] == b.joints[3u64]
     let joints: [u16; 4] = if has_skin {
         if t < 0.5f64 { a.joints } else { b.joints }
     } else {
         a.joints
     }
     let weights: [f32; 4] = if has_skin {
-        let w = [
-            a.weights[0u64] * r + b.weights[0u64] * tf,
-            a.weights[1u64] * r + b.weights[1u64] * tf,
-            a.weights[2u64] * r + b.weights[2u64] * tf,
-            a.weights[3u64] * r + b.weights[3u64] * tf,
-        ]
-        qem_norm_weights(w)
+        if same_joints {
+            qem_norm_weights([
+                a.weights[0u64] * r + b.weights[0u64] * tf,
+                a.weights[1u64] * r + b.weights[1u64] * tf,
+                a.weights[2u64] * r + b.weights[2u64] * tf,
+                a.weights[3u64] * r + b.weights[3u64] * tf,
+            ])
+        } else if t < 0.5f64 {
+            qem_norm_weights(a.weights)
+        } else {
+            qem_norm_weights(b.weights)
+        }
     } else {
         a.weights
     }
@@ -1044,30 +1010,51 @@ priv fn qem_eval_edge(st: MeshState, u_in: u32, v_in: u32) -> EdgePlan {
     let survivor = u
     let dead = v
 
-    if st.lock_borders && (bd_u || bd_v) {
-        if bd_u && bd_v {
+    if seam_u && seam_v {
+        if !qem_edge_is_seam_now(st, u, v) {
             return reject
         }
-        if bd_u {
+        if st.lock_borders && bd_u && bd_v {
+            return reject
+        }
+        if bd_u && !bd_v {
+            force = true
+            forced_pos = pu
+            survivor = u
+            dead = v
+        } else if bd_v && !bd_u {
+            force = true
+            forced_pos = pv
+            survivor = v
+            dead = u
+        } else {
+            restrict_seg = true
+            survivor = u
+            dead = v
+        }
+    } else if seam_u || seam_v {
+        if seam_u {
+            if bd_v && (st.lock_borders || !bd_u) {
+                return reject
+            }
             force = true
             forced_pos = pu
             survivor = u
             dead = v
         } else {
+            if bd_u && (st.lock_borders || !bd_v) {
+                return reject
+            }
             force = true
             forced_pos = pv
             survivor = v
             dead = u
         }
-    } else if seam_u && seam_v {
-        if !qem_edge_is_seam_now(st, u, v) {
+    } else if st.lock_borders && (bd_u || bd_v) {
+        if bd_u && bd_v {
             return reject
         }
-        restrict_seg = true
-        survivor = u
-        dead = v
-    } else if seam_u || seam_v {
-        if seam_u {
+        if bd_u {
             force = true
             forced_pos = pu
             survivor = u
@@ -1564,6 +1551,15 @@ priv fn qem_collapse(mut st: MeshState, u: u32, v: u32, opt: [f64; 3]) -> bool {
     true
 }
 
+priv fn qem_check_finite(values: [f32], label: str) fails { GltfError } {
+    for i in 0u64..values.len {
+        let v = values[i]
+        if !(v == v) || std.f32.abs(v) >= 1.0e38f32 {
+            fail GltfError.MalformedGlb { detail: "$label contains non-finite value" }
+        }
+    }
+}
+
 pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (PrimitiveData, SimplifyResult) fails { GltfError } {
     if src.positions.len() == 0u64 || (src.positions.len() % 3u64) != 0u64 {
         fail GltfError.MalformedGlb { detail: "simplify_primitive requires POSITION with a positive multiple of 3 components" }
@@ -1572,12 +1568,7 @@ pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (Primitive
     if vcount < 3u64 {
         fail GltfError.MalformedGlb { detail: "simplify_primitive requires at least 3 vertices" }
     }
-    for i in 0u64..src.positions.len() {
-        let p = src.positions[i]
-        if !(p == p) || std.f32.abs(p) >= 1.0e38f32 {
-            fail GltfError.MalformedGlb { detail: "POSITION contains non-finite value" }
-        }
-    }
+    qem_check_finite(src.positions.view_of(), "POSITION")?
     if src.indices_u16.len() > 0u64 && src.indices_u32.len() > 0u64 {
         fail GltfError.MalformedGlb { detail: "primitive cannot set both indices_u16 and indices_u32" }
     }
@@ -1641,6 +1632,18 @@ pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (Primitive
     let has_skin = has_skin_j && has_skin_w
     if has_skin && (src.joints.len() != vcount * 4u64 || src.weights.len() != vcount * 4u64) {
         fail GltfError.MalformedGlb { detail: "JOINTS_0 and WEIGHTS_0 must hold 4 elements per vertex" }
+    }
+    if src.normals.len() > 0u64 {
+        qem_check_finite(src.normals.view_of(), "NORMAL")?
+    }
+    if has_uv {
+        qem_check_finite(src.uvs.view_of(), "TEXCOORD_0")?
+    }
+    if has_colors {
+        qem_check_finite(src.colors.view_of(), "COLOR_0")?
+    }
+    if has_skin {
+        qem_check_finite(src.weights.view_of(), "WEIGHTS_0")?
     }
 
     let input_tris = raw_indices.len() / 3u64
@@ -1806,6 +1809,10 @@ pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (Primitive
     let out_kc1: Vec<i64> = []
     let out_kc2: Vec<i64> = []
     let out_kc3: Vec<i64> = []
+    let out_kw0: Vec<i64> = []
+    let out_kw1: Vec<i64> = []
+    let out_kw2: Vec<i64> = []
+    let out_kw3: Vec<i64> = []
     let out_idx: Vec<u32> = Vec.with_capacity<u32>(state.live_tris * 3u64)
 
     for t in 0u64..tri_total {
@@ -1822,14 +1829,33 @@ pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (Primitive
             let qc1: i64 = if has_colors { std.f32.round(c.col[1u64] * 4096.0f32).to_i64() } else { 0i64 }
             let qc2: i64 = if has_colors { std.f32.round(c.col[2u64] * 4096.0f32).to_i64() } else { 0i64 }
             let qc3: i64 = if has_colors { std.f32.round(c.col[3u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let nw = if has_skin { qem_norm_weights(c.weights) } else { [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
+            let qw0: i64 = if has_skin { std.f32.round(nw[0u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qw1: i64 = if has_skin { std.f32.round(nw[1u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qw2: i64 = if has_skin { std.f32.round(nw[2u64] * 4096.0f32).to_i64() } else { 0i64 }
+            let qw3: i64 = if has_skin { std.f32.round(nw[3u64] * 4096.0f32).to_i64() } else { 0i64 }
             let mut_found: i64 = -1i64
             let cur = out_head[vid.to_u64()]
             let scan = cur
             while scan >= 0i32 {
                 let idx = scan.to_u64()
+                let skin_eq = if has_skin {
+                    let jb = idx * 4u64
+                    out_joints[jb] == c.joints[0u64]
+                        && out_joints[jb + 1u64] == c.joints[1u64]
+                        && out_joints[jb + 2u64] == c.joints[2u64]
+                        && out_joints[jb + 3u64] == c.joints[3u64]
+                        && out_kw0[idx] == qw0
+                        && out_kw1[idx] == qw1
+                        && out_kw2[idx] == qw2
+                        && out_kw3[idx] == qw3
+                } else {
+                    true
+                }
                 if out_ku0[idx] == qu0 && out_ku1[idx] == qu1
                     && out_kc0[idx] == qc0 && out_kc1[idx] == qc1
-                    && out_kc2[idx] == qc2 && out_kc3[idx] == qc3 {
+                    && out_kc2[idx] == qc2 && out_kc3[idx] == qc3
+                    && skin_eq {
                     mut_found = idx.to_i64()
                     break
                 }
@@ -1870,7 +1896,6 @@ pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (Primitive
                     out_joints.push(c.joints[1u64])
                     out_joints.push(c.joints[2u64])
                     out_joints.push(c.joints[3u64])
-                    let nw = qem_norm_weights(c.weights)
                     out_weights.push(nw[0u64])
                     out_weights.push(nw[1u64])
                     out_weights.push(nw[2u64])
@@ -1882,6 +1907,10 @@ pub fn simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (Primitive
                 out_kc1.push(qc1)
                 out_kc2.push(qc2)
                 out_kc3.push(qc3)
+                out_kw0.push(qw0)
+                out_kw1.push(qw1)
+                out_kw2.push(qw2)
+                out_kw3.push(qw3)
                 mut_found = new_id.to_i64()
             }
             out_idx.push(mut_found.to_u32())

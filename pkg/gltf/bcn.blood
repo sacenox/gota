@@ -15,6 +15,37 @@ pub struct MipLevel {
     pub rgba: Vec<u8>
 }
 
+priv const BCN_MAX_DIM: u32 = 16384u32
+priv const BCN_MAX_RGBA_BYTES: u64 = 268_435_456u64
+
+priv fn bcn_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if a == 0u64 || b == 0u64 {
+        return .Some(0u64)
+    }
+    if a > std.u64.MAX / b {
+        return .None
+    }
+    .Some(a * b)
+}
+
+priv fn bcn_checked_rgba_bytes(width: u32, height: u32) -> Option<u64> {
+    if width == 0u32 || height == 0u32 || width > BCN_MAX_DIM || height > BCN_MAX_DIM {
+        return .None
+    }
+    let px = match bcn_mul_u64(width.to_u64(), height.to_u64()) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let bytes = match bcn_mul_u64(px, 4u64) {
+        .Some(v) => v
+        .None => return .None
+    }
+    if bytes > BCN_MAX_RGBA_BYTES {
+        return .None
+    }
+    .Some(bytes)
+}
+
 pub fn alpha_cutoff_byte(cutoff: f32) -> u8 {
     let c = std.f32.min(1.0f32, std.f32.max(0.0f32, cutoff))
     let v = (c * 255.0f32 + 0.5f32).to_u32()
@@ -43,10 +74,14 @@ pub fn rescale_alpha_coverage(
     cutoff: f32,
     target_coverage: f32,
 ) {
-    let n = width.to_u64() * height.to_u64()
-    if n == 0u64 || rgba.len < n * 4u64 {
+    let total_bytes = match bcn_checked_rgba_bytes(width, height) {
+        .Some(v) => v
+        .None => return
+    }
+    if rgba.len < total_bytes {
         return
     }
+    let n = width.to_u64() * height.to_u64()
     let cut = alpha_cutoff_byte(cutoff)
     let target = std.f32.min(1.0f32, std.f32.max(0.0f32, target_coverage))
     let target_count = (target * n.to_f32() + 0.5f32).to_u32()
@@ -87,7 +122,11 @@ pub fn rescale_alpha_coverage(
 }
 
 pub fn downsample_rgba_half(src: [u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
-    if width == 0u32 || height == 0u32 {
+    let total_bytes = match bcn_checked_rgba_bytes(width, height) {
+        .Some(v) => v
+        .None => return ([], 0u32, 0u32)
+    }
+    if src.len < total_bytes {
         return ([], 0u32, 0u32)
     }
     let nw = std.num.max(1u32, width / 2u32)
@@ -127,10 +166,10 @@ pub fn downsample_rgba_half(src: [u8], width: u32, height: u32) -> (Vec<u8>, u32
 
 pub fn build_rgba_mip_chain(rgba: [u8], width: u32, height: u32, mask_cutoff: f32) -> Vec<MipLevel> {
     let mips: Vec<MipLevel> = []
-    if width == 0u32 || height == 0u32 {
-        return mips
+    let total = match bcn_checked_rgba_bytes(width, height) {
+        .Some(v) => v
+        .None => return mips
     }
-    let total = width.to_u64() * height.to_u64() * 4u64
     if rgba.len < total {
         return mips
     }
@@ -154,7 +193,7 @@ pub fn build_rgba_mip_chain(rgba: [u8], width: u32, height: u32, mask_cutoff: f3
 }
 
 pub fn bcn_level_byte_size(fmt: BcnFormat, width: u32, height: u32) -> u64 {
-    if width == 0u32 || height == 0u32 {
+    if width == 0u32 || height == 0u32 || width > BCN_MAX_DIM || height > BCN_MAX_DIM {
         return 0u64
     }
     let block_bytes: u64 = match fmt {
@@ -166,7 +205,14 @@ pub fn bcn_level_byte_size(fmt: BcnFormat, width: u32, height: u32) -> u64 {
     }
     let bx = (width.to_u64() + 3u64) / 4u64
     let by = (height.to_u64() + 3u64) / 4u64
-    bx * by * block_bytes
+    let blocks = match bcn_mul_u64(bx, by) {
+        .Some(v) => v
+        .None => return 0u64
+    }
+    match bcn_mul_u64(blocks, block_bytes) {
+        .Some(v) => v
+        .None => 0u64
+    }
 }
 
 priv fn bcn_pack565(r: f32, g: f32, b: f32) -> u16 {
@@ -374,17 +420,18 @@ priv fn bcn_encode_bc4_block(vals: [u8; 16]) -> [u8; 8] {
 }
 
 pub fn encode_bcn_level(fmt: BcnFormat, width: u32, height: u32, rgba: [u8]) -> Vec<u8> {
-    if width == 0u32 || height == 0u32 {
+    let rgba_bytes = match bcn_checked_rgba_bytes(width, height) {
+        .Some(v) => v
+        .None => return []
+    }
+    let total = bcn_level_byte_size(fmt, width, height)
+    if total == 0u64 || rgba.len < rgba_bytes {
         return []
     }
     let w = width.to_u64()
     let h = height.to_u64()
-    if rgba.len < w * h * 4u64 {
-        return []
-    }
     let blocks_x = (w + 3u64) / 4u64
     let blocks_y = (h + 3u64) / 4u64
-    let total = bcn_level_byte_size(fmt, width, height)
     let out = Vec.with_capacity<u8>(total)
     for by in 0u64..blocks_y {
         for bx in 0u64..blocks_x {
@@ -536,16 +583,16 @@ priv fn bcn_put_pixel(
 }
 
 pub fn decode_bcn_level_rgba(fmt: BcnFormat, width: u32, height: u32, blocks: [u8]) -> Vec<u8> {
-    if width == 0u32 || height == 0u32 {
+    let total = match bcn_checked_rgba_bytes(width, height) {
+        .Some(v) => v
+        .None => return []
+    }
+    let need = bcn_level_byte_size(fmt, width, height)
+    if need == 0u64 || blocks.len < need {
         return []
     }
     let w = width.to_u64()
     let h = height.to_u64()
-    let total = w * h * 4u64
-    let need = bcn_level_byte_size(fmt, width, height)
-    if blocks.len < need {
-        return []
-    }
     let block_bytes: u64 = match fmt {
         .Bc1Unorm => 8u64
         .Bc1Srgb => 8u64

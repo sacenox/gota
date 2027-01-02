@@ -268,13 +268,17 @@ test "headless EGL caches compressed texture capabilities and uploads BC1, BC3, 
         defer ctx.destroy()
 
         let expect_s3tc = ctx.gl.has_extension("GL_EXT_texture_compression_s3tc")
-        let expect_s3tc_srgb = ctx.gl.has_extension("GL_EXT_texture_compression_s3tc_srgb") || (ctx.gl.is_desktop_gl && ctx.gl.has_extension("GL_EXT_texture_sRGB"))
+        let expect_s3tc_srgb = expect_s3tc && (ctx.gl.has_extension("GL_EXT_texture_compression_s3tc_srgb") || (ctx.gl.is_desktop_gl && ctx.gl.has_extension("GL_EXT_texture_sRGB")))
         let expect_rgtc = ctx.gl.is_desktop_gl || ctx.gl.has_extension("GL_EXT_texture_compression_rgtc") || ctx.gl.has_extension("GL_ARB_texture_compression_rgtc")
         assert ctx.gl.supports_s3tc() == expect_s3tc
         assert ctx.gl.supports_s3tc_srgb() == expect_s3tc_srgb
         assert ctx.gl.supports_rgtc() == expect_rgtc
         assert !ctx.gl.has_extension("GL_EXT_texture_compression_s3tc_nonexistent")
         ctx.gl.check_error("query_compressed_capabilities")?
+
+        let empty: [u8; 0] = []
+        ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, empty)
+        ctx.gl.check_error("empty_compressed_noop")?
 
         let bc1: [u8; 8] = [0x00u8, 0xF8u8, 0x1Fu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
         let bc3: [u8; 16] = [
@@ -287,33 +291,45 @@ test "headless EGL caches compressed texture capabilities and uploads BC1, BC3, 
         ]
 
         if expect_s3tc {
-            let tex_bc1 = ctx.gl.create_texture()
-            ctx.gl.bind_texture(GL_TEXTURE_2D, tex_bc1)
-            ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, bc1)
-            ctx.gl.check_error("upload_bc1")?
-            ctx.gl.delete_texture(tex_bc1)
+            {
+                let tex_bc1 = ctx.gl.create_texture()
+                defer ctx.gl.delete_texture(tex_bc1)
+                ctx.gl.bind_texture(GL_TEXTURE_2D, tex_bc1)
+                ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+                ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0)
+                ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, bc1)
+                ctx.gl.check_error("upload_bc1")?
+            }
 
-            let tex_bc3 = ctx.gl.create_texture()
-            ctx.gl.bind_texture(GL_TEXTURE_2D, tex_bc3)
-            ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 4, 4, bc3)
-            ctx.gl.check_error("upload_bc3")?
-            ctx.gl.delete_texture(tex_bc3)
+            {
+                let tex_bc3 = ctx.gl.create_texture()
+                defer ctx.gl.delete_texture(tex_bc3)
+                ctx.gl.bind_texture(GL_TEXTURE_2D, tex_bc3)
+                ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+                ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0)
+                ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 4, 4, bc3)
+                ctx.gl.check_error("upload_bc3")?
+            }
         }
 
         if expect_s3tc_srgb {
             let tex_srgb = ctx.gl.create_texture()
+            defer ctx.gl.delete_texture(tex_srgb)
             ctx.gl.bind_texture(GL_TEXTURE_2D, tex_srgb)
+            ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+            ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0)
             ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_SRGB_S3TC_DXT1_EXT, 4, 4, bc1)
             ctx.gl.check_error("upload_bc1_srgb")?
-            ctx.gl.delete_texture(tex_srgb)
         }
 
         if expect_rgtc {
             let tex_bc5 = ctx.gl.create_texture()
+            defer ctx.gl.delete_texture(tex_bc5)
             ctx.gl.bind_texture(GL_TEXTURE_2D, tex_bc5)
+            ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+            ctx.gl.tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0)
             ctx.gl.compressed_tex_image_2d(GL_TEXTURE_2D, 0, GL_COMPRESSED_RG_RGTC2, 4, 4, bc5)
             ctx.gl.check_error("upload_bc5")?
-            ctx.gl.delete_texture(tex_bc5)
         }
     }
 }

@@ -21,6 +21,18 @@ pub struct Ktx2Image {
 
 priv const KTX2_HEADER_BYTES: u64 = 80u64
 priv const KTX2_LEVEL_ENTRY_BYTES: u64 = 24u64
+priv const KTX2_MAX_DIM: u32 = 16384u32
+priv const KTX2_MAX_LEVEL_BYTES: u64 = 67_108_864u64
+
+priv fn ktx2_max_mip_levels(width: u32, height: u32) -> u32 {
+    let m = std.num.max(width, height)
+    let levels: u32 = 1u32
+    while m > 1u32 {
+        m = m >> 1u32
+        levels += 1u32
+    }
+    levels
+}
 
 priv fn ktx2_read_u32(bytes: [u8], off: u64) -> u32 {
     bytes[off].to_u32()
@@ -87,21 +99,31 @@ pub fn is_ktx2_bytes(bytes: [u8]) -> bool {
 }
 
 pub fn encode_ktx2(img: Ktx2Image, zlib_compress: bool) -> Vec<u8> fails { Ktx2Error } {
-    if img.width == 0u32 || img.height == 0u32 {
-        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode requires non-zero dimensions" }
+    if img.width == 0u32 || img.height == 0u32 || img.width > KTX2_MAX_DIM || img.height > KTX2_MAX_DIM {
+        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode dimensions out of range" }
     }
     let n = img.mips.len()
-    if n == 0u64 {
-        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode requires at least one mip level" }
-    }
-    if n > 32u64 {
-        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode rejects more than 32 mip levels" }
+    let max_levels = ktx2_max_mip_levels(img.width, img.height).to_u64()
+    if n == 0u64 || n > max_levels {
+        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode mip level count out of range" }
     }
     let stored: Vec<Vec<u8>> = []
     let lengths = Vec.filled<u64>(n, 0u64)
     let uncomp = Vec.filled<u64>(n, 0u64)
     for i in 0u64..n {
+        let exp_w = std.num.max(1u32, img.width >> i.to_u32())
+        let exp_h = std.num.max(1u32, img.height >> i.to_u32())
+        if img.mips[i].width != exp_w || img.mips[i].height != exp_h {
+            fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode mip dimensions mismatch" }
+        }
+        let expected = bcn_level_byte_size(img.format, exp_w, exp_h)
+        if expected == 0u64 || expected > KTX2_MAX_LEVEL_BYTES {
+            fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode mip byte size exceeds cap" }
+        }
         let raw_len = img.mips[i].data.len()
+        if raw_len != expected {
+            fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode mip data length mismatch" }
+        }
         uncomp[i] = raw_len
         let payload = if zlib_compress {
             std.compress.deflate.deflate_zlib(img.mips[i].data.view_of())
@@ -166,6 +188,10 @@ pub fn decode_ktx2(bytes: [u8]) -> Ktx2Image fails { Ktx2Error } {
         .Some(f) => f
         .None => fail Ktx2Error.UnsupportedVkFormat { vk_format: vk }
     }
+    let type_size = ktx2_read_u32(bytes, 16u64)
+    if type_size != 1u32 {
+        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 block-compressed textures require typeSize == 1" }
+    }
     let width = ktx2_read_u32(bytes, 20u64)
     let height = ktx2_read_u32(bytes, 24u64)
     let pixel_depth = ktx2_read_u32(bytes, 28u64)
@@ -173,13 +199,14 @@ pub fn decode_ktx2(bytes: [u8]) -> Ktx2Image fails { Ktx2Error } {
     let face_count = ktx2_read_u32(bytes, 36u64)
     let level_count = ktx2_read_u32(bytes, 40u64)
     let scheme = ktx2_read_u32(bytes, 44u64)
-    if width == 0u32 || height == 0u32 {
-        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 zero base dimensions" }
+    if width == 0u32 || height == 0u32 || width > KTX2_MAX_DIM || height > KTX2_MAX_DIM {
+        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 base dimensions out of range" }
     }
     if pixel_depth != 0u32 || layer_count != 0u32 || face_count != 1u32 {
         fail Ktx2Error.MalformedKtx2 { detail: "KTX2 unsupported depth, layers, or faces" }
     }
-    if level_count == 0u32 || level_count > 32u32 {
+    let max_levels = ktx2_max_mip_levels(width, height)
+    if level_count == 0u32 || level_count > max_levels {
         fail Ktx2Error.MalformedKtx2 { detail: "KTX2 invalid mip level count" }
     }
     if scheme != 0u32 && scheme != 3u32 {
@@ -189,40 +216,56 @@ pub fn decode_ktx2(bytes: [u8]) -> Ktx2Image fails { Ktx2Error } {
     if bytes.len < table_bytes {
         fail Ktx2Error.MalformedKtx2 { detail: "KTX2 level index truncated" }
     }
+    let level_starts: Vec<u64> = []
+    let level_ends: Vec<u64> = []
     let mips: Vec<Ktx2Mip> = []
     for i in 0u32..level_count {
         let entry = KTX2_HEADER_BYTES + KTX2_LEVEL_ENTRY_BYTES * i.to_u64()
         let byte_offset = ktx2_read_u64(bytes, entry)
         let byte_length = ktx2_read_u64(bytes, entry + 8u64)
         let uncompressed_length = ktx2_read_u64(bytes, entry + 16u64)
-        if byte_offset > bytes.len || byte_length > bytes.len - byte_offset {
+        if byte_offset < table_bytes {
+            fail Ktx2Error.MalformedKtx2 { detail: "KTX2 level payload overlaps header or level index" }
+        }
+        if byte_offset > bytes.len || byte_length > bytes.len - byte_offset || byte_length == 0u64 {
             fail Ktx2Error.MalformedKtx2 { detail: "KTX2 level payload exceeds input bounds" }
         }
+        let byte_end = byte_offset + byte_length
+        for prev in 0u64..level_starts.len() {
+            if byte_offset < level_ends[prev] && level_starts[prev] < byte_end {
+                fail Ktx2Error.MalformedKtx2 { detail: "KTX2 level byte ranges overlap" }
+            }
+        }
+        level_starts.push(byte_offset)
+        level_ends.push(byte_end)
         let mw = std.num.max(1u32, width >> i)
         let mh = std.num.max(1u32, height >> i)
         let expected = bcn_level_byte_size(format, mw, mh)
+        if expected == 0u64 || expected > KTX2_MAX_LEVEL_BYTES {
+            fail Ktx2Error.MalformedKtx2 { detail: "KTX2 mip level byte size exceeds cap" }
+        }
         let data = if scheme == 3u32 {
+            if uncompressed_length != expected {
+                fail Ktx2Error.MalformedKtx2 { detail: "KTX2 uncompressed length mismatch" }
+            }
             let opts = std.compress.deflate.Options {
-                max_out: uncompressed_length + 1024u64
+                max_out: expected
                 max_blocks: 65536u64
             }
             let inflated = try {
-                std.compress.deflate.inflate_zlib(bytes[byte_offset..(byte_offset + byte_length)], opts)?
+                std.compress.deflate.inflate_zlib(bytes[byte_offset..byte_end], opts)?
             } catch {
                 e => fail Ktx2Error.MalformedKtx2 { detail: "KTX2 zlib inflate failed: $e" }
             }
-            if inflated.len() != uncompressed_length {
+            if inflated.len() != expected {
                 fail Ktx2Error.MalformedKtx2 { detail: "KTX2 inflated length mismatch" }
             }
             inflated
         } else {
-            if byte_length != uncompressed_length {
+            if byte_length != expected || uncompressed_length != expected {
                 fail Ktx2Error.MalformedKtx2 { detail: "KTX2 uncompressed length mismatch" }
             }
-            bytes[byte_offset..(byte_offset + byte_length)].to_vec()
-        }
-        if data.len() < expected {
-            fail Ktx2Error.MalformedKtx2 { detail: "KTX2 mip payload shorter than block layout" }
+            bytes[byte_offset..byte_end].to_vec()
         }
         mips.push(Ktx2Mip { width: mw, height: mh, data: move data })
     }
@@ -237,8 +280,8 @@ pub fn encode_rgba_to_ktx2(
     mask_cutoff: f32,
     zlib_compress: bool,
 ) -> Vec<u8> fails { Ktx2Error } {
-    if width == 0u32 || height == 0u32 {
-        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode requires non-zero dimensions" }
+    if width == 0u32 || height == 0u32 || width > KTX2_MAX_DIM || height > KTX2_MAX_DIM {
+        fail Ktx2Error.MalformedKtx2 { detail: "KTX2 encode dimensions out of range" }
     }
     let chain = build_rgba_mip_chain(rgba, width, height, mask_cutoff)
     if chain.len() == 0u64 {

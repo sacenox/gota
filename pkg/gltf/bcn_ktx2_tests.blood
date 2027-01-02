@@ -335,3 +335,127 @@ test "ktx2 rejects malformed magic, truncated buffers, bad format, and zero dims
     }
     assert r_zero
 }
+
+priv fn bcn_test_write_u32_le(mut buf: Vec<u8>, off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+priv fn bcn_test_write_u64_le(mut buf: Vec<u8>, off: u64, v: u64) {
+    for i in 0u64..8u64 {
+        buf[off + i] = ((v >> (i * 8u64).to_u32()) & 0xFFu64).to_u8()
+    }
+}
+
+priv fn ktx2_is_malformed(res: Result<Ktx2Image, Ktx2Error>) -> bool {
+    match res {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+}
+
+priv fn ktx2_vec_is_malformed(res: Result<Vec<u8>, Ktx2Error>) -> bool {
+    match res {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+}
+
+test "bcn rejects oversized dimensions, overflow traps, and short buffers" {
+    assert bcn_level_byte_size(.Bc1Unorm, 16385u32, 4u32) == 0u64
+    assert bcn_level_byte_size(.Bc3Unorm, 4u32, 16385u32) == 0u64
+    assert bcn_level_byte_size(.Bc3Unorm, 0xFFFFFFFFu32, 0xFFFFFFFFu32) == 0u64
+    assert bcn_level_byte_size(.Bc5Unorm, 0xFFFFFFFFu32, 4u32) == 0u64
+
+    let tiny = Vec.filled<u8>(64u64, 255u8)
+    assert encode_bcn_level(.Bc1Unorm, 0xFFFFFFFFu32, 0xFFFFFFFFu32, tiny.view_of()).len() == 0u64
+    assert encode_bcn_level(.Bc3Unorm, 16385u32, 4u32, tiny.view_of()).len() == 0u64
+    assert encode_bcn_level(.Bc1Unorm, 16384u32, 16384u32, tiny.view_of()).len() == 0u64
+    assert encode_bcn_level(.Bc1Unorm, 8u32, 8u32, tiny.view_of()).len() == 0u64
+
+    assert decode_bcn_level_rgba(.Bc1Unorm, 0xFFFFFFFFu32, 0xFFFFFFFFu32, tiny.view_of()).len() == 0u64
+    assert decode_bcn_level_rgba(.Bc3Unorm, 16385u32, 4u32, tiny.view_of()).len() == 0u64
+    assert decode_bcn_level_rgba(.Bc3Unorm, 16384u32, 16384u32, tiny.view_of()).len() == 0u64
+    assert decode_bcn_level_rgba(.Bc3Unorm, 16u32, 16u32, tiny.view_of()).len() == 0u64
+}
+
+test "ktx2 decoder rejects security hazards and malformed headers or level tables" {
+    let w = 8u32
+    let h = 8u32
+    let img = bcn_test_gradient(w, h)
+    let valid_z = encode_rgba_to_ktx2(img.view_of(), w, h, .Bc1Unorm, 0.0f32, true)?
+    let valid_raw = encode_rgba_to_ktx2(img.view_of(), w, h, .Bc1Unorm, 0.0f32, false)?
+
+    let bad_type_size = valid_z.clone()
+    bcn_test_write_u32_le(mut bad_type_size, 16u64, 4u32)
+    assert ktx2_is_malformed(try decode_ktx2(bad_type_size.view_of()))
+
+    let huge_dims = valid_z.clone()
+    bcn_test_write_u32_le(mut huge_dims, 20u64, 0xFFFFFFFFu32)
+    bcn_test_write_u32_le(mut huge_dims, 24u64, 0xFFFFFFFFu32)
+    assert ktx2_is_malformed(try decode_ktx2(huge_dims.view_of()))
+
+    let cap_exceed = valid_z.clone()
+    bcn_test_write_u32_le(mut cap_exceed, 12u64, 137u32)
+    bcn_test_write_u32_le(mut cap_exceed, 20u64, 16384u32)
+    bcn_test_write_u32_le(mut cap_exceed, 24u64, 16384u32)
+    bcn_test_write_u32_le(mut cap_exceed, 40u64, 1u32)
+    assert ktx2_is_malformed(try decode_ktx2(cap_exceed.view_of()))
+
+    let too_many_levels = valid_z.clone()
+    bcn_test_write_u32_le(mut too_many_levels, 40u64, 5u32)
+    assert ktx2_is_malformed(try decode_ktx2(too_many_levels.view_of()))
+
+    let header_overlap = valid_raw.clone()
+    bcn_test_write_u64_le(mut header_overlap, 80u64, 16u64)
+    assert ktx2_is_malformed(try decode_ktx2(header_overlap.view_of()))
+
+    let level_overlap = valid_raw.clone()
+    let lvl0_off = bcn_test_u64_le(level_overlap.view_of(), 80u64)
+    bcn_test_write_u64_le(mut level_overlap, 80u64 + 24u64, lvl0_off)
+    assert ktx2_is_malformed(try decode_ktx2(level_overlap.view_of()))
+
+    let bad_uncomp_z = valid_z.clone()
+    bcn_test_write_u64_le(mut bad_uncomp_z, 80u64 + 16u64, 0xFFFF_FFFF_FFFF_F000u64)
+    assert ktx2_is_malformed(try decode_ktx2(bad_uncomp_z.view_of()))
+
+    let inflated_extra = valid_z.clone()
+    let wrong_payload = std.compress.deflate.deflate_zlib(Vec.filled<u8>(64u64, 0u8).view_of())
+    let extra_off = inflated_extra.len()
+    for i in 0u64..wrong_payload.len() {
+        inflated_extra.push(wrong_payload[i])
+    }
+    bcn_test_write_u64_le(mut inflated_extra, 80u64, extra_off)
+    bcn_test_write_u64_le(mut inflated_extra, 88u64, wrong_payload.len())
+    assert ktx2_is_malformed(try decode_ktx2(inflated_extra.view_of()))
+}
+
+test "ktx2 encoder validates mip dimensions and payload byte lengths" {
+    let bad_dim_mips: Vec<Ktx2Mip> = [
+        Ktx2Mip { width: 4u32, height: 8u32, data: Vec.filled<u8>(32u64, 0u8) },
+    ]
+    assert ktx2_vec_is_malformed(try encode_ktx2(
+        Ktx2Image { format: .Bc1Unorm, width: 8u32, height: 8u32, mips: move bad_dim_mips },
+        false,
+    ))
+
+    let bad_len_mips: Vec<Ktx2Mip> = [
+        Ktx2Mip { width: 8u32, height: 8u32, data: Vec.filled<u8>(16u64, 0u8) },
+    ]
+    assert ktx2_vec_is_malformed(try encode_ktx2(
+        Ktx2Image { format: .Bc1Unorm, width: 8u32, height: 8u32, mips: move bad_len_mips },
+        true,
+    ))
+
+    let too_many_mips: Vec<Ktx2Mip> = [
+        Ktx2Mip { width: 2u32, height: 2u32, data: Vec.filled<u8>(8u64, 0u8) },
+        Ktx2Mip { width: 1u32, height: 1u32, data: Vec.filled<u8>(8u64, 0u8) },
+        Ktx2Mip { width: 1u32, height: 1u32, data: Vec.filled<u8>(8u64, 0u8) },
+    ]
+    assert ktx2_vec_is_malformed(try encode_ktx2(
+        Ktx2Image { format: .Bc1Unorm, width: 2u32, height: 2u32, mips: move too_many_mips },
+        false,
+    ))
+}

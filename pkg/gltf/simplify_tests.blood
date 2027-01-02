@@ -644,3 +644,201 @@ test "simplify rejects empty and malformed primitives with GltfError" {
     let res_attr = try simplify_primitive(bad_attr, SimplifyConfig {})
     assert st_error_is_malformed(res_attr)
 }
+
+priv fn st_make_unit_tri() -> PrimitiveData {
+    let p = PrimitiveData.new(0)
+    st_push_vec3(mut p.positions, 0.0f32, 0.0f32, 0.0f32)
+    st_push_vec3(mut p.positions, 1.0f32, 0.0f32, 0.0f32)
+    st_push_vec3(mut p.positions, 0.0f32, 1.0f32, 0.0f32)
+    st_push_index(mut p, 0u32, 1u32, 2u32)
+    p
+}
+
+priv fn st_push_uv_band(mut p: PrimitiveData, rows: u32, x0: u32, x1: u32, u0: f32, u1: f32) {
+    let base = (p.positions.len() / 3u64).to_u32()
+    let cols = x1 - x0
+    let stride = cols + 1u32
+    for r in 0u32..(rows + 1u32) {
+        for c in 0u32..(cols + 1u32) {
+            let gx = (x0 + c).to_f32()
+            let gz = r.to_f32()
+            st_push_vec3(mut p.positions, gx, 0.0f32, gz)
+            let tu = c.to_f32() / cols.to_f32()
+            let tv = r.to_f32() / rows.to_f32()
+            p.uvs.push(st_lerp(u0, u1, tu))
+            p.uvs.push(tv)
+        }
+    }
+    for r in 0u32..rows {
+        for c in 0u32..cols {
+            let a = base + r * stride + c
+            let b = a + 1u32
+            let cc = a + stride
+            let d = cc + 1u32
+            st_push_index(mut p, a, cc, b)
+            st_push_index(mut p, b, cc, d)
+        }
+    }
+}
+
+priv fn st_push_skin_half(
+    mut p: PrimitiveData,
+    rows: u32,
+    x0: u32,
+    x1: u32,
+    j0: u16,
+    j1: u16,
+    w0: f32,
+    w1: f32,
+) {
+    let base = (p.positions.len() / 3u64).to_u32()
+    let cols = x1 - x0
+    let stride = cols + 1u32
+    for r in 0u32..(rows + 1u32) {
+        for c in 0u32..(cols + 1u32) {
+            let gx = (x0 + c).to_f32()
+            let gz = r.to_f32()
+            st_push_vec3(mut p.positions, gx, 0.0f32, gz)
+            p.uvs.push(gx / 8.0f32)
+            p.uvs.push(gz / rows.to_f32())
+            p.joints.push(j0)
+            p.joints.push(j1)
+            p.joints.push(0u16)
+            p.joints.push(0u16)
+            p.weights.push(w0)
+            p.weights.push(w1)
+            p.weights.push(0.0f32)
+            p.weights.push(0.0f32)
+        }
+    }
+    for r in 0u32..rows {
+        for c in 0u32..cols {
+            let a = base + r * stride + c
+            let b = a + 1u32
+            let cc = a + stride
+            let d = cc + 1u32
+            st_push_index(mut p, a, cc, b)
+            st_push_index(mut p, b, cc, d)
+        }
+    }
+}
+
+test "simplify rejects non-finite normals, uvs, colors, and weights" {
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+
+    let bad_nrm = st_make_unit_tri()
+    for _ in 0u32..3u32 {
+        st_push_vec3(mut bad_nrm.normals, 0.0f32, 0.0f32, 1.0f32)
+    }
+    bad_nrm.normals[1u64] = nan
+    assert st_error_is_malformed(try simplify_primitive(bad_nrm, SimplifyConfig {}))
+
+    let bad_uv = st_make_unit_tri()
+    for _ in 0u32..3u32 {
+        bad_uv.uvs.push(0.0f32)
+        bad_uv.uvs.push(0.0f32)
+    }
+    bad_uv.uvs[2u64] = inf
+    assert st_error_is_malformed(try simplify_primitive(bad_uv, SimplifyConfig {}))
+
+    let bad_col = st_make_unit_tri()
+    bad_col.color_components = 4u32
+    for _ in 0u32..12u32 {
+        bad_col.colors.push(1.0f32)
+    }
+    bad_col.colors[5u64] = nan
+    assert st_error_is_malformed(try simplify_primitive(bad_col, SimplifyConfig {}))
+
+    let bad_wt = st_make_unit_tri()
+    for _ in 0u32..3u32 {
+        bad_wt.joints.push(0u16)
+        bad_wt.joints.push(0u16)
+        bad_wt.joints.push(0u16)
+        bad_wt.joints.push(0u16)
+        bad_wt.weights.push(1.0f32)
+        bad_wt.weights.push(0.0f32)
+        bad_wt.weights.push(0.0f32)
+        bad_wt.weights.push(0.0f32)
+    }
+    bad_wt.weights[4u64] = inf
+    assert st_error_is_malformed(try simplify_primitive(bad_wt, SimplifyConfig {}))
+}
+
+test "simplify lock_borders respects UV seam rules without cross-island collapse" {
+    let prim = PrimitiveData.new(0)
+    let rows: u32 = 6u32
+    st_push_uv_band(mut prim, rows, 0u32, 3u32, 0.0f32, 0.2f32)
+    st_push_uv_band(mut prim, rows, 3u32, 4u32, 0.45f32, 0.55f32)
+    st_push_uv_band(mut prim, rows, 4u32, 7u32, 0.8f32, 1.0f32)
+
+    let (out, res) = simplify_primitive(prim, SimplifyConfig {
+        target_ratio: 0.35f32
+        lock_borders: true
+        recompute_normals: false
+        compute_tangents: false
+    })?
+    assert res.output_tris < res.input_tris
+    st_assert_finite_prim(out)
+    let tc = st_tri_count(out)
+    for t in 0u64..tc {
+        let i0 = st_idx(out, t * 3u64)
+        let i1 = st_idx(out, t * 3u64 + 1u64)
+        let i2 = st_idx(out, t * 3u64 + 2u64)
+        let u0 = out.uvs[i0 * 2u64]
+        let u1 = out.uvs[i1 * 2u64]
+        let u2 = out.uvs[i2 * 2u64]
+        let umin = std.f32.min(u0, std.f32.min(u1, u2))
+        let umax = std.f32.max(u0, std.f32.max(u1, u2))
+        assert umax - umin <= 0.22f32
+    }
+}
+
+test "simplify preserves differing joint arrays without cross-bone weight binding or welding" {
+    let prim = PrimitiveData.new(0)
+    let rows: u32 = 6u32
+    st_push_skin_half(mut prim, rows, 0u32, 4u32, 2u16, 3u16, 0.75f32, 0.25f32)
+    st_push_skin_half(mut prim, rows, 4u32, 8u32, 7u16, 9u16, 0.2f32, 0.8f32)
+
+    let (out, res) = simplify_primitive(prim, SimplifyConfig {
+        target_ratio: 0.5f32
+        recompute_normals: false
+        compute_tangents: false
+    })?
+    assert res.output_tris < res.input_tris
+    let ov = out.positions.len() / 3u64
+    assert out.joints.len() == ov * 4u64
+    assert out.weights.len() == ov * 4u64
+    let seen_a: u64 = 0u64
+    let seen_b: u64 = 0u64
+    let seam_a: u64 = 0u64
+    let seam_b: u64 = 0u64
+    for vi in 0u64..ov {
+        let jb = vi * 4u64
+        let j0 = out.joints[jb]
+        let j1 = out.joints[jb + 1u64]
+        let w0 = out.weights[jb]
+        let w1 = out.weights[jb + 1u64]
+        let px = out.positions[vi * 3u64]
+        if j0 == 2u16 && j1 == 3u16 {
+            assert std.f32.abs(w0 - 0.75f32) < 1.0e-4f32
+            assert std.f32.abs(w1 - 0.25f32) < 1.0e-4f32
+            seen_a += 1u64
+            if std.f32.abs(px - 4.0f32) < 1.0e-3f32 {
+                seam_a += 1u64
+            }
+        } else if j0 == 7u16 && j1 == 9u16 {
+            assert std.f32.abs(w0 - 0.2f32) < 1.0e-4f32
+            assert std.f32.abs(w1 - 0.8f32) < 1.0e-4f32
+            seen_b += 1u64
+            if std.f32.abs(px - 4.0f32) < 1.0e-3f32 {
+                seam_b += 1u64
+            }
+        } else {
+            assert false
+        }
+    }
+    assert seen_a > 0u64 && seen_b > 0u64
+    assert seam_a > 0u64 && seam_b > 0u64
+    st_assert_finite_prim(out)
+}

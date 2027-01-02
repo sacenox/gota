@@ -157,3 +157,16 @@ test "jpeg rejects malformed streams and zero dimensions" {
     assert encode_rgb_jpeg(0u32, 8u32, img.view_of(), 85u8, true).len() == 0u64
     assert encode_rgb_jpeg(8u32, 0u32, img.view_of(), 85u8, true).len() == 0u64
 }
+
+test "jpeg encode rejects short RGBA buffers and oversized dimensions" {
+    let short_buf = Vec.filled<u8>(8u64 * 8u64 * 4u64 - 1u64, 128u8)
+    assert encode_rgb_jpeg(8u32, 8u32, short_buf.view_of(), 85u8, true).len() == 0u64
+    assert encode_rgb_jpeg(8u32, 8u32, short_buf.view_of(), 85u8, false).len() == 0u64
+
+    let tiny: [u8; 4] = [255u8, 0u8, 0u8, 255u8]
+    assert encode_rgb_jpeg(2u32, 1u32, tiny, 85u8, true).len() == 0u64
+    assert encode_rgb_jpeg(16385u32, 1u32, tiny, 85u8, true).len() == 0u64
+    assert encode_rgb_jpeg(1u32, 16385u32, tiny, 85u8, true).len() == 0u64
+    assert encode_rgb_jpeg(16384u32, 16384u32, tiny, 85u8, true).len() == 0u64
+    assert encode_rgb_jpeg(0xFFFFFFFFu32, 0xFFFFFFFFu32, tiny, 85u8, true).len() == 0u64
+}
