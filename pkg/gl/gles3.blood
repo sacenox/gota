@@ -10,6 +10,9 @@ pub struct ColorMask {
 
 pub struct Gl {
     pub is_desktop_gl: bool
+    priv supports_s3tc_cached: bool
+    priv supports_s3tc_srgb_cached: bool
+    priv supports_rgtc_cached: bool
     priv get_error_fp: u64
     priv get_string_fp: u64
     priv get_stringi_fp: u64
@@ -90,6 +93,7 @@ pub struct Gl {
     priv tex_parameteri_fp: u64
     priv tex_parameterf_fp: u64
     priv tex_image_2d_fp: u64
+    priv compressed_tex_image_2d_fp: u64
     priv tex_sub_image_2d_fp: u64
     priv tex_storage_2d_fp: u64
     priv tex_storage_3d_fp: u64
@@ -175,12 +179,21 @@ priv fn load_gl_table(gpa: u64, lib: u64, is_wgl: bool, lib_name: str) -> Gl nee
     let tex_storage_3d_fp = load_proc_opt(gpa, lib, is_wgl, "glTexStorage3D")
     let invalidate_framebuffer_fp = load_proc_opt(gpa, lib, is_wgl, "glInvalidateFramebuffer")
     let get_stringi_fp = load_proc_opt(gpa, lib, is_wgl, "glGetStringi")
+    let get_error_fp = load_proc_with(gpa, lib, is_wgl, lib_name, "glGetError")?
+    let get_string_fp = load_proc_with(gpa, lib, is_wgl, lib_name, "glGetString")?
+    let get_integerv_fp = load_proc_with(gpa, lib, is_wgl, lib_name, "glGetIntegerv")?
+    let supports_s3tc = has_extension_raw(get_stringi_fp, get_integerv_fp, get_string_fp, is_wgl, "GL_EXT_texture_compression_s3tc")
+    let supports_s3tc_srgb = has_extension_raw(get_stringi_fp, get_integerv_fp, get_string_fp, is_wgl, "GL_EXT_texture_compression_s3tc_srgb") || (is_wgl && has_extension_raw(get_stringi_fp, get_integerv_fp, get_string_fp, is_wgl, "GL_EXT_texture_sRGB"))
+    let supports_rgtc = is_wgl || has_extension_raw(get_stringi_fp, get_integerv_fp, get_string_fp, is_wgl, "GL_EXT_texture_compression_rgtc") || has_extension_raw(get_stringi_fp, get_integerv_fp, get_string_fp, is_wgl, "GL_ARB_texture_compression_rgtc")
     Gl {
         is_desktop_gl: is_wgl
-        get_error_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetError")?
-        get_string_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetString")?
+        supports_s3tc_cached: supports_s3tc
+        supports_s3tc_srgb_cached: supports_s3tc_srgb
+        supports_rgtc_cached: supports_rgtc
+        get_error_fp
+        get_string_fp
         get_stringi_fp
-        get_integerv_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetIntegerv")?
+        get_integerv_fp
         get_floatv_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glGetFloatv")?
         enable_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glEnable")?
         disable_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDisable")?
@@ -257,6 +270,7 @@ priv fn load_gl_table(gpa: u64, lib: u64, is_wgl: bool, lib_name: str) -> Gl nee
         tex_parameteri_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexParameteri")?
         tex_parameterf_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexParameterf")?
         tex_image_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexImage2D")?
+        compressed_tex_image_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glCompressedTexImage2D")?
         tex_sub_image_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexSubImage2D")?
         tex_storage_2d_fp
         tex_storage_3d_fp
@@ -314,13 +328,14 @@ pub fn Gl.get_float(gl: Gl, pname: u32) -> f32 needs { std.Unsafe, GlSys } {
     GlSys.gl_get_floatv(gl.get_floatv_fp, pname, mut out)
     out
 }
-pub fn Gl.has_extension(gl: Gl, ext_name: str) -> bool needs { std.Unsafe, GlSys } {
-    if gl.get_stringi_fp != 0u64 {
-        let count = gl.get_integer(GL_NUM_EXTENSIONS)
+priv fn has_extension_raw(get_stringi_fp: u64, get_integerv_fp: u64, get_string_fp: u64, is_desktop_gl: bool, ext_name: str) -> bool needs { std.Unsafe, GlSys } {
+    if get_stringi_fp != 0u64 {
+        let count: i32 = 0
+        GlSys.gl_get_integerv(get_integerv_fp, GL_NUM_EXTENSIONS, mut count)
         if count > 0 {
             let n = count.to_u32()
             for i in 0u32..n {
-                let s = read_cstr(GlSys.gl_get_stringi(gl.get_stringi_fp, GL_EXTENSIONS, i))
+                let s = read_cstr(GlSys.gl_get_stringi(get_stringi_fp, GL_EXTENSIONS, i))
                 if s == ext_name {
                     return true
                 }
@@ -328,10 +343,10 @@ pub fn Gl.has_extension(gl: Gl, ext_name: str) -> bool needs { std.Unsafe, GlSys
             return false
         }
     }
-    if gl.is_desktop_gl {
+    if is_desktop_gl {
         return false
     }
-    let all = gl.get_gl_string(GL_EXTENSIONS)
+    let all = read_cstr(GlSys.gl_get_string(get_string_fp, GL_EXTENSIONS))
     let parts = all.split(" ")
     for i in 0u64..parts.len() {
         if parts[i] == ext_name {
@@ -339,6 +354,18 @@ pub fn Gl.has_extension(gl: Gl, ext_name: str) -> bool needs { std.Unsafe, GlSys
         }
     }
     false
+}
+pub fn Gl.has_extension(gl: Gl, ext_name: str) -> bool needs { std.Unsafe, GlSys } {
+    has_extension_raw(gl.get_stringi_fp, gl.get_integerv_fp, gl.get_string_fp, gl.is_desktop_gl, ext_name)
+}
+pub fn Gl.supports_s3tc(gl: Gl) -> bool {
+    gl.supports_s3tc_cached
+}
+pub fn Gl.supports_s3tc_srgb(gl: Gl) -> bool {
+    gl.supports_s3tc_srgb_cached
+}
+pub fn Gl.supports_rgtc(gl: Gl) -> bool {
+    gl.supports_rgtc_cached
 }
 pub fn Gl.query_max_anisotropy(gl: Gl) -> f32 needs { std.Unsafe, GlSys } {
     if !gl.has_extension("GL_EXT_texture_filter_anisotropic") && !gl.has_extension("GL_ARB_texture_filter_anisotropic") {
@@ -486,6 +513,9 @@ pub fn Gl.tex_image_2d(gl: Gl, target: u32, level: i32, internal_fmt: i32, w: i3
 }
 pub fn Gl.tex_image_2d_rgba32f(gl: Gl, target: u32, level: i32, w: i32, h: i32, pixels: Option<[f32]>) needs { std.Unsafe, GlSys } {
     GlSys.gl_tex_image_2d_f32(gl.tex_image_2d_fp, target, level, GL_RGBA32F.to_i32(), w, h, 0, GL_RGBA, GL_FLOAT, pixels)
+}
+pub fn Gl.compressed_tex_image_2d(gl: Gl, target: u32, level: i32, internal_fmt: u32, w: i32, h: i32, data: [u8]) needs { std.Unsafe, GlSys } {
+    GlSys.gl_compressed_tex_image_2d(gl.compressed_tex_image_2d_fp, target, level, internal_fmt, w, h, 0, data.len.to_i32(), data)
 }
 pub fn Gl.tex_sub_image_2d(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, fmt: u32, gl_type: u32, pixels: [u8]) needs { std.Unsafe, GlSys } {
     GlSys.gl_tex_sub_image_2d(gl.tex_sub_image_2d_fp, target, level, xoff, yoff, w, h, fmt, gl_type, pixels)

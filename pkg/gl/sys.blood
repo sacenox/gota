@@ -201,6 +201,7 @@ pub shareable extern service GlSys {
     @indirect fn gl_tex_parameteri(fp: u64, target: u32, pname: u32, param: i32)
     @indirect fn gl_tex_parameterf(fp: u64, target: u32, pname: u32, param: f32)
     @indirect fn gl_tex_image_2d(fp: u64, target: u32, level: i32, internal_fmt: i32, w: i32, h: i32, border: i32, fmt: u32, gl_type: u32, @ptr pixels: Option<[u8]>)
+    @indirect fn gl_compressed_tex_image_2d(fp: u64, target: u32, level: i32, internal_fmt: u32, w: i32, h: i32, border: i32, image_size: i32, @ptr data: [u8])
     @indirect fn gl_tex_image_2d_f32(fp: u64, target: u32, level: i32, internal_fmt: i32, w: i32, h: i32, border: i32, fmt: u32, gl_type: u32, @ptr pixels: Option<[f32]>)
     @indirect fn gl_tex_sub_image_2d(fp: u64, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, fmt: u32, gl_type: u32, @ptr pixels: [u8])
     @indirect fn gl_tex_sub_image_2d_f32(fp: u64, target: u32, level: i32, xoff: i32, yoff: i32, w: i32, h: i32, fmt: u32, gl_type: u32, @ptr pixels: [f32])
