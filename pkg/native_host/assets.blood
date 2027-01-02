@@ -23,6 +23,9 @@ pub struct GlbMaterialGpu {
     pub metallic: f32
     pub roughness: f32
     pub transmission: f32
+    pub clearcoat: f32
+    pub clearcoat_roughness: f32
+    pub subsurface: f32
     pub alpha_mode: gota.gltf.AlphaMode
     pub alpha_cutoff: f32
     pub double_sided: bool
@@ -411,6 +414,9 @@ pub fn upload_glb_bytes(
             metallic: m.metallic_factor
             roughness: m.roughness_factor
             transmission: m.transmission_factor
+            clearcoat: m.clearcoat_factor
+            clearcoat_roughness: m.clearcoat_roughness
+            subsurface: m.subsurface_strength
             alpha_mode: m.alpha_mode
             alpha_cutoff: m.alpha_cutoff
             double_sided: ds
@@ -433,6 +439,9 @@ pub fn upload_glb_bytes(
         metallic: 0.0f32
         roughness: 0.7f32
         transmission: 0.0f32
+        clearcoat: 0.0f32
+        clearcoat_roughness: 0.0f32
+        subsurface: 0.0f32
         alpha_mode: .Opaque
         alpha_cutoff: 0.5f32
         double_sided: ds_mode is .Always
