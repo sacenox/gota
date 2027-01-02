@@ -48,8 +48,38 @@ priv fn hf_valid(hdr: HeightfieldHeader, heights: [f32]) -> bool {
     let cols = hdr.nx.to_u64() + 1u64
     let rows = hdr.nz.to_u64() + 1u64
     if cols == 0u64 || rows == 0u64 { return false }
-    if cols > 1u64 + std.u64.MAX / rows { return false }
+    if cols > std.u64.MAX / rows { return false }
     heights.len >= cols * rows
+}
+
+priv fn hf_valid_cfg(cfg: CapsuleConfig) -> bool {
+    if !hf_finite(cfg.radius) || !(cfg.radius > 0.0) { return false }
+    if !hf_finite(cfg.half_height) || cfg.half_height < 0.0 { return false }
+    if !hf_finite(cfg.gravity) { return false }
+    if !hf_finite(cfg.max_speed) || cfg.max_speed < 0.0 { return false }
+    if !hf_finite(cfg.ground_accel) || cfg.ground_accel < 0.0 { return false }
+    if !hf_finite(cfg.air_accel) || cfg.air_accel < 0.0 { return false }
+    if !hf_finite(cfg.air_wish_cap) || cfg.air_wish_cap < 0.0 { return false }
+    if !hf_finite(cfg.friction) || cfg.friction < 0.0 { return false }
+    if !hf_finite(cfg.stop_speed) || cfg.stop_speed < 0.0 { return false }
+    if !hf_finite(cfg.jump_speed) || cfg.jump_speed < 0.0 { return false }
+    if !hf_finite(cfg.step_height) || cfg.step_height < 0.0 { return false }
+    if !hf_finite(cfg.slope_min_ny) || cfg.slope_min_ny < -1.0 || cfg.slope_min_ny > 1.0 { return false }
+    if !hf_finite(cfg.max_speed_cap) || cfg.max_speed_cap < 0.0 { return false }
+    true
+}
+
+priv fn hf_step_out_unchanged(body: CapsuleBody) -> StepOut {
+    StepOut {
+        body
+        landed: false
+        land_speed: 0.0
+        jumped: false
+        hit_wall: false
+        wall_normal: gota.math.ZERO
+        hit_floor: false
+        floor_normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    }
 }
 
 priv fn hf_height(hdr: HeightfieldHeader, heights: [f32], ix: u64, iz: u64) -> f32 {
@@ -202,7 +232,11 @@ pub fn heightfield_raycast_hit(
     if !hf_finite_vec(origin) || !hf_finite_vec(dir) || !hf_finite(max_t) || max_t < 0.0 {
         return .None
     }
-    let unit_dir = dir.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+    let dir_len_sq = dir.len_sq()
+    if !hf_finite(dir_len_sq) || dir_len_sq <= 1.0e-12 {
+        return .None
+    }
+    let unit_dir = dir.scale(1.0 / gota.math.sqrtf(dir_len_sq))
     let x_lo = hdr.min_x
     let x_hi = hdr.min_x + hdr.nx.to_f32() * hdr.cell_x
     let z_lo = hdr.min_z
@@ -606,11 +640,11 @@ pub fn heightfield_step_capsule(
     dt: f32,
     cfg: CapsuleConfig,
 ) -> StepOut {
-    if !hf_valid(hdr, heights) || !hf_finite(dt) || dt <= 0.0 || dt > 1.0 {
-        return EMPTY_STEP_OUT
+    if !hf_valid(hdr, heights) || !hf_valid_cfg(cfg) || !hf_finite(dt) || dt <= 0.0 || dt > 1.0 {
+        return hf_step_out_unchanged(body)
     }
     if !hf_finite_vec(body.pos) || !hf_finite_vec(body.vel) {
-        return EMPTY_STEP_OUT
+        return hf_step_out_unchanged(body)
     }
     let was_grounded = body.grounded != 0
     let pre_vel_y = body.vel.y

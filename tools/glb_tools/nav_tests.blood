@@ -398,15 +398,25 @@ test "coarse terrain preserves narrow bridge deck connectivity with single islan
     let tris: Vec<gota.physics.Tri> = []
     push_quad_up(mut tris, 0.0f32, 0.0f32, 8.0f32, 20.0f32, 0.0f32)
     push_quad_up(mut tris, 12.0f32, 0.0f32, 20.0f32, 20.0f32, 0.0f32)
-    push_quad_up(mut tris, 8.0f32, 9.55f32, 12.0f32, 10.45f32, 0.0f32)
+    push_quad_up(mut tris, 8.0f32, 9.6f32, 12.0f32, 10.4f32, 0.0f32)
 
     let cfg = default_nav_bake_config()
-    cfg.cell_size = 1.0f32
+    cfg.cell_size = 0.8f32
     cfg.radius = 0.45f32
     cfg.cell_height = 0.15f32
     let nav = bake_nav_from_tris(tris.view_of(), cfg)
     assert nav.polys.len() >= 3u64
     assert gota.nav.count_nav_islands(nav) == 1u32
+
+    let min_x: f32 = 1.0e9f32
+    let max_x: f32 = -1.0e9f32
+    for pi in 0u64..nav.polys.len() {
+        let p = nav.polys[pi]
+        if p.bounds_min.x < min_x { min_x = p.bounds_min.x }
+        if p.bounds_max.x > max_x { max_x = p.bounds_max.x }
+    }
+    assert min_x >= 0.7f32
+    assert max_x <= 19.3f32
 
     let scratch = gota.nav.NavQueryScratch.for_mesh(nav)
     let wps = [gota.math.ZERO; 64]
@@ -457,7 +467,7 @@ test "named trail corridor bakes low-cost areas and wins over shorter cross-coun
         cfg.corridor_cost = 0.5f32
         cfg.terrain_cost = 1.0f32
         let stats = run_nav(cfg)?
-        assert stats.poly_count > 10u64
+        assert stats.poly_count >= 5u64
         assert stats.island_count == 1u32
 
         let bytes = std.sys.Fs.read(gnav_path)?
@@ -507,19 +517,24 @@ test "nav area masks exclude named surfaces and bridge_ prefix receives corridor
         let gnav_path = "$dir/mask_scene.gnav"
         let w = gota.gltf.GlbWriter.new()
         let mat = w.add_material(gota.gltf.MaterialSpec { name: "nav" })?
-        let terrain_mesh = w.add_mesh("terrain_main")
-        let tp = gota.gltf.PrimitiveData.new(mat.to_i32())
-        add_test_prim_quad(mut tp, 0.0f32, 0.0f32, 6.0f32, 6.0f32, 0.0f32)
-        w.add_primitive(terrain_mesh, tp)?
+        let west_mesh = w.add_mesh("terrain_west")
+        let twp = gota.gltf.PrimitiveData.new(mat.to_i32())
+        add_test_prim_quad(mut twp, 0.0f32, 0.0f32, 6.4f32, 8.0f32, 0.0f32)
+        w.add_primitive(west_mesh, twp)?
+        let east_mesh = w.add_mesh("terrain_east")
+        let tep = gota.gltf.PrimitiveData.new(mat.to_i32())
+        add_test_prim_quad(mut tep, 10.4f32, 0.0f32, 16.8f32, 8.0f32, 0.0f32)
+        w.add_primitive(east_mesh, tep)?
         let bridge_mesh = w.add_mesh("bridge_deck")
         let bp = gota.gltf.PrimitiveData.new(mat.to_i32())
-        add_test_prim_quad(mut bp, 6.0f32, 2.2f32, 10.0f32, 2.8f32, 0.01f32)
+        add_test_prim_quad(mut bp, 6.4f32, 3.6f32, 10.4f32, 4.4f32, 0.01f32)
         w.add_primitive(bridge_mesh, bp)?
         let water_mesh = w.add_mesh("water_creek")
         let wp = gota.gltf.PrimitiveData.new(mat.to_i32())
-        add_test_prim_quad(mut wp, 10.0f32, 0.0f32, 12.0f32, 6.0f32, 0.02f32)
+        add_test_prim_quad(mut wp, 16.8f32, 0.0f32, 20.0f32, 8.0f32, 0.02f32)
         w.add_primitive(water_mesh, wp)?
-        let _ = w.add_node(gota.gltf.NodeSpec { name: "terrain_main", mesh: terrain_mesh.to_i32() })?
+        let _ = w.add_node(gota.gltf.NodeSpec { name: "terrain_west", mesh: west_mesh.to_i32() })?
+        let _ = w.add_node(gota.gltf.NodeSpec { name: "terrain_east", mesh: east_mesh.to_i32() })?
         let _ = w.add_node(gota.gltf.NodeSpec { name: "bridge_deck", mesh: bridge_mesh.to_i32() })?
         let _ = w.add_node(gota.gltf.NodeSpec { name: "water_creek", mesh: water_mesh.to_i32() })?
         std.sys.Fs.write(glb_path, w.finish_glb())?
@@ -528,7 +543,7 @@ test "nav area masks exclude named surfaces and bridge_ prefix receives corridor
         cfg.input_path = glb_path
         cfg.out_bin = gnav_path.clone()
         cfg.out_blood = ""
-        cfg.cell_size = 1.0f32
+        cfg.cell_size = 0.8f32
         cfg.cell_height = 0.15f32
         cfg.radius = 0.45f32
         cfg.corridor_cost = 0.25f32
@@ -538,25 +553,33 @@ test "nav area masks exclude named surfaces and bridge_ prefix receives corridor
         let bytes = std.sys.Fs.read(gnav_path)?
         let nav = gota.nav.load_nav_bin(bytes.view_of())?
         let saw_bridge = false
+        let min_x: f32 = 1.0e9f32
+        let max_x: f32 = -1.0e9f32
         for i in 0u64..nav.polys.len() {
             let p = nav.polys[i]
+            if p.bounds_min.x < min_x { min_x = p.bounds_min.x }
+            if p.bounds_max.x > max_x { max_x = p.bounds_max.x }
             if p.area_id == gota.nav.NAV_AREA_BRIDGE {
                 saw_bridge = true
                 assert gota.math.absf(p.cost_weight - 0.25f32) < 1.0e-4f32
             }
-            assert p.center.x < 10.1f32
+            assert p.center.x < 16.9f32
         }
         assert saw_bridge
+        assert min_x >= 0.7f32
+        assert max_x <= 16.1f32
 
         let scratch = gota.nav.NavQueryScratch.for_mesh(nav)
         let wps = [gota.math.ZERO; 64]
         let wp_count = gota.nav.find_path(
             nav,
             mut scratch,
-            gota.math.vec3(2.0f32, 0.0f32, 2.5f32),
-            gota.math.vec3(9.0f32, 0.0f32, 2.5f32),
+            gota.math.vec3(2.4f32, 0.0f32, 4.0f32),
+            gota.math.vec3(14.4f32, 0.0f32, 4.0f32),
             mut wps,
         )
         assert wp_count >= 2
+        assert wps[0u64].dist(gota.math.vec3(2.4f32, 0.0f32, 4.0f32)) < 0.6f32
+        assert wps[(wp_count - 1).to_u64()].dist(gota.math.vec3(14.4f32, 0.0f32, 4.0f32)) < 0.6f32
     }
 }

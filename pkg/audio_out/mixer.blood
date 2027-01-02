@@ -308,6 +308,7 @@ pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
     }
 
     let seen: [bool; 8] = [false; 8]
+    let pending: Vec<LoopTarget> = []
     for t in 0u64..targets.len {
         let lt = targets[t]
         let idx = lt.cue_id.to_u64()
@@ -336,25 +337,63 @@ pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
             if m.loops[found].stopping { m.loops[found].stopping = false }
             seen[found] = true
         } else {
+            pending.push(LoopTarget {
+                cue_id: lt.cue_id
+                gain
+                pitch: p
+                pan: pn
+                cutoff_hz: cut
+            })
+        }
+    }
+
+    for k in 0u64..pending.len() {
+        let lt = pending[k]
+        let slot = MAX_LOOPS
+        for i in 0u64..MAX_LOOPS {
+            if !m.loops[i].active {
+                slot = i
+                break
+            }
+        }
+        if slot >= MAX_LOOPS {
+            let best_gain = 1.0e30f32
+            let best_stopping = false
             for i in 0u64..MAX_LOOPS {
-                if !m.loops[i].active {
-                    m.loops[i] = LoopVoice {
-                        active: true
-                        cue_id: lt.cue_id
-                        pos: 0.0
-                        cur_gain: 0.0f32
-                        target_gain: gain
-                        pitch: p
-                        pan: pn
-                        cutoff_hz: cut
-                        lp_l: 0.0f32
-                        lp_r: 0.0f32
-                        stopping: false
-                    }
-                    seen[i] = true
-                    break
+                if seen[i] { continue }
+                let st = m.loops[i].stopping
+                let cg = m.loops[i].cur_gain
+                let better = if slot >= MAX_LOOPS {
+                    true
+                } else if st && !best_stopping {
+                    true
+                } else if st == best_stopping && cg < best_gain {
+                    true
+                } else {
+                    false
+                }
+                if better {
+                    slot = i
+                    best_stopping = st
+                    best_gain = cg
                 }
             }
+        }
+        if slot < MAX_LOOPS {
+            m.loops[slot] = LoopVoice {
+                active: true
+                cue_id: lt.cue_id
+                pos: 0.0
+                cur_gain: 0.0f32
+                target_gain: lt.gain
+                pitch: lt.pitch
+                pan: lt.pan
+                cutoff_hz: lt.cutoff_hz
+                lp_l: 0.0f32
+                lp_r: 0.0f32
+                stopping: false
+            }
+            seen[slot] = true
         }
     }
 

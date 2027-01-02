@@ -1441,14 +1441,19 @@ pub fn CmdWriter.emit_ui_sprites(
 pub fn CmdWriter.push_audio_event(
     mut w: CmdWriter,
     mut data: [f32],
-    id: f32, vol: f32, pitch: f32, pan: f32,
+    id: f32,
+    vol: f32,
+    pitch: f32,
+    pan: f32,
+    cutoff_hz: f32 = gota.audio.DEFAULT_CUTOFF_HZ,
 ) -> bool {
-    if w.data_len + 4 > data.len { w.overflowed = true; return false }
+    if w.data_len + gota.audio.AUDIO_EVENT_FLOATS > data.len { w.overflowed = true; return false }
     data[w.data_len] = id
     data[w.data_len + 1] = vol
     data[w.data_len + 2] = pitch
     data[w.data_len + 3] = pan
-    w.data_len += 4
+    data[w.data_len + 4] = cutoff_hz
+    w.data_len += gota.audio.AUDIO_EVENT_FLOATS
     true
 }
 
@@ -1472,7 +1477,7 @@ pub fn CmdWriter.emit_sound_queue(
     let n = std.num.min(q.count.to_u64(), gota.audio.MAX_SOUND_EVENTS)
     for i in 0u64..n {
         let e = q.events[i]
-        if w.push_audio_event(mut data, e.cue_id.to_f32(), e.vol, e.pitch, e.pan) {
+        if w.push_audio_event(mut data, e.cue_id.to_f32(), e.vol, e.pitch, e.pan, e.cutoff_hz) {
             written += 1
         }
     }
@@ -1506,7 +1511,7 @@ pub fn CmdWriter.emit_loop_bank(
     for i in 0u64..n {
         let v = bank.voices[i]
         if v.cue_id == 0 || v.gain <= 0.001 { continue }
-        if w.push_audio_event(mut data, v.cue_id.to_f32(), v.gain, v.pitch, v.pan) {
+        if w.push_audio_event(mut data, v.cue_id.to_f32(), v.gain, v.pitch, v.pan, v.cutoff_hz) {
             written += 1
         }
     }

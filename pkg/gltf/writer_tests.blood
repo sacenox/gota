@@ -648,3 +648,21 @@ test "GlbWriter rejects invalid sampler modes and malformed tangent lengths" {
     }
     assert bad_tex
 }
+
+test "GlbWriter defaults emissiveFactor to [1,1,1] when emissiveTexture is set with zero factor" {
+    let w = GlbWriter.new()
+    let png = make_solid_png(2u32, 2u32, 255u8, 128u8, 32u8, 255u8)
+    let tex = w.add_png_texture(png.view_of())?
+    let _mat = w.add_material(MaterialSpec {
+        name: "glow_tex_only"
+        emissive_texture: tex.to_i32()
+    })?
+    let glb = w.finish_glb()
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 1u64
+    let m = doc.materials[0u64]
+    assert m.emissive_texture == 0
+    assert std.f32.abs(m.emissive_factor[0u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(m.emissive_factor[1u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(m.emissive_factor[2u64] - 1.0f32) < 1.0e-5f32
+}

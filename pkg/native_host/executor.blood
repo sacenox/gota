@@ -966,15 +966,16 @@ pub fn dispatch_audio_commands(
         if op == gota.render.CMD_AUDIO_EVENTS && arg_count >= 2u64 {
             let count = cmd[args].to_u64()
             let off = cmd[args + 1u64].to_u64()
-            if count > 0u64 && off + count * 4u64 <= n_data {
+            if count > 0u64 && off + count * 5u64 <= n_data {
                 for k in 0u64..count {
-                    let s = off + k * 4u64
+                    let s = off + k * 5u64
                     let cue = std.f64.round(data[s].to_f64()).to_u32()
                     let _ = audio_tx.try_send(gota.audio_out.AudioCmd.Play {
                         cue_id: cue
                         gain: data[s + 1u64]
                         pitch: data[s + 2u64]
                         pan: data[s + 3u64]
+                        cutoff_hz: data[s + 4u64]
                     })
                 }
             }
@@ -982,14 +983,15 @@ pub fn dispatch_audio_commands(
             let count = cmd[args].to_u64()
             let off = cmd[args + 1u64].to_u64()
             let loops: Vec<gota.audio_out.LoopTarget> = []
-            if count > 0u64 && off + count * 4u64 <= n_data {
+            if count > 0u64 && off + count * 5u64 <= n_data {
                 for k in 0u64..count {
-                    let s = off + k * 4u64
+                    let s = off + k * 5u64
                     loops.push(gota.audio_out.LoopTarget {
                         cue_id: std.f64.round(data[s].to_f64()).to_u32()
                         gain: data[s + 1u64]
                         pitch: data[s + 2u64]
                         pan: data[s + 3u64]
+                        cutoff_hz: data[s + 4u64]
                     })
                 }
             }

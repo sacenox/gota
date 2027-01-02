@@ -533,13 +533,43 @@ test "gen-manifest honors explicit IDs, namespace/prefix overrides, and rejects 
         assert bad_id_failed
 
         let missing_shaders_failed = try {
-            let _ = run_gen_manifest(ManifestConfig { spec_path: spec_path, out_manifest_path: out_manifest, out_blood_path: out_blood, shaders_dir: "$dir/no_such_shaders" })?
+            let _ = run_gen_manifest(ManifestConfig { spec_path: spec_path, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "$dir/no_such_shaders" })?
             false
         } catch {
             ToolError { .. } => true
             _ => ?
         }
         assert missing_shaders_failed
+
+        let part_glb = "$dir/part_col.glb"
+        let part_json = "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0]}],\"scene\":0,\"nodes\":[{\"name\":\"Body\",\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],\"buffers\":[{\"byteLength\":36}]}"
+        let part_bin = Vec.filled<u8>(36u64, 0u8)
+        std.sys.Fs.write(part_glb, pack_glb(std.bytes.of_str(part_json), part_bin.view_of()))?
+
+        let part_collision_spec = "$dir/part_col.json"
+        std.sys.write_text(part_collision_spec, "{\"assets\":[{\"const_name\":\"SHIP\",\"name\":\"ship\",\"path\":\"part_col.glb\"},{\"const_name\":\"SHIP_PART_BODY\",\"name\":\"other\",\"path\":\"missing.glb\"}],\"rigs\":[]}")?
+        let part_collision_failed = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: part_collision_spec, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert part_collision_failed
+
+        let rig_json_path = "$dir/rig.json"
+        std.sys.write_text(rig_json_path, "{\"bone_count\":1,\"parents\":[-1],\"rest_heads\":[[0,0,0]]}")?
+        let rig_collision_spec = "$dir/rig_col.json"
+        let rig_json_esc = json_path_str(rig_json_path)
+        std.sys.write_text(rig_collision_spec, "{\"assets\":[{\"const_name\":\"HERO_BONE_COUNT\",\"name\":\"h\",\"path\":\"missing.glb\"}],\"rigs\":[{\"prefix\":\"HERO\",\"fn_prefix\":\"hero\",\"path\":\"$rig_json_esc\"}]}")?
+        let rig_collision_failed = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: rig_collision_spec, out_manifest_path: out_manifest, out_blood_path: out_blood, shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert rig_collision_failed
     }
 }
 

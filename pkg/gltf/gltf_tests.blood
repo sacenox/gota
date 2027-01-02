@@ -343,3 +343,15 @@ test "parse_glb applies sparse accessor overrides and allows omitted base buffer
     assert std.f32.abs(prim2.positions[4u64] - 8.0f32) < 1.0e-5f32
     assert std.f32.abs(prim2.positions[5u64] - 9.0f32) < 1.0e-5f32
 }
+
+test "parse_glb accepts non-object material extras and falls back to zero flags" {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"num_ex\",\"extras\":123},{\"name\":\"arr_ex\",\"extras\":[1,2]},{\"name\":\"str_ex\",\"extras\":\"meta\"},{\"name\":\"null_ex\",\"extras\":null},{\"name\":\"obj_ex\",\"extras\":{\"gotaMaterialFlags\":5}}]}"
+    let glb = build_test_glb(json, [])
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 5u64
+    assert doc.materials[0u64].material_flags == 0u32
+    assert doc.materials[1u64].material_flags == 0u32
+    assert doc.materials[2u64].material_flags == 0u32
+    assert doc.materials[3u64].material_flags == 0u32
+    assert doc.materials[4u64].material_flags == 5u32
+}

@@ -834,7 +834,7 @@ priv fn trs_key_error(a: TrsKey, b: TrsKey) -> f32 {
     e
 }
 
-priv fn resample_clip_uniform(clip: AnimClip, out_keys: u64) -> AnimClip {
+priv fn resample_clip_uniform_wrap(clip: AnimClip, out_keys: u64, wrap: SampleWrap) -> AnimClip {
     let kc = if out_keys < 2u64 {
         2u64
     } else if out_keys > clip.key_count {
@@ -845,33 +845,63 @@ priv fn resample_clip_uniform(clip: AnimClip, out_keys: u64) -> AnimClip {
     let jcount = clip.joint_count
     let keys = Vec.with_capacity<TrsKey>(kc * jcount)
     for k in 0u64..kc {
-        if k == 0u64 {
-            for j in 0u64..jcount { keys.push(clip.keys[j]) }
-        } else if k + 1u64 == kc {
-            let base = (clip.key_count - 1u64) * jcount
-            for j in 0u64..jcount { keys.push(clip.keys[base + j]) }
-        } else {
-            let phase = k.to_f32() / (kc - 1u64).to_f32()
-            let m = resolve_sample(clip.key_count, phase, .Clamp)
-            for j in 0u64..jcount { keys.push(sample_key_pair(clip.keys, jcount, m, j)) }
+        match wrap {
+            .Clamp => {
+                if k == 0u64 {
+                    for j in 0u64..jcount { keys.push(clip.keys[j]) }
+                } else if k + 1u64 == kc {
+                    let base = (clip.key_count - 1u64) * jcount
+                    for j in 0u64..jcount { keys.push(clip.keys[base + j]) }
+                } else {
+                    let phase = k.to_f32() / (kc - 1u64).to_f32()
+                    let m = resolve_sample(clip.key_count, phase, .Clamp)
+                    for j in 0u64..jcount { keys.push(sample_key_pair(clip.keys, jcount, m, j)) }
+                }
+            }
+            .Loop => {
+                if k == 0u64 {
+                    for j in 0u64..jcount { keys.push(clip.keys[j]) }
+                } else {
+                    let phase = k.to_f32() / kc.to_f32()
+                    let m = resolve_sample(clip.key_count, phase, .Loop)
+                    for j in 0u64..jcount { keys.push(sample_key_pair(clip.keys, jcount, m, j)) }
+                }
+            }
         }
     }
     let mcount = clip.morph_count
     let morphs = if mcount > 0u64 && clip.morphs.len() >= clip.key_count * mcount {
         let out_m = Vec.with_capacity<f32>(kc * mcount)
         for k in 0u64..kc {
-            if k == 0u64 {
-                for mi in 0u64..mcount { out_m.push(clip.morphs[mi]) }
-            } else if k + 1u64 == kc {
-                let base = (clip.key_count - 1u64) * mcount
-                for mi in 0u64..mcount { out_m.push(clip.morphs[base + mi]) }
-            } else {
-                let phase = k.to_f32() / (kc - 1u64).to_f32()
-                let m = resolve_sample(clip.key_count, phase, .Clamp)
-                for mi in 0u64..mcount {
-                    let a = clip.morphs[m.before * mcount + mi]
-                    let b = clip.morphs[m.after * mcount + mi]
-                    out_m.push(a + (b - a) * m.blend)
+            match wrap {
+                .Clamp => {
+                    if k == 0u64 {
+                        for mi in 0u64..mcount { out_m.push(clip.morphs[mi]) }
+                    } else if k + 1u64 == kc {
+                        let base = (clip.key_count - 1u64) * mcount
+                        for mi in 0u64..mcount { out_m.push(clip.morphs[base + mi]) }
+                    } else {
+                        let phase = k.to_f32() / (kc - 1u64).to_f32()
+                        let m = resolve_sample(clip.key_count, phase, .Clamp)
+                        for mi in 0u64..mcount {
+                            let a = clip.morphs[m.before * mcount + mi]
+                            let b = clip.morphs[m.after * mcount + mi]
+                            out_m.push(a + (b - a) * m.blend)
+                        }
+                    }
+                }
+                .Loop => {
+                    if k == 0u64 {
+                        for mi in 0u64..mcount { out_m.push(clip.morphs[mi]) }
+                    } else {
+                        let phase = k.to_f32() / kc.to_f32()
+                        let m = resolve_sample(clip.key_count, phase, .Loop)
+                        for mi in 0u64..mcount {
+                            let a = clip.morphs[m.before * mcount + mi]
+                            let b = clip.morphs[m.after * mcount + mi]
+                            out_m.push(a + (b - a) * m.blend)
+                        }
+                    }
                 }
             }
         }
@@ -890,18 +920,24 @@ priv fn resample_clip_uniform(clip: AnimClip, out_keys: u64) -> AnimClip {
     }
 }
 
-priv fn max_clip_error(orig: AnimClip, cand: AnimClip) -> f32 {
+priv fn max_clip_error_wrap(orig: AnimClip, cand: AnimClip, wrap: SampleWrap) -> f32 {
     let jcount = std.num.min(orig.joint_count, cand.joint_count)
-    let probes = if orig.key_count > 1u64 { (orig.key_count - 1u64) * 2u64 + 1u64 } else { 2u64 }
+    let probes = match wrap {
+        .Clamp => if orig.key_count > 1u64 { (orig.key_count - 1u64) * 2u64 + 1u64 } else { 2u64 }
+        .Loop => std.num.max(orig.key_count * 4u64, 16u64)
+    }
     let worst: f32 = 0.0f32
     let mcount = std.num.min(orig.morph_count, cand.morph_count)
     let both_morphs = mcount > 0u64
         && orig.morphs.len() >= orig.key_count * orig.morph_count
         && cand.morphs.len() >= cand.key_count * cand.morph_count
     for pi in 0u64..probes {
-        let phase = pi.to_f32() / (probes - 1u64).to_f32()
-        let mo = resolve_sample(orig.key_count, phase, .Clamp)
-        let mc = resolve_sample(cand.key_count, phase, .Clamp)
+        let phase = match wrap {
+            .Clamp => pi.to_f32() / (probes - 1u64).to_f32()
+            .Loop => pi.to_f32() / probes.to_f32()
+        }
+        let mo = resolve_sample(orig.key_count, phase, wrap)
+        let mc = resolve_sample(cand.key_count, phase, wrap)
         for j in 0u64..jcount {
             let a = sample_key_pair(orig.keys, orig.joint_count, mo, j)
             let b = sample_key_pair(cand.keys, cand.joint_count, mc, j)
@@ -923,7 +959,40 @@ priv fn max_clip_error(orig: AnimClip, cand: AnimClip) -> f32 {
     worst
 }
 
-pub fn decimate_clip(move clip: AnimClip, key_tol: f32) -> AnimClip {
+priv fn clip_is_cyclic(clip: AnimClip, tol: f32) -> bool {
+    if clip.key_count < 3u64 || clip.joint_count == 0u64 {
+        return false
+    }
+    let last_base = (clip.key_count - 1u64) * clip.joint_count
+    if last_base + clip.joint_count > clip.keys.len() {
+        return false
+    }
+    let max_step: f32 = 0.0f32
+    for k in 0u64..(clip.key_count - 1u64) {
+        let a_base = k * clip.joint_count
+        let b_base = (k + 1u64) * clip.joint_count
+        for j in 0u64..clip.joint_count {
+            max_step = gota.math.maxf(max_step, trs_key_error(clip.keys[a_base + j], clip.keys[b_base + j]))
+        }
+    }
+    let wrap_gap: f32 = 0.0f32
+    for j in 0u64..clip.joint_count {
+        wrap_gap = gota.math.maxf(wrap_gap, trs_key_error(clip.keys[last_base + j], clip.keys[j]))
+    }
+    let thresh = gota.math.maxf(tol, max_step * 1.5f32)
+    wrap_gap <= thresh
+}
+
+priv fn max_clip_error(orig: AnimClip, cand: AnimClip, check_loop: bool) -> f32 {
+    let e = max_clip_error_wrap(orig, cand, .Clamp)
+    if check_loop {
+        gota.math.maxf(e, max_clip_error_wrap(orig, cand, .Loop))
+    } else {
+        e
+    }
+}
+
+pub fn decimate_clip_wrap(move clip: AnimClip, key_tol: f32, wrap: SampleWrap) -> AnimClip {
     if !(key_tol > 0.0f32) || key_tol - key_tol != 0.0f32 || clip.key_count <= 2u64 {
         return clip
     }
@@ -932,17 +1001,42 @@ pub fn decimate_clip(move clip: AnimClip, key_tol: f32) -> AnimClip {
     let hi: u64 = clip.key_count
     while lo < hi {
         let mid = lo + (hi - lo) / 2u64
-        let cand = resample_clip_uniform(clip, mid)
-        if max_clip_error(clip, cand) <= limit {
+        let cand = resample_clip_uniform_wrap(clip, mid, wrap)
+        if max_clip_error_wrap(clip, cand, wrap) <= limit {
             hi = mid
         } else {
             lo = mid + 1u64
         }
     }
-    let best = resample_clip_uniform(clip, lo)
-    while lo < clip.key_count && max_clip_error(clip, best) > limit {
+    let best = resample_clip_uniform_wrap(clip, lo, wrap)
+    while lo < clip.key_count && max_clip_error_wrap(clip, best, wrap) > limit {
         lo += 1u64
-        best = resample_clip_uniform(clip, lo)
+        best = resample_clip_uniform_wrap(clip, lo, wrap)
+    }
+    best
+}
+
+pub fn decimate_clip(move clip: AnimClip, key_tol: f32) -> AnimClip {
+    if !(key_tol > 0.0f32) || key_tol - key_tol != 0.0f32 || clip.key_count <= 2u64 {
+        return clip
+    }
+    let check_loop = clip_is_cyclic(clip, key_tol)
+    let limit = key_tol * 0.95f32
+    let lo: u64 = 2u64
+    let hi: u64 = clip.key_count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let cand = resample_clip_uniform_wrap(clip, mid, .Clamp)
+        if max_clip_error(clip, cand, check_loop) <= limit {
+            hi = mid
+        } else {
+            lo = mid + 1u64
+        }
+    }
+    let best = resample_clip_uniform_wrap(clip, lo, .Clamp)
+    while lo < clip.key_count && max_clip_error(clip, best, check_loop) > limit {
+        lo += 1u64
+        best = resample_clip_uniform_wrap(clip, lo, .Clamp)
     }
     best
 }

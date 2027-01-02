@@ -469,7 +469,12 @@ pub fn run_gen_manifest(
             let parts = extract_glb_part_masks(glb_bytes.view_of())?
             for p in 0u64..parts.len() {
                 let (part_ident, mask) = parts[p]
-                blood.push("pub const ${assets[i].const_name}_PART_${part_ident}: u32 = ${fmt_mask_expr(mask)}\n")
+                let part_const = "${assets[i].const_name}_PART_${part_ident}"
+                if ident_seen(seen_consts.view_of(), part_const) {
+                    fail ToolError { message: "gen-manifest: duplicate generated constant name '${part_const}'" }
+                }
+                seen_consts.push(part_const.clone())
+                blood.push("pub const ${part_const}: u32 = ${fmt_mask_expr(mask)}\n")
             }
         } else {
             std.sys.Stdio.write_err_bytes("warning: gen-manifest could not locate '${assets[i].path}' for ${assets[i].const_name}; skipping PART_* constants\n")?
@@ -477,8 +482,18 @@ pub fn run_gen_manifest(
     }
     if assets.len() > 0u64 { blood.push("\n") }
 
+    let seen_fns: Vec<str> = []
     for i in 0u64..rigs.len() {
         let r = rigs[i]
+        let rig_const = "${r.prefix}_BONE_COUNT"
+        if ident_seen(seen_consts.view_of(), rig_const) {
+            fail ToolError { message: "gen-manifest: duplicate generated constant name '${rig_const}'" }
+        }
+        seen_consts.push(rig_const)
+        if ident_seen(seen_fns.view_of(), r.fn_prefix) {
+            fail ToolError { message: "gen-manifest: duplicate generated rig fn_prefix '${r.fn_prefix}'" }
+        }
+        seen_fns.push(r.fn_prefix.clone())
         let rtxt = std.sys.Fs.read_text(r.path)?
         let rspec = std.json.decode<RigSpec>(rtxt)?
         emit_rig(mut blood, r.prefix, r.fn_prefix, rspec)

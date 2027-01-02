@@ -1201,9 +1201,14 @@ pub fn GlbWriter.finish_glb(w: GlbWriter) -> Vec<u8> {
                 json.push_byte(125u8)
             }
             let has_emissive_ext = std.f32.abs(mat.emissive_strength - 1.0f32) > 1.0e-6f32
-            if has_non_zero3(mat.emissive_factor) || has_emissive_ext {
+            let eff_emissive = if mat.emissive_texture >= 0 && !has_non_zero3(mat.emissive_factor) {
+                [1.0f32, 1.0f32, 1.0f32]
+            } else {
+                mat.emissive_factor
+            }
+            if has_non_zero3(eff_emissive) || has_emissive_ext {
                 json.push_str(",\"emissiveFactor\":")
-                push_json_f32_arr3(mut json, mat.emissive_factor)
+                push_json_f32_arr3(mut json, eff_emissive)
             }
             if has_emissive_ext {
                 json.push_str(",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":")

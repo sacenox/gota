@@ -184,7 +184,7 @@ pub fn load_nav_bin(bytes: [u8]) -> NavMesh fails { NavError } {
             }
             poly.area_id = bytes[off]
             let cw = gnav_read_f32_le(bytes, off + 1u64)
-            if !nav_is_finite(cw) || cw <= 0.0f32 {
+            if !nav_is_finite(cw) || cw <= 1.0e-4f32 || cw >= 1.0e6f32 {
                 fail NavError.InvalidFloat
             }
             poly.cost_weight = cw
@@ -303,7 +303,7 @@ pub fn load_nav_bin_into(
             }
             poly.area_id = bytes[off]
             let cw = gnav_read_f32_le(bytes, off + 1u64)
-            if !nav_is_finite(cw) || cw <= 0.0f32 {
+            if !nav_is_finite(cw) || cw <= 1.0e-4f32 || cw >= 1.0e6f32 {
                 fail NavError.InvalidFloat
             }
             poly.cost_weight = cw

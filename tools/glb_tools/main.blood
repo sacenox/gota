@@ -145,48 +145,13 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
         return 0
     }
     if sub == "rig" {
-        let input_path = ""
-        let out_bin = ""
-        let out_blood = ""
-        let ns_name = ""
-        let const_name = ""
-        let skin_index: u64 = 0u64
-        let i: u64 = 1u64
-        while i < args.len() {
-            let a = args[i]
-            if a == "--out-bin" && i + 1u64 < args.len() {
-                out_bin = args[i + 1u64].clone()
-                i += 2u64
-            } else if a == "--out-blood" && i + 1u64 < args.len() {
-                out_blood = args[i + 1u64].clone()
-                i += 2u64
-            } else if a == "--namespace" && i + 1u64 < args.len() {
-                ns_name = args[i + 1u64].clone()
-                i += 2u64
-            } else if a == "--const" && i + 1u64 < args.len() {
-                const_name = args[i + 1u64].clone()
-                i += 2u64
-            } else if a == "--skin" && i + 1u64 < args.len() {
-                skin_index = std.num.parse_u64(args[i + 1u64])?
-                i += 2u64
-            } else if input_path.len() == 0u64 {
-                input_path = a.clone()
-                i += 1u64
-            } else {
-                fail ToolError { message: "Unknown or duplicate rig argument '$a'." }
+        for k in 1u64..args.len() {
+            if args[k] == "-h" || args[k] == "--help" {
+                std.sys.Stdio.write_out("Usage: glb_tools rig <input.glb> --out-bin <out.grig> [--out-blood <out.blood>] [--namespace <ns>] [--const <NAME>] [--skin <N>] [--fps <HZ>] [--key-tol <EPS>]\n")?
+                return 0
             }
         }
-        if input_path.len() == 0u64 || (out_bin.len() == 0u64 && out_blood.len() == 0u64) {
-            fail ToolError { message: "Usage: glb_tools rig <input.glb> --out-bin <out.grig> [--out-blood <out.blood>] [--namespace <ns>] [--const <NAME>] [--skin <N>]" }
-        }
-        let res = run_rig_bake(RigBakeConfig {
-            input_path: move input_path
-            out_bin: move out_bin
-            out_blood: move out_blood
-            namespace_name: move ns_name
-            const_name: move const_name
-            skin_index
-        })?
+        let res = run_rig(args.view_of())?
         std.sys.Stdio.write_out("Baked rig (${res.joint_count} joints, ${res.clips.len()} clips, ${res.bin_bytes}B)\n")?
         for ci in 0u64..res.clips.len() {
             let c = res.clips[ci]

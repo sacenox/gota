@@ -236,4 +236,53 @@ test "heightfield raycast hits exact triangulated surface and misses outside" {
     let .Some(dhit) = heightfield_raycast_hit(hdr, heights, diag_origin, diag_dir, 20.0) else { assert false; return }
     let expected_h = heightfield_sample_height(hdr, heights, dhit.pos.x, dhit.pos.z)
     assert gota.math.absf(dhit.pos.y - expected_h) < 1.0e-4
+
+    assert heightfield_raycast(hdr, heights, origin, gota.math.ZERO, 10.0) is .None
+    assert heightfield_raycast_hit(hdr, heights, origin, gota.math.ZERO, 10.0) is .None
+}
+
+test "heightfield rejects u32 max dimensions and preserves body on invalid step inputs" {
+    let huge = HeightfieldHeader {
+        nx: std.u32.MAX
+        nz: std.u32.MAX
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let tiny = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    assert heightfield_sample_height(huge, tiny, 0.5, 0.5) == 0.0
+    assert heightfield_raycast(huge, tiny, gota.math.vec3(0.5, 5.0, 0.5), gota.math.vec3(0.0, -1.0, 0.0), 10.0) is .None
+
+    let hdr = HeightfieldHeader {
+        nx: 1u32
+        nz: 1u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let body = CapsuleBody.new(gota.math.vec3(3.0, 4.0, 5.0))
+    body.vel = gota.math.vec3(1.0, -2.0, 0.5)
+
+    let out_zero_dt = heightfield_step_capsule(hdr, tiny, mut body, gota.math.ZERO, 0.0, cfg)
+    assert out_zero_dt.body.pos.dist(gota.math.vec3(3.0, 4.0, 5.0)) < 1.0e-6
+    assert out_zero_dt.body.vel.dist(gota.math.vec3(1.0, -2.0, 0.5)) < 1.0e-6
+
+    let out_big_dt = heightfield_step_capsule(hdr, tiny, mut body, gota.math.ZERO, 2.0, cfg)
+    assert out_big_dt.body.pos.dist(gota.math.vec3(3.0, 4.0, 5.0)) < 1.0e-6
+
+    let out_bad_hf = heightfield_step_capsule(huge, tiny, mut body, gota.math.ZERO, FIXED_DT, cfg)
+    assert out_bad_hf.body.pos.dist(gota.math.vec3(3.0, 4.0, 5.0)) < 1.0e-6
+
+    let bad_cfg = cfg
+    bad_cfg.radius = 0.0
+    let out_bad_r = heightfield_step_capsule(hdr, tiny, mut body, gota.math.ZERO, FIXED_DT, bad_cfg)
+    assert out_bad_r.body.pos.dist(gota.math.vec3(3.0, 4.0, 5.0)) < 1.0e-6
+
+    let nan_cfg = cfg
+    nan_cfg.gravity = 0.0f32 / 0.0f32
+    let out_bad_g = heightfield_step_capsule(hdr, tiny, mut body, gota.math.ZERO, FIXED_DT, nan_cfg)
+    assert out_bad_g.body.pos.dist(gota.math.vec3(3.0, 4.0, 5.0)) < 1.0e-6
 }

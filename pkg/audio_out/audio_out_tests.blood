@@ -379,3 +379,29 @@ test "mixer lowpass cutoff bypasses at default and attenuates highs when lowered
     m_loop.render_f32(mut cut_buf.slice_mut(0u64, 256u64))
     assert m_loop.active_loop_count() == 1u32
 }
+
+test "mixer set_loops replaces unseen or stopping slot immediately when all 8 slots are occupied" {
+    let m = Mixer.new(48000u32, 1.0f32)
+    for id in 1u32..=9u32 {
+        m.load_clip(id, AudioClip { sample_rate: 48000u32, samples: Vec.filled<f32>(512u64, 0.25f32) })
+    }
+    let full: Vec<LoopTarget> = []
+    for id in 1u32..=8u32 {
+        full.push(LoopTarget { cue_id: id, gain: 0.5f32, pitch: 1.0f32, pan: 0.0f32, cutoff_hz: 20000.0f32 })
+    }
+    m.set_loops(full.view_of())
+    assert m.active_loop_count() == 8u32
+    let scratch = Vec.filled<f32>(256u64, 0.0f32)
+    m.render_f32(mut scratch.slice_mut(0u64, 256u64))
+
+    let swapped: Vec<LoopTarget> = []
+    for id in 1u32..=7u32 {
+        swapped.push(LoopTarget { cue_id: id, gain: 0.5f32, pitch: 1.0f32, pan: 0.0f32, cutoff_hz: 20000.0f32 })
+    }
+    swapped.push(LoopTarget { cue_id: 9u32, gain: 0.65f32, pitch: 1.0f32, pan: 0.0f32, cutoff_hz: 1500.0f32 })
+    m.set_loops(swapped.view_of())
+    assert m.active_loop_count() == 8u32
+    assert std.f32.abs(m.loop_target_gain(9u32) - 0.65f32) < 1.0e-5f32
+    assert std.f32.abs(m.loop_cutoff(9u32) - 1500.0f32) < 1.0e-4f32
+    assert m.loop_target_gain(8u32) == 0.0f32
+}

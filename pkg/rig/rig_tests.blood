@@ -832,3 +832,66 @@ test "glb skeleton reads 24 joints and animates the full chain" {
     assert gota.math.absf(pose.joints[0u64].origin.x - 0.5f32) < 0.001f32
     assert gota.math.absf(pose.joints[23u64].origin.x - 0.5f32) < 0.001f32
 }
+
+test "decimate_clip preserves multi-key rotational Loop clips without dropping cyclic keys" {
+    let joints = [EMPTY_SKIN_JOINT; 32]
+    let rest = [STILL_KEY; 32]
+    let node_to_joint = [NO_PARENT; 128]
+    joints[0u64] = SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }
+    rest[0u64] = STILL_KEY
+    node_to_joint[0u64] = 0u64
+    let skel = Skeleton { joints, rest, joint_count: 1u64, node_to_joint }
+
+    let n: u64 = 32u64
+    let keys = Vec.with_capacity<TrsKey>(n)
+    for k in 0u64..n {
+        let ang = gota.math.TAU * (k.to_f32() / n.to_f32())
+        let q = gota.math.quat_axis_angle(0.0f32, 1.0f32, 0.0f32, ang)
+        keys.push(TrsKey { turn: q, offset: gota.math.ZERO, scale: gota.math.ONE })
+    }
+    let orig = AnimClip {
+        keys: move keys
+        morphs: []
+        joint_count: 1u64
+        key_count: n
+        morph_count: 0u64
+        duration: 1.0f32
+    }
+
+    let orig_for_default = AnimClip {
+        keys: orig.keys.clone()
+        morphs: []
+        joint_count: 1u64
+        key_count: n
+        morph_count: 0u64
+        duration: 1.0f32
+    }
+    let dec_default = decimate_clip(move orig_for_default, 0.001f32)
+    assert dec_default.key_count >= 3u64
+    for s in 0u64..32u64 {
+        let phase = s.to_f32() / 32.0f32
+        let p0 = skel.eval_pose_loop(orig, phase, gota.math.ZERO, 1.0f32)
+        let p1 = skel.eval_pose_loop(dec_default, phase, gota.math.ZERO, 1.0f32)
+        assert p0.joints[0u64].x.dist(p1.joints[0u64].x) < 0.005f32
+        assert p0.joints[0u64].z.dist(p1.joints[0u64].z) < 0.005f32
+    }
+
+    let orig_for_loop = AnimClip {
+        keys: orig.keys.clone()
+        morphs: []
+        joint_count: 1u64
+        key_count: n
+        morph_count: 0u64
+        duration: 1.0f32
+    }
+    let dec_loop = decimate_clip_wrap(move orig_for_loop, 0.001f32, .Loop)
+    assert dec_loop.key_count >= 3u64
+    assert dec_loop.key_count < n
+    for s in 0u64..64u64 {
+        let phase = s.to_f32() / 64.0f32
+        let p0 = skel.eval_pose_loop(orig, phase, gota.math.ZERO, 1.0f32)
+        let p1 = skel.eval_pose_loop(dec_loop, phase, gota.math.ZERO, 1.0f32)
+        assert p0.joints[0u64].x.dist(p1.joints[0u64].x) < 0.005f32
+        assert p0.joints[0u64].z.dist(p1.joints[0u64].z) < 0.005f32
+    }
+}

@@ -220,7 +220,7 @@ test "fps camera embeds in repr C state, clamps pitch, rejects nan, keeps orthon
     assert vm.view_proj.m[11] == -1.0
 }
 
-test "fps pose_with_offset matches base pose and applies local offset, pitch, and roll" {
+test "fps pose_with_offset matches base pose and applies local offset, yaw, pitch, and roll" {
     let cfg = DEFAULT_FPS_CAMERA_CONFIG
     let cam = FpsCamera.new(gota.math.vec3(2.0, 1.7, -3.0), 0.5, cfg)
     cam.pitch = 0.15
@@ -231,38 +231,56 @@ test "fps pose_with_offset matches base pose and applies local offset, pitch, an
     cam.recoil_kick = 0.05
     cam.land_dip = 0.01
 
-    let base = cam.pose(16.0 / 9.0, 0.05, 300.0)
-    let pose = cam.pose_with_offset(gota.math.ZERO, 0.0, 0.0)
-    assert gota.math.absf(pose.eye.dist(base.position)) < 0.0005
-    let base_dir = pose.target.sub(pose.eye).normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
-    assert gota.math.absf(base_dir.dist(base.forward)) < 0.0005
-    assert pose.focal > 0.0 && pose.focal == pose.focal
-    assert pose.shift_y == 0.0
+    let aspect = 16.0 / 9.0
+    let near = 0.05f32
+    let far = 300.0f32
+    let base = cam.pose(aspect, near, far)
+    let pose = cam.pose_with_offset(gota.math.ZERO, 0.0, 0.0, 0.0, aspect, near, far)
+    assert gota.math.absf(pose.position.dist(base.position)) < 0.0005
+    assert gota.math.absf(pose.forward.dist(base.forward)) < 0.0005
+    for i in 0u64..16u64 {
+        assert gota.math.absf(pose.view.m[i] - base.view.m[i]) < 0.0005
+        assert gota.math.absf(pose.view_proj.m[i] - base.view_proj.m[i]) < 0.0005
+    }
 
     let offset = gota.math.vec3(0.2, -0.1, 0.3)
-    let shifted = cam.pose_with_offset(offset, 0.0, 0.0)
+    let shifted = cam.pose_with_offset(offset, 0.0, 0.0, 0.0, aspect, near, far)
     let (fwd, right, up) = cam.basis()
     let expected_eye = base.position
         .add(right.scale(offset.x))
         .add(up.scale(offset.y))
         .add(fwd.scale(offset.z))
-    assert gota.math.absf(shifted.eye.dist(expected_eye)) < 0.0005
+    assert gota.math.absf(shifted.position.dist(expected_eye)) < 0.0005
 
-    let pitched = cam.pose_with_offset(gota.math.ZERO, 0.25, 0.0)
-    assert pitched.target.y > pose.target.y + 0.1
+    let yawed = cam.pose_with_offset(gota.math.ZERO, 0.4, 0.0, 0.0, aspect, near, far)
+    assert gota.math.absf(yawed.forward.dist(base.forward)) > 0.2
+
+    let pitched = cam.pose_with_offset(gota.math.ZERO, 0.0, 0.25, 0.0, aspect, near, far)
+    assert pitched.forward.y > pose.forward.y + 0.1
+
+    let rolled_zero_off = cam.pose_with_offset(gota.math.ZERO, 0.0, 0.0, 0.45, aspect, near, far)
+    let up_row_diff = gota.math.absf(rolled_zero_off.view.m[1] - base.view.m[1])
+        + gota.math.absf(rolled_zero_off.view.m[5] - base.view.m[5])
+        + gota.math.absf(rolled_zero_off.view.m[9] - base.view.m[9])
+    assert up_row_diff > 0.2
+    let vp_diff: f32 = 0.0
+    for i in 0u64..16u64 {
+        vp_diff += gota.math.absf(rolled_zero_off.view_proj.m[i] - base.view_proj.m[i])
+    }
+    assert vp_diff > 0.5
 
     let rolled_pose = cam
     rolled_pose.roll_tilt += 1.5707963
     let (_, rolled_right, _) = rolled_pose.basis()
-    let rolled = cam.pose_with_offset(gota.math.vec3(1.0, 0.0, 0.0), 0.0, 1.5707963)
+    let rolled = cam.pose_with_offset(gota.math.vec3(1.0, 0.0, 0.0), 0.0, 0.0, 1.5707963, aspect, near, far)
     let expected_rolled = base.position.add(rolled_right)
-    assert gota.math.absf(rolled.eye.dist(expected_rolled)) < 0.0005
-    assert gota.math.absf(rolled.eye.dist(base.position.add(right))) > 0.5
+    assert gota.math.absf(rolled.position.dist(expected_rolled)) < 0.0005
+    assert gota.math.absf(rolled.position.dist(base.position.add(right))) > 0.5
 
     let nan = 0.0f32 / 0.0f32
-    let sane = cam.pose_with_offset(gota.math.vec3(nan, nan, nan), nan, nan)
-    assert gota.math.absf(sane.eye.dist(pose.eye)) < 0.0005
-    assert sane.focal == sane.focal
+    let sane = cam.pose_with_offset(gota.math.vec3(nan, nan, nan), nan, nan, nan, aspect, near, far)
+    assert gota.math.absf(sane.position.dist(pose.position)) < 0.0005
+    assert gota.math.absf(sane.forward.dist(pose.forward)) < 0.0005
 }
 
 test "world-lit viewmodel camera places weapon at player world pose with identical clip projection" {

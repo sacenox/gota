@@ -23,7 +23,9 @@ test "sound queue enforces cooldowns, jitter, stereo pan, mute, and flat write_o
     assert written == 2
     assert q.count == 0
     assert out[0] == 1.0
-    assert out[4] == 1.0
+    assert out[4] == DEFAULT_CUTOFF_HZ
+    assert out[5] == 1.0
+    assert out[9] == DEFAULT_CUTOFF_HZ
 
     assert q.toggle_mute()
     q.advance(1.0)
@@ -295,7 +297,6 @@ test "spatialize_3d_filtered attenuates distance, rear, and occlusion cutoff" {
     assert rear.cutoff_hz < mid.cutoff_hz
     assert occluded.cutoff_hz < mid.cutoff_hz
     assert occluded.gain < mid.gain
-    assert mid.reverb_send > near.reverb_send
     let plain = spatialize_3d(
         gota.math.vec3(0.0, 1.6, -2.0), listener, right, fwd, 2.0, 20.0, 0.85,
     )
@@ -306,22 +307,21 @@ test "spatialize_3d_filtered attenuates distance, rear, and occlusion cutoff" {
 test "loop bank cutoff getters and revision track only real changes" {
     let bank = EMPTY_LOOP_BANK
     assert bank.revision() == 0u64
-    assert bank.set_cue(10, 0.5, 1.0, 0.0, 3200.0, 0.25)
+    assert bank.set_cue(10, 0.5, 1.0, 0.0, 3200.0)
     assert bank.voice_count() == 1u32
     assert bank.cue_id_at(0) == 10u32
     assert bank.cutoff_at(0) == 3200.0
-    assert bank.reverb_send_at(0) == 0.25
     let rev1 = bank.revision()
     assert rev1 > 0u64
-    assert bank.set_cue(10, 0.5, 1.0, 0.0, 3200.0, 0.25)
+    assert bank.set_cue(10, 0.5, 1.0, 0.0, 3200.0)
     assert bank.revision() == rev1
-    assert bank.set_cue(10, 0.5, 1.0, 0.0, 4500.0, 0.25)
+    assert bank.set_cue(10, 0.5, 1.0, 0.0, 4500.0)
     assert bank.revision() > rev1
     assert bank.cutoff_at(0) == 4500.0
     assert bank.is_dirty(rev1)
     let rev2 = bank.revision()
     assert !bank.is_dirty(rev2)
-    assert bank.set_slot(1, 11, 0.4, 0.8, 0.3, 6000.0, 0.1)
+    assert bank.set_slot(1, 11, 0.4, 0.8, 0.3, 6000.0)
     assert bank.cue_id_at(1) == 11u32
     assert bank.gain_at(1) == 0.4f32
     assert bank.pitch_at(1) == 0.8f32
@@ -334,12 +334,15 @@ test "loop bank cutoff getters and revision track only real changes" {
     let out = [0.0f32; 16]
     assert bank.write_out(mut out) == 1u32
     assert out[0] == 10.0
+    assert out[4] == 4500.0
     let q = EMPTY_SOUND_QUEUE
     q.configure(3, 0.0, 0.0, 0.0)
-    assert q.push(3, 0.7, 1.0, -0.1, 2400.0, 0.3)
+    assert q.push(3, 0.7, 1.0, -0.1, 2400.0)
     let ev = q.event(0)
     assert ev.cutoff_hz == 2400.0
-    assert ev.reverb_send == 0.3
+    let qout = [0.0f32; 8]
+    assert q.write_out(mut qout) == 1u32
+    assert qout[4] == 2400.0
 }
 
 test "block-aligned IMA-ADPCM loop encoder writes exact blocks and fact frames" {
@@ -377,8 +380,11 @@ test "block-aligned IMA-ADPCM loop encoder writes exact blocks and fact frames" 
     assert fact_m == aligned.to_u32()
     assert data_m == 512u32
     let (rate, decoded) = decode_ima_mono_for_test(wav_mono.view_of())
-    assert rate == 48000u32
+    assert rate == 48480u32
     assert decoded.len() == aligned
+    let orig_dur = frames.to_f64() / 48000.0
+    let enc_dur = decoded.len().to_f64() / rate.to_f64()
+    assert std.f64.abs(enc_dur - orig_dur) < 1.0e-6
     let tail_energy: f64 = 0.0
     for i in 800u64..aligned {
         tail_energy += (decoded[i] * decoded[i]).to_f64()
@@ -391,7 +397,14 @@ test "block-aligned IMA-ADPCM loop encoder writes exact blocks and fact frames" 
         | (wav_stereo[49u64].to_u32() << 8)
         | (wav_stereo[50u64].to_u32() << 16)
         | (wav_stereo[51u64].to_u32() << 24)
+    let rate_s = wav_stereo[24u64].to_u32()
+        | (wav_stereo[25u64].to_u32() << 8)
+        | (wav_stereo[26u64].to_u32() << 16)
+        | (wav_stereo[27u64].to_u32() << 24)
     assert fact_s == aligned.to_u32()
+    assert rate_s == 48480u32
     let exact = encode_wav_ima_adpcm_mono_loop(48000u32, decoded.view_of())
     assert exact.len() == wav_mono.len()
+    let (exact_rate, _) = decode_ima_mono_for_test(exact.view_of())
+    assert exact_rate == 48000u32
 }

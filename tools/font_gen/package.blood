@@ -4,4 +4,7 @@ Package {
     entry: "gota.font_gen.main"
     caps: [.Fs, .Env, .Process, .Stdio]
     test_caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "gota.gltf", caps: [] }
+    ]
 }

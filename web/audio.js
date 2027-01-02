@@ -480,7 +480,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
     } catch {}
   }
 
-  function playEvents(float32Array, count, offset = 0, stride = 4) {
+  function playEvents(float32Array, count, offset = 0, stride = 5) {
     if (!float32Array || count <= 0) return;
     const width = stride >= 5 ? stride : 4;
     const limit = Math.min(count, Math.floor((float32Array.length - offset) / width));
@@ -516,7 +516,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
     }
   }
 
-  function updateLoops(float32Array, count, offset = 0, stride = 4) {
+  function updateLoops(float32Array, count, offset = 0, stride = 5) {
     const seen = new Set();
     if (!muted && unlocked && ctx && masterGain && float32Array && count > 0) {
       const width = stride >= 5 ? stride : 4;

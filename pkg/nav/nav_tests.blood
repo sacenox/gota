@@ -783,4 +783,27 @@ test "gnav v2 preserves per-poly area and cost weights while v1 stays loadable w
     )
     assert cnt >= 3
     assert loaded_scratch.corridor_len >= 7u64
+
+    let bad_low = v2_bin.clone()
+    let cw_off = bad_low.len() - 4u64
+    let tiny_bits = (1.0e-5f32).to_bits()
+    bad_low[cw_off] = (tiny_bits & 0xFFu32).to_u8()
+    bad_low[cw_off + 1u64] = ((tiny_bits >> 8) & 0xFFu32).to_u8()
+    bad_low[cw_off + 2u64] = ((tiny_bits >> 16) & 0xFFu32).to_u8()
+    bad_low[cw_off + 3u64] = ((tiny_bits >> 24) & 0xFFu32).to_u8()
+    match try load_nav_bin(bad_low.view_of()) {
+        .Err(e) => assert e == NavError.InvalidFloat
+        .Ok(_) => assert false
+    }
+
+    let bad_high = v2_bin.clone()
+    let huge_bits = (2.0e6f32).to_bits()
+    bad_high[cw_off] = (huge_bits & 0xFFu32).to_u8()
+    bad_high[cw_off + 1u64] = ((huge_bits >> 8) & 0xFFu32).to_u8()
+    bad_high[cw_off + 2u64] = ((huge_bits >> 16) & 0xFFu32).to_u8()
+    bad_high[cw_off + 3u64] = ((huge_bits >> 24) & 0xFFu32).to_u8()
+    match try load_nav_bin(bad_high.view_of()) {
+        .Err(e) => assert e == NavError.InvalidFloat
+        .Ok(_) => assert false
+    }
 }

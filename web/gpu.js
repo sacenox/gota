@@ -4649,17 +4649,17 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       } else if (op === CMD_AUDIO_EVENTS && argCount >= 2) {
         const count = cmd[args];
         const off = cmd[args + 1];
-        if (audio && count > 0 && off + count * 4 <= data.length) {
-          audio.playEvents(data, count, off);
+        if (audio && count > 0 && off + count * 5 <= data.length) {
+          audio.playEvents(data, count, off, 5);
         }
       } else if (op === CMD_AUDIO_LOOPS && argCount >= 2) {
         const count = cmd[args];
         const off = cmd[args + 1];
         if (audio && typeof audio.updateLoops === 'function') {
           if (count === 0) {
-            audio.updateLoops(data, 0, off);
-          } else if (off + count * 4 <= data.length) {
-            audio.updateLoops(data, count, off);
+            audio.updateLoops(data, 0, off, 5);
+          } else if (off + count * 5 <= data.length) {
+            audio.updateLoops(data, count, off, 5);
           }
         }
       } else if (op === CMD_AUDIO_MUTE && argCount >= 1) {

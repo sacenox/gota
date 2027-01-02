@@ -19,12 +19,10 @@ test "png encode and decode round-trip 1x1 with transparency" {
     assert decoded.height == 1u32
     assert decoded.channels == 4u8
     assert decoded.rgba.len() == 4u64
-    assert decoded.pixels.len() == 4u64
     assert decoded.rgba[0u64] == 12u8
     assert decoded.rgba[1u64] == 34u8
     assert decoded.rgba[2u64] == 56u8
     assert decoded.rgba[3u64] == 128u8
-    assert decoded.pixels[3u64] == 128u8
 }
 
 test "png encode and decode round-trip odd dimensions and checkerboard" {
@@ -150,4 +148,16 @@ test "png RGBA helpers premultiply and fix alpha edges" {
     fix_alpha_edges_rgba(mut edges, 2u32, 2u32)
     assert edges[4u64] == 150u8
     assert edges[8u64] == 150u8
+
+    fix_alpha_edges_rgba(mut edges, std.u32.MAX, std.u32.MAX)
+    assert edges[4u64] == 150u8
+    assert encode_rgba_png(std.u32.MAX, std.u32.MAX, edges).len() == 0u64
+    assert flip_rows_y(std.u32.MAX, std.u32.MAX, 4u64, edges).len() == 0u64
+
+    let gray: [u8; 4] = [10u8, 80u8, 180u8, 250u8]
+    let gpng = encode_gray_png(2u32, 2u32, gray)
+    let gdec = decode_rgba_png(gpng.view_of())?
+    assert gdec.width == 2u32 && gdec.height == 2u32
+    assert gdec.rgba[0u64] == 10u8 && gdec.rgba[3u64] == 255u8
+    assert gdec.rgba[12u64] == 250u8 && gdec.rgba[15u64] == 255u8
 }

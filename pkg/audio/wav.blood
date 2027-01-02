@@ -210,10 +210,19 @@ pub fn validate_ima_adpcm_loop_frames(frames: u64) -> bool {
     frames > 0u64 && frames % IMA_ADPCM_BLOCK_FRAMES == 0u64
 }
 
-priv fn resample_stereo_loop(samples: [f32], frames: u64, target_frames: u64) -> Vec<f32> {
+pub fn align_ima_adpcm_loop_sample_rate(sample_rate: u32, src_frames: u64, aligned_frames: u64) -> u32 {
+    if sample_rate == 0u32 || src_frames == 0u64 || aligned_frames == 0u64 || src_frames == aligned_frames {
+        return sample_rate
+    }
+    let scaled = std.f64.round(sample_rate.to_f64() * aligned_frames.to_f64() / src_frames.to_f64())
+    if scaled < 1.0 { 1u32 } else { scaled.to_u32() }
+}
+
+priv fn resample_stereo_loop(samples: [f32], frames: u64, cycles: u64, target_frames: u64) -> Vec<f32> {
     let out = Vec.with_capacity<f32>(target_frames * 2u64)
-    if frames == 0u64 || target_frames == 0u64 { return move out }
-    let scale = frames.to_f64() / target_frames.to_f64()
+    if frames == 0u64 || cycles == 0u64 || target_frames == 0u64 { return move out }
+    let src_total = frames * cycles
+    let scale = src_total.to_f64() / target_frames.to_f64()
     for i in 0u64..target_frames {
         let pos = i.to_f64() * scale
         let i0 = pos.to_u64() % frames
@@ -229,10 +238,11 @@ priv fn resample_stereo_loop(samples: [f32], frames: u64, target_frames: u64) ->
     move out
 }
 
-priv fn resample_mono_loop(samples: [f32], frames: u64, target_frames: u64) -> Vec<f32> {
+priv fn resample_mono_loop(samples: [f32], frames: u64, cycles: u64, target_frames: u64) -> Vec<f32> {
     let out = Vec.with_capacity<f32>(target_frames)
-    if frames == 0u64 || target_frames == 0u64 { return move out }
-    let scale = frames.to_f64() / target_frames.to_f64()
+    if frames == 0u64 || cycles == 0u64 || target_frames == 0u64 { return move out }
+    let src_total = frames * cycles
+    let scale = src_total.to_f64() / target_frames.to_f64()
     for i in 0u64..target_frames {
         let pos = i.to_f64() * scale
         let i0 = pos.to_u64() % frames
@@ -247,22 +257,42 @@ priv fn resample_mono_loop(samples: [f32], frames: u64, target_frames: u64) -> V
 
 pub fn encode_wav_ima_adpcm_loop(sample_rate: u32, stereo_samples: [f32], stereo: bool) -> Vec<u8> {
     let frames = stereo_samples.len / 2u64
-    let aligned = align_ima_adpcm_loop_frames(frames)
-    if aligned == 0u64 || aligned == frames {
+    if frames == 0u64 {
         return encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)
     }
-    let resampled = resample_stereo_loop(stereo_samples, frames, aligned)
-    encode_wav_ima_adpcm(sample_rate, resampled.view_of(), stereo)
+    let cycles = if frames < IMA_ADPCM_BLOCK_FRAMES {
+        (IMA_ADPCM_BLOCK_FRAMES + frames - 1u64) / frames
+    } else {
+        1u64
+    }
+    let src_total = frames * cycles
+    let aligned = align_ima_adpcm_loop_frames(src_total)
+    if cycles == 1u64 && aligned == frames {
+        return encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)
+    }
+    let out_rate = align_ima_adpcm_loop_sample_rate(sample_rate, src_total, aligned)
+    let resampled = resample_stereo_loop(stereo_samples, frames, cycles, aligned)
+    encode_wav_ima_adpcm(out_rate, resampled.view_of(), stereo)
 }
 
 pub fn encode_wav_ima_adpcm_mono_loop(sample_rate: u32, mono_samples: [f32]) -> Vec<u8> {
     let frames = mono_samples.len
-    let aligned = align_ima_adpcm_loop_frames(frames)
-    if aligned == 0u64 || aligned == frames {
+    if frames == 0u64 {
         return encode_wav_ima_adpcm_mono(sample_rate, mono_samples)
     }
-    let resampled = resample_mono_loop(mono_samples, frames, aligned)
-    encode_wav_ima_adpcm_mono(sample_rate, resampled.view_of())
+    let cycles = if frames < IMA_ADPCM_BLOCK_FRAMES {
+        (IMA_ADPCM_BLOCK_FRAMES + frames - 1u64) / frames
+    } else {
+        1u64
+    }
+    let src_total = frames * cycles
+    let aligned = align_ima_adpcm_loop_frames(src_total)
+    if cycles == 1u64 && aligned == frames {
+        return encode_wav_ima_adpcm_mono(sample_rate, mono_samples)
+    }
+    let out_rate = align_ima_adpcm_loop_sample_rate(sample_rate, src_total, aligned)
+    let resampled = resample_mono_loop(mono_samples, frames, cycles, aligned)
+    encode_wav_ima_adpcm_mono(out_rate, resampled.view_of())
 }
 
 pub fn encode_wav_pcm16(sample_rate: u32, stereo_samples: [f32]) -> Vec<u8> {

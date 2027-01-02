@@ -68,15 +68,19 @@ Scene JSON files accept an array (or an object with `instances: [...]`) of entri
 
 ### `gen-manifest`
 
-Generates `manifest.json` (0-indexed asset IDs `0..N-1`) and Blood asset, rig, and per-part visibility bitmask constants (`pub const ASSET_<NAME>_PART_<NODE>: u32 = 1u32 << <idx>`) matching exact GLB mesh-node order from a declarative `assets.json` specification using web-root-relative paths (`"path": "assets/crate.glb"`):
+Generates `manifest.json` and Blood asset, rig, and per-part visibility bitmask constants (`pub const ASSET_<NAME>_PART_<NODE>: u32 = 1u32 << <idx>`) matching exact GLB mesh-node order from a declarative `assets.json` specification using web-root-relative paths (`"path": "assets/crate.glb"`):
 
 ```bash
-blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] assets.json web/assets/manifest.json game/assets_gen.blood
+blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] assets.json web/assets/manifest.json game/assets_gen.blood
 ```
+
+- `--namespace <ns>`: overrides `"namespace"` in `assets.json` (defaults to `game`).
+- `--prefix <PREFIX>` (alias `--const-prefix <PREFIX>`): prefixes generated asset constant names (also reads `"const_prefix"` or `"prefix"` from `assets.json`), normalizing a trailing underscore without double-prefixing.
+- Explicit `"id"` (`0..127`): any asset entry in `assets.json` may specify an explicit integer `"id"`; omitted IDs auto-fill the lowest free slot in `0..127`. Duplicate IDs, out-of-range IDs, and duplicate generated constant names (across asset, `_PART_*`, and rig constants) fail with an error.
 
 To locate each `.glb` for `PART_*` extraction, `gen-manifest` checks in order: `path` directly (absolute or cwd-relative), `parent(parent(manifest.json)) / path` (web root, e.g. `web/` + `assets/crate.glb`), `parent(manifest.json) / path`, and `parent(assets.json) / path`. Missing `.glb` files print a stderr warning instead of silently omitting `PART_*` constants. Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset`, `emit_draw_skinned_asset`, and `emit_draw_skinned_instanced_asset` to toggle sub-meshes without hardcoding bit indices.
 
-`gen-manifest` also scans the web root `shaders/` directory (or an explicit `--shaders-dir <dir>` CLI flag or `"shaders_dir"` field in `assets.json`) for the 6 shader hook files (`world_custom.glsl`, `glb_pre_sample.glsl`, `glb_custom.glsl`, `post_pbr.glsl`, `post_process.glsl`, `sprite2d_custom.glsl`). When that directory exists or gets configured explicitly, `manifest.json` writes `{ "assets": [...], "shaders": [...] }` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` fetches only active shader hooks with zero `404` responses while `Renderer3D.load_manifest_dir` reads `"assets"` and ignores extra keys.
+`gen-manifest` also scans the web root `shaders/` directory (or an explicit `--shaders-dir <dir>` CLI flag or `"shaders_dir"` field in `assets.json`) for the 6 shader hook files (`world_custom.glsl`, `glb_pre_sample.glsl`, `glb_custom.glsl`, `post_pbr.glsl`, `post_process.glsl`, `sprite2d_custom.glsl`) and writes a deterministic lexicographically sorted `"shaders"` array in `{ "assets": [...], "shaders": [...] }`. A missing default `shaders/` directory writes `"shaders": []`, whereas a missing explicit `--shaders-dir` or `"shaders_dir"` fails with an error. `bootGame({ manifestUrl, shadersDir: 'shaders' })` fetches only active shader hooks with zero `404` responses while `Renderer3D.load_manifest_dir` reads `"assets"` and ignores extra keys.
 
 ### `pivots` and `pivots-pack`
 
@@ -99,7 +103,7 @@ blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 -
 Extracts a GLB skin (`--skin 0` default) and all embedded animation clips with automatic glTF durations into a compact `.grig` binary (`GRIG_MAGIC = 0x47495247`, `GRIG_VERSION = 1`) and/or a zero-comment `caps: []` Blood module:
 
 ```bash
-blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
+blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG [--fps 30] [--key-tol 0.001]
 ```
 
 Generated Blood modules export `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT` (total `TrsKey` slots across all clips), per-clip index and duration constants (`<NAME>_CLIP_<CLIP>`, `<NAME>_CLIP_<CLIP>_DURATION`, `<NAME>_CLIP_DURATIONS`), and embedded `RIG_GRIG: [u8; N]` (or `<NAME>: [u8; N]` with `--const`) bytes loadable with `gota.rig.load_rig_bin` or zero-alloc `gota.rig.load_rig_bin_into`.

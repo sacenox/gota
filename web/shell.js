@@ -389,7 +389,7 @@ function createProgressTracker(onProgress, activeStages, onSample) {
     });
   }
 
-  return { active: true, beginStage, updateItem, finishReady };
+  return { active: Boolean(userEmit), beginStage, updateItem, finishReady };
 }
 
 function normalizeShaderKey(rawKey) {
@@ -588,35 +588,51 @@ export async function bootGame(config) {
 
   if (!wasmUrl) throw new Error('bootGame requires wasmUrl.');
 
+  const canvas = document.getElementById(canvasId);
+  const problemEl = document.getElementById(problemId);
+  if (!canvas) throw new Error(`Canvas element #${canvasId} not found.`);
+
   const qaRequests = [];
   const qaProgress = [];
   const qaConsoleErrors = [];
   const qaPageErrors = [];
+  let qaCleanedUp = false;
   installQaFetch();
   installQaConsole();
-  QA_FETCH_RECORDERS.add((url, status, ok) => {
+  const qaFetchRecorder = (url, status, ok) => {
     qaRequests.push({ url, status, ok });
-  });
-  QA_CONSOLE_RECORDERS.add(message => {
+  };
+  const qaConsoleRecorder = message => {
     qaConsoleErrors.push(String(message));
-  });
+  };
+  const onWindowError = event => {
+    const msg = event?.message
+      || (event?.error && event.error.message)
+      || 'window error';
+    qaPageErrors.push(String(msg));
+  };
+  const onUnhandledRejection = event => {
+    const reason = event?.reason;
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    qaPageErrors.push(msg);
+  };
+  QA_FETCH_RECORDERS.add(qaFetchRecorder);
+  QA_CONSOLE_RECORDERS.add(qaConsoleRecorder);
   if (typeof window !== 'undefined') {
-    window.addEventListener('error', event => {
-      const msg = event?.message
-        || (event?.error && event.error.message)
-        || 'window error';
-      qaPageErrors.push(String(msg));
-    });
-    window.addEventListener('unhandledrejection', event => {
-      const reason = event?.reason;
-      const msg = reason instanceof Error ? reason.message : String(reason);
-      qaPageErrors.push(msg);
-    });
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
   }
 
-  const canvas = document.getElementById(canvasId);
-  const problemEl = document.getElementById(problemId);
-  if (!canvas) throw new Error(`Canvas element #${canvasId} not found.`);
+  function cleanupQa() {
+    if (qaCleanedUp) return;
+    qaCleanedUp = true;
+    QA_FETCH_RECORDERS.delete(qaFetchRecorder);
+    QA_CONSOLE_RECORDERS.delete(qaConsoleRecorder);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    }
+  }
 
   function fail(err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -754,13 +770,15 @@ export async function bootGame(config) {
     if (preloadAudio) {
       tracker.beginStage('audio', activeAudioCues.length, activeAudioCues[0]);
     }
-    const audioOpts = preloadAudio && tracker.active
+    const audioOpts = preloadAudio
       ? {
         ...audioOptions,
         autoPreload: false,
-        onProgress: ({ index, path, bytesLoaded, bytesTotal, done }) => {
-          tracker.updateItem('audio', index, bytesLoaded, bytesTotal, done, path);
-        },
+        ...(tracker.active ? {
+          onProgress: ({ index, path, bytesLoaded, bytesTotal, done }) => {
+            tracker.updateItem('audio', index, bytesLoaded, bytesTotal, done, path);
+          },
+        } : {}),
       }
       : audioOptions;
     const audio = createAudioShell(audioCues, audioOpts);
@@ -886,8 +904,14 @@ export async function bootGame(config) {
         })());
       }
 
-      if (trackProgress && tracker.active && preloadAudio) {
-        tasks.push(audio.preload());
+      if (trackProgress && preloadAudio) {
+        tasks.push(audio.preload().then(() => {
+          if (!tracker.active) {
+            for (let i = 0; i < activeAudioCues.length; i++) {
+              tracker.updateItem('audio', i, 0, 0, true, activeAudioCues[i]);
+            }
+          }
+        }));
       }
 
       await Promise.all(tasks);
@@ -984,6 +1008,7 @@ export async function bootGame(config) {
         result = request.call(canvas);
       } catch {
         lockRequestPending = false;
+        previousWantsPointerLock = false;
         return;
       }
       if (result && typeof result.then === 'function') {
@@ -991,6 +1016,7 @@ export async function bootGame(config) {
           lockRequestPending = false;
         }, () => {
           lockRequestPending = false;
+          previousWantsPointerLock = false;
         });
       } else {
         lockRequestPending = false;
@@ -1013,12 +1039,16 @@ export async function bootGame(config) {
         return;
       }
       if (previousWantsPointerLock) return;
-      previousWantsPointerLock = true;
-      if (pointerLockHeld() || lockRequestPending) return;
+      if (pointerLockHeld() || lockRequestPending) {
+        previousWantsPointerLock = true;
+        return;
+      }
       const activation = typeof navigator !== 'undefined' && navigator.userActivation
         ? navigator.userActivation.isActive
         : true;
-      if (activation) requestPointerLock();
+      if (!activation) return;
+      previousWantsPointerLock = true;
+      requestPointerLock();
     }
 
     window.addEventListener('keydown', e => {
@@ -1068,6 +1098,7 @@ export async function bootGame(config) {
       fnInputScancode?.(statePtr, 0xffffffff, 0);
       releaseHeldPointers();
       lockRequestPending = false;
+      previousWantsPointerLock = false;
     });
 
     document.addEventListener('pointerlockchange', () => {
@@ -1084,6 +1115,7 @@ export async function bootGame(config) {
 
     document.addEventListener('pointerlockerror', () => {
       lockRequestPending = false;
+      previousWantsPointerLock = false;
     });
 
     canvas.addEventListener('pointermove', e => {
@@ -1218,6 +1250,15 @@ export async function bootGame(config) {
       requestPointerLock() {
         requestPointerLock();
       },
+      dispose() {
+        disposed = true;
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        cleanupQa();
+        netShell?.close();
+      },
       net: netShell ? {
         mode: netShell.mode,
         state: () => netShell.state(),
@@ -1249,11 +1290,13 @@ export async function bootGame(config) {
       const value = Number(timeParam);
       if (Number.isFinite(value) && value > 0) {
         deterministic = true;
-        deterministicFrames = Math.max(1, Math.round(value / fixedDt));
+        deterministicFrames = Math.max(1, Math.ceil(value * 60));
       }
     }
 
     let lastTime = performance.now();
+    let rafId = null;
+    let disposed = false;
 
     function stepFrame(dt) {
       if (!contextLost) {
@@ -1302,10 +1345,11 @@ export async function bootGame(config) {
     }
 
     function frame(now) {
+      if (disposed) return;
       const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
       stepFrame(dt);
-      requestAnimationFrame(frame);
+      if (!disposed) rafId = requestAnimationFrame(frame);
     }
 
     if (deterministic) {
@@ -1313,11 +1357,12 @@ export async function bootGame(config) {
         stepFrame(fixedDt);
       }
     } else {
-      requestAnimationFrame(frame);
+      rafId = requestAnimationFrame(frame);
     }
     return api;
   } catch (err) {
     fail(err);
+    cleanupQa();
     throw err;
   }
 }

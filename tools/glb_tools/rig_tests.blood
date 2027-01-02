@@ -215,6 +215,27 @@ test "rig bake honors fps, key_tol decimation, and CLI flag parsing" {
         assert rig_cli.clips[0u64].key_count == 2u64
         assert rig_cli.clips[1u64].key_count == 2u64
 
+        let main_bin = "$dir/main_cli.grig"
+        let main_args: Vec<str> = [
+            "rig",
+            glb_path.clone(),
+            "--out-bin",
+            main_bin.clone(),
+            "--fps",
+            "60",
+            "--key-tol",
+            "0.001",
+        ]
+        let main_code = run_cli(main_args)?
+        assert main_code == 0u8
+        let main_bytes = std.sys.Fs.read(main_bin)?
+        let rig_main = gota.rig.load_rig_bin(main_bytes.view_of())?
+        assert rig_main.clips[0u64].key_count == 2u64
+        assert rig_main.clips[1u64].key_count == 2u64
+
+        let help_args: Vec<str> = ["rig", "--help"]
+        assert run_cli(help_args)? == 0u8
+
         assert gota.rig.auto_key_count_at_fps(1.0f32, 2u64, 1.0f32) == 11u64
         assert gota.rig.auto_key_count_at_fps(1.0f32, 2u64, 9999.0f32) == 241u64
         assert gota.rig.auto_key_count_at_fps(1.0f32, 2u64, 60.0f32) == 61u64

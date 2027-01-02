@@ -3,8 +3,8 @@ namespace gota.audio
 pub const MAX_SOUND_EVENTS: u64 = 32
 pub const MAX_SOUND_CUES: u64 = 64
 pub const MAX_LOOP_VOICES: u64 = 8
-pub const AUDIO_EVENT_FLOATS: u64 = 4
-pub const AUDIO_LOOP_FLOATS: u64 = 4
+pub const AUDIO_EVENT_FLOATS: u64 = 5
+pub const AUDIO_LOOP_FLOATS: u64 = 5
 pub const DEFAULT_MAX_PAN: f32 = 0.85
 pub const DEFAULT_CUTOFF_HZ: f32 = 20000.0
 pub const DEFAULT_LOWPASS_HZ: f32 = 20000.0
@@ -16,7 +16,6 @@ pub struct SpatialParams {
     pub gain: f32
     pub pan: f32
     pub cutoff_hz: f32
-    pub reverb_send: f32
 }
 
 @repr(C)
@@ -35,7 +34,6 @@ pub struct SoundEvent {
     pub pitch: f32
     pub pan: f32
     pub cutoff_hz: f32
-    pub reverb_send: f32
 }
 
 pub const DEFAULT_CUE_CONFIG: CueConfig = CueConfig {
@@ -50,7 +48,6 @@ pub const NO_SOUND_EVENT: SoundEvent = SoundEvent {
     pitch: 1.0
     pan: 0.0
     cutoff_hz: DEFAULT_CUTOFF_HZ
-    reverb_send: 0.0
 }
 
 @repr(C)
@@ -133,10 +130,9 @@ pub fn SoundQueue.push(
     pitch: f32,
     pan: f32,
     cutoff_hz: f32 = DEFAULT_CUTOFF_HZ,
-    reverb_send: f32 = 0.0,
 ) -> bool {
     if !audio_is_finite(vol) || !audio_is_finite(pitch) || !audio_is_finite(pan) { return false }
-    if !audio_is_finite(cutoff_hz) || !audio_is_finite(reverb_send) { return false }
+    if !audio_is_finite(cutoff_hz) { return false }
     if q.muted || cue_id == 0 || vol <= 0.001 { return false }
     let idx = cue_id.to_u64()
     if idx >= MAX_SOUND_CUES { return false }
@@ -161,7 +157,6 @@ pub fn SoundQueue.push(
         pitch: std.f32.clamp(p, 0.5, 2.0)
         pan: std.f32.clamp(pan, -1.0, 1.0)
         cutoff_hz: clamp_cutoff(cutoff_hz)
-        reverb_send: std.f32.clamp(reverb_send, 0.0, 1.0)
     }
     q.count += 1
     true
@@ -234,7 +229,7 @@ pub fn spatialize_3d_filtered(
         || !audio_is_finite(max_dist)
         || !audio_is_finite(max_pan)
         || !audio_is_finite(occlusion) {
-        return SpatialParams { gain: 0.0, pan: 0.0, cutoff_hz: DEFAULT_CUTOFF_HZ, reverb_send: 0.0 }
+        return SpatialParams { gain: 0.0, pan: 0.0, cutoff_hz: DEFAULT_CUTOFF_HZ }
     }
     let r_dist = gota.math.maxf(ref_dist, 0.001)
     let m_dist = gota.math.maxf(max_dist, r_dist + 0.001)
@@ -243,7 +238,7 @@ pub fn spatialize_3d_filtered(
     let delta = source_pos.sub(listener_pos)
     let dist = delta.len()
     if dist >= m_dist {
-        return SpatialParams { gain: 0.0, pan: 0.0, cutoff_hz: DEFAULT_CUTOFF_HZ, reverb_send: 0.0 }
+        return SpatialParams { gain: 0.0, pan: 0.0, cutoff_hz: DEFAULT_CUTOFF_HZ }
     }
     if dist < 1.0e-4 {
         let close_cut = air_absorption_cutoff(0.0, r_dist, m_dist, 0.0, occ)
@@ -251,7 +246,6 @@ pub fn spatialize_3d_filtered(
             gain: 1.0 - occ * 0.25
             pan: 0.0
             cutoff_hz: close_cut
-            reverb_send: occ * 0.25
         }
     }
     let atten = if dist <= r_dist {
@@ -268,14 +262,11 @@ pub fn spatialize_3d_filtered(
     let rear_damp = gota.math.lerpf(0.85, 1.0, front * 0.5 + 0.5)
     let rear = std.f32.clamp(0.5 - 0.5 * front, 0.0, 1.0)
     let cutoff = air_absorption_cutoff(dist, r_dist, m_dist, rear, occ)
-    let dist_norm = std.f32.clamp((dist - r_dist) / (m_dist - r_dist), 0.0, 1.0)
-    let send = std.f32.clamp(dist_norm * 0.35 + rear * 0.15 + occ * 0.25, 0.0, 1.0)
     let occ_gain = 1.0 - occ * 0.35
     SpatialParams {
         gain: std.f32.clamp(atten * rear_damp * occ_gain, 0.0, 1.0)
         pan
         cutoff_hz: cutoff
-        reverb_send: send
     }
 }
 
@@ -319,7 +310,7 @@ pub fn SoundQueue.push_3d(
     )
     let vol = sp.gain * vol_scale
     if !(vol > 0.001) { return false }
-    q.push(cue_id, vol, pitch_scale, sp.pan, sp.cutoff_hz, sp.reverb_send)
+    q.push(cue_id, vol, pitch_scale, sp.pan, sp.cutoff_hz)
 }
 
 pub fn SoundQueue.merge_into(mut src: SoundQueue, mut dst: SoundQueue) -> u32 {
@@ -363,6 +354,7 @@ pub fn SoundQueue.write_out(mut q: SoundQueue, mut out: [f32]) -> u32 {
         out[off + 1] = e.vol
         out[off + 2] = e.pitch
         out[off + 3] = e.pan
+        out[off + 4] = e.cutoff_hz
     }
     q.count = 0
     n.to_u32()
@@ -382,7 +374,6 @@ pub struct LoopVoice {
     pub pitch: f32
     pub pan: f32
     pub cutoff_hz: f32
-    pub reverb_send: f32
 }
 
 pub const SILENT_LOOP_VOICE: LoopVoice = LoopVoice {
@@ -391,7 +382,6 @@ pub const SILENT_LOOP_VOICE: LoopVoice = LoopVoice {
     pitch: 1.0
     pan: 0.0
     cutoff_hz: DEFAULT_CUTOFF_HZ
-    reverb_send: 0.0
 }
 
 @repr(C)
@@ -420,7 +410,6 @@ priv fn loop_voice_eq(a: LoopVoice, b: LoopVoice) -> bool {
         && a.pitch == b.pitch
         && a.pan == b.pan
         && a.cutoff_hz == b.cutoff_hz
-        && a.reverb_send == b.reverb_send
 }
 
 pub fn LoopBank.set_muted(mut bank: LoopBank, muted: bool) {
@@ -448,10 +437,9 @@ pub fn LoopBank.set_slot(
     pitch: f32,
     pan: f32,
     cutoff_hz: f32 = DEFAULT_CUTOFF_HZ,
-    reverb_send: f32 = 0.0,
 ) -> bool {
     if !audio_is_finite(gain) || !audio_is_finite(pitch) || !audio_is_finite(pan) { return false }
-    if !audio_is_finite(cutoff_hz) || !audio_is_finite(reverb_send) { return false }
+    if !audio_is_finite(cutoff_hz) { return false }
     let idx = slot.to_u64()
     if idx >= MAX_LOOP_VOICES { return false }
     let next = LoopVoice {
@@ -460,7 +448,6 @@ pub fn LoopBank.set_slot(
         pitch: std.f32.clamp(pitch, 0.25, 4.0)
         pan: std.f32.clamp(pan, -1.0, 1.0)
         cutoff_hz: clamp_cutoff(cutoff_hz)
-        reverb_send: std.f32.clamp(reverb_send, 0.0, 1.0)
     }
     if !loop_voice_eq(bank.voices[idx], next) {
         bank.voices[idx] = next
@@ -480,19 +467,17 @@ pub fn LoopBank.set_cue(
     pitch: f32,
     pan: f32,
     cutoff_hz: f32 = DEFAULT_CUTOFF_HZ,
-    reverb_send: f32 = 0.0,
 ) -> bool {
     if cue_id == 0 || !audio_is_finite(gain) || !audio_is_finite(pitch) || !audio_is_finite(pan) { return false }
-    if !audio_is_finite(cutoff_hz) || !audio_is_finite(reverb_send) { return false }
+    if !audio_is_finite(cutoff_hz) { return false }
     let g = std.f32.clamp(gain, 0.0, 1.5)
     let p = std.f32.clamp(pitch, 0.25, 4.0)
     let pn = std.f32.clamp(pan, -1.0, 1.0)
     let cut = clamp_cutoff(cutoff_hz)
-    let rev = std.f32.clamp(reverb_send, 0.0, 1.0)
     let n = std.num.min(bank.count.to_u64(), MAX_LOOP_VOICES)
     for i in 0u64..n {
         if bank.voices[i].cue_id == cue_id {
-            let next = LoopVoice { cue_id, gain: g, pitch: p, pan: pn, cutoff_hz: cut, reverb_send: rev }
+            let next = LoopVoice { cue_id, gain: g, pitch: p, pan: pn, cutoff_hz: cut }
             if !loop_voice_eq(bank.voices[i], next) {
                 bank.voices[i] = next
                 bank.revision += 1u64
@@ -500,7 +485,7 @@ pub fn LoopBank.set_cue(
             return true
         }
     }
-    let next = LoopVoice { cue_id, gain: g, pitch: p, pan: pn, cutoff_hz: cut, reverb_send: rev }
+    let next = LoopVoice { cue_id, gain: g, pitch: p, pan: pn, cutoff_hz: cut }
     for i in 0u64..n {
         if bank.voices[i].cue_id == 0 || bank.voices[i].gain <= 0.001 {
             if !loop_voice_eq(bank.voices[i], next) {
@@ -546,7 +531,6 @@ pub fn LoopBank.gain_at(bank: LoopBank, slot: u32) -> f32 { bank.voice(slot).gai
 pub fn LoopBank.pitch_at(bank: LoopBank, slot: u32) -> f32 { bank.voice(slot).pitch }
 pub fn LoopBank.pan_at(bank: LoopBank, slot: u32) -> f32 { bank.voice(slot).pan }
 pub fn LoopBank.cutoff_at(bank: LoopBank, slot: u32) -> f32 { bank.voice(slot).cutoff_hz }
-pub fn LoopBank.reverb_send_at(bank: LoopBank, slot: u32) -> f32 { bank.voice(slot).reverb_send }
 pub fn LoopBank.revision(bank: LoopBank) -> u64 { bank.revision }
 pub fn LoopBank.is_dirty(bank: LoopBank, seen_revision: u64) -> bool { bank.revision != seen_revision }
 
@@ -559,13 +543,14 @@ pub fn LoopBank.write_out(bank: LoopBank, mut out: [f32]) -> u32 {
         if written >= cap { break }
         let v = bank.voices[i]
         if v.cue_id == 0 || !audio_is_finite(v.gain) || !audio_is_finite(v.pitch) || !audio_is_finite(v.pan) { continue }
-        if !audio_is_finite(v.cutoff_hz) || !audio_is_finite(v.reverb_send) { continue }
+        if !audio_is_finite(v.cutoff_hz) { continue }
         if v.gain <= 0.001 { continue }
         let off = written * AUDIO_LOOP_FLOATS
         out[off] = v.cue_id.to_f32()
         out[off + 1] = v.gain
         out[off + 2] = v.pitch
         out[off + 3] = v.pan
+        out[off + 4] = v.cutoff_hz
         written += 1
     }
     written.to_u32()

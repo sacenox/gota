@@ -59,7 +59,7 @@ test "cmd writer handles skinned assets and buffer overflow safely" {
 test "cmd writer emits sound queue into audio event command" {
     let q = gota.audio.EMPTY_SOUND_QUEUE
     q.configure(1, 0.0, 0.0, 0.0)
-    assert q.push(1, 0.75, 1.05, -0.3)
+    assert q.push(1, 0.75, 1.05, -0.3, 1800.0)
     assert q.push(2, 0.5, 0.95, 0.4)
 
     let cmd = [0u32; 32]
@@ -71,7 +71,9 @@ test "cmd writer emits sound queue into audio event command" {
     assert cmd[0] == CMD_AUDIO_EVENTS
     assert cmd[2] == 2
     assert data[0] == 1.0
-    assert data[4] == 2.0
+    assert data[4] == 1800.0
+    assert data[5] == 2.0
+    assert data[9] == gota.audio.DEFAULT_CUTOFF_HZ
 }
 
 test "cmd writer encodes skybox and audio loop bank commands" {
@@ -93,12 +95,13 @@ test "cmd writer encodes skybox and audio loop bank commands" {
     assert data[15] == 0.35
 
     let bank = gota.audio.EMPTY_LOOP_BANK
-    assert bank.set_cue(7, 0.55, 1.3, 0.1)
+    assert bank.set_cue(7, 0.55, 1.3, 0.1, 2200.0)
     let emitted = w.emit_loop_bank(mut cmd, mut data, bank)
     assert emitted == 1
     assert cmd[3] == CMD_AUDIO_LOOPS
     assert cmd[5] == 1
     assert data[16] == 7.0
+    assert data[20] == 2200.0
 
     bank.set_muted(true)
     assert w.emit_loop_bank(mut cmd, mut data, bank) == 0

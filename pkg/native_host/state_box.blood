@@ -4,13 +4,19 @@ pub struct StateBox<T> {
     priv slot: Vec<T>
 }
 
-priv fn forge_zero_vec<T: std.Copy + std.Storable>(size: u64) -> Vec<T> needs { std.Unsafe, gota.window.WindowSys } {
-    let hdr_off = (size + 15u64) / 16u64 * 16u64
-    let base = gota.window.WindowSys.calloc(1u64, hdr_off + 16u64)
+priv fn forge_zero_vec<T: std.Copy + std.Storable>() -> Vec<T> needs { std.Unsafe, gota.window.WindowSys } {
+    let raw_size = std.mem.size_of<T>()
+    let data_size = if raw_size > 0u64 { raw_size } else { 16u64 }
+    let raw_align = std.mem.align_of<T>()
+    let align = if raw_align > 16u64 { raw_align } else { 16u64 }
+    let pad = align - 1u64
+    let hdr_off = ((data_size + 15u64) / 16u64) * 16u64
+    let base = gota.window.WindowSys.calloc(1u64, hdr_off + 16u64 + pad)
     assert base != 0u64
-    let hdr = base + hdr_off
+    let aligned = ((base + pad) / align) * align
+    let hdr = aligned + hdr_off
     let h = std.ffi.MutPtr.from_raw<u64>(hdr)
-    h.write_at(0u64, base)
+    h.write_at(0u64, aligned)
     h.write_at(1u64, 1u64)
     let xs: [T] = std.ffi.MutPtr.from_raw<[T]>(hdr).read()
     let v = xs.to_vec()
@@ -19,7 +25,7 @@ priv fn forge_zero_vec<T: std.Copy + std.Storable>(size: u64) -> Vec<T> needs { 
 }
 
 pub fn StateBox.alloc_zeroed<T: std.Copy + std.Storable>() -> StateBox<T> needs { std.Unsafe, gota.window.WindowSys } {
-    StateBox<T> { slot: forge_zero_vec<T>(std.mem.size_of<T>()) }
+    StateBox<T> { slot: forge_zero_vec<T>() }
 }
 
 pub fn alloc_zeroed_state<T: std.Copy + std.Storable>() -> StateBox<T> needs { std.Unsafe, gota.window.WindowSys } {

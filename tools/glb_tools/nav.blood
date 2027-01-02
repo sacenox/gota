@@ -882,11 +882,26 @@ pub fn bake_nav_from_tagged_tris(
         for i in 0u64..open_count {
             protected.push(false)
             let s = open_spans[i]
-            let deg: u8 = (if s.nb[0u64] >= 0 { 1u8 } else { 0u8 })
-                + (if s.nb[1u64] >= 0 { 1u8 } else { 0u8 })
-                + (if s.nb[2u64] >= 0 { 1u8 } else { 0u8 })
-                + (if s.nb[3u64] >= 0 { 1u8 } else { 0u8 })
-            narrow.push(deg > 0u8 && deg <= 2u8)
+            let n0 = s.nb[0u64]
+            let n1 = s.nb[1u64]
+            let n2 = s.nb[2u64]
+            let n3 = s.nb[3u64]
+            let deg: u8 = (if n0 >= 0 { 1u8 } else { 0u8 })
+                + (if n1 >= 0 { 1u8 } else { 0u8 })
+                + (if n2 >= 0 { 1u8 } else { 0u8 })
+                + (if n3 >= 0 { 1u8 } else { 0u8 })
+            let is_narrow = if deg == 2u8 {
+                if (n0 >= 0 && n1 >= 0) || (n2 >= 0 && n3 >= 0) {
+                    true
+                } else {
+                    let ha = if n0 >= 0 { n0 } else { n1 }
+                    let vb: u64 = if n2 >= 0 { 2u64 } else { 3u64 }
+                    open_spans[ha.to_u64()].nb[vb] < 0
+                }
+            } else {
+                false
+            }
+            narrow.push(is_narrow)
         }
         for i in 0u64..open_count {
             if open_spans[i].area_id == gota.nav.NAV_AREA_BRIDGE {
