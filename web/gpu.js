@@ -38,6 +38,14 @@ export const CMD_DRAW_CACHED_INSTANCES = 37;
 export const CMD_MSAA = 38;
 export const CMD_SKYBOX_EXT = 39;
 export const CMD_WORLD_MATERIAL = 40;
+export const CMD_LIGHTING_QUALITY = 41;
+export const CMD_TERRAIN_SPLAT = 42;
+export const CMD_SPOT_LIGHTS = 43;
+export const CMD_SPOT_SHADOW_PASS = 44;
+export const CMD_CONTACT_SHADOWS = 45;
+export const CMD_SSR = 46;
+export const CMD_MOTION_BLUR = 47;
+export const CMD_DRAW_DECALS = 48;
 const ASSET_INSTANCE_EXT_STRIDE = 16;
 const MAX_CACHED_INSTANCE_SLOTS = 32;
 
@@ -65,6 +73,21 @@ export const MAT_FLAG_MATTE = 1;
 export const MAT_FLAG_FOLIAGE = 2;
 export const MAT_FLAG_TRANSLUCENT = 4;
 export const MAT_FLAG_DOUBLE_SIDED = 8;
+export const MAT_FLAG_TERRAIN_SPLAT = 16;
+
+export const MAX_SPOT_LIGHTS = 8;
+export const MAX_SPOT_SHADOWS = 4;
+export const SPOT_LIGHT_STRIDE = 16;
+export const SPOT_FLAG_NONE = 0;
+export const SPOT_CAST_SHADOW = 1;
+export const SPOT_VOLUMETRIC = 2;
+
+export const MAX_DECALS = 128;
+export const DECAL_STRIDE = 40;
+export const DECAL_FLAG_NONE = 0;
+export const DECAL_FLAG_MULTIPLY = 1;
+export const DECAL_FLAG_EMISSIVE = 2;
+export const DECAL_FLAG_WRITE_WETNESS = 4;
 
 const MAX_MESHES = 64;
 const MAX_TEXTURES = 32;
@@ -79,6 +102,9 @@ const SHADOW_SIZE = 2048;
 const BLOOM_MIPS = 5;
 const ENV_CUBE_SIZE = 128;
 const ENV_CUBE_MIPS = 5;
+const SPOT_SHADOW_SIZE = 1024;
+const SPOT_SHADOW_TILE = 512;
+const TERRAIN_ARRAY_LAYERS = 4;
 
 const IDENTITY_MAT4 = new Float32Array([
   1, 0, 0, 0,
@@ -510,6 +536,254 @@ bool evalCustomWorldShading(int shadingId, vec3 worldPos, vec3 localPos, vec3 N,
 }
 `;
 
+const PATH_A_FS_UNIFORMS = `
+uniform vec4 uMatClearcoatSss;
+uniform vec4 uLightingQuality;
+uniform vec2 uSsrMaskParams;
+uniform sampler2DArray uTerrainAlbedoArray;
+uniform sampler2DArray uTerrainNormalArray;
+uniform sampler2D uSpotShadowAtlas;
+uniform vec4 uSpotPosRange[8];
+uniform vec4 uSpotDirInner[8];
+uniform vec4 uSpotColOuter[8];
+uniform vec4 uSpotShadowBias;
+uniform ivec4 uSpotShadowIdx;
+uniform mat4 uSpotShadowVp[4];
+uniform int uSpotLightCount;
+uniform vec4 uTerrainUvInvScales;
+uniform vec4 uTerrainRoughness;
+uniform vec4 uTerrainNormalScales;
+uniform vec4 uTerrainTriParams;
+uniform float uTerrainHeightContrast;
+`;
+
+const PATH_A_FS_FUNCS = `
+float specAaKernelA2(vec3 N, float aaStrength) {
+  if (aaStrength <= 0.001) return 0.0;
+  vec3 dndu = dFdx(N);
+  vec3 dndv = dFdy(N);
+  float variance = (0.15 * aaStrength) * (dot(dndu, dndu) + dot(dndv, dndv));
+  return min(2.0 * variance, 0.18);
+}
+
+float applySpecularAa(float roughness, float kernelA2) {
+  float a = roughness * roughness;
+  float filteredA2 = clamp(a * a + kernelA2, 0.0004, 1.0);
+  return sqrt(sqrt(filteredA2));
+}
+
+vec3 evalClearcoatDirect(vec3 L, vec3 radiance, vec3 Nc, vec3 V, float clearcoat, float ccA2, float ccK, float ccGvDenom, out float fcOut) {
+  float ndl = max(dot(Nc, L), 0.0);
+  if (ndl <= 0.0 || clearcoat <= 0.001) {
+    fcOut = 0.0;
+    return vec3(0.0);
+  }
+  vec3 H = normalize(V + L);
+  float ndh = max(dot(Nc, H), 0.0);
+  float vdh = max(dot(V, H), 0.0);
+  float fc = (0.04 + 0.96 * pow5(clamp(1.0 - vdh, 0.0, 1.0))) * clearcoat;
+  float dd = ndh * ndh * (ccA2 - 1.0) + 1.0;
+  float dVis = (ccA2 * 0.25) / (max(3.14159265 * dd * dd, 1e-6) * max(ccGvDenom * (ndl * (1.0 - ccK) + ccK), 1e-5));
+  fcOut = fc;
+  return radiance * (dVis * fc * ndl);
+}
+
+vec3 evalSssDirect(vec3 L, vec3 radiance, vec3 N, vec3 V, vec3 albedo, float sss, float dist, float shadowMul) {
+  vec3 hSss = normalize(L + N * dist);
+  float backGlow = pow(clamp(dot(V, -hSss), 0.0, 1.0), 4.0);
+  float wrapDiff = max(0.0, (dot(N, L) + 0.45) / 1.45);
+  vec3 sssTint = mix(albedo, albedo * vec3(1.18, 1.08, 0.72), 0.35);
+  return sssTint * radiance * ((backGlow * 1.35 + wrapDiff * 0.28) * sss * shadowMul);
+}
+
+float spotShadowBiasAt(int tile) {
+  if (tile == 0) return uSpotShadowBias.x;
+  if (tile == 1) return uSpotShadowBias.y;
+  if (tile == 2) return uSpotShadowBias.z;
+  return uSpotShadowBias.w;
+}
+
+mat4 spotShadowVpAt(int tile) {
+  if (tile == 0) return uSpotShadowVp[0];
+  if (tile == 1) return uSpotShadowVp[1];
+  if (tile == 2) return uSpotShadowVp[2];
+  return uSpotShadowVp[3];
+}
+
+int spotShadowTileForIndex(int spotIdx) {
+  if (uSpotShadowIdx.x == spotIdx) return 0;
+  if (uSpotShadowIdx.y == spotIdx) return 1;
+  if (uSpotShadowIdx.z == spotIdx) return 2;
+  if (uSpotShadowIdx.w == spotIdx) return 3;
+  return -1;
+}
+
+float sampleSpotShadowPcf(int tile, vec3 worldPos, vec3 N, vec3 L) {
+  vec4 sp = spotShadowVpAt(tile) * vec4(worldPos, 1.0);
+  if (sp.w <= 1e-4) return 1.0;
+  vec3 proj = (sp.xyz / sp.w) * 0.5 + 0.5;
+  if (proj.x <= 0.0 || proj.x >= 1.0 || proj.y <= 0.0 || proj.y >= 1.0 || proj.z <= 0.0 || proj.z >= 1.0) return 1.0;
+  vec2 tileOrig = vec2(float(tile & 1), float(tile >> 1)) * 0.5;
+  vec2 texel = vec2(1.0 / 1024.0);
+  vec2 uvMin = tileOrig + texel * 1.5;
+  vec2 uvMax = tileOrig + vec2(0.5) - texel * 1.5;
+  vec2 baseUv = tileOrig + proj.xy * 0.5;
+  float ndl = max(dot(N, L), 0.0);
+  float slope = clamp(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.08), 0.0, 5.0);
+  float bias = spotShadowBiasAt(tile) * (0.45 + slope * 0.65);
+  float lit = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      vec2 u = clamp(baseUv + vec2(float(x), float(y)) * texel, uvMin, uvMax);
+      float d = texture(uSpotShadowAtlas, u).r;
+      lit += (proj.z - bias <= d) ? 1.0 : 0.0;
+    }
+  }
+  return lit / 9.0;
+}
+
+float terrainInvScaleAt(int i) {
+  if (i == 0) return uTerrainUvInvScales.x;
+  if (i == 1) return uTerrainUvInvScales.y;
+  if (i == 2) return uTerrainUvInvScales.z;
+  return uTerrainUvInvScales.w;
+}
+
+float terrainRoughnessAt(int i) {
+  if (i == 0) return uTerrainRoughness.x;
+  if (i == 1) return uTerrainRoughness.y;
+  if (i == 2) return uTerrainRoughness.z;
+  return uTerrainRoughness.w;
+}
+
+float terrainNormalScaleAt(int i) {
+  if (i == 0) return uTerrainNormalScales.x;
+  if (i == 1) return uTerrainNormalScales.y;
+  if (i == 2) return uTerrainNormalScales.z;
+  return uTerrainNormalScales.w;
+}
+
+vec3 decodeTerrainNormal(vec3 rawN, float scale) {
+  vec2 nxy = (rawN.xy * 2.0 - 1.0) * scale;
+  float nz = rawN.z > 0.001 ? (rawN.z * 2.0 - 1.0) : sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+  return normalize(vec3(nxy, max(nz, 0.01)));
+}
+
+void sampleTerrainLayer(int layer, vec3 wp, vec3 geoN, float invScale, float nScale, float triT, vec3 triW, out vec3 colOut, out vec3 normOut, out float heightOut) {
+  vec2 uvY = wp.xz * invScale;
+  vec4 aY = texture(uTerrainAlbedoArray, vec3(uvY, float(layer)));
+  vec3 cY = pow(max(aY.rgb, vec3(0.0)), vec3(2.2));
+  vec3 tnY = decodeTerrainNormal(texture(uTerrainNormalArray, vec3(uvY, float(layer))).xyz, nScale);
+  vec3 wNY = normalize(vec3(tnY.x + geoN.x, abs(tnY.z) * geoN.y, tnY.y + geoN.z));
+  if (triT <= 0.01) {
+    colOut = cY;
+    normOut = wNY;
+    heightOut = aY.a;
+    return;
+  }
+  vec2 uvX = wp.zy * invScale;
+  vec2 uvZ = wp.xy * invScale;
+  vec4 aX = texture(uTerrainAlbedoArray, vec3(uvX, float(layer)));
+  vec4 aZ = texture(uTerrainAlbedoArray, vec3(uvZ, float(layer)));
+  vec3 cTri = pow(max(aX.rgb, vec3(0.0)), vec3(2.2)) * triW.x
+            + cY * triW.y
+            + pow(max(aZ.rgb, vec3(0.0)), vec3(2.2)) * triW.z;
+  vec3 tnX = decodeTerrainNormal(texture(uTerrainNormalArray, vec3(uvX, float(layer))).xyz, nScale);
+  vec3 tnZ = decodeTerrainNormal(texture(uTerrainNormalArray, vec3(uvZ, float(layer))).xyz, nScale);
+  if (geoN.x < 0.0) tnX.x = -tnX.x;
+  if (geoN.z < 0.0) tnZ.x = -tnZ.x;
+  vec3 wNX = vec3(abs(tnX.z) * geoN.x, tnX.y + geoN.y, tnX.x + geoN.z);
+  vec3 wNZ = vec3(tnZ.x + geoN.x, tnZ.y + geoN.y, abs(tnZ.z) * geoN.z);
+  vec3 wNTri = normalize(wNX * triW.x + wNY * triW.y + wNZ * triW.z);
+  colOut = mix(cY, cTri, triT);
+  normOut = normalize(mix(wNY, wNTri, triT));
+  heightOut = aX.a * triW.x + aY.a * triW.y + aZ.a * triW.z;
+}
+
+void evalTerrainSplat(vec3 wp, vec3 geoN, vec4 weights, out vec3 outAlbedo, out vec3 outNormal, out float outRoughness) {
+  float nyStart = uTerrainTriParams.x;
+  float nyFull = min(uTerrainTriParams.y, nyStart - 0.01);
+  float triT = 1.0 - smoothstep(nyFull, nyStart, abs(geoN.y));
+  vec3 triW = pow(abs(geoN), vec3(max(uTerrainTriParams.z, 1.0)));
+  float triSum = triW.x + triW.y + triW.z;
+  triW = triSum > 1e-5 ? triW / triSum : vec3(0.0, 1.0, 0.0);
+  float ws[4];
+  ws[0] = max(weights.r, 0.0);
+  ws[1] = max(weights.g, 0.0);
+  ws[2] = max(weights.b, 0.0);
+  ws[3] = max(weights.a, 0.0);
+  if (ws[0] + ws[1] + ws[2] + ws[3] <= 1e-4) ws[0] = 1.0;
+  vec3 cols[4];
+  vec3 norms[4];
+  float heights[4];
+  for (int i = 0; i < 4; i++) {
+    cols[i] = vec3(0.0);
+    norms[i] = vec3(0.0, 1.0, 0.0);
+    heights[i] = 0.5;
+    if (ws[i] > 0.004) {
+      sampleTerrainLayer(i, wp, geoN, terrainInvScaleAt(i), terrainNormalScaleAt(i), triT, triW, cols[i], norms[i], heights[i]);
+    }
+  }
+  float hc = max(uTerrainHeightContrast, 0.0);
+  float useWs[4];
+  float useSum = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float wi = ws[i];
+    if (hc > 0.001) wi = max(wi + (heights[i] - 0.5) * hc, 0.0);
+    if (ws[i] <= 0.004) wi = 0.0;
+    useWs[i] = wi;
+    useSum += wi;
+  }
+  vec3 albedoSum = vec3(0.0);
+  vec3 normSum = vec3(0.0);
+  float roughSum = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float w = useWs[i];
+    if (w <= 0.0) continue;
+    albedoSum += cols[i] * w;
+    normSum += norms[i] * w;
+    roughSum += terrainRoughnessAt(i) * w;
+  }
+  outAlbedo = albedoSum / max(useSum, 1e-5);
+  outNormal = length(normSum) > 1e-5 ? normalize(normSum) : geoN;
+  outRoughness = clamp(roughSum / max(useSum, 1e-5), 0.08, 1.0);
+}
+
+vec3 evalSpotLights(vec3 worldPos, vec3 N, vec3 geoN, vec3 V, vec3 diffBase, vec3 f0, vec3 albedo, float a2, float k, float gvDenom, float clearcoat, float ccA2, float ccK, float ccGvDenom, float sss, float sssDist) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    if (i >= uSpotLightCount) break;
+    vec4 posRange = uSpotPosRange[i];
+    float range = max(posRange.w, 0.001);
+    vec3 toL = posRange.xyz - worldPos;
+    float dist2 = dot(toL, toL);
+    if (dist2 >= range * range) continue;
+    float dist = sqrt(dist2);
+    vec3 L = toL / max(dist, 1e-4);
+    vec4 dirInner = uSpotDirInner[i];
+    vec4 colOuter = uSpotColOuter[i];
+    float innerCos = dirInner.w;
+    float outerCos = colOuter.w;
+    float cosAng = dot(-L, dirInner.xyz);
+    float cone = smoothstep(outerCos, max(innerCos, outerCos + 0.001), cosAng);
+    if (cone <= 0.001) continue;
+    float w = max(1.0 - dist2 / (range * range), 0.0);
+    float atten = (w * w) / (1.0 + 0.55 * dist2);
+    float spotShadow = 1.0;
+    int tile = spotShadowTileForIndex(i);
+    if (tile >= 0) spotShadow = sampleSpotShadowPcf(tile, worldPos, geoN, L);
+    vec3 radiance = colOuter.rgb * (cone * atten);
+    float fcOut = 0.0;
+    vec3 cc = evalClearcoatDirect(L, radiance * spotShadow, geoN, V, clearcoat, ccA2, ccK, ccGvDenom, fcOut);
+    acc += shadeGgx(L, radiance * (1.0 - fcOut) * spotShadow, N, V, diffBase, f0, a2, k, gvDenom) + cc;
+    if (sss > 0.001) {
+      acc += evalSssDirect(L, radiance, N, V, albedo, sss, sssDist, mix(0.28, 1.0, spotShadow));
+    }
+  }
+  return acc;
+}
+`;
+
 function buildWorldFs(customHook, postPbrHook) {
   const hook = typeof customHook === 'string' && customHook.trim() ? customHook : DEFAULT_WORLD_CUSTOM_HOOK;
   const postHook = typeof postPbrHook === 'string' && postPbrHook.trim() ? postPbrHook : DEFAULT_POST_PBR_HOOK;
@@ -567,8 +841,14 @@ uniform float uWorldMetallic;
 
 out vec4 fragColor;
 
+precision highp sampler2DArray;
+${PATH_A_FS_UNIFORMS}
+uniform float uAlphaToCoverage;
+
 const int MAT_FLAG_MATTE = 1;
 const int MAT_FLAG_FOLIAGE = 2;
+const int MAT_FLAG_TRANSLUCENT = 4;
+const int MAT_FLAG_TERRAIN_SPLAT = 16;
 const float INV_PI = 0.31830988618;
 
 float pow5(float x) {
@@ -732,6 +1012,7 @@ vec3 applyFog(vec3 color, vec3 worldPos) {
   return mix(color, fogCol, fogFactor);
 }
 
+${PATH_A_FS_FUNCS}
 ${hook}
 ${postHook}
 
@@ -739,6 +1020,7 @@ void main() {
   int shadingId = int(floor(vMat + 0.5));
   vec3 N = normalize(vNormal);
   if (!gl_FrontFacing) N = -N;
+  vec3 geoN = N;
   vec3 V = normalize(uCamPosTime.xyz - vWorldPos);
   float softAlpha = 1.0;
   if (uSoftSprite > 0.5) {
@@ -772,11 +1054,21 @@ void main() {
     return;
   }
 
+  float roughness = clamp(uWorldRoughness, 0.02, 1.0);
+  if (uTerrainTriParams.w > 0.5 && (uMaterialFlags & MAT_FLAG_TERRAIN_SPLAT) != 0) {
+    vec3 tAlb = albedo;
+    vec3 tN = N;
+    float tRough = roughness;
+    evalTerrainSplat(vWorldPos, geoN, vColor, tAlb, tN, tRough);
+    albedo = tAlb;
+    N = tN;
+    roughness = tRough;
+  }
+  roughness = applySpecularAa(roughness, specAaKernelA2(N, uLightingQuality.w));
   vec3 keyDir = length(uKeyDirAmbient.xyz) > 0.001
     ? normalize(uKeyDirAmbient.xyz)
     : normalize(vec3(-0.48, 0.78, -0.38));
   float amb = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
-  float roughness = clamp(uWorldRoughness, 0.02, 1.0);
   float metallic = clamp(uWorldMetallic, 0.0, 1.0);
   float a = roughness * roughness;
   float a2 = a * a;
@@ -785,10 +1077,24 @@ void main() {
   float gvDenom = ndv * (1.0 - k) + k;
   vec3 f0 = mix(vec3(0.045), albedo, metallic);
   vec3 diffBase = (1.0 - metallic) * albedo * INV_PI;
-  float shadow = sampleShadowPcf(vShadowPos, vWorldPos, N, keyDir);
+  float shadow = sampleShadowPcf(vShadowPos, vWorldPos, geoN, keyDir);
+  vec3 Nc = geoN;
+  float clearcoat = clamp(max(uMatClearcoatSss.x, uLightingQuality.z * smoothstep(0.35, 0.85, geoN.y)), 0.0, 1.0);
+  float ccRoughRaw = clamp(uMatClearcoatSss.x > 0.001 ? uMatClearcoatSss.y : 0.08, 0.04, 1.0);
+  float ccRough = applySpecularAa(ccRoughRaw, specAaKernelA2(Nc, uLightingQuality.w));
+  float ccA = ccRough * ccRough;
+  float ccA2 = ccA * ccA;
+  float ccK = (ccRough + 1.0) * (ccRough + 1.0) * 0.125;
+  float ndvCc = max(dot(Nc, V), 0.0);
+  float ccGvDenom = ndvCc * (1.0 - ccK) + ccK;
+  float sss = uMatClearcoatSss.z;
+  if ((uMaterialFlags & (MAT_FLAG_FOLIAGE | MAT_FLAG_TRANSLUCENT)) != 0) sss = max(sss, uLightingQuality.x);
+  float sssDist = clamp(uLightingQuality.y, 0.0, 1.0);
 
   vec3 keyCol = uKeyColor * 1.115;
-  vec3 total = shadeGgx(keyDir, keyCol * shadow, N, V, diffBase, f0, a2, k, gvDenom);
+  float fcSun = 0.0;
+  vec3 ccSun = evalClearcoatDirect(keyDir, keyCol * shadow, Nc, V, clearcoat, ccA2, ccK, ccGvDenom, fcSun);
+  vec3 total = shadeGgx(keyDir, keyCol * shadow * (1.0 - fcSun), N, V, diffBase, f0, a2, k, gvDenom) + ccSun;
   vec3 bounceDir = normalize(vec3(0.55, 0.38, 0.62));
   vec3 bounceCol = uSkyAmbientColor * 2.9;
   total += shadeGgx(bounceDir, bounceCol * mix(0.45, 1.0, shadow), N, V, diffBase, f0, a2, k, gvDenom);
@@ -810,14 +1116,37 @@ void main() {
     }
   }
   total += evalDynamicLights(vWorldPos, N, V, albedo, roughness, metallic);
+  total += evalSpotLights(vWorldPos, N, geoN, V, diffBase, f0, albedo, a2, k, gvDenom, clearcoat, ccA2, ccK, ccGvDenom, sss, sssDist);
+  if (sss > 0.001) {
+    total += evalSssDirect(keyDir, keyCol, N, V, albedo, sss, sssDist, mix(0.28, 1.0, shadow));
+  }
 
   vec3 hemi = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
+  vec3 ambient = albedo * hemi * (amb * 6.0);
+  vec3 specEnv = vec3(0.0);
+  if (clearcoat > 0.001) {
+    float aoEnv = 1.0;
+    float fcEnv = (0.04 + 0.96 * pow5(clamp(1.0 - ndvCc, 0.0, 1.0))) * clearcoat;
+    vec3 ccRefl = reflect(-V, Nc);
+    vec3 ccPref = textureLod(uEnvMap, ccRefl, ccRough * 4.0).rgb;
+    vec2 ccBrdf = envBrdfApprox(ccRough, ndvCc);
+    float ccSpecAo = clamp(pow(max(ndvCc + aoEnv, 1e-4), exp2(-16.0 * ccRough - 1.0)) - 1.0 + aoEnv, 0.0, 1.0);
+    vec3 ccEnv = ccPref * (0.04 * ccBrdf.x + ccBrdf.y) * clearcoat * ccSpecAo * mix(0.42, 1.0, shadow) * uEnvSpecStrength;
+    ambient *= (1.0 - fcEnv);
+    specEnv = specEnv * (1.0 - fcEnv) + ccEnv;
+  }
   float rim = pow(1.0 - ndv, 3.2) * smoothstep(-0.2, 0.85, N.y) * 0.22;
   vec3 rimTint = uSkyAmbientColor * 8.0;
-  vec3 lit = albedo * hemi * (amb * 6.0) + total + rimTint * rim * mix(0.35, 1.0, shadow) + vEmissive;
+  vec3 lit = ambient + total + specEnv + rimTint * rim * mix(0.35, 1.0, shadow) + vEmissive;
   lit = evalPostPbr(shadingId, lit, vWorldPos, vLocalPos, N, V, albedo, 1.0, metallic, roughness, shadow, uCamPosTime.w, 0.0);
   lit = applyFog(max(lit, vec3(0.0)), vWorldPos);
-  fragColor = vec4(lit, alpha);
+  float outAlpha = alpha;
+  if (uSsrMaskParams.x > 0.5 && uAlphaToCoverage < 0.5) {
+    float baseGloss = smoothstep(uSsrMaskParams.y, 0.05, roughness);
+    float ccGloss = clearcoat * smoothstep(uSsrMaskParams.y, 0.04, ccRough);
+    outAlpha = clamp(max(baseGloss, ccGloss), 0.0, 1.0);
+  }
+  fragColor = vec4(lit, outAlpha);
 }
 `;
 }
@@ -1234,8 +1563,13 @@ uniform float uAlphaToCoverage;
 
 out vec4 fragColor;
 
+precision highp sampler2DArray;
+${PATH_A_FS_UNIFORMS}
+
 const int MAT_FLAG_MATTE = 1;
 const int MAT_FLAG_FOLIAGE = 2;
+const int MAT_FLAG_TRANSLUCENT = 4;
+const int MAT_FLAG_TERRAIN_SPLAT = 16;
 const float INV_PI = 0.31830988618;
 
 float pow5(float x) {
@@ -1427,6 +1761,7 @@ vec3 evalDynamicLights(vec3 worldPos, vec3 normal, vec3 viewDir, vec3 albedo, fl
   return acc;
 }
 
+${PATH_A_FS_FUNCS}
 ${preHook}
 
 ${hook}
@@ -1475,6 +1810,16 @@ void main() {
     vec4 T = gl_FrontFacing ? vTangent : vec4(-vTangent.xyz, vTangent.w);
     N = perturbNormal(N, T, vWorldPos, vUv, uNormalInfo.y);
   }
+  if (uTerrainTriParams.w > 0.5 && (uMaterialFlags & MAT_FLAG_TERRAIN_SPLAT) != 0) {
+    vec3 tAlb = albedo;
+    vec3 tN = N;
+    float tRough = roughness;
+    evalTerrainSplat(vWorldPos, geoN, vColor, tAlb, tN, tRough);
+    albedo = tAlb;
+    N = tN;
+    roughness = tRough;
+  }
+  roughness = applySpecularAa(roughness, specAaKernelA2(N, uLightingQuality.w));
   vec3 V = normalize(uCamPosTime.xyz - vWorldPos);
   float ndv = max(dot(N, V), 0.0);
 
@@ -1518,9 +1863,23 @@ void main() {
   vec3 diffBase = (1.0 - metallic) * albedo * INV_PI;
   float ambStrength = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
   float shadow = sampleShadowPcf(vShadowPos, vWorldPos, geoN, keyDir);
+  vec3 Nc = geoN;
+  float clearcoat = clamp(max(uMatClearcoatSss.x, uLightingQuality.z * smoothstep(0.35, 0.85, geoN.y)), 0.0, 1.0);
+  float ccRoughRaw = clamp(uMatClearcoatSss.x > 0.001 ? uMatClearcoatSss.y : 0.08, 0.04, 1.0);
+  float ccRough = applySpecularAa(ccRoughRaw, specAaKernelA2(Nc, uLightingQuality.w));
+  float ccA = ccRough * ccRough;
+  float ccA2 = ccA * ccA;
+  float ccK = (ccRough + 1.0) * (ccRough + 1.0) * 0.125;
+  float ndvCc = max(dot(Nc, V), 0.0);
+  float ccGvDenom = ndvCc * (1.0 - ccK) + ccK;
+  float sss = uMatClearcoatSss.z;
+  if ((uMaterialFlags & (MAT_FLAG_FOLIAGE | MAT_FLAG_TRANSLUCENT)) != 0) sss = max(sss, uLightingQuality.x);
+  float sssDist = clamp(uLightingQuality.y, 0.0, 1.0);
 
   vec3 keyCol = uKeyColor;
-  vec3 total = shadeGgx(keyDir, keyCol * shadow, N, V, diffBase, f0, a2, k, gvDenom);
+  float fcSun = 0.0;
+  vec3 ccSun = evalClearcoatDirect(keyDir, keyCol * shadow, Nc, V, clearcoat, ccA2, ccK, ccGvDenom, fcSun);
+  vec3 total = shadeGgx(keyDir, keyCol * shadow * (1.0 - fcSun), N, V, diffBase, f0, a2, k, gvDenom) + ccSun;
   vec3 bounceDir = normalize(vec3(0.58, 0.46, 0.62));
   vec3 bounceCol = uSkyAmbientColor * 2.5;
   total += shadeGgx(bounceDir, bounceCol * mix(0.42, 1.0, shadow), N, V, diffBase, f0, a2, k, gvDenom);
@@ -1542,6 +1901,10 @@ void main() {
     }
   }
   total += evalDynamicLights(vWorldPos, N, V, albedo, roughness, metallic);
+  total += evalSpotLights(vWorldPos, N, geoN, V, diffBase, f0, albedo, a2, k, gvDenom, clearcoat, ccA2, ccK, ccGvDenom, sss, sssDist);
+  if (sss > 0.001) {
+    total += evalSssDirect(keyDir, keyCol, N, V, albedo, sss, sssDist, mix(0.28, 1.0, shadow));
+  }
 
   vec3 hemiAmb = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
   vec3 refl = reflect(-V, N);
@@ -1556,11 +1919,26 @@ void main() {
   specAO *= matteAtten;
   vec3 specEnv = prefiltered * (f0 * brdf.x + brdf.y) * specAO * mix(0.42, 1.0, shadow) * uEnvSpecStrength;
   vec3 ambient = kdEnv * albedo * hemiAmb * (ambStrength * 6.4);
+  if (clearcoat > 0.001) {
+    float fcEnv = (0.04 + 0.96 * pow5(clamp(1.0 - ndvCc, 0.0, 1.0))) * clearcoat;
+    vec3 ccRefl = reflect(-V, Nc);
+    vec3 ccPref = textureLod(uEnvMap, ccRefl, ccRough * 4.0).rgb;
+    vec2 ccBrdf = envBrdfApprox(ccRough, ndvCc);
+    float ccSpecAo = clamp(pow(max(ndvCc + ao, 1e-4), exp2(-16.0 * ccRough - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    vec3 ccEnv = ccPref * (0.04 * ccBrdf.x + ccBrdf.y) * clearcoat * ccSpecAo * mix(0.42, 1.0, shadow) * uEnvSpecStrength;
+    ambient *= (1.0 - fcEnv);
+    specEnv = specEnv * (1.0 - fcEnv) + ccEnv;
+  }
   vec3 lit = (ambient + total) * ao + specEnv + totalEmissive;
   lit = evalPostPbr(shadingId, lit, vWorldPos, vLocalPos, N, V, albedo, ao, metallic, roughness, shadow, time, vIsSkinned);
   lit = applyFog(max(lit, vec3(0.0)), vWorldPos);
-
-  fragColor = vec4(lit, alpha);
+  float outAlpha = alpha;
+  if (uSsrMaskParams.x > 0.5 && uAlphaToCoverage < 0.5) {
+    float baseGloss = smoothstep(uSsrMaskParams.y, 0.05, roughness);
+    float ccGloss = clearcoat * smoothstep(uSsrMaskParams.y, 0.04, ccRough);
+    outAlpha = clamp(max(baseGloss, ccGloss), 0.0, 1.0);
+  }
+  fragColor = vec4(lit, outAlpha);
 }
 `;
 }
@@ -1577,6 +1955,673 @@ void main() {
   vec2 p = POS[gl_VertexID];
   vUv = p * 0.5 + 0.5;
   gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const TERRAIN_BAKE_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uSrc;
+uniform float uMode;
+out vec4 fragColor;
+void main() {
+  vec4 s = texture(uSrc, vUv);
+  if (uMode < 0.5) {
+    fragColor = vec4(pow(max(s.rgb, vec3(0.0)), vec3(1.0 / 2.2)), s.a);
+  } else {
+    fragColor = s;
+  }
+}
+`;
+
+const CONTACT_SHADOW_FS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in vec2 vUv;
+uniform sampler2D uDepthTex;
+uniform mat4 uWorldViewProj;
+uniform mat4 uWorldInvViewProj;
+uniform vec3 uCamPos;
+uniform vec3 uKeyDir;
+uniform vec4 uContactParams;
+out vec4 fragColor;
+
+vec3 reconstructWorld(vec2 uv, float depth) {
+  vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 wp = uWorldInvViewProj * clip;
+  return wp.xyz / (abs(wp.w) > 1e-5 ? wp.w : 1.0);
+}
+
+void main() {
+  ivec2 fullSize = textureSize(uDepthTex, 0);
+  vec2 fullRes = vec2(fullSize);
+  vec2 invRes = 1.0 / fullRes;
+  ivec2 pix = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullSize - ivec2(1));
+  float d0 = texelFetch(uDepthTex, pix, 0).r;
+  if (d0 >= 0.9995) {
+    fragColor = vec4(1.0);
+    return;
+  }
+  vec2 uv0 = (vec2(pix) + 0.5) * invRes;
+  vec3 worldPos = reconstructWorld(uv0, d0);
+  float camDist = length(uCamPos - worldPos);
+  float maxDist = max(uContactParams.w, 1.0);
+  float distFade = 1.0 - smoothstep(maxDist * 0.72, maxDist, camDist);
+  if (distFade <= 0.001) {
+    fragColor = vec4(1.0);
+    return;
+  }
+  ivec2 lTex = ivec2(max(pix.x - 1, 0), pix.y);
+  ivec2 rTex = ivec2(min(pix.x + 1, fullSize.x - 1), pix.y);
+  ivec2 dTex = ivec2(pix.x, max(pix.y - 1, 0));
+  ivec2 uTex = ivec2(pix.x, min(pix.y + 1, fullSize.y - 1));
+  float dL = texelFetch(uDepthTex, lTex, 0).r;
+  float dR = texelFetch(uDepthTex, rTex, 0).r;
+  float dD = texelFetch(uDepthTex, dTex, 0).r;
+  float dU = texelFetch(uDepthTex, uTex, 0).r;
+  vec3 pL = reconstructWorld((vec2(lTex) + 0.5) * invRes, dL);
+  vec3 pR = reconstructWorld((vec2(rTex) + 0.5) * invRes, dR);
+  vec3 pD = reconstructWorld((vec2(dTex) + 0.5) * invRes, dD);
+  vec3 pU = reconstructWorld((vec2(uTex) + 0.5) * invRes, dU);
+  vec3 ddx = abs(dR - d0) < abs(d0 - dL) ? (pR - worldPos) : (worldPos - pL);
+  vec3 ddy = abs(dU - d0) < abs(d0 - dD) ? (pU - worldPos) : (worldPos - pD);
+  vec3 nCross = cross(ddx, ddy);
+  float nLen = length(nCross);
+  if (nLen < 1e-6) {
+    fragColor = vec4(1.0);
+    return;
+  }
+  vec3 N = nCross / nLen;
+  vec3 V = normalize(uCamPos - worldPos);
+  if (dot(N, V) < 0.0) N = -N;
+  float ndl = dot(N, uKeyDir);
+  if (ndl <= 0.02) {
+    fragColor = vec4(1.0);
+    return;
+  }
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  vec3 org = worldPos + N * (0.006 + 0.0015 * camDist);
+  float rayLength = max(uContactParams.y, 0.01);
+  float thickness = max(uContactParams.z, 0.001);
+  float occ = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float t = ((float(i) + 0.35 + 0.65 * jitter) / 8.0) * rayLength;
+    vec3 samplePos = org + uKeyDir * t;
+    vec4 proj = uWorldViewProj * vec4(samplePos, 1.0);
+    if (proj.w <= 1e-4) break;
+    vec2 suv = (proj.xy / proj.w) * 0.5 + 0.5;
+    if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) break;
+    float sd = textureLod(uDepthTex, suv, 0.0).r;
+    if (sd >= 0.9995) continue;
+    vec3 hitPos = reconstructWorld(suv, sd);
+    float hitDist = length(hitPos - uCamPos);
+    float rayDist = length(samplePos - uCamPos);
+    float delta = rayDist - hitDist;
+    if (delta > 0.008 && delta < thickness) {
+      occ = max(occ, 1.0 - smoothstep(0.65 * rayLength, rayLength, t));
+    }
+  }
+  float vis = 1.0 - occ * uContactParams.x * distFade * smoothstep(0.02, 0.15, ndl);
+  fragColor = vec4(vec3(vis), 1.0);
+}
+`;
+
+const VOLUMETRIC_CONE_FS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in vec2 vUv;
+uniform sampler2D uDepthTex;
+uniform sampler2D uSpotShadowAtlas;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos;
+uniform vec4 uSpotPosRange[8];
+uniform vec4 uSpotDirInner[8];
+uniform vec4 uSpotColOuter[8];
+uniform vec4 uSpotVolParams[8];
+uniform vec4 uSpotShadowBias;
+uniform ivec4 uSpotShadowIdx;
+uniform mat4 uSpotShadowVp[4];
+uniform int uSpotLightCount;
+out vec4 fragColor;
+
+vec3 reconstructWorld(vec2 uv, float depth) {
+  vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 wp = uInvViewProj * clip;
+  return wp.xyz / (abs(wp.w) > 1e-5 ? wp.w : 1.0);
+}
+
+float spotShadowBiasAt(int tile) {
+  if (tile == 0) return uSpotShadowBias.x;
+  if (tile == 1) return uSpotShadowBias.y;
+  if (tile == 2) return uSpotShadowBias.z;
+  return uSpotShadowBias.w;
+}
+
+mat4 spotShadowVpAt(int tile) {
+  if (tile == 0) return uSpotShadowVp[0];
+  if (tile == 1) return uSpotShadowVp[1];
+  if (tile == 2) return uSpotShadowVp[2];
+  return uSpotShadowVp[3];
+}
+
+int spotShadowTileForIndex(int spotIdx) {
+  if (uSpotShadowIdx.x == spotIdx) return 0;
+  if (uSpotShadowIdx.y == spotIdx) return 1;
+  if (uSpotShadowIdx.z == spotIdx) return 2;
+  if (uSpotShadowIdx.w == spotIdx) return 3;
+  return -1;
+}
+
+void main() {
+  vec2 uv = vUv;
+  float d = texture(uDepthTex, uv).r;
+  vec3 worldPos = reconstructWorld(uv, d);
+  vec3 rayDir = normalize(worldPos - uCamPos);
+  float tMax = (d >= 0.9995) ? 500.0 : length(worldPos - uCamPos);
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  vec3 scatter = vec3(0.0);
+  for (int s = 0; s < 8; s++) {
+    if (s >= uSpotLightCount) break;
+    vec4 volParams = uSpotVolParams[s];
+    if ((int(volParams.z + 0.5) & 2) == 0) continue;
+    vec4 posRange = uSpotPosRange[s];
+    vec4 dirInner = uSpotDirInner[s];
+    vec4 colOuter = uSpotColOuter[s];
+    vec3 pos = posRange.xyz;
+    float range = max(posRange.w, 0.001);
+    vec3 dir = normalize(dirInner.xyz);
+    float innerCos = dirInner.w;
+    float outerCos = colOuter.w;
+    vec3 colInt = colOuter.rgb;
+    float volDensity = max(volParams.x, 0.0);
+    float volAniso = clamp(volParams.y, -0.85, 0.85);
+    if (volDensity <= 0.0001) continue;
+    vec3 co = uCamPos - pos;
+    float dv = dot(rayDir, dir);
+    float cov = dot(co, dir);
+    float c2 = outerCos * outerCos;
+    float A = dv * dv - c2;
+    float B = dv * cov - dot(rayDir, co) * c2;
+    float C = cov * cov - dot(co, co) * c2;
+    float t0 = 0.05;
+    float t1 = tMax;
+    float bS = 2.0 * dot(co, rayDir);
+    float cS = dot(co, co) - range * range;
+    float discS = bS * bS - 4.0 * cS;
+    if (discS < 0.0) continue;
+    float sqS = sqrt(discS);
+    t0 = max(t0, (-bS - sqS) * 0.5);
+    t1 = min(t1, (-bS + sqS) * 0.5);
+    if (t1 <= t0 + 1e-3) continue;
+    if (dv > 1e-6) {
+      t0 = max(t0, -cov / dv);
+      t1 = min(t1, (range - cov) / dv);
+    } else if (dv < -1e-6) {
+      t0 = max(t0, (range - cov) / dv);
+      t1 = min(t1, -cov / dv);
+    } else if (cov < 0.0 || cov > range) {
+      continue;
+    }
+    if (t1 <= t0 + 1e-3) continue;
+    if (abs(A) < 1e-6) {
+      if (abs(B) < 1e-8) {
+        if (C < 0.0) continue;
+      } else {
+        float r = -C / (2.0 * B);
+        if (B > 0.0) t0 = max(t0, r);
+        else t1 = min(t1, r);
+      }
+    } else {
+      float disc = B * B - A * C;
+      if (disc <= 0.0) {
+        if (A < 0.0) continue;
+      } else {
+        float sq = sqrt(disc);
+        float r0 = (-B - sq) / A;
+        float r1 = (-B + sq) / A;
+        if (r0 > r1) {
+          float tmp = r0;
+          r0 = r1;
+          r1 = tmp;
+        }
+        if (A > 0.0) {
+          if (t1 <= r0 || t0 >= r1) {
+          } else if (t0 <= r0 && t1 <= r1) {
+            t1 = r0;
+          } else if (t0 >= r0 && t1 >= r1) {
+            t0 = r1;
+          } else if (t0 <= r0 && t1 >= r1) {
+            t1 = r0;
+          } else {
+            continue;
+          }
+        } else {
+          t0 = max(t0, r0);
+          t1 = min(t1, r1);
+        }
+      }
+    }
+    if (t1 <= t0 + 1e-3) continue;
+    float dt = (t1 - t0) / 8.0;
+    float g = volAniso;
+    float g2 = g * g;
+    for (int k = 0; k < 8; k++) {
+      float t = t0 + (float(k) + jitter) * dt;
+      vec3 P = uCamPos + rayDir * t;
+      vec3 toP = P - pos;
+      float dist = length(toP);
+      vec3 Lprop = toP / max(dist, 1e-4);
+      float cone = smoothstep(outerCos, max(innerCos, outerCos + 0.001), dot(Lprop, dir));
+      float ratio = dist / range;
+      float atten = pow(max(1.0 - ratio * ratio, 0.0), 2.0) / (1.0 + 0.35 * dist * dist);
+      float vis = 1.0;
+      int tile = spotShadowTileForIndex(s);
+      if (tile >= 0) {
+        vec4 sp = spotShadowVpAt(tile) * vec4(P, 1.0);
+        if (sp.w > 1e-4) {
+          vec3 proj = (sp.xyz / sp.w) * 0.5 + 0.5;
+          if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z > 0.0 && proj.z < 1.0) {
+            vec2 tileOrig = vec2(float(tile & 1), float(tile >> 1)) * 0.5;
+            vec2 texel = vec2(1.0 / 1024.0);
+            vec2 uvMin = tileOrig + texel * 1.5;
+            vec2 uvMax = tileOrig + vec2(0.5) - texel * 1.5;
+            vec2 suv = clamp(tileOrig + proj.xy * 0.5, uvMin, uvMax);
+            float dDepth = texture(uSpotShadowAtlas, suv).r;
+            float bias = spotShadowBiasAt(tile);
+            vis = (proj.z - bias <= dDepth) ? 1.0 : 0.0;
+          }
+        }
+      }
+      float cosScat = dot(Lprop, -rayDir);
+      float hg = (1.0 - g2) / (12.5663706 * pow(max(1.0 + g2 - 2.0 * g * cosScat, 0.02), 1.5));
+      float phase = mix(0.0795775, hg, 0.75);
+      scatter += colInt * (cone * atten * vis * phase * volDensity * dt);
+    }
+  }
+  fragColor = vec4(min(scatter, vec3(6.0)), 0.0);
+}
+`;
+
+const SSR_FS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in vec2 vUv;
+uniform sampler2D uSceneTex;
+uniform sampler2D uDepthTex;
+uniform samplerCube uEnvMap;
+uniform mat4 uWorldViewProj;
+uniform mat4 uWorldInvViewProj;
+uniform vec3 uCamPos;
+uniform float uEnvSpecStrength;
+uniform vec4 uSsrParamsA;
+uniform vec4 uSsrParamsB;
+out vec4 fragColor;
+
+float pow5(float x) {
+  float x2 = x * x;
+  return x2 * x2 * x;
+}
+
+vec3 reconstructWorld(vec2 uv, float depth) {
+  vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 wp = uWorldInvViewProj * clip;
+  return wp.xyz / (abs(wp.w) > 1e-5 ? wp.w : 1.0);
+}
+
+void main() {
+  vec4 baseSample = texture(uSceneTex, vUv);
+  vec3 baseHdr = max(baseSample.rgb, vec3(0.0));
+  float reflMask = baseSample.a;
+  ivec2 fullSize = textureSize(uDepthTex, 0);
+  vec2 fullRes = vec2(fullSize);
+  vec2 invRes = 1.0 / fullRes;
+  ivec2 pix = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullSize - ivec2(1));
+  float d0 = texelFetch(uDepthTex, pix, 0).r;
+  if (d0 >= 0.9995) {
+    fragColor = vec4(baseHdr, 1.0);
+    return;
+  }
+  vec2 uv0 = (vec2(pix) + 0.5) * invRes;
+  vec3 worldPos = reconstructWorld(uv0, d0);
+  ivec2 lTex = ivec2(max(pix.x - 1, 0), pix.y);
+  ivec2 rTex = ivec2(min(pix.x + 1, fullSize.x - 1), pix.y);
+  ivec2 dTex = ivec2(pix.x, max(pix.y - 1, 0));
+  ivec2 uTex = ivec2(pix.x, min(pix.y + 1, fullSize.y - 1));
+  float dL = texelFetch(uDepthTex, lTex, 0).r;
+  float dR = texelFetch(uDepthTex, rTex, 0).r;
+  float dD = texelFetch(uDepthTex, dTex, 0).r;
+  float dU = texelFetch(uDepthTex, uTex, 0).r;
+  vec3 pL = reconstructWorld((vec2(lTex) + 0.5) * invRes, dL);
+  vec3 pR = reconstructWorld((vec2(rTex) + 0.5) * invRes, dR);
+  vec3 pD = reconstructWorld((vec2(dTex) + 0.5) * invRes, dD);
+  vec3 pU = reconstructWorld((vec2(uTex) + 0.5) * invRes, dU);
+  vec3 ddx = abs(dR - d0) < abs(d0 - dL) ? (pR - worldPos) : (worldPos - pL);
+  vec3 ddy = abs(dU - d0) < abs(d0 - dD) ? (pU - worldPos) : (worldPos - pD);
+  vec3 nCross = cross(ddx, ddy);
+  float nLen = length(nCross);
+  if (nLen < 1e-6) {
+    fragColor = vec4(baseHdr, 1.0);
+    return;
+  }
+  vec3 N = nCross / nLen;
+  vec3 V = normalize(uCamPos - worldPos);
+  if (dot(N, V) < 0.0) N = -N;
+  reflMask = max(reflMask, uSsrParamsB.z * smoothstep(0.82, 0.95, N.y));
+  if (reflMask <= 0.01) {
+    fragColor = vec4(baseHdr, 1.0);
+    return;
+  }
+  vec3 R = reflect(-V, N);
+  float facingFade = clamp(1.0 - max(dot(R, V), 0.0) * 1.25, 0.0, 1.0);
+  if (facingFade <= 0.01) {
+    fragColor = vec4(baseHdr, 1.0);
+    return;
+  }
+  float camDist = length(uCamPos - worldPos);
+  float maxDist = max(uSsrParamsA.z, 0.1);
+  float thickness = max(uSsrParamsA.w, 0.01);
+  int maxSteps = clamp(int(uSsrParamsB.y + 0.5), 8, 48);
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float tPrev = 0.0;
+  bool hit = false;
+  float hitT = 0.0;
+  vec2 hitUv = vUv;
+  float tLo = 0.0;
+  float tHi = 0.0;
+  float stepScale = maxDist / pow(float(maxSteps), 1.35);
+  for (int i = 1; i <= 48; i++) {
+    if (i > maxSteps) break;
+    float t = stepScale * pow(float(i) - 0.5 + 0.5 * jitter, 1.35);
+    vec3 sp = worldPos + N * (0.025 + 0.002 * camDist) + R * t;
+    vec4 proj = uWorldViewProj * vec4(sp, 1.0);
+    if (proj.w <= 1e-4) break;
+    vec2 suv = (proj.xy / proj.w) * 0.5 + 0.5;
+    if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) break;
+    float sd = textureLod(uDepthTex, suv, 0.0).r;
+    if (sd >= 0.9995) {
+      tPrev = t;
+      continue;
+    }
+    vec3 hitPos = reconstructWorld(suv, sd);
+    float delta = length(sp - uCamPos) - length(hitPos - uCamPos);
+    float thick = thickness * (1.0 + 0.04 * length(sp - uCamPos));
+    if (delta > 0.01 && delta < thick) {
+      hit = true;
+      tHi = t;
+      tLo = tPrev;
+      hitUv = suv;
+      break;
+    }
+    tPrev = t;
+  }
+  if (hit) {
+    for (int k = 0; k < 5; k++) {
+      float tm = 0.5 * (tLo + tHi);
+      vec3 sp = worldPos + N * (0.025 + 0.002 * camDist) + R * tm;
+      vec4 proj = uWorldViewProj * vec4(sp, 1.0);
+      vec2 suv = proj.w > 1e-4 ? (proj.xy / proj.w) * 0.5 + 0.5 : hitUv;
+      float sd = (proj.w > 1e-4) ? textureLod(uDepthTex, suv, 0.0).r : 1.0;
+      float delta = -1.0;
+      if (sd < 0.9995) {
+        vec3 hitPos = reconstructWorld(suv, sd);
+        delta = length(sp - uCamPos) - length(hitPos - uCamPos);
+      }
+      if (delta > 0.005) {
+        hitUv = suv;
+        tHi = tm;
+      } else {
+        tLo = tm;
+      }
+    }
+    hitT = 0.5 * (tLo + tHi);
+  }
+  float border = max(uSsrParamsB.x, 0.02);
+  float edgeFade = smoothstep(0.0, border, hitUv.x) * smoothstep(0.0, border, 1.0 - hitUv.x) * smoothstep(0.0, border, hitUv.y) * smoothstep(0.0, border, 1.0 - hitUv.y);
+  float distFade = 1.0 - smoothstep(maxDist * 0.70, maxDist, hitT);
+  float conf = hit ? (edgeFade * distFade * facingFade) : 0.0;
+  vec3 ssrCol = clamp(texture(uSceneTex, hitUv).rgb, vec3(0.0), vec3(16.0));
+  vec3 iblEst = textureLod(uEnvMap, R, (1.0 - reflMask) * 3.0).rgb * uEnvSpecStrength;
+  float fres = 0.04 + 0.96 * pow5(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0));
+  float w = clamp(fres * reflMask * max(uSsrParamsA.x, 0.0) * conf, 0.0, 0.92);
+  vec3 outHdr = max(baseHdr + (ssrCol - iblEst * 0.65) * w, vec3(0.0));
+  fragColor = vec4(outHdr, 1.0);
+}
+`;
+
+const DECAL_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 iModel0;
+layout(location = 2) in vec4 iModel1;
+layout(location = 3) in vec4 iModel2;
+layout(location = 4) in vec4 iModel3;
+layout(location = 5) in vec4 iInv0;
+layout(location = 6) in vec4 iInv1;
+layout(location = 7) in vec4 iInv2;
+layout(location = 8) in vec4 iInv3;
+layout(location = 9) in vec4 iColor;
+layout(location = 10) in vec4 iParams;
+uniform mat4 uWorldViewProj;
+out vec3 vWorldPos;
+out vec3 vModelUp;
+flat out vec4 vColor;
+flat out vec4 vParams;
+flat out vec4 vInv0;
+flat out vec4 vInv1;
+flat out vec4 vInv2;
+flat out vec4 vInv3;
+void main() {
+  mat4 model = mat4(iModel0, iModel1, iModel2, iModel3);
+  vec4 wp = model * vec4(aPos, 1.0);
+  gl_Position = uWorldViewProj * wp;
+  vWorldPos = wp.xyz;
+  vModelUp = iModel1.xyz;
+  vColor = iColor;
+  vParams = iParams;
+  vInv0 = iInv0;
+  vInv1 = iInv1;
+  vInv2 = iInv2;
+  vInv3 = iInv3;
+}
+`;
+
+const DECAL_FS = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in vec3 vWorldPos;
+in vec3 vModelUp;
+flat in vec4 vColor;
+flat in vec4 vParams;
+flat in vec4 vInv0;
+flat in vec4 vInv1;
+flat in vec4 vInv2;
+flat in vec4 vInv3;
+uniform sampler2D uDepthTex;
+uniform sampler2D uDecalTex;
+uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapFar;
+uniform mat4 uWorldInvViewProj;
+uniform mat4 uLightViewProj;
+uniform mat4 uFarLightViewProj;
+uniform vec4 uShadowParams;
+uniform vec4 uShadowCascade;
+uniform vec4 uCamPosTime;
+uniform vec4 uKeyDirAmbient;
+uniform vec3 uKeyColor;
+uniform vec3 uSkyAmbientColor;
+uniform vec3 uGroundAmbientColor;
+uniform vec4 uFogColorDensity;
+uniform vec4 uFogHeightParams;
+uniform vec3 uFogHorizonColor;
+uniform float uDecalTexPremul;
+uniform float uDecalTexSrgb;
+uniform float uDecalPassMode;
+out vec4 fragColor;
+
+const float INV_PI = 0.31830988618;
+const int DECAL_FLAG_MULTIPLY = 1;
+const int DECAL_FLAG_EMISSIVE = 2;
+const int DECAL_FLAG_WRITE_WETNESS = 4;
+
+vec3 reconstructWorld(vec2 uv, float depth) {
+  vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec4 wp = uWorldInvViewProj * clip;
+  return wp.xyz / (abs(wp.w) > 1e-5 ? wp.w : 1.0);
+}
+
+float sampleCascadePcf(sampler2D smap, vec4 shadowPos, float ndl, float baseBias, out float coverage) {
+  vec3 proj = shadowPos.xyz / max(shadowPos.w, 1e-5);
+  proj = proj * 0.5 + 0.5;
+  float edgeX = smoothstep(0.0, 0.06, proj.x) * (1.0 - smoothstep(0.94, 1.0, proj.x));
+  float edgeY = smoothstep(0.0, 0.06, proj.y) * (1.0 - smoothstep(0.94, 1.0, proj.y));
+  coverage = (proj.z > 0.999 || proj.z < 0.0) ? 0.0 : (edgeX * edgeY);
+  if (coverage <= 0.001) return 1.0;
+  float slope = clamp(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.08), 0.0, 6.0);
+  float bias = max(baseBias * (0.45 + slope * 0.65), baseBias * 0.36);
+  vec2 texel = vec2(1.0 / 2048.0);
+  float lit = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float depth = texture(smap, proj.xy + vec2(float(x), float(y)) * texel * 1.20).r;
+      lit += (proj.z - bias <= depth) ? 1.0 : 0.0;
+    }
+  }
+  return lit / 9.0;
+}
+
+float sampleShadowPcf(vec4 shadowPos, vec3 worldPos, vec3 N, vec3 L) {
+  if (uShadowParams.y <= 0.001) return 1.0;
+  float ndl = max(dot(N, L), 0.0);
+  float ndlFade = smoothstep(0.01, 0.08, ndl);
+  if (ndlFade <= 0.001) return 1.0 - uShadowParams.y;
+  float covNear = 0.0;
+  float litNear = 1.0;
+  if (uShadowCascade.z <= 0.5) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+    if (covNear <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+    return mix(1.0 - uShadowParams.y, mix(1.0, litNear, uShadowParams.y * covNear), ndlFade);
+  }
+  float camDist = length(uCamPosTime.xyz - worldPos);
+  float splitDist = max(uShadowCascade.x, 1.0);
+  float blendW = max(uShadowCascade.y, 0.001);
+  float blendT = smoothstep(splitDist - blendW, splitDist, camDist);
+  if (blendT < 0.999) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+  }
+  float useFar = max(blendT, 1.0 - covNear);
+  float covFar = 0.0;
+  float litFar = 1.0;
+  if (useFar > 0.001) {
+    vec4 farPos = uFarLightViewProj * vec4(worldPos, 1.0);
+    litFar = sampleCascadePcf(uShadowMapFar, farPos, ndl, uShadowParams.x * 1.15, covFar);
+  }
+  float cov = mix(covNear, covFar, useFar);
+  float lit = mix(litNear, litFar, useFar);
+  if (cov <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+  return mix(1.0 - uShadowParams.y, mix(1.0, lit, uShadowParams.y * cov), ndlFade);
+}
+
+vec3 applyFog(vec3 color, vec3 worldPos) {
+  float density = uFogColorDensity.w;
+  if (density <= 0.00001) return color;
+  float dist = length(uCamPosTime.xyz - worldPos);
+  float heightFalloff = uFogHeightParams.y;
+  float maxOpacity = clamp(uFogHeightParams.z, 0.0, 1.0);
+  float aerialBlend = clamp(uFogHeightParams.w, 0.0, 1.0);
+  float hFactor = 1.0;
+  if (heightFalloff > 0.00001) {
+    float baseY = uFogHeightParams.x;
+    float y0 = max(uCamPosTime.y - baseY, 0.0);
+    float y1 = max(worldPos.y - baseY, 0.0);
+    float dy = y1 - y0;
+    if (abs(dy) > 0.001) {
+      hFactor = (exp(-heightFalloff * y0) - exp(-heightFalloff * y1)) / (heightFalloff * dy);
+    } else {
+      hFactor = exp(-heightFalloff * y1);
+    }
+    hFactor = clamp(hFactor, 0.0, 1.0);
+  }
+  float heightFog = clamp(1.0 - exp(-density * dist * hFactor), 0.0, maxOpacity);
+  float aerialFactor = aerialBlend > 0.00001
+    ? clamp((1.0 - exp(-density * dist * 0.45)) * aerialBlend, 0.0, maxOpacity)
+    : 0.0;
+  float fogFactor = clamp(max(heightFog, aerialFactor), 0.0, maxOpacity);
+  float skyMix = fogFactor > 0.0001 ? clamp((aerialFactor / max(fogFactor, 0.0001)) * aerialBlend, 0.0, 1.0) : 0.0;
+  vec3 fogCol = mix(uFogColorDensity.rgb, uFogHorizonColor, skyMix);
+  return mix(color, fogCol, fogFactor);
+}
+
+void main() {
+  ivec2 fullSize = textureSize(uDepthTex, 0);
+  vec2 fullRes = vec2(fullSize);
+  vec2 invRes = 1.0 / fullRes;
+  ivec2 pix = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullSize - ivec2(1));
+  float d = texelFetch(uDepthTex, pix, 0).r;
+  if (d >= 0.9995) discard;
+  vec2 uv0 = (vec2(pix) + 0.5) * invRes;
+  vec3 worldPos = reconstructWorld(uv0, d);
+  mat4 invModel = mat4(vInv0, vInv1, vInv2, vInv3);
+  vec3 lp = (invModel * vec4(worldPos, 1.0)).xyz;
+  if (abs(lp.x) > 0.5 || abs(lp.y) > 0.5 || abs(lp.z) > 0.5) discard;
+  vec2 duv = lp.xz + 0.5;
+  ivec2 lTex = ivec2(max(pix.x - 1, 0), pix.y);
+  ivec2 rTex = ivec2(min(pix.x + 1, fullSize.x - 1), pix.y);
+  ivec2 dTex = ivec2(pix.x, max(pix.y - 1, 0));
+  ivec2 uTex = ivec2(pix.x, min(pix.y + 1, fullSize.y - 1));
+  float dL = texelFetch(uDepthTex, lTex, 0).r;
+  float dR = texelFetch(uDepthTex, rTex, 0).r;
+  float dD = texelFetch(uDepthTex, dTex, 0).r;
+  float dU = texelFetch(uDepthTex, uTex, 0).r;
+  vec3 pL = reconstructWorld((vec2(lTex) + 0.5) * invRes, dL);
+  vec3 pR = reconstructWorld((vec2(rTex) + 0.5) * invRes, dR);
+  vec3 pD = reconstructWorld((vec2(dTex) + 0.5) * invRes, dD);
+  vec3 pU = reconstructWorld((vec2(uTex) + 0.5) * invRes, dU);
+  vec3 ddx = abs(dR - d) < abs(d - dL) ? (pR - worldPos) : (worldPos - pL);
+  vec3 ddy = abs(dU - d) < abs(d - dD) ? (pU - worldPos) : (worldPos - pD);
+  vec3 nCross = cross(ddx, ddy);
+  vec3 decalUp = length(vModelUp) > 1e-5 ? normalize(vModelUp) : vec3(0.0, 1.0, 0.0);
+  vec3 N = length(nCross) > 1e-6 ? normalize(nCross) : decalUp;
+  vec3 V = normalize(uCamPosTime.xyz - worldPos);
+  if (dot(N, V) < 0.0) N = -N;
+  int flags = int(floor(vParams.w + 0.5));
+  float roughness = clamp(vParams.y, 0.04, 1.0);
+  float normalFade = clamp(vParams.z, 0.0, 1.0);
+  float angleFade = smoothstep(normalFade * 0.5, max(normalFade, 0.05), dot(N, decalUp));
+  float yFade = 1.0 - smoothstep(0.35, 0.5, abs(lp.y));
+  vec4 tex = texture(uDecalTex, duv);
+  if (uDecalTexPremul > 0.5 && tex.a > 0.001) tex.rgb /= tex.a;
+  float alpha = tex.a * vColor.a * angleFade * yFade;
+  if (alpha < 0.004) discard;
+  if (uDecalPassMode > 0.5) {
+    if ((flags & DECAL_FLAG_WRITE_WETNESS) == 0) discard;
+    fragColor = vec4(0.0, 0.0, 0.0, clamp(1.0 - roughness, 0.0, 1.0) * alpha);
+    return;
+  }
+  vec3 texRgb = uDecalTexSrgb > 0.5 ? tex.rgb : pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
+  vec3 albedo = texRgb * pow(max(vColor.rgb, vec3(0.0)), vec3(2.2));
+  if ((flags & DECAL_FLAG_MULTIPLY) != 0) {
+    fragColor = vec4(mix(vec3(1.0), albedo, alpha), 1.0);
+    return;
+  }
+  if ((flags & DECAL_FLAG_EMISSIVE) != 0) {
+    fragColor = vec4(applyFog(albedo, worldPos), alpha);
+    return;
+  }
+  vec3 keyDir = length(uKeyDirAmbient.xyz) > 0.001
+    ? normalize(uKeyDirAmbient.xyz)
+    : normalize(vec3(-0.48, 0.78, -0.38));
+  float ndl = max(dot(N, keyDir), 0.0);
+  vec4 shadowPos = uLightViewProj * vec4(worldPos, 1.0);
+  float shadow = sampleShadowPcf(shadowPos, worldPos, N, keyDir);
+  float amb = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
+  vec3 hemi = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
+  vec3 lit = albedo * (uKeyColor * (ndl * shadow * INV_PI) + hemi * (amb * 6.4));
+  lit = applyFog(max(lit, vec3(0.0)), worldPos);
+  fragColor = vec4(lit, alpha);
 }
 `;
 
@@ -1700,7 +2745,7 @@ void main() {
   vec3 sunLin = pow(max(uSkySunRgbMist.rgb, vec3(0.0)), vec3(2.2));
   vec3 sunDir = length(uSkySunDir) > 0.001 ? normalize(uSkySunDir) : normalize(vec3(-0.4, 0.75, -0.35));
   vec3 col = skyExtColor(dir, zenithLin, horizonLin, nadirLin, sunDir, sunLin, clamp(uSkySunRgbMist.w, 0.0, 1.0), uCamPosTime.w);
-  fragColor = vec4(max(col, vec3(0.0)), 1.0);
+  fragColor = vec4(max(col, vec3(0.0)), 0.0);
 }`;
 
 const ENV_FACE_FS = `#version 300 es
@@ -2246,6 +3291,9 @@ uniform vec4 uPostAnalog;
 uniform float uSsaoMode;
 uniform int uTonemapMode;
 uniform mat4 uInvViewProj;
+uniform mat4 uWorldInvViewProj;
+uniform mat4 uPrevViewProj;
+uniform vec4 uMotionBlurParams;
 uniform vec3 uKeyDirView;
 uniform vec3 uCamForward;
 uniform vec4 uSunScreenPos;
@@ -2351,6 +3399,42 @@ void main() {
     );
     float lB = fastPerceptualLuma(rgbB, exposure);
     aaHdr = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+  }
+
+  if (uMotionBlurParams.x > 0.001 && uMotionBlurParams.w > 0.5) {
+    float dC = texture(uDepthTex, vUv).r;
+    bool isSky = dC >= 0.9995;
+    vec4 clipC = vec4(vUv * 2.0 - 1.0, (isSky ? 0.9995 : dC) * 2.0 - 1.0, 1.0);
+    vec4 wpC = uWorldInvViewProj * clipC;
+    wpC.xyz /= (abs(wpC.w) > 1e-5 ? wpC.w : 1.0);
+    vec4 prevClip = uPrevViewProj * vec4(wpC.xyz, 1.0);
+    vec2 vel = vec2(0.0);
+    if (prevClip.w > 1e-4) {
+      vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+      vel = (vUv - prevUv) * uMotionBlurParams.x;
+      if (isSky) vel *= clamp(uMotionBlurParams.z, 0.0, 1.0);
+    }
+    vec2 velPx = vel * uResolution;
+    float pxLen = length(velPx);
+    if (pxLen >= 0.5) {
+      float clampedPx = min(pxLen, max(uMotionBlurParams.y, 1.0));
+      vel *= (clampedPx / pxLen);
+      float zC = 1.0 / max(1.0 - dC, 1e-4);
+      vec3 acc = rgbM;
+      float wSum = 1.0;
+      for (int i = 0; i < 8; i++) {
+        float t = ((float(i) + 0.5) / 8.0) - 0.5;
+        vec2 suv = clamp(vUv + vel * t, vec2(0.0), vec2(1.0));
+        float dS = texture(uDepthTex, suv).r;
+        float zS = 1.0 / max(1.0 - dS, 1e-4);
+        float depthOk = isSky
+          ? ((dS >= 0.9995) ? 1.0 : 0.0)
+          : clamp(1.0 - abs(zS - zC) / max(zC * 0.25, 1.5), 0.0, 1.0);
+        acc += max(texture(uSceneTex, suv).rgb, vec3(0.0)) * depthOk;
+        wSum += depthOk;
+      }
+      aaHdr = acc / max(wSum, 1e-4);
+    }
   }
 
   if (uPostAnalog.y > 0.001) {
@@ -2984,23 +4068,45 @@ function queryLitUniforms(gl, prog) {
     uInstanceExt: gl.getUniformLocation(prog, 'uInstanceExt'),
     uInstanceCull: gl.getUniformLocation(prog, 'uInstanceCull'),
     uAlphaToCoverage: gl.getUniformLocation(prog, 'uAlphaToCoverage'),
+    uMatClearcoatSss: gl.getUniformLocation(prog, 'uMatClearcoatSss'),
+    uLightingQuality: gl.getUniformLocation(prog, 'uLightingQuality'),
+    uSsrMaskParams: gl.getUniformLocation(prog, 'uSsrMaskParams'),
+    uTerrainUvInvScales: gl.getUniformLocation(prog, 'uTerrainUvInvScales'),
+    uTerrainRoughness: gl.getUniformLocation(prog, 'uTerrainRoughness'),
+    uTerrainNormalScales: gl.getUniformLocation(prog, 'uTerrainNormalScales'),
+    uTerrainTriParams: gl.getUniformLocation(prog, 'uTerrainTriParams'),
+    uTerrainHeightContrast: gl.getUniformLocation(prog, 'uTerrainHeightContrast'),
+    uSpotPosRange: gl.getUniformLocation(prog, 'uSpotPosRange'),
+    uSpotDirInner: gl.getUniformLocation(prog, 'uSpotDirInner'),
+    uSpotColOuter: gl.getUniformLocation(prog, 'uSpotColOuter'),
+    uSpotShadowBias: gl.getUniformLocation(prog, 'uSpotShadowBias'),
+    uSpotShadowIdx: gl.getUniformLocation(prog, 'uSpotShadowIdx'),
+    uSpotShadowVp: gl.getUniformLocation(prog, 'uSpotShadowVp[0]'),
+    uSpotLightCount: gl.getUniformLocation(prog, 'uSpotLightCount'),
     camVersion: -1,
     customVersion: -1,
     envVersion: -1,
     lightVersion: -1,
     dynLightVersion: -1,
     shadowVersion: -1,
+    pathVersion: -1,
   };
   const smLoc = gl.getUniformLocation(prog, 'uShadowMap');
   const smFarLoc = gl.getUniformLocation(prog, 'uShadowMapFar');
   const wtLoc = gl.getUniformLocation(prog, 'uWorldTex');
   const envLoc = gl.getUniformLocation(prog, 'uEnvMap');
-  if (smLoc !== null || smFarLoc !== null || wtLoc !== null || envLoc !== null) {
+  const terrainAlbedoLoc = gl.getUniformLocation(prog, 'uTerrainAlbedoArray');
+  const terrainNormalLoc = gl.getUniformLocation(prog, 'uTerrainNormalArray');
+  const spotShadowLoc = gl.getUniformLocation(prog, 'uSpotShadowAtlas');
+  if (smLoc !== null || smFarLoc !== null || wtLoc !== null || envLoc !== null || terrainAlbedoLoc !== null || terrainNormalLoc !== null || spotShadowLoc !== null) {
     gl.useProgram(prog);
     if (smLoc !== null) gl.uniform1i(smLoc, 4);
     if (smFarLoc !== null) gl.uniform1i(smFarLoc, 8);
     if (wtLoc !== null) gl.uniform1i(wtLoc, 0);
     if (envLoc !== null) gl.uniform1i(envLoc, 5);
+    if (terrainAlbedoLoc !== null) gl.uniform1i(terrainAlbedoLoc, 10);
+    if (terrainNormalLoc !== null) gl.uniform1i(terrainNormalLoc, 11);
+    if (spotShadowLoc !== null) gl.uniform1i(spotShadowLoc, 12);
     gl.useProgram(null);
   }
   return pass;
@@ -3175,6 +4281,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uSsaoMode: gl.getUniformLocation(postProg, 'uSsaoMode'),
     uTonemapMode: gl.getUniformLocation(postProg, 'uTonemapMode'),
     uInvViewProj: gl.getUniformLocation(postProg, 'uInvViewProj'),
+    uWorldInvViewProj: gl.getUniformLocation(postProg, 'uWorldInvViewProj'),
+    uPrevViewProj: gl.getUniformLocation(postProg, 'uPrevViewProj'),
+    uMotionBlurParams: gl.getUniformLocation(postProg, 'uMotionBlurParams'),
     uKeyDirView: gl.getUniformLocation(postProg, 'uKeyDirView'),
     uCamForward: gl.getUniformLocation(postProg, 'uCamForward'),
     uSunScreenPos: gl.getUniformLocation(postProg, 'uSunScreenPos'),
@@ -3302,6 +4411,56 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.activeTexture(gl.TEXTURE0);
 
+  function createTerrainFallbackArray(rgba) {
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const bytes = new Uint8Array(16);
+    for (let l = 0; l < 4; l++) {
+      bytes[l * 4] = rgba[0];
+      bytes[l * 4 + 1] = rgba[1];
+      bytes[l * 4 + 2] = rgba[2];
+      bytes[l * 4 + 3] = rgba[3];
+    }
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    return tex;
+  }
+
+  const terrainFallbackAlbedo = createTerrainFallbackArray([255, 255, 255, 255]);
+  const terrainFallbackNormal = createTerrainFallbackArray([128, 128, 255, 255]);
+
+  const spotShadowFallbackTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE12);
+  gl.bindTexture(gl.TEXTURE_2D, spotShadowFallbackTex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 1, 1);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const spotFallbackFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, spotFallbackFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, spotShadowFallbackTex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.depthMask(true);
+  gl.clearDepth(1.0);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(spotFallbackFbo);
+  gl.activeTexture(gl.TEXTURE10);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainFallbackAlbedo);
+  gl.activeTexture(gl.TEXTURE11);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainFallbackNormal);
+  gl.activeTexture(gl.TEXTURE12);
+  gl.bindTexture(gl.TEXTURE_2D, spotShadowFallbackTex);
+  gl.activeTexture(gl.TEXTURE0);
+
   let shadowFarTex = null;
   let shadowFarFbo = null;
 
@@ -3358,6 +4517,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let envCubeBaked = false;
   let textureVersion = 0;
 
+  const anisoExt = gl.getExtension('EXT_texture_filter_anisotropic');
+  const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1) : 1;
   const maxRbSize = Math.min(
     gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 4096,
     gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096,
@@ -3382,6 +4543,30 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let ssaoTexA = null;
   let ssaoFboB = null;
   let ssaoTexB = null;
+  let sceneColorOnlyFbo = null;
+  let sceneHdrBFbo = null;
+  let sceneHdrBTex = null;
+  let spotShadowAtlasFbo = null;
+  let spotShadowAtlasTex = null;
+  let terrainAlbedoArray = null;
+  let terrainNormalArray = null;
+  let terrainBakeFbo = null;
+  let terrainSize = 0;
+  let terrainCacheKey = '';
+  let terrainAlbedoPacked = 0;
+  let terrainNormalPacked = 0;
+  let terrainArraysActive = false;
+  let decalVao = null;
+  let decalCubeVbo = null;
+  let decalCubeIbo = null;
+  let decalInstVbo = null;
+  let decalInstCapFloats = 0;
+  const pathAPrograms = [];
+  let terrainBakePass = null;
+  let contactShadowPass = null;
+  let volumetricConePass = null;
+  let ssrPass = null;
+  let decalPass = null;
 
   function createColorTarget(w, h, hdr = true) {
     const tex = gl.createTexture();
@@ -3476,6 +4661,12 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (sceneFbo) gl.deleteFramebuffer(sceneFbo);
     if (sceneColorTex) gl.deleteTexture(sceneColorTex);
     if (sceneDepthTex) gl.deleteTexture(sceneDepthTex);
+    if (sceneColorOnlyFbo) gl.deleteFramebuffer(sceneColorOnlyFbo);
+    if (sceneHdrBFbo) gl.deleteFramebuffer(sceneHdrBFbo);
+    if (sceneHdrBTex) gl.deleteTexture(sceneHdrBTex);
+    sceneColorOnlyFbo = null;
+    sceneHdrBFbo = null;
+    sceneHdrBTex = null;
     for (let m = 0; m < bloomMips.length; m++) {
       gl.deleteFramebuffer(bloomMips[m].fbo);
       gl.deleteTexture(bloomMips[m].tex);
@@ -3501,6 +4692,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, sceneDepthTex, 0);
     const sceneStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     let allComplete = sceneStatus === gl.FRAMEBUFFER_COMPLETE;
+    sceneColorOnlyFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneColorOnlyFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneColorTex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) allComplete = false;
     if (wantedSamples > 1) {
       if (!createMsaaTarget(w, h, wantedSamples)) {
         msaaSupportedMax = 1;
@@ -3540,6 +4735,417 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     stTex0 = null;
+  }
+
+  function bindPathAFallbacks() {
+    gl.activeTexture(gl.TEXTURE10);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainFallbackAlbedo);
+    gl.activeTexture(gl.TEXTURE11);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainFallbackNormal);
+    gl.activeTexture(gl.TEXTURE12);
+    gl.bindTexture(gl.TEXTURE_2D, spotShadowFallbackTex);
+    gl.activeTexture(gl.TEXTURE0);
+    terrainArraysActive = false;
+  }
+
+  function releaseTerrainResources() {
+    if (terrainAlbedoArray) gl.deleteTexture(terrainAlbedoArray);
+    if (terrainNormalArray) gl.deleteTexture(terrainNormalArray);
+    if (terrainBakeFbo) gl.deleteFramebuffer(terrainBakeFbo);
+    terrainAlbedoArray = null;
+    terrainNormalArray = null;
+    terrainBakeFbo = null;
+    terrainSize = 0;
+    terrainCacheKey = '';
+    terrainArraysActive = false;
+  }
+
+  function releaseSpotShadowResources() {
+    if (spotShadowAtlasFbo) gl.deleteFramebuffer(spotShadowAtlasFbo);
+    if (spotShadowAtlasTex) gl.deleteTexture(spotShadowAtlasTex);
+    spotShadowAtlasFbo = null;
+    spotShadowAtlasTex = null;
+  }
+
+  function releaseDecalResources() {
+    if (decalVao) gl.deleteVertexArray(decalVao);
+    if (decalCubeVbo) gl.deleteBuffer(decalCubeVbo);
+    if (decalCubeIbo) gl.deleteBuffer(decalCubeIbo);
+    if (decalInstVbo) gl.deleteBuffer(decalInstVbo);
+    decalVao = null;
+    decalCubeVbo = null;
+    decalCubeIbo = null;
+    decalInstVbo = null;
+    decalInstCapFloats = 0;
+    stVao = null;
+  }
+
+  function releasePathAResources() {
+    if (sceneHdrBFbo) gl.deleteFramebuffer(sceneHdrBFbo);
+    if (sceneHdrBTex) gl.deleteTexture(sceneHdrBTex);
+    if (sceneColorOnlyFbo) gl.deleteFramebuffer(sceneColorOnlyFbo);
+    sceneHdrBFbo = null;
+    sceneHdrBTex = null;
+    sceneColorOnlyFbo = null;
+    releaseTerrainResources();
+    releaseSpotShadowResources();
+    releaseDecalResources();
+  }
+
+  function getTerrainBakePass() {
+    if (!terrainBakePass) {
+      const prog = linkProgram(gl, FULLSCREEN_VS, TERRAIN_BAKE_FS, 'terrainBake');
+      pathAPrograms.push(prog);
+      terrainBakePass = {
+        prog,
+        uSrc: gl.getUniformLocation(prog, 'uSrc'),
+        uMode: gl.getUniformLocation(prog, 'uMode'),
+      };
+      gl.useProgram(prog);
+      if (terrainBakePass.uSrc !== null) gl.uniform1i(terrainBakePass.uSrc, 0);
+      gl.useProgram(null);
+      stProg = null;
+    }
+    return terrainBakePass;
+  }
+
+  function getContactShadowPass() {
+    if (!contactShadowPass) {
+      const prog = linkProgram(gl, FULLSCREEN_VS, CONTACT_SHADOW_FS, 'contactShadow');
+      pathAPrograms.push(prog);
+      contactShadowPass = {
+        prog,
+        uDepthTex: gl.getUniformLocation(prog, 'uDepthTex'),
+        uWorldViewProj: gl.getUniformLocation(prog, 'uWorldViewProj'),
+        uWorldInvViewProj: gl.getUniformLocation(prog, 'uWorldInvViewProj'),
+        uCamPos: gl.getUniformLocation(prog, 'uCamPos'),
+        uKeyDir: gl.getUniformLocation(prog, 'uKeyDir'),
+        uContactParams: gl.getUniformLocation(prog, 'uContactParams'),
+      };
+      gl.useProgram(prog);
+      if (contactShadowPass.uDepthTex !== null) gl.uniform1i(contactShadowPass.uDepthTex, 0);
+      gl.useProgram(null);
+      stProg = null;
+    }
+    return contactShadowPass;
+  }
+
+  function getVolumetricConePass() {
+    if (!volumetricConePass) {
+      const prog = linkProgram(gl, FULLSCREEN_VS, VOLUMETRIC_CONE_FS, 'volumetricCone');
+      pathAPrograms.push(prog);
+      volumetricConePass = {
+        prog,
+        uDepthTex: gl.getUniformLocation(prog, 'uDepthTex'),
+        uSpotShadowAtlas: gl.getUniformLocation(prog, 'uSpotShadowAtlas'),
+        uInvViewProj: gl.getUniformLocation(prog, 'uInvViewProj'),
+        uCamPos: gl.getUniformLocation(prog, 'uCamPos'),
+        uSpotPosRange: gl.getUniformLocation(prog, 'uSpotPosRange'),
+        uSpotDirInner: gl.getUniformLocation(prog, 'uSpotDirInner'),
+        uSpotColOuter: gl.getUniformLocation(prog, 'uSpotColOuter'),
+        uSpotVolParams: gl.getUniformLocation(prog, 'uSpotVolParams'),
+        uSpotShadowBias: gl.getUniformLocation(prog, 'uSpotShadowBias'),
+        uSpotShadowIdx: gl.getUniformLocation(prog, 'uSpotShadowIdx'),
+        uSpotShadowVp: gl.getUniformLocation(prog, 'uSpotShadowVp[0]'),
+        uSpotLightCount: gl.getUniformLocation(prog, 'uSpotLightCount'),
+      };
+      gl.useProgram(prog);
+      if (volumetricConePass.uDepthTex !== null) gl.uniform1i(volumetricConePass.uDepthTex, 0);
+      if (volumetricConePass.uSpotShadowAtlas !== null) gl.uniform1i(volumetricConePass.uSpotShadowAtlas, 12);
+      gl.useProgram(null);
+      stProg = null;
+    }
+    return volumetricConePass;
+  }
+
+  function getSsrPass() {
+    if (!ssrPass) {
+      const prog = linkProgram(gl, FULLSCREEN_VS, SSR_FS, 'ssr');
+      pathAPrograms.push(prog);
+      ssrPass = {
+        prog,
+        uSceneTex: gl.getUniformLocation(prog, 'uSceneTex'),
+        uDepthTex: gl.getUniformLocation(prog, 'uDepthTex'),
+        uEnvMap: gl.getUniformLocation(prog, 'uEnvMap'),
+        uWorldViewProj: gl.getUniformLocation(prog, 'uWorldViewProj'),
+        uWorldInvViewProj: gl.getUniformLocation(prog, 'uWorldInvViewProj'),
+        uCamPos: gl.getUniformLocation(prog, 'uCamPos'),
+        uEnvSpecStrength: gl.getUniformLocation(prog, 'uEnvSpecStrength'),
+        uSsrParamsA: gl.getUniformLocation(prog, 'uSsrParamsA'),
+        uSsrParamsB: gl.getUniformLocation(prog, 'uSsrParamsB'),
+      };
+      gl.useProgram(prog);
+      if (ssrPass.uSceneTex !== null) gl.uniform1i(ssrPass.uSceneTex, 0);
+      if (ssrPass.uDepthTex !== null) gl.uniform1i(ssrPass.uDepthTex, 1);
+      if (ssrPass.uEnvMap !== null) gl.uniform1i(ssrPass.uEnvMap, 5);
+      gl.useProgram(null);
+      stProg = null;
+    }
+    return ssrPass;
+  }
+
+  function getDecalPass() {
+    if (!decalPass) {
+      const prog = linkProgram(gl, DECAL_VS, DECAL_FS, 'decal');
+      pathAPrograms.push(prog);
+      decalPass = {
+        prog,
+        uWorldViewProj: gl.getUniformLocation(prog, 'uWorldViewProj'),
+        uWorldInvViewProj: gl.getUniformLocation(prog, 'uWorldInvViewProj'),
+        uDepthTex: gl.getUniformLocation(prog, 'uDepthTex'),
+        uDecalTex: gl.getUniformLocation(prog, 'uDecalTex'),
+        uShadowMap: gl.getUniformLocation(prog, 'uShadowMap'),
+        uShadowMapFar: gl.getUniformLocation(prog, 'uShadowMapFar'),
+        uLightViewProj: gl.getUniformLocation(prog, 'uLightViewProj'),
+        uFarLightViewProj: gl.getUniformLocation(prog, 'uFarLightViewProj'),
+        uShadowParams: gl.getUniformLocation(prog, 'uShadowParams'),
+        uShadowCascade: gl.getUniformLocation(prog, 'uShadowCascade'),
+        uCamPosTime: gl.getUniformLocation(prog, 'uCamPosTime'),
+        uKeyDirAmbient: gl.getUniformLocation(prog, 'uKeyDirAmbient'),
+        uKeyColor: gl.getUniformLocation(prog, 'uKeyColor'),
+        uSkyAmbientColor: gl.getUniformLocation(prog, 'uSkyAmbientColor'),
+        uGroundAmbientColor: gl.getUniformLocation(prog, 'uGroundAmbientColor'),
+        uFogColorDensity: gl.getUniformLocation(prog, 'uFogColorDensity'),
+        uFogHeightParams: gl.getUniformLocation(prog, 'uFogHeightParams'),
+        uFogHorizonColor: gl.getUniformLocation(prog, 'uFogHorizonColor'),
+        uDecalTexPremul: gl.getUniformLocation(prog, 'uDecalTexPremul'),
+        uDecalTexSrgb: gl.getUniformLocation(prog, 'uDecalTexSrgb'),
+        uDecalPassMode: gl.getUniformLocation(prog, 'uDecalPassMode'),
+      };
+      gl.useProgram(prog);
+      if (decalPass.uDepthTex !== null) gl.uniform1i(decalPass.uDepthTex, 0);
+      if (decalPass.uDecalTex !== null) gl.uniform1i(decalPass.uDecalTex, 1);
+      if (decalPass.uShadowMap !== null) gl.uniform1i(decalPass.uShadowMap, 4);
+      if (decalPass.uShadowMapFar !== null) gl.uniform1i(decalPass.uShadowMapFar, 8);
+      gl.useProgram(null);
+      stProg = null;
+    }
+    return decalPass;
+  }
+
+  function nextPow2(value) {
+    let p = 1;
+    while (p < value) p <<= 1;
+    return p;
+  }
+
+  function bindTerrainArrays() {
+    gl.activeTexture(gl.TEXTURE10);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainAlbedoArray || terrainFallbackAlbedo);
+    gl.activeTexture(gl.TEXTURE11);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainNormalArray || terrainFallbackNormal);
+    gl.activeTexture(gl.TEXTURE0);
+    terrainArraysActive = !!(terrainAlbedoArray && terrainNormalArray);
+  }
+
+  function selectTerrainSource(id, fallback) {
+    if (id > 0 && id < MAX_TEXTURES) {
+      const slot = textures[id];
+      if (slot && slot.glTex) return slot.glTex;
+    }
+    return fallback;
+  }
+
+  function ensureTerrainBake() {
+    if (terrainTriParams[3] <= 0.5) {
+      bindPathAFallbacks();
+      return;
+    }
+    let maxDim = 0;
+    let layerKey = `${terrainAlbedoPacked}:${terrainNormalPacked}`;
+    for (let i = 0; i < TERRAIN_ARRAY_LAYERS; i++) {
+      const aId = terrainAlbedoIds[i];
+      const nId = terrainNormalIds[i];
+      const aSlot = aId > 0 && aId < MAX_TEXTURES ? textures[aId] : null;
+      const nSlot = nId > 0 && nId < MAX_TEXTURES ? textures[nId] : null;
+      layerKey += `:${aId}.${aSlot ? aSlot.version || 0 : 0}:${nId}.${nSlot ? nSlot.version || 0 : 0}`;
+      if (aSlot && aSlot.width > 0 && aSlot.height > 0) maxDim = Math.max(maxDim, aSlot.width, aSlot.height);
+      if (nSlot && nSlot.width > 0 && nSlot.height > 0) maxDim = Math.max(maxDim, nSlot.width, nSlot.height);
+    }
+    const key = layerKey;
+    if (terrainAlbedoArray && terrainNormalArray && terrainBakeFbo && terrainCacheKey === key) {
+      bindTerrainArrays();
+      return;
+    }
+    const rawS = maxDim > 0 ? nextPow2(maxDim) : 512;
+    const S = Math.max(256, Math.min(1024, rawS));
+    if (!terrainAlbedoArray || !terrainNormalArray || terrainSize !== S) {
+      if (terrainAlbedoArray) gl.deleteTexture(terrainAlbedoArray);
+      if (terrainNormalArray) gl.deleteTexture(terrainNormalArray);
+      terrainAlbedoArray = null;
+      terrainNormalArray = null;
+      const levels = 1 + Math.floor(Math.log2(S));
+      const makeArray = () => {
+        const tex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, gl.RGBA8, S, S, TERRAIN_ARRAY_LAYERS);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, 0);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, levels - 1);
+        if (anisoExt && maxAniso > 1) gl.texParameterf(gl.TEXTURE_2D_ARRAY, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+        return tex;
+      };
+      terrainAlbedoArray = makeArray();
+      terrainNormalArray = makeArray();
+      terrainSize = S;
+      terrainCacheKey = '';
+    }
+    if (!terrainBakeFbo) terrainBakeFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, terrainBakeFbo);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    const bake = getTerrainBakePass();
+    setDepthTest(false);
+    setDepthWrite(false);
+    setBlend(false);
+    setCull(false);
+    setVao(emptyVao);
+    setProg(bake.prog);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, terrainBakeFbo);
+    gl.viewport(0, 0, S, S);
+    for (let layer = 0; layer < TERRAIN_ARRAY_LAYERS; layer++) {
+      const albedoSrc = selectTerrainSource(terrainAlbedoIds[layer], fallbacks.whiteSrgb);
+      const normalSrc = selectTerrainSource(terrainNormalIds[layer], fallbacks.flatNormal);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, terrainAlbedoArray, 0, layer);
+      setTex0(albedoSrc);
+      if (bake.uMode !== null) gl.uniform1f(bake.uMode, 0.0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, terrainNormalArray, 0, layer);
+      setTex0(normalSrc);
+      if (bake.uMode !== null) gl.uniform1f(bake.uMode, 1.0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainAlbedoArray);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainNormalArray);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    terrainCacheKey = key;
+    bindTerrainArrays();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    stTex0 = null;
+  }
+
+  function ensureSpotShadowAtlas() {
+    if (spotShadowAtlasFbo && spotShadowAtlasTex) return;
+    spotShadowAtlasTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE12);
+    gl.bindTexture(gl.TEXTURE_2D, spotShadowAtlasTex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+    spotShadowAtlasFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, spotShadowAtlasFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, spotShadowAtlasTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  function updateSpotShadowIdxUniform() {
+    for (let t = 0; t < MAX_SPOT_SHADOWS; t++) {
+      spotShadowIdxUniform[t] = spotShadowActive[t] && spotShadowSpotIndex[t] >= 0 ? spotShadowSpotIndex[t] : -1;
+    }
+  }
+
+  function syncPathUniforms(pass) {
+    if (pass.pathVersion === pathStateVersion) return;
+    pass.pathVersion = pathStateVersion;
+    updateSpotShadowIdxUniform();
+    if (pass.uLightingQuality !== null) gl.uniform4fv(pass.uLightingQuality, lightingQuality);
+    if (pass.uSsrMaskParams !== null) gl.uniform2f(pass.uSsrMaskParams, ssrMaskActive ? 1.0 : 0.0, ssrMaskParams[1]);
+    if (pass.uTerrainUvInvScales !== null) gl.uniform4fv(pass.uTerrainUvInvScales, terrainUvInvScales);
+    if (pass.uTerrainRoughness !== null) gl.uniform4fv(pass.uTerrainRoughness, terrainRoughnessParams);
+    if (pass.uTerrainNormalScales !== null) gl.uniform4fv(pass.uTerrainNormalScales, terrainNormalScales);
+    if (pass.uTerrainTriParams !== null) gl.uniform4fv(pass.uTerrainTriParams, terrainTriParams);
+    if (pass.uTerrainHeightContrast !== null) gl.uniform1f(pass.uTerrainHeightContrast, terrainHeightContrast);
+    if (pass.uSpotPosRange !== null) gl.uniform4fv(pass.uSpotPosRange, spotPosRange);
+    if (pass.uSpotDirInner !== null) gl.uniform4fv(pass.uSpotDirInner, spotDirInner);
+    if (pass.uSpotColOuter !== null) gl.uniform4fv(pass.uSpotColOuter, spotColOuter);
+    if (pass.uSpotShadowBias !== null) gl.uniform4fv(pass.uSpotShadowBias, spotShadowBias);
+    if (pass.uSpotShadowIdx !== null) gl.uniform4iv(pass.uSpotShadowIdx, spotShadowIdxUniform);
+    if (pass.uSpotShadowVp !== null) gl.uniformMatrix4fv(pass.uSpotShadowVp, false, spotShadowVp);
+    if (pass.uSpotLightCount !== null) gl.uniform1i(pass.uSpotLightCount, spotLightCount);
+  }
+
+  function setSsrMaskForDraw(pass, opaque) {
+    if (!pass || pass.uSsrMaskParams === null || pass.uSsrMaskParams === undefined) return;
+    gl.uniform2f(pass.uSsrMaskParams, ssrMaskActive && opaque ? 1.0 : 0.0, ssrMaskParams[1]);
+  }
+
+  function ensureSceneHdrB() {
+    if (sceneHdrBFbo && sceneHdrBTex) return true;
+    if (rtWidth <= 0 || rtHeight <= 0) return false;
+    sceneHdrBTex = createColorTarget(rtWidth, rtHeight, true);
+    stTex0 = null;
+    sceneHdrBFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrBFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneHdrBTex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteFramebuffer(sceneHdrBFbo);
+      gl.deleteTexture(sceneHdrBTex);
+      sceneHdrBFbo = null;
+      sceneHdrBTex = null;
+      return false;
+    }
+    return true;
+  }
+
+  function ensureDecalResources() {
+    if (decalVao) return;
+    const cube = new Float32Array([
+      -0.5, -0.5, -0.5,
+       0.5, -0.5, -0.5,
+       0.5,  0.5, -0.5,
+      -0.5,  0.5, -0.5,
+      -0.5, -0.5,  0.5,
+       0.5, -0.5,  0.5,
+       0.5,  0.5,  0.5,
+      -0.5,  0.5,  0.5,
+    ]);
+    const indices = new Uint16Array([
+      1, 2, 6, 1, 6, 5,
+      0, 4, 7, 0, 7, 3,
+      3, 7, 6, 3, 6, 2,
+      0, 1, 5, 0, 5, 4,
+      4, 5, 6, 4, 6, 7,
+      0, 3, 2, 0, 2, 1,
+    ]);
+    decalCubeVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, decalCubeVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, cube, gl.STATIC_DRAW);
+    decalInstVbo = gl.createBuffer();
+    decalInstCapFloats = MAX_DECALS * DECAL_STRIDE;
+    gl.bindBuffer(gl.ARRAY_BUFFER, decalInstVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, decalInstCapFloats * 4, gl.DYNAMIC_DRAW);
+    decalVao = gl.createVertexArray();
+    setVao(decalVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, decalCubeVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    decalCubeIbo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, decalCubeIbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, decalInstVbo);
+    for (let loc = 1; loc <= 10; loc++) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 160, (loc - 1) * 16);
+      gl.vertexAttribDivisor(loc, 1);
+    }
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    stVao = null;
   }
 
   const instanceVbo = gl.createBuffer();
@@ -3707,6 +5313,35 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let dynLightCount = 0;
   let dynLightVersion = 0;
 
+  const lightingQuality = new Float32Array([0.0, 0.35, 0.0, 1.0]);
+  const ssrParams = new Float32Array(8);
+  const ssrMaskParams = new Float32Array([0.0, 0.45]);
+  let ssrMaskActive = false;
+  const contactParams = new Float32Array([0.0, 0.32, 0.08, 45.0]);
+  const motionBlurParams = new Float32Array([0.0, 20.0, 0.15, 0.0]);
+  let motionBlurReset = false;
+  const prevWorldCamVp = new Float32Array(16);
+  let hasPrevWorldCam = false;
+  const spotPosRange = new Float32Array(MAX_SPOT_LIGHTS * 4);
+  const spotDirInner = new Float32Array(MAX_SPOT_LIGHTS * 4);
+  const spotColOuter = new Float32Array(MAX_SPOT_LIGHTS * 4);
+  const spotVolParams = new Float32Array(MAX_SPOT_LIGHTS * 4);
+  let spotLightCount = 0;
+  let spotVolumetricAny = false;
+  const spotShadowVp = new Float32Array(MAX_SPOT_SHADOWS * 16);
+  const spotShadowBias = new Float32Array([0.0018, 0.0018, 0.0018, 0.0018]);
+  const spotShadowActive = [false, false, false, false];
+  const spotShadowSpotIndex = [-1, -1, -1, -1];
+  const spotShadowIdxUniform = new Int32Array([-1, -1, -1, -1]);
+  const terrainAlbedoIds = [0, 0, 0, 0];
+  const terrainNormalIds = [0, 0, 0, 0];
+  const terrainUvInvScales = new Float32Array([0.25, 1 / 6, 0.125, 0.2]);
+  const terrainRoughnessParams = new Float32Array([0.55, 0.85, 0.88, 0.90]);
+  const terrainNormalScales = new Float32Array([0.9, 0.9, 1.2, 0.7]);
+  const terrainTriParams = new Float32Array([0.78, 0.55, 4.0, 0.0]);
+  let terrainHeightContrast = 0.0;
+  let pathStateVersion = 0;
+
   const outlineParams = new Float32Array([0.0, 0.25, 0.0, 0.0]);
   const outlineColor = new Float32Array([0.06, 0.05, 0.07]);
 
@@ -3744,6 +5379,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let stBlendMode = 0;
   let stCull = true;
   let stAlphaToCoverage = false;
+  let curColorMaskBits = 15;
+  let curBlendEquation = gl.FUNC_ADD;
   let stProg = null;
   let stVao = null;
   let stTex0 = fallbackTex;
@@ -3782,7 +5419,25 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       else if (resolved === 3) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       else if (resolved === 4) gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       else if (resolved === 5) gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+      else if (resolved === 6) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      else if (resolved === 7) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+      else if (resolved === 8) gl.blendFunc(gl.ONE, gl.ONE);
       else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
+  }
+
+  function setColorMask(r, g, b, a) {
+    const bits = (r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0);
+    if (curColorMaskBits !== bits) {
+      curColorMaskBits = bits;
+      gl.colorMask(r, g, b, a);
+    }
+  }
+
+  function setBlendEquation(eq) {
+    if (curBlendEquation !== eq) {
+      curBlendEquation = eq;
+      gl.blendEquation(eq);
     }
   }
 
@@ -4023,7 +5678,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     const noDepthWrite = (flags & 32) !== 0;
     setDepthTest(depthTest);
     setDepthWrite(depthTest && !blend && !noDepthWrite);
-    setBlend(blend, additive);
+    setBlend(blend, additive ? 7 : 6);
     setCull(cull);
   }
 
@@ -4035,7 +5690,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     const noDepthWrite = (flags & 32) !== 0;
     setDepthTest(depthTest);
     setDepthWrite(depthTest && !blend && !noDepthWrite);
-    setBlend(blend, additive);
+    setBlend(blend, additive ? 7 : 6);
     setCull(cull);
   }
 
@@ -4130,6 +5785,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (pass.uWorldMetallic !== null) gl.uniform1f(pass.uWorldMetallic, metallic);
     if (pass.uMaterialId !== null) gl.uniform1i(pass.uMaterialId, materialId);
     if (pass.uMaterialFlags !== null) gl.uniform1i(pass.uMaterialFlags, materialFlags);
+    if (pass.uMatClearcoatSss !== null) gl.uniform4f(pass.uMatClearcoatSss, 0.0, 0.0, 0.0, 0.0);
   }
 
   function syncLitUniforms(pass) {
@@ -4180,6 +5836,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       if (pass.uShadowCascade) gl.uniform4fv(pass.uShadowCascade, shadowCascadeParams);
     }
     if (pass.uWindParams) gl.uniform4fv(pass.uWindParams, windParams);
+    syncPathUniforms(pass);
   }
 
   function syncShadowUniforms(pass) {
@@ -4223,6 +5880,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (pass.uAlphaToCoverage !== undefined && pass.uAlphaToCoverage !== null) {
       gl.uniform1f(pass.uAlphaToCoverage, a2c ? 1.0 : 0.0);
     }
+    if (pass.uMatClearcoatSss !== undefined && pass.uMatClearcoatSss !== null) {
+      const cc = Math.min(1, Math.max(0, Number.isFinite(mat.clearcoat) ? mat.clearcoat : 0));
+      const ccr = Math.min(1, Math.max(0, Number.isFinite(mat.clearcoat_roughness) ? mat.clearcoat_roughness : 0));
+      const sss = Math.min(2, Math.max(0, Number.isFinite(mat.subsurface) ? mat.subsurface : 0));
+      gl.uniform4f(pass.uMatClearcoatSss, cc, ccr, sss, 0.0);
+    }
+    setSsrMaskForDraw(pass, mat.alphaMode !== 'BLEND');
     setAlphaToCoverage(a2c);
   }
 
@@ -4427,6 +6091,194 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     }
   }
 
+  function bindSpotShadowAtlasUnit() {
+    let anyActive = false;
+    for (let t = 0; t < MAX_SPOT_SHADOWS; t++) {
+      if (spotShadowActive[t]) anyActive = true;
+    }
+    gl.activeTexture(gl.TEXTURE12);
+    gl.bindTexture(gl.TEXTURE_2D, anyActive && spotShadowAtlasTex ? spotShadowAtlasTex : spotShadowFallbackTex);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  function runContactShadows() {
+    if (contactParams[0] <= 0.001 || !hasWorldCam || !sceneColorOnlyFbo || !sceneDepthTex) return;
+    const pass = getContactShadowPass();
+    setDepthTest(false);
+    setDepthWrite(false);
+    setBlend(true, 2);
+    setCull(false);
+    setVao(emptyVao);
+    setProg(pass.prog);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneColorOnlyFbo);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    setTexUnit(0, sceneDepthTex);
+    const kd = normalize3([camKeyDirAmbient[0], camKeyDirAmbient[1], camKeyDirAmbient[2]], [-0.48, 0.78, -0.38]);
+    gl.uniformMatrix4fv(pass.uWorldViewProj, false, worldCamViewProj);
+    gl.uniformMatrix4fv(pass.uWorldInvViewProj, false, worldCamInvViewProj);
+    gl.uniform3fv(pass.uCamPos, worldCamPos);
+    gl.uniform3f(pass.uKeyDir, kd[0], kd[1], kd[2]);
+    gl.uniform4fv(pass.uContactParams, contactParams);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function runVolumetricCones() {
+    if (!spotVolumetricAny || spotLightCount <= 0 || !hasWorldCam || !sceneColorOnlyFbo || !sceneDepthTex) return;
+    const pass = getVolumetricConePass();
+    setDepthTest(false);
+    setDepthWrite(false);
+    setBlend(true, 5);
+    setCull(false);
+    setVao(emptyVao);
+    setProg(pass.prog);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneColorOnlyFbo);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    setTexUnit(0, sceneDepthTex);
+    bindSpotShadowAtlasUnit();
+    gl.uniformMatrix4fv(pass.uInvViewProj, false, worldCamInvViewProj);
+    gl.uniform3fv(pass.uCamPos, worldCamPos);
+    updateSpotShadowIdxUniform();
+    if (pass.uSpotPosRange !== null) gl.uniform4fv(pass.uSpotPosRange, spotPosRange);
+    if (pass.uSpotDirInner !== null) gl.uniform4fv(pass.uSpotDirInner, spotDirInner);
+    if (pass.uSpotColOuter !== null) gl.uniform4fv(pass.uSpotColOuter, spotColOuter);
+    if (pass.uSpotVolParams !== null) gl.uniform4fv(pass.uSpotVolParams, spotVolParams);
+    if (pass.uSpotShadowBias !== null) gl.uniform4fv(pass.uSpotShadowBias, spotShadowBias);
+    if (pass.uSpotShadowIdx !== null) gl.uniform4iv(pass.uSpotShadowIdx, spotShadowIdxUniform);
+    if (pass.uSpotShadowVp !== null) gl.uniformMatrix4fv(pass.uSpotShadowVp, false, spotShadowVp);
+    if (pass.uSpotLightCount !== null) gl.uniform1i(pass.uSpotLightCount, spotLightCount);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function runSsrPass() {
+    if (ssrParams[0] <= 0.001 || !hasWorldCam || !sceneFbo || !sceneDepthTex) return false;
+    if (!ensureSceneHdrB()) return false;
+    const pass = getSsrPass();
+    setDepthTest(false);
+    setDepthWrite(false);
+    setBlend(false);
+    setCull(false);
+    setVao(emptyVao);
+    setProg(pass.prog);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneHdrBFbo);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    setTexUnit(0, sceneColorTex);
+    setTexUnit(1, sceneDepthTex);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, envPrefilterCube);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniformMatrix4fv(pass.uWorldViewProj, false, worldCamViewProj);
+    gl.uniformMatrix4fv(pass.uWorldInvViewProj, false, worldCamInvViewProj);
+    gl.uniform3fv(pass.uCamPos, worldCamPos);
+    if (pass.uEnvSpecStrength !== null) gl.uniform1f(pass.uEnvSpecStrength, envSpecStrength);
+    if (pass.uSsrParamsA !== null) gl.uniform4f(pass.uSsrParamsA, ssrParams[0], ssrParams[1], ssrParams[2], ssrParams[3]);
+    if (pass.uSsrParamsB !== null) gl.uniform4f(pass.uSsrParamsB, ssrParams[4], ssrParams[5], ssrParams[6], 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    setTexUnit(1, null);
+    return true;
+  }
+
+  function drawDecals(data, count, off) {
+    if (inShadowPass || !usingSceneFbo || !sceneFbo || !sceneColorOnlyFbo || !sceneDepthTex) return;
+    if (count <= 0 || off + count * DECAL_STRIDE > data.length) return;
+    if (msaaDirty) resolveMsaaScene();
+    ensureDecalResources();
+    const pass = getDecalPass();
+    const prevDepthTest = stDepthTest;
+    const prevDepthWrite = stDepthWrite;
+    const prevBlend = stBlend;
+    const prevBlendMode = stBlendMode;
+    const prevCull = stCull;
+    const prevMaskBits = curColorMaskBits;
+    const ssrEnabled = ssrParams[0] > 0.001;
+    setDepthTest(false);
+    setDepthWrite(false);
+    setCull(true);
+    gl.cullFace(gl.FRONT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneColorOnlyFbo);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+    setTexUnit(0, sceneDepthTex);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, shadowCascadeParams[2] > 0.5 && shadowFarTex ? shadowFarTex : shadowFarDummyTex);
+    gl.activeTexture(gl.TEXTURE0);
+    setVao(decalVao);
+    setProg(pass.prog);
+    const worldVp = hasWorldCam ? worldCamViewProj : camViewProj;
+    const worldInv = hasWorldCam ? worldCamInvViewProj : camInvViewProj;
+    if (pass.uWorldViewProj !== null) gl.uniformMatrix4fv(pass.uWorldViewProj, false, worldVp);
+    if (pass.uWorldInvViewProj !== null) gl.uniformMatrix4fv(pass.uWorldInvViewProj, false, worldInv);
+    if (pass.uLightViewProj !== null) gl.uniformMatrix4fv(pass.uLightViewProj, false, lightViewProj);
+    if (pass.uFarLightViewProj !== null) gl.uniformMatrix4fv(pass.uFarLightViewProj, false, farLightViewProj);
+    if (pass.uShadowParams !== null) gl.uniform4fv(pass.uShadowParams, shadowParams);
+    if (pass.uShadowCascade !== null) gl.uniform4fv(pass.uShadowCascade, shadowCascadeParams);
+    if (pass.uCamPosTime !== null) gl.uniform4fv(pass.uCamPosTime, camPosTime);
+    if (pass.uKeyDirAmbient !== null) gl.uniform4fv(pass.uKeyDirAmbient, camKeyDirAmbient);
+    if (pass.uKeyColor !== null) gl.uniform3fv(pass.uKeyColor, envKeyColor);
+    if (pass.uSkyAmbientColor !== null) gl.uniform3fv(pass.uSkyAmbientColor, envSkyAmbient);
+    if (pass.uGroundAmbientColor !== null) gl.uniform3fv(pass.uGroundAmbientColor, envGroundAmbient);
+    if (pass.uFogColorDensity !== null) gl.uniform4fv(pass.uFogColorDensity, envFogColorDensity);
+    if (pass.uFogHeightParams !== null) gl.uniform4fv(pass.uFogHeightParams, fogHeightParams);
+    if (pass.uFogHorizonColor !== null) gl.uniform3fv(pass.uFogHorizonColor, fogHorizonColor);
+    let runStart = 0;
+    while (runStart < count) {
+      const base0 = off + runStart * DECAL_STRIDE;
+      const texId = Math.round(data[base0 + 36]);
+      const flags0 = Math.round(data[base0 + 39]);
+      const kind = (flags0 & DECAL_FLAG_MULTIPLY) !== 0 ? 1 : ((flags0 & DECAL_FLAG_EMISSIVE) !== 0 ? 2 : 0);
+      let runEnd = runStart + 1;
+      let hasWet = (flags0 & DECAL_FLAG_WRITE_WETNESS) !== 0;
+      while (runEnd < count) {
+        const base = off + runEnd * DECAL_STRIDE;
+        const nTex = Math.round(data[base + 36]);
+        const nFlags = Math.round(data[base + 39]);
+        const nKind = (nFlags & DECAL_FLAG_MULTIPLY) !== 0 ? 1 : ((nFlags & DECAL_FLAG_EMISSIVE) !== 0 ? 2 : 0);
+        if (nTex !== texId || nKind !== kind) break;
+        if ((nFlags & DECAL_FLAG_WRITE_WETNESS) !== 0) hasWet = true;
+        runEnd++;
+      }
+      const runLen = runEnd - runStart;
+      const needed = runLen * DECAL_STRIDE;
+      gl.bindBuffer(gl.ARRAY_BUFFER, decalInstVbo);
+      if (needed > decalInstCapFloats) {
+        decalInstCapFloats = Math.max(needed, decalInstCapFloats * 2);
+        gl.bufferData(gl.ARRAY_BUFFER, decalInstCapFloats * 4, gl.DYNAMIC_DRAW);
+      }
+      const runOff = off + runStart * DECAL_STRIDE;
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(runOff, runOff + needed));
+      const slot = texId >= 0 && texId < MAX_TEXTURES ? textures[texId] : null;
+      const decalTex = slot && slot.glTex ? slot.glTex : fallbacks.whiteSrgb;
+      setTexUnit(1, decalTex);
+      if (pass.uDecalTexPremul !== null) gl.uniform1f(pass.uDecalTexPremul, slot && slot.premultiplied ? 1.0 : 0.0);
+      if (pass.uDecalTexSrgb !== null) gl.uniform1f(pass.uDecalTexSrgb, slot ? (slot.srgb ? 1.0 : 0.0) : 1.0);
+      setColorMask(true, true, true, false);
+      setBlendEquation(gl.FUNC_ADD);
+      const blendMode = kind === 1 ? 2 : (kind === 2 ? 7 : 6);
+      setBlend(true, blendMode);
+      if (pass.uDecalPassMode !== null) gl.uniform1f(pass.uDecalPassMode, 0.0);
+      gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, runLen);
+      if (hasWet && ssrEnabled) {
+        setColorMask(false, false, false, true);
+        setBlendEquation(gl.MAX);
+        setBlend(true, 8);
+        if (pass.uDecalPassMode !== null) gl.uniform1f(pass.uDecalPassMode, 1.0);
+        gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, runLen);
+      }
+      runStart = runEnd;
+    }
+    setTexUnit(1, null);
+    setColorMask(!!(prevMaskBits & 1), !!(prevMaskBits & 2), !!(prevMaskBits & 4), !!(prevMaskBits & 8));
+    setBlendEquation(gl.FUNC_ADD);
+    gl.cullFace(gl.BACK);
+    setCull(prevCull);
+    setDepthTest(prevDepthTest);
+    setDepthWrite(prevDepthWrite);
+    if (prevBlend) setBlend(true, prevBlendMode >= 0 ? prevBlendMode : 0);
+    else setBlend(false);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+    gl.viewport(0, 0, rtWidth, rtHeight);
+  }
+
   function runPostProcess(threshold, bloomStrength, vignette, exposure) {
     if (!usingSceneFbo || !sceneFbo) return;
     resolveMsaaScene();
@@ -4437,17 +6289,32 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     setCull(false);
     setVao(emptyVao);
 
+    if (contactParams[0] > 0.001 && hasWorldCam && sceneColorOnlyFbo && sceneDepthTex) {
+      runContactShadows();
+    }
+    if (spotVolumetricAny && spotLightCount > 0 && hasWorldCam && sceneColorOnlyFbo && sceneDepthTex) {
+      runVolumetricCones();
+    }
     const ssaoEnabled = ssaoParams[0] > 0.001 && hasWorldCam && ssaoFboA && ssaoFboB;
     if (ssaoEnabled && !ssaoCapturedBeforeClear) {
       runSsaoPass();
     }
+    let hdrSrcTex = sceneColorTex;
+    if (ssrParams[0] > 0.001 && hasWorldCam && runSsrPass()) {
+      hdrSrcTex = sceneHdrBTex;
+    }
+    setDepthTest(false);
+    setDepthWrite(false);
+    setBlend(false);
+    setCull(false);
+    setVao(emptyVao);
 
     let bloomTex = fallbacks.blackSrgb;
     if (bloomStrength > 0.001 && bloomMips.length === BLOOM_MIPS) {
       setProg(bloomDown.prog);
       for (let m = 0; m < BLOOM_MIPS; m++) {
         const dst = bloomMips[m];
-        const srcTex = m === 0 ? sceneColorTex : bloomMips[m - 1].tex;
+        const srcTex = m === 0 ? hdrSrcTex : bloomMips[m - 1].tex;
         const srcW = m === 0 ? rtWidth : bloomMips[m - 1].w;
         const srcH = m === 0 ? rtHeight : bloomMips[m - 1].h;
         gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
@@ -4478,7 +6345,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
     setProg(postPass.prog);
-    setTexUnit(0, sceneColorTex);
+    setTexUnit(0, hdrSrcTex);
     setTexUnit(1, bloomTex);
     setTexUnit(2, sceneDepthTex);
     setTexUnit(3, ssaoEnabled ? ssaoTexA : fallbacks.whiteLinear);
@@ -4504,11 +6371,20 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       gl.uniform1i(postPass.uTonemapMode, tonemapMode);
     }
     if (postPass.uInvViewProj) gl.uniformMatrix4fv(postPass.uInvViewProj, false, camInvViewProj);
+    const worldVp = hasWorldCam ? worldCamViewProj : camViewProj;
+    const worldInv = hasWorldCam ? worldCamInvViewProj : camInvViewProj;
+    if (!hasPrevWorldCam || motionBlurReset) prevWorldCamVp.set(worldVp);
+    const mbHasPrev = motionBlurParams[0] > 0.001 && hasPrevWorldCam && !motionBlurReset ? 1.0 : 0.0;
+    if (postPass.uWorldInvViewProj) gl.uniformMatrix4fv(postPass.uWorldInvViewProj, false, worldInv);
+    if (postPass.uPrevViewProj) gl.uniformMatrix4fv(postPass.uPrevViewProj, false, prevWorldCamVp);
+    if (postPass.uMotionBlurParams) gl.uniform4f(postPass.uMotionBlurParams, motionBlurParams[0], motionBlurParams[1], motionBlurParams[2], mbHasPrev);
     if (postPass.uKeyDirView) gl.uniform3fv(postPass.uKeyDirView, keyDirView);
     if (postPass.uCamForward) gl.uniform3fv(postPass.uCamForward, camForward);
     if (postPass.uSunScreenPos) gl.uniform4fv(postPass.uSunScreenPos, sunScreenPos);
     if (postPass.uCustomParams) gl.uniform4fv(postPass.uCustomParams, customParams);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    prevWorldCamVp.set(worldVp);
+    hasPrevWorldCam = true;
     setTexUnit(1, null);
     setTexUnit(2, null);
     setTexUnit(3, null);
@@ -4603,17 +6479,24 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   function setTextureImage(texId, bitmap, format = 2, options = {}) {
     if (texId < 0 || texId >= MAX_TEXTURES || !bitmap) return;
     const premul = format !== 3 && !(options && (options.premultiplyAlpha === false || options.normal === true));
+    const texSrgb = options && options.srgb === true;
+    const texW = bitmap.width || 0;
+    const texH = bitmap.height || 0;
     let slot = textures[texId];
     if (!slot) {
       const glTex = gl.createTexture();
-      slot = { glTex, format, premultiplied: premul };
+      slot = { glTex, format, premultiplied: premul, width: texW, height: texH, srgb: texSrgb };
       textures[texId] = slot;
     } else {
       slot.format = format;
       slot.premultiplied = premul;
+      slot.width = texW;
+      slot.height = texH;
+      slot.srgb = texSrgb;
     }
     setTex0(slot.glTex);
     textureVersion++;
+    slot.version = textureVersion;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -5030,8 +6913,154 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     setTexUnit(1, null);
   }
 
+  function decodeLightingQuality(data, off) {
+    if (off < 0 || off + 4 > data.length) return;
+    const num = (v, fb, lo, hi) => {
+      if (!Number.isFinite(v)) return fb;
+      return Math.min(hi, Math.max(lo, v));
+    };
+    lightingQuality[0] = num(data[off], 0.0, 0.0, 2.0);
+    lightingQuality[1] = num(data[off + 1], 0.35, 0.0, 1.0);
+    lightingQuality[2] = num(data[off + 2], 0.0, 0.0, 1.0);
+    lightingQuality[3] = num(data[off + 3], 1.0, 0.0, 4.0);
+    pathStateVersion++;
+  }
+
+  function decodeTerrainSplat(data, albedoPacked, normalPacked, off) {
+    if (off < 0 || off + 16 > data.length) return;
+    terrainAlbedoPacked = albedoPacked >>> 0;
+    terrainNormalPacked = normalPacked >>> 0;
+    for (let i = 0; i < TERRAIN_ARRAY_LAYERS; i++) {
+      terrainAlbedoIds[i] = (terrainAlbedoPacked >>> (i * 8)) & 0xFF;
+      terrainNormalIds[i] = (terrainNormalPacked >>> (i * 8)) & 0xFF;
+    }
+    const clampNum = (v, fb, lo, hi) => {
+      if (!Number.isFinite(v)) return fb;
+      return Math.min(hi, Math.max(lo, v));
+    };
+    for (let i = 0; i < TERRAIN_ARRAY_LAYERS; i++) {
+      const uvScale = clampNum(data[off + i], 4.0, 0.001, 256.0);
+      terrainUvInvScales[i] = 1.0 / uvScale;
+      terrainRoughnessParams[i] = clampNum(data[off + 4 + i], 0.85, 0.08, 1.0);
+      terrainNormalScales[i] = clampNum(data[off + 8 + i], 0.9, 0.0, 4.0);
+    }
+    const nyStart = clampNum(data[off + 12], 0.78, 0.01, 1.0);
+    const nyFullRaw = clampNum(data[off + 13], 0.55, 0.0, 1.0);
+    terrainTriParams[0] = nyStart;
+    terrainTriParams[1] = Math.min(nyFullRaw, nyStart - 0.01);
+    terrainTriParams[2] = clampNum(data[off + 14], 4.0, 1.0, 16.0);
+    terrainTriParams[3] = 1.0;
+    terrainHeightContrast = clampNum(data[off + 15], 0.0, 0.0, 1.0);
+    pathStateVersion++;
+  }
+
+  function decodeSpotLights(data, count, off) {
+    const c = Math.min(MAX_SPOT_LIGHTS, Math.max(0, count | 0));
+    if (off < 0 || off + c * SPOT_LIGHT_STRIDE > data.length) return;
+    spotLightCount = c;
+    spotVolumetricAny = false;
+    spotShadowSpotIndex.fill(-1);
+    let tile = 0;
+    for (let i = 0; i < c; i++) {
+      const s = off + i * SPOT_LIGHT_STRIDE;
+      const d = i * 4;
+      const range = Math.min(1.0e5, Math.max(0.01, Number.isFinite(data[s + 3]) ? data[s + 3] : 12.0));
+      let dx = data[s + 4];
+      let dy = data[s + 5];
+      let dz = data[s + 6];
+      if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+        dx = 0.0; dy = -1.0; dz = 0.0;
+      }
+      const dl = Math.hypot(dx, dy, dz);
+      if (dl > 1e-6) {
+        dx /= dl; dy /= dl; dz /= dl;
+      } else {
+        dx = 0.0; dy = -1.0; dz = 0.0;
+      }
+      const intensity = Math.min(1.0e5, Math.max(0.0, Number.isFinite(data[s + 7]) ? data[s + 7] : 0.0));
+      const cr = Math.min(1.0, Math.max(0.0, Number.isFinite(data[s + 8]) ? data[s + 8] : 1.0));
+      const cg = Math.min(1.0, Math.max(0.0, Number.isFinite(data[s + 9]) ? data[s + 9] : 1.0));
+      const cb = Math.min(1.0, Math.max(0.0, Number.isFinite(data[s + 10]) ? data[s + 10] : 1.0));
+      const outer = Math.min(0.995, Math.max(0.05, Number.isFinite(data[s + 12]) ? data[s + 12] : 0.7660));
+      const inner = Math.min(0.9999, Math.max(outer, Number.isFinite(data[s + 11]) ? data[s + 11] : 0.9063));
+      const volDensity = Math.min(4.0, Math.max(0.0, Number.isFinite(data[s + 13]) ? data[s + 13] : 0.18));
+      const volAniso = Math.min(0.85, Math.max(-0.85, Number.isFinite(data[s + 14]) ? data[s + 14] : 0.65));
+      const flags = (Number.isFinite(data[s + 15]) ? Math.round(data[s + 15]) : 0) & 3;
+      spotPosRange[d] = Number.isFinite(data[s]) ? data[s] : 0.0;
+      spotPosRange[d + 1] = Number.isFinite(data[s + 1]) ? data[s + 1] : 0.0;
+      spotPosRange[d + 2] = Number.isFinite(data[s + 2]) ? data[s + 2] : 0.0;
+      spotPosRange[d + 3] = range;
+      spotDirInner[d] = dx;
+      spotDirInner[d + 1] = dy;
+      spotDirInner[d + 2] = dz;
+      spotDirInner[d + 3] = inner;
+      spotColOuter[d] = cr * intensity;
+      spotColOuter[d + 1] = cg * intensity;
+      spotColOuter[d + 2] = cb * intensity;
+      spotColOuter[d + 3] = outer;
+      spotVolParams[d] = volDensity;
+      spotVolParams[d + 1] = volAniso;
+      spotVolParams[d + 2] = flags;
+      spotVolParams[d + 3] = 0.0;
+      if ((flags & SPOT_VOLUMETRIC) !== 0) spotVolumetricAny = true;
+      if ((flags & SPOT_CAST_SHADOW) !== 0 && tile < MAX_SPOT_SHADOWS) {
+        spotShadowSpotIndex[tile] = i;
+        tile++;
+      }
+    }
+    pathStateVersion++;
+  }
+
+  function decodeContactShadows(data, off) {
+    if (off < 0 || off + 4 > data.length) return;
+    const clampNum = (v, fb, lo, hi) => {
+      if (!Number.isFinite(v)) return fb;
+      return Math.min(hi, Math.max(lo, v));
+    };
+    contactParams[0] = clampNum(data[off], 0.65, 0.0, 1.0);
+    contactParams[1] = clampNum(data[off + 1], 0.32, 0.01, 4.0);
+    contactParams[2] = clampNum(data[off + 2], 0.08, 0.001, 2.0);
+    contactParams[3] = clampNum(data[off + 3], 45.0, 1.0, 1000.0);
+  }
+
+  function decodeSsr(data, off) {
+    if (off < 0 || off + 8 > data.length) return;
+    const clampNum = (v, fb, lo, hi) => {
+      if (!Number.isFinite(v)) return fb;
+      return Math.min(hi, Math.max(lo, v));
+    };
+    ssrParams[0] = clampNum(data[off], 0.85, 0.0, 1.0);
+    ssrParams[1] = clampNum(data[off + 1], 0.45, 0.0, 1.0);
+    ssrParams[2] = clampNum(data[off + 2], 35.0, 0.1, 1000.0);
+    ssrParams[3] = clampNum(data[off + 3], 0.25, 0.01, 4.0);
+    ssrParams[4] = clampNum(data[off + 4], 0.12, 0.02, 0.5);
+    ssrParams[5] = clampNum(data[off + 5], 24.0, 8.0, 48.0);
+    ssrParams[6] = clampNum(data[off + 6], 0.0, 0.0, 1.0);
+    ssrParams[7] = 0.0;
+    ssrMaskParams[0] = ssrParams[0] > 0.001 ? 1.0 : 0.0;
+    ssrMaskParams[1] = ssrParams[1];
+    ssrMaskActive = ssrParams[0] > 0.001;
+    pathStateVersion++;
+  }
+
+  function decodeMotionBlur(data, off) {
+    if (off < 0 || off + 4 > data.length) return;
+    const clampNum = (v, fb, lo, hi) => {
+      if (!Number.isFinite(v)) return fb;
+      return Math.min(hi, Math.max(lo, v));
+    };
+    motionBlurParams[0] = clampNum(data[off], 0.65, 0.0, 1.0);
+    motionBlurParams[1] = clampNum(data[off + 1], 20.0, 1.0, 128.0);
+    motionBlurParams[2] = clampNum(data[off + 2], 0.15, 0.0, 1.0);
+    motionBlurParams[3] = 0.0;
+    motionBlurReset = Number.isFinite(data[off + 3]) && data[off + 3] > 0.5;
+  }
+
   function execute(cmd, written, data, idx) {
     frameCounter++;
+    if (rtWidth > 0 && (canvas.width !== rtWidth || canvas.height !== rtHeight)) {
+      releasePathAResources();
+    }
     inShadowPass = false;
     usingSceneFbo = false;
     lastBonePalOff = -1;
@@ -5131,22 +7160,60 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     ssaoCapturedBeforeClear = false;
     hasWorldCam = false;
     tonemapMode = TONEMAP_ACES;
+    lightingQuality.set([0.0, 0.35, 0.0, 1.0]);
+    ssrParams.fill(0);
+    ssrMaskParams[0] = 0.0;
+    ssrMaskParams[1] = 0.45;
+    ssrMaskActive = false;
+    contactParams.set([0.0, 0.32, 0.08, 45.0]);
+    motionBlurParams.set([0.0, 20.0, 0.15, 0.0]);
+    motionBlurReset = false;
+    spotLightCount = 0;
+    spotVolumetricAny = false;
+    spotPosRange.fill(0);
+    spotDirInner.fill(0);
+    spotColOuter.fill(0);
+    spotVolParams.fill(0);
+    spotShadowBias.set([0.0018, 0.0018, 0.0018, 0.0018]);
+    for (let t = 0; t < MAX_SPOT_SHADOWS; t++) {
+      spotShadowActive[t] = false;
+      spotShadowSpotIndex[t] = -1;
+      spotShadowIdxUniform[t] = -1;
+    }
+    terrainTriParams[3] = 0.0;
+    terrainHeightContrast = 0.0;
+    pathStateVersion++;
+    bindPathAFallbacks();
 
+    let foundCamPos = false;
     let scanI = 0;
     while (scanI + 2 <= written) {
       const sOp = cmd[scanI];
       const sArgs = cmd[scanI + 1];
       const sBase = scanI + 2;
       if (sBase + sArgs > written) break;
-      if (sOp === CMD_CAMERA && sArgs >= 1) {
+      if (sOp === CMD_CAMERA && sArgs >= 1 && !foundCamPos) {
         const sOff = cmd[sBase];
         if (sOff + 28 <= data.length) {
           camPosTime.set(data.subarray(sOff + 16, sOff + 20));
-          break;
+          foundCamPos = true;
         }
+      } else if (sOp === CMD_LIGHTING_QUALITY && sArgs >= 1) {
+        decodeLightingQuality(data, cmd[sBase]);
+      } else if (sOp === CMD_TERRAIN_SPLAT && sArgs >= 3) {
+        decodeTerrainSplat(data, cmd[sBase], cmd[sBase + 1], cmd[sBase + 2]);
+      } else if (sOp === CMD_SPOT_LIGHTS && sArgs >= 2) {
+        decodeSpotLights(data, cmd[sBase], cmd[sBase + 1]);
+      } else if (sOp === CMD_CONTACT_SHADOWS && sArgs >= 1) {
+        decodeContactShadows(data, cmd[sBase]);
+      } else if (sOp === CMD_SSR && sArgs >= 1) {
+        decodeSsr(data, cmd[sBase]);
+      } else if (sOp === CMD_MOTION_BLUR && sArgs >= 1) {
+        decodeMotionBlur(data, cmd[sBase]);
       }
       scanI = sBase + sArgs;
     }
+    if (terrainTriParams[3] > 0.5) ensureTerrainBake();
 
     let i = 0;
     while (i + 2 <= written) {
@@ -5169,6 +7236,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           setDepthWrite(true);
           setBlend(false);
           setCull(true);
+          gl.disable(gl.SCISSOR_TEST);
           gl.enable(gl.POLYGON_OFFSET_FILL);
           gl.polygonOffset(1.8, 2.0);
           gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -5191,10 +7259,55 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           setDepthWrite(true);
           setBlend(false);
           setCull(true);
+          gl.disable(gl.SCISSOR_TEST);
           gl.enable(gl.POLYGON_OFFSET_FILL);
           gl.polygonOffset(1.8, 2.0);
           gl.clear(gl.DEPTH_BUFFER_BIT);
         }
+      } else if (op === CMD_SPOT_SHADOW_PASS && argCount >= 2) {
+        const slot = cmd[args];
+        const off = cmd[args + 1];
+        if (slot >= 0 && slot < MAX_SPOT_SHADOWS && off + 20 <= data.length) {
+          ensureSpotShadowAtlas();
+          const vpOff = slot * 16;
+          for (let k = 0; k < 16; k++) spotShadowVp[vpOff + k] = data[off + k];
+          spotShadowBias[slot] = Math.min(0.1, Math.max(0.0, Number.isFinite(data[off + 16]) ? data[off + 16] : 0.0018));
+          spotShadowActive[slot] = true;
+          pathStateVersion++;
+          activeShadowVp = spotShadowVp.subarray(vpOff, vpOff + 16);
+          shadowVersion++;
+          inShadowPass = true;
+          const tileX = (slot & 1) * SPOT_SHADOW_TILE;
+          const tileY = (slot >> 1) * SPOT_SHADOW_TILE;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, spotShadowAtlasFbo);
+          gl.viewport(tileX, tileY, SPOT_SHADOW_TILE, SPOT_SHADOW_TILE);
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(tileX, tileY, SPOT_SHADOW_TILE, SPOT_SHADOW_TILE);
+          setDepthTest(true);
+          setDepthWrite(true);
+          setBlend(false);
+          setCull(true);
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(1.8, 2.0);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          gl.activeTexture(gl.TEXTURE12);
+          gl.bindTexture(gl.TEXTURE_2D, spotShadowAtlasTex);
+          gl.activeTexture(gl.TEXTURE0);
+        }
+      } else if (op === CMD_LIGHTING_QUALITY && argCount >= 1) {
+        decodeLightingQuality(data, cmd[args]);
+      } else if (op === CMD_TERRAIN_SPLAT && argCount >= 3) {
+        decodeTerrainSplat(data, cmd[args], cmd[args + 1], cmd[args + 2]);
+      } else if (op === CMD_SPOT_LIGHTS && argCount >= 2) {
+        decodeSpotLights(data, cmd[args], cmd[args + 1]);
+      } else if (op === CMD_CONTACT_SHADOWS && argCount >= 1) {
+        decodeContactShadows(data, cmd[args]);
+      } else if (op === CMD_SSR && argCount >= 1) {
+        decodeSsr(data, cmd[args]);
+      } else if (op === CMD_MOTION_BLUR && argCount >= 1) {
+        decodeMotionBlur(data, cmd[args]);
+      } else if (op === CMD_DRAW_DECALS && argCount >= 2) {
+        drawDecals(data, Math.min(MAX_DECALS, cmd[args]), cmd[args + 1]);
       } else if (op === CMD_FOG_HEIGHT && argCount >= 1) {
         const off = cmd[args];
         if (off + 4 <= data.length) {
@@ -5220,6 +7333,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         if (inShadowPass) {
           inShadowPass = false;
           gl.disable(gl.POLYGON_OFFSET_FILL);
+          gl.disable(gl.SCISSOR_TEST);
         }
         if ((clearFlags & CLEAR_COLOR) !== 0) {
           ensureRenderTargets(canvas.width, canvas.height);
@@ -5255,7 +7369,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         }
         let mask = 0;
         if ((clearFlags & CLEAR_COLOR) !== 0 && off + 4 <= data.length) {
-          gl.clearColor(data[off], data[off + 1], data[off + 2], data[off + 3]);
+          const clearAlpha = ssrMaskActive ? 0.0 : data[off + 3];
+          gl.clearColor(data[off], data[off + 1], data[off + 2], clearAlpha);
           mask |= gl.COLOR_BUFFER_BIT;
         }
         if ((clearFlags & CLEAR_DEPTH) !== 0) {
@@ -5726,6 +7841,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             setProg(world3d.prog);
             syncLitUniforms(world3d);
             syncWorldMaterialUniforms(world3d, worldRoughness, worldMetallic, worldMaterialId, worldMaterialFlags);
+            setSsrMaskForDraw(world3d, (flags & 2) === 0 && (flags & 8) === 0 && (flags & FLAG_SOFT_SPRITE) === 0);
             gl.uniformMatrix4fv(world3d.uModel, false, data.subarray(off, off + 16));
             gl.uniform4f(world3d.uTint, data[off + 16], data[off + 17], data[off + 18], data[off + 19]);
             gl.uniform4f(world3d.uEmissiveMat, data[off + 20], data[off + 21], data[off + 22], data[off + 23]);
@@ -5786,6 +7902,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             setProg(worldInst3d.prog);
             syncLitUniforms(worldInst3d);
             syncWorldMaterialUniforms(worldInst3d, worldRoughness, worldMetallic, worldMaterialId, worldMaterialFlags);
+            setSsrMaskForDraw(worldInst3d, (flags & 2) === 0 && (flags & 8) === 0 && (flags & FLAG_SOFT_SPRITE) === 0);
             if (worldInst3d.uUseVertAlpha !== null) {
               gl.uniform1f(worldInst3d.uUseVertAlpha, (flags & 16) !== 0 ? 1.0 : 0.0);
             }
@@ -6112,6 +8229,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (inShadowPass) {
       inShadowPass = false;
       gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.disable(gl.SCISSOR_TEST);
     }
     if (usingSceneFbo) {
       if (used2dPass && !used3dPass) runPost2D();
@@ -6121,6 +8239,14 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
   function destroy() {
     deleteMsaaTargets();
+    releasePathAResources();
+    for (let p = 0; p < pathAPrograms.length; p++) gl.deleteProgram(pathAPrograms[p]);
+    pathAPrograms.length = 0;
+    terrainBakePass = null;
+    contactShadowPass = null;
+    volumetricConePass = null;
+    ssrPass = null;
+    decalPass = null;
     for (let s = 0; s < cachedInstanceSlots.length; s++) {
       const entry = cachedInstanceSlots[s];
       if (entry && entry.vbo) gl.deleteBuffer(entry.vbo);
@@ -6167,6 +8293,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.deleteTexture(envPrefilterCube);
     gl.deleteTexture(boneTex);
     gl.deleteTexture(fallbackTex);
+    gl.deleteTexture(terrainFallbackAlbedo);
+    gl.deleteTexture(terrainFallbackNormal);
+    gl.deleteTexture(spotShadowFallbackTex);
     for (let i = 0; i < meshes.length; i++) {
       const m = meshes[i];
       if (!m) continue;
