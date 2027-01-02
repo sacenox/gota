@@ -13,6 +13,7 @@ SERVE_DIR=""
 OUT_FILE=""
 QUERY=""
 FRAMES=""
+READBACK="${READBACK:-0}"
 POSITIONAL=()
 
 usage() {
@@ -27,6 +28,7 @@ Options:
   --query <qs>      Append optional query string to the served URL (leading ? stripped)
   --frames <n>      Append frames=<n> for deterministic fixed-dt shell advance
   --out <out-png>   Output PNG path
+  --readback        Capture canonical WebGL2 readPixels sRGB PNG instead of compositor screenshot
   -h, --help        Show this help message
 EOF
 }
@@ -65,6 +67,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "error: --out requires an output file path" >&2; exit 2; }
       OUT_FILE="$2"
       shift 2
+      ;;
+    --readback)
+      READBACK=1
+      shift
       ;;
     -h|--help)
       usage
@@ -245,8 +251,15 @@ tab eval "new Promise((resolve, reject) => {
 })" >/dev/null
 
 tab eval 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))' >/dev/null
-tab screenshot "$OUT_FILE" >/dev/null
-echo "screenshot: $OUT_FILE"
+if [ "$READBACK" = "1" ]; then
+  DATA_URL="$(tab eval "window['${GLOBAL_NAME}'].readPixelsPng()" | tr -d '\r\n' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+  BASE64="${DATA_URL#data:image/png;base64,}"
+  printf '%s' "$BASE64" | base64 -d > "$OUT_FILE"
+  echo "readback: $OUT_FILE"
+else
+  tab screenshot "$OUT_FILE" >/dev/null
+  echo "screenshot: $OUT_FILE"
+fi
 if [ -n "$FRAMES" ]; then
   echo "frames: $FRAMES"
 fi

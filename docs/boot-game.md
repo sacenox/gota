@@ -155,6 +155,8 @@ bootGame({
 - `consoleErrors`: array of messages captured from `console.error`.
 - `pageErrors`: array of messages captured from window `error` and `unhandledrejection` events.
 
+Canonical capture readback lives on the game handle: `window[globalName].readPixels()` returns `{ width, height, data: Uint8Array }` read directly from the default framebuffer with `gl.readPixels` (bottom-up RGBA8), and `window[globalName].readPixelsPng()` returns a flipped `data:image/png;base64,...` URL carrying the same display-referred sRGB bytes as native `dump_framebuffer_png`. The WebGL2 context requests `preserveDrawingBuffer: true` and `colorSpace: 'srgb'` for deterministic capture; `scripts/shots.sh --readback` uses this path while default `scripts/shots.sh` keeps Chromium compositor screenshots.
+
 Each getter returns a frozen snapshot. `scripts/shots.sh` prints a `qa:` JSON summary with request failures, progress monotonicity, audio stats, and error counts.
 
 ## Deterministic Frame Advance

@@ -207,7 +207,7 @@ Use `pkg/native_host/host_util.blood` as the primary launcher pattern (see `exam
 - `format_window_error`, `format_gl_error`, `format_audio_error`, and `format_host_error` format every native error variant into a single concise string so `run_app` collapses errors into `HostUtilError` and `main()` needs only two `catch` arms.
 - Inside `Channel.with_receiver`, wrap fallible loop steps (`ctx.resize_surface`, `dump_framebuffer_png`, `ctx.swap_buffers`) with `match (try ...)` into `Option<...>` variables and re-fail after `Channel.release(move ch)`.
 - `resolve_asset_dir(marker_rel, candidates)` returns the first candidate directory containing `marker_rel`, falling back to `GOTA_ASSET_DIR`.
-- `dump_framebuffer_png(gl, fbo, width, height, out_path)` reads RGBA pixels, flips rows top-down, creates parent directories, and writes a `0644` PNG.
+- `dump_framebuffer_png(gl, fbo, width, height, out_path)` reads RGBA pixels via `glReadPixels(GL_RGBA, GL_UNSIGNED_BYTE)`, flips rows top-down, creates parent directories, and writes a `0644` PNG. Both native PNG dumps and `web/shell.js` `readPixelsPng()` encode display-referred sRGB bytes from `postComposite` without an extra transfer curve, so web-vs-native parity QA compares renderer output rather than browser compositor color management (use `scripts/shots.sh --readback` for the web readback path).
 - `xdg_state_path(app_name, file_name)` resolves `%LOCALAPPDATA%\<app_name>\<file_name>` on Windows (falling back to `%APPDATA%` or `%USERPROFILE%\AppData\Local`) and `$XDG_STATE_HOME/<app_name>/<file_name>` (or `$HOME/.local/state/<app_name>/<file_name>`) on Linux, creating the directory.
 
 ## Native Networking (`NetTransport`) and Clipboard

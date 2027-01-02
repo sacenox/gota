@@ -16,14 +16,59 @@ precision highp float;
 layout(location = 0) in vec3 aPos;
 layout(location = 6) in vec4 iPosYaw;
 layout(location = 7) in vec4 iScaleMat;
+layout(location = 8) in vec4 iColorEmissive;
+layout(location = 10) in vec4 iExt;
 uniform mat4 uLightViewProj;
 uniform mat4 uPartModel;
+uniform vec4 uCamPosTime;
+uniform vec4 uWindParams;
+uniform float uInstanceExt;
+uniform vec4 uInstanceCull;
+vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float sy) {
+  vec3 r = vec3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+  r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  return vec3(r.x * cy + r.z * sy, r.y, -r.x * sy + r.z * cy);
+}
 void main() {
+  float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec4 a0 = iPosYaw;
+  vec4 a1 = iScaleMat;
+  vec4 a2 = iColorEmissive;
+  vec4 a3 = iExt;
+  float pitch = 0.0;
+  float roll = 0.0;
+  vec3 sc = a1.xyz;
+  float windAmp = 0.0;
+  float windPhase = 0.0;
+  if (uInstanceExt > 0.5) {
+    pitch = a1.x;
+    roll = a1.y;
+    sc = vec3(a1.z, a1.w, a2.x);
+    windAmp = a3.z;
+    windPhase = a3.w;
+  } else {
+    windAmp = a3.z;
+    windPhase = a3.w;
+  }
   vec4 lp = uPartModel * vec4(aPos, 1.0);
-  vec3 p = lp.xyz * iScaleMat.xyz;
-  float cy = cos(iPosYaw.w);
-  float sy = sin(iPosYaw.w);
-  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+  vec3 p = lp.xyz * sc;
+  float cr = cos(roll);
+  float sr = sin(roll);
+  float cp = cos(pitch);
+  float sp = sin(pitch);
+  float cy = cos(a0.w);
+  float sy = sin(a0.w);
+  vec3 wp = instRotate(p, cr, sr, cp, sp, cy, sy) + a0.xyz;
+  float wlen = length(uWindParams.xy);
+  if (wlen > 0.0001 && windAmp > 0.0 && uWindParams.z > 0.0) {
+    float worldPhase = a0.x * 0.37 + a0.z * 0.29;
+    float bend = pow(max(lp.y, 0.0), 1.5) * windAmp * uWindParams.z * sin(uCamPosTime.w * uWindParams.w + worldPhase + windPhase);
+    wp += vec3(uWindParams.x / wlen, 0.0, uWindParams.y / wlen) * bend;
+  }
   gl_Position = uLightViewProj * vec4(wp, 1.0);
 }
 "
@@ -117,16 +162,61 @@ layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec2 aUv;
 layout(location = 6) in vec4 iPosYaw;
 layout(location = 7) in vec4 iScaleMat;
+layout(location = 8) in vec4 iColorEmissive;
+layout(location = 10) in vec4 iExt;
 uniform mat4 uLightViewProj;
 uniform mat4 uPartModel;
+uniform vec4 uCamPosTime;
+uniform vec4 uWindParams;
+uniform float uInstanceExt;
+uniform vec4 uInstanceCull;
 out vec2 vUv;
+vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float sy) {
+  vec3 r = vec3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+  r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  return vec3(r.x * cy + r.z * sy, r.y, -r.x * sy + r.z * cy);
+}
 void main() {
   vUv = aUv;
+  float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec4 a0 = iPosYaw;
+  vec4 a1 = iScaleMat;
+  vec4 a2 = iColorEmissive;
+  vec4 a3 = iExt;
+  float pitch = 0.0;
+  float roll = 0.0;
+  vec3 sc = a1.xyz;
+  float windAmp = 0.0;
+  float windPhase = 0.0;
+  if (uInstanceExt > 0.5) {
+    pitch = a1.x;
+    roll = a1.y;
+    sc = vec3(a1.z, a1.w, a2.x);
+    windAmp = a3.z;
+    windPhase = a3.w;
+  } else {
+    windAmp = a3.z;
+    windPhase = a3.w;
+  }
   vec4 lp = uPartModel * vec4(aPos, 1.0);
-  vec3 p = lp.xyz * iScaleMat.xyz;
-  float cy = cos(iPosYaw.w);
-  float sy = sin(iPosYaw.w);
-  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+  vec3 p = lp.xyz * sc;
+  float cr = cos(roll);
+  float sr = sin(roll);
+  float cp = cos(pitch);
+  float sp = sin(pitch);
+  float cy = cos(a0.w);
+  float sy = sin(a0.w);
+  vec3 wp = instRotate(p, cr, sr, cp, sp, cy, sy) + a0.xyz;
+  float wlen = length(uWindParams.xy);
+  if (wlen > 0.0001 && windAmp > 0.0 && uWindParams.z > 0.0) {
+    float worldPhase = a0.x * 0.37 + a0.z * 0.29;
+    float bend = pow(max(lp.y, 0.0), 1.5) * windAmp * uWindParams.z * sin(uCamPosTime.w * uWindParams.w + worldPhase + windPhase);
+    wp += vec3(uWindParams.x / wlen, 0.0, uWindParams.y / wlen) * bend;
+  }
   gl_Position = uLightViewProj * vec4(wp, 1.0);
 }
 "
@@ -237,10 +327,87 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uSkyNadir;
 uniform vec3 uSkySunDir;
 uniform vec4 uSkySunRgbMist;
+uniform vec4 uSkyExtA;
+uniform vec4 uSkyExtB;
+uniform float uSkyUseTex;
+uniform sampler2D uSkyTex;
 out vec4 fragColor;
 
+const float SKY_PI = 3.14159265359;
+float skyHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 float skyNoise(vec2 p) {
-  return sin(p.x * 1.7 + sin(p.y * 1.3)) * 0.5 + 0.5;
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i);
+  float b = skyHash(i + vec2(1.0, 0.0));
+  float c = skyHash(i + vec2(0.0, 1.0));
+  float d = skyHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float skyFbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.03 + vec2(17.3, 9.1);
+    a *= 0.5;
+  }
+  return v;
+}
+vec3 skyEquirectUv(vec3 d) {
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  return vec3(uv, 0.0);
+}
+
+vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 sunDir, vec3 sunLin, float mist, float time) {
+  float y = clamp(dir.y, -1.0, 1.0);
+  float hp = max(uSkyExtA.x, 0.05);
+  vec3 col = y >= 0.0
+    ? mix(horizonLin, zenithLin, pow(y, hp))
+    : mix(horizonLin, nadirLin, pow(-y, 0.65));
+  if (uSkyUseTex > 0.5) {
+    vec2 uv = skyEquirectUv(dir).xy;
+    col = texture(uSkyTex, uv).rgb;
+  }
+  float density = clamp(uSkyExtA.z, 0.0, 1.0);
+  float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
+  float cloudSpeed = uSkyExtA.w;
+  float cloudScale = max(uSkyExtB.x, 0.05);
+  float haze = clamp(uSkyExtB.y, 0.0, 1.0);
+  float sunGlow = max(uSkyExtB.z, 0.0);
+  if (density > 0.001 && y > 0.0) {
+    vec2 cuv = dir.xz / max(y * 0.85 + 0.18, 0.08) * cloudScale * 0.35;
+    cuv += vec2(time * cloudSpeed * 0.035, time * cloudSpeed * 0.017);
+    float n = skyFbm(cuv);
+    float n2 = skyFbm(cuv + normalize(sunDir.xz + vec2(0.0001)) * 0.22);
+    float cov = smoothstep(1.0 - coverage * 0.90, 1.0 - coverage * 0.38 + 0.12, n);
+    float litCloud = mix(0.62, 1.18, clamp(n2 * 1.1 + max(dot(dir, sunDir), 0.0) * 0.35, 0.0, 1.0));
+    vec3 cloudCol = mix(horizonLin * 1.12 + vec3(0.05), sunLin * 1.35, pow(max(dot(dir, sunDir), 0.0), 4.0) * 0.45) * litCloud;
+    col = mix(col, cloudCol, cov * density * smoothstep(0.0, 0.07, y));
+  }
+  if (haze > 0.001) {
+    float band = exp(-max(y, 0.0) * 5.5) * (1.0 - smoothstep(0.12, 0.55, y));
+    col = mix(col, mix(horizonLin, sunLin, 0.18), band * haze * 0.78);
+  }
+  if (mist > 0.001) {
+    float az = atan(dir.z, dir.x);
+    float drift = time * 0.035;
+    float w1 = sin((az * 2.4 + drift) * 1.7 + sin((y * 6.5) * 1.3)) * 0.5 + 0.5;
+    float w2 = sin((az * 5.2 - drift * 0.7) * 1.7 + sin((y * 11.0 + 1.4) * 1.3)) * 0.5 + 0.5;
+    float cloud = smoothstep(0.32, 0.86, w1 * 0.65 + w2 * 0.35);
+    float band = exp(-pow((y - 0.06) * 5.2, 2.0));
+    col = mix(col, mix(horizonLin, sunLin, 0.25) * 1.12, cloud * band * mist * 0.65);
+  }
+  float sd = max(dot(dir, sunDir), 0.0);
+  float halo = (pow(sd, 10.0) * 0.26 + pow(sd, 96.0) * 0.72) * sunGlow;
+  float disc = smoothstep(0.9982, 0.9994, sd) * 2.4 * sunGlow;
+  col += sunLin * (halo + disc);
+  return max(col, vec3(0.0));
 }
 
 void main() {
@@ -249,34 +416,12 @@ void main() {
   vec3 p0 = nearP.xyz / (abs(nearP.w) > 1e-5 ? nearP.w : 1.0);
   vec3 p1 = farP.xyz / (abs(farP.w) > 1e-5 ? farP.w : 1.0);
   vec3 dir = normalize(p1 - p0);
-
   vec3 zenithLin = pow(max(uSkyZenith, vec3(0.0)), vec3(2.2));
   vec3 horizonLin = pow(max(uSkyHorizon, vec3(0.0)), vec3(2.2));
   vec3 nadirLin = pow(max(uSkyNadir, vec3(0.0)), vec3(2.2));
   vec3 sunLin = pow(max(uSkySunRgbMist.rgb, vec3(0.0)), vec3(2.2));
-
-  float y = clamp(dir.y, -1.0, 1.0);
-  vec3 col = y >= 0.0
-    ? mix(horizonLin, zenithLin, pow(y, 0.52))
-    : mix(horizonLin, nadirLin, pow(-y, 0.65));
-
-  float mist = clamp(uSkySunRgbMist.w, 0.0, 1.0);
-  if (mist > 0.001) {
-    float az = atan(dir.z, dir.x);
-    float drift = uCamPosTime.w * 0.035;
-    float w1 = skyNoise(vec2(az * 2.4 + drift, y * 6.5));
-    float w2 = skyNoise(vec2(az * 5.2 - drift * 0.7, y * 11.0 + 1.4));
-    float cloud = smoothstep(0.32, 0.86, w1 * 0.65 + w2 * 0.35);
-    float band = exp(-pow((y - 0.06) * 5.2, 2.0));
-    col = mix(col, mix(horizonLin, sunLin, 0.25) * 1.12, cloud * band * mist * 0.65);
-  }
-
   vec3 sunDir = length(uSkySunDir) > 0.001 ? normalize(uSkySunDir) : normalize(vec3(-0.4, 0.75, -0.35));
-  float sd = max(dot(dir, sunDir), 0.0);
-  float halo = pow(sd, 10.0) * 0.26 + pow(sd, 96.0) * 0.72;
-  float disc = smoothstep(0.9982, 0.9994, sd) * 2.4;
-  col += sunLin * (halo + disc);
-
+  vec3 col = skyExtColor(dir, zenithLin, horizonLin, nadirLin, sunDir, sunLin, clamp(uSkySunRgbMist.w, 0.0, 1.0), uCamPosTime.w);
   fragColor = vec4(max(col, vec3(0.0)), 1.0);
 }
 "
@@ -696,9 +841,14 @@ layout(location = 6) in vec4 iPosYaw;
 layout(location = 7) in vec4 iScaleMat;
 layout(location = 8) in vec4 iColorEmissive;
 layout(location = 9) in vec4 aTangent;
+layout(location = 10) in vec4 iExt;
 uniform mat4 uViewProj;
 uniform mat4 uPartModel;
 uniform mat4 uLightViewProj;
+uniform vec4 uCamPosTime;
+uniform vec4 uWindParams;
+uniform float uInstanceExt;
+uniform vec4 uInstanceCull;
 out vec3 vWorldPos;
 out vec3 vLocalPos;
 out vec3 vNormal;
@@ -710,38 +860,99 @@ out float vEmBoost;
 out float vMat;
 out vec4 vShadowPos;
 out float vIsSkinned;
+vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float sy) {
+  vec3 r = vec3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+  r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  return vec3(r.x * cy + r.z * sy, r.y, -r.x * sy + r.z * cy);
+}
 void main() {
+  float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vWorldPos = vec3(0.0);
+    vLocalPos = vec3(0.0);
+    vNormal = vec3(0.0, 1.0, 0.0);
+    vTangent = vec4(0.0);
+    vUv = vec2(0.0);
+    vColor = vec4(0.0);
+    vEmissive = vec3(0.0);
+    vEmBoost = 0.0;
+    vMat = 0.0;
+    vShadowPos = vec4(0.0);
+    vIsSkinned = 0.0;
+    return;
+  }
+  vec4 a0 = iPosYaw;
+  vec4 a1 = iScaleMat;
+  vec4 a2 = iColorEmissive;
+  vec4 a3 = iExt;
+  float pitch = 0.0;
+  float roll = 0.0;
+  float sx = a1.x;
+  float sy = a1.y;
+  float sz = a1.z;
+  float shading = a1.w;
+  float colR = a2.x;
+  float colG = a2.y;
+  float colB = a2.z;
+  float em = a2.w;
+  float windAmp = a3.z;
+  float windPhase = a3.w;
+  if (uInstanceExt > 0.5) {
+    pitch = a1.x;
+    roll = a1.y;
+    sx = a1.z;
+    sy = a1.w;
+    sz = a2.x;
+    shading = a2.y;
+    colR = a2.z;
+    colG = a2.w;
+    colB = a3.x;
+    em = a3.y;
+    windAmp = a3.z;
+    windPhase = a3.w;
+  }
   vec4 lp = uPartModel * vec4(aPos, 1.0);
   mat3 pm3 = mat3(uPartModel);
   float pdet = determinant(pm3);
   vec3 ln = abs(pdet) > 1e-6 ? (transpose(inverse(pm3)) * aNormal) : (pm3 * aNormal);
-  vec3 sc = iScaleMat.xyz;
+  vec3 sc = vec3(sx, sy, sz);
   vec3 p = lp.xyz * sc;
-  float cy = cos(iPosYaw.w);
-  float sy = sin(iPosYaw.w);
-  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+  float cr = cos(roll);
+  float sr = sin(roll);
+  float cp = cos(pitch);
+  float sp = sin(pitch);
+  float cy = cos(a0.w);
+  float syw = sin(a0.w);
+  vec3 wp = instRotate(p, cr, sr, cp, sp, cy, syw) + a0.xyz;
+  float wlen = length(uWindParams.xy);
+  if (wlen > 0.0001 && windAmp > 0.0 && uWindParams.z > 0.0) {
+    float worldPhase = a0.x * 0.37 + a0.z * 0.29;
+    float bend = pow(max(lp.y, 0.0), 1.5) * windAmp * uWindParams.z * sin(uCamPosTime.w * uWindParams.w + worldPhase + windPhase);
+    wp += vec3(uWindParams.x / wlen, 0.0, uWindParams.y / wlen) * bend;
+  }
   gl_Position = uViewProj * vec4(wp, 1.0);
   vWorldPos = wp;
   vLocalPos = lp.xyz;
   vec3 safeSc = vec3(
-    abs(sc.x) > 1e-4 ? sc.x : 1.0,
-    abs(sc.y) > 1e-4 ? sc.y : 1.0,
-    abs(sc.z) > 1e-4 ? sc.z : 1.0
+    abs(sx) > 1e-4 ? sx : 1.0,
+    abs(sy) > 1e-4 ? sy : 1.0,
+    abs(sz) > 1e-4 ? sz : 1.0
   );
   vec3 sn = ln / safeSc;
-  vec3 rotN = vec3(sn.x * cy + sn.z * sy, sn.y, -sn.x * sy + sn.z * cy);
+  vec3 rotN = instRotate(sn, cr, sr, cp, sp, cy, syw);
   vNormal = length(rotN) > 1e-6 ? normalize(rotN) : vec3(0.0, 1.0, 0.0);
   vec3 lt = pm3 * aTangent.xyz;
   vec3 st = lt * sc;
-  vec3 rotT = vec3(st.x * cy + st.z * sy, st.y, -st.x * sy + st.z * cy);
+  vec3 rotT = instRotate(st, cr, sr, cp, sp, cy, syw);
   vTangent = vec4(length(rotT) > 1e-6 ? normalize(rotT) : vec3(0.0), aTangent.w);
   vUv = aUv;
-  vec3 tintLin = pow(max(iColorEmissive.rgb, vec3(0.0)), vec3(2.2));
+  vec3 tintLin = pow(max(vec3(colR, colG, colB), vec3(0.0)), vec3(2.2));
   vec3 col = aColor.rgb * tintLin;
   vColor = vec4(col, aColor.a);
   vEmissive = vec3(0.0);
-  vEmBoost = iColorEmissive.a;
-  vMat = iScaleMat.w;
+  vEmBoost = em;
+  vMat = shading;
   vShadowPos = uLightViewProj * vec4(wp, 1.0);
   vIsSkinned = 0.0;
 }
@@ -939,6 +1150,7 @@ uniform vec4 uSunScreenPos;
 uniform vec4 uCustomParams[4];
 uniform int uMaterialId;
 uniform int uMaterialFlags;
+uniform float uAlphaToCoverage;
 out vec4 fragColor;
 
 const int MAT_FLAG_MATTE = 1;
@@ -1148,7 +1360,18 @@ void main() {
 
   vec4 baseTex = texture(uBaseMap, vUv);
   float alpha = baseTex.a * uBaseColor.a * vColor.a;
-  if (uMatPbr.w > 0.0 && alpha < uMatPbr.w) discard;
+  if (uMatPbr.w > 0.0) {
+    float cutoff = clamp(uMatPbr.w, 0.001, 0.999);
+    float aWidth = max(fwidth(alpha), 1e-4);
+    float cov = clamp((alpha - cutoff) / aWidth + 0.5, 0.0, 1.0);
+    if (uAlphaToCoverage > 0.5) {
+      if (cov <= 0.0001) discard;
+      alpha = cov;
+    } else {
+      if (cov < 0.5) discard;
+      alpha = 1.0;
+    }
+  }
 
   vec3 albedo = baseTex.rgb * uBaseColor.rgb * vColor.rgb;
   vec3 orm = texture(uMrMap, vUv).rgb;
@@ -1260,7 +1483,96 @@ uniform vec3 uEnvHorizon;
 uniform vec3 uEnvNadir;
 uniform vec3 uKeyDir;
 uniform vec3 uKeyColor;
+uniform float uSkyExtMode;
+uniform vec3 uSkyZenithLin;
+uniform vec3 uSkyHorizonLin;
+uniform vec3 uSkyNadirLin;
+uniform vec3 uSkySunDir;
+uniform vec3 uSkySunLin;
+uniform float uEnvSkyMist;
+uniform vec4 uSkyExtA;
+uniform vec4 uSkyExtB;
+uniform float uSkyUseTex;
+uniform float uEnvTime;
+uniform sampler2D uSkyTex;
 out vec4 fragColor;
+
+const float SKY_PI = 3.14159265359;
+float skyHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float skyNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i);
+  float b = skyHash(i + vec2(1.0, 0.0));
+  float c = skyHash(i + vec2(0.0, 1.0));
+  float d = skyHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float skyFbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.03 + vec2(17.3, 9.1);
+    a *= 0.5;
+  }
+  return v;
+}
+vec3 skyEquirectUv(vec3 d) {
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  return vec3(uv, 0.0);
+}
+
+vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 sunDir, vec3 sunLin, float mist, float time) {
+  float y = clamp(dir.y, -1.0, 1.0);
+  float hp = max(uSkyExtA.x, 0.05);
+  vec3 col = y >= 0.0
+    ? mix(horizonLin, zenithLin, pow(y, hp))
+    : mix(horizonLin, nadirLin, pow(-y, 0.65));
+  if (uSkyUseTex > 0.5) {
+    vec2 uv = skyEquirectUv(dir).xy;
+    col = texture(uSkyTex, uv).rgb;
+  }
+  float density = clamp(uSkyExtA.z, 0.0, 1.0);
+  float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
+  float cloudSpeed = uSkyExtA.w;
+  float cloudScale = max(uSkyExtB.x, 0.05);
+  float haze = clamp(uSkyExtB.y, 0.0, 1.0);
+  float sunGlow = max(uSkyExtB.z, 0.0);
+  if (density > 0.001 && y > 0.0) {
+    vec2 cuv = dir.xz / max(y * 0.85 + 0.18, 0.08) * cloudScale * 0.35;
+    cuv += vec2(time * cloudSpeed * 0.035, time * cloudSpeed * 0.017);
+    float n = skyFbm(cuv);
+    float n2 = skyFbm(cuv + normalize(sunDir.xz + vec2(0.0001)) * 0.22);
+    float cov = smoothstep(1.0 - coverage * 0.90, 1.0 - coverage * 0.38 + 0.12, n);
+    float litCloud = mix(0.62, 1.18, clamp(n2 * 1.1 + max(dot(dir, sunDir), 0.0) * 0.35, 0.0, 1.0));
+    vec3 cloudCol = mix(horizonLin * 1.12 + vec3(0.05), sunLin * 1.35, pow(max(dot(dir, sunDir), 0.0), 4.0) * 0.45) * litCloud;
+    col = mix(col, cloudCol, cov * density * smoothstep(0.0, 0.07, y));
+  }
+  if (haze > 0.001) {
+    float band = exp(-max(y, 0.0) * 5.5) * (1.0 - smoothstep(0.12, 0.55, y));
+    col = mix(col, mix(horizonLin, sunLin, 0.18), band * haze * 0.78);
+  }
+  if (mist > 0.001) {
+    float az = atan(dir.z, dir.x);
+    float drift = time * 0.035;
+    float w1 = sin((az * 2.4 + drift) * 1.7 + sin((y * 6.5) * 1.3)) * 0.5 + 0.5;
+    float w2 = sin((az * 5.2 - drift * 0.7) * 1.7 + sin((y * 11.0 + 1.4) * 1.3)) * 0.5 + 0.5;
+    float cloud = smoothstep(0.32, 0.86, w1 * 0.65 + w2 * 0.35);
+    float band = exp(-pow((y - 0.06) * 5.2, 2.0));
+    col = mix(col, mix(horizonLin, sunLin, 0.25) * 1.12, cloud * band * mist * 0.65);
+  }
+  float sd = max(dot(dir, sunDir), 0.0);
+  float halo = (pow(sd, 10.0) * 0.26 + pow(sd, 96.0) * 0.72) * sunGlow;
+  float disc = smoothstep(0.9982, 0.9994, sd) * 2.4 * sunGlow;
+  col += sunLin * (halo + disc);
+  return max(col, vec3(0.0));
+}
 
 vec3 cubeFaceDir(int face, vec2 p) {
   if (face == 0) return normalize(vec3(1.0, -p.y, -p.x));
@@ -1270,25 +1582,18 @@ vec3 cubeFaceDir(int face, vec2 p) {
   if (face == 4) return normalize(vec3(p.x, -p.y, 1.0));
   return normalize(vec3(-p.x, -p.y, -1.0));
 }
-
 float envHash(float n) {
   return fract(sin(n * 127.1 + 311.7) * 43758.5453);
 }
-
-void main() {
-  vec2 p = vUv * 2.0 - 1.0;
-  vec3 d = cubeFaceDir(uFace, p);
+vec3 envLegacyColor(vec3 d) {
   float y = d.y;
   float az = atan(d.z, d.x);
-
   vec3 zenith = uEnvZenith * 2.4;
   vec3 horizon = uEnvHorizon * 2.3;
   vec3 nadir = uEnvNadir * 1.9;
-
   vec3 col = y >= 0.0
     ? mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55))
     : mix(horizon, nadir, pow(clamp(-y, 0.0, 1.0), 0.52));
-
   float skyMask = smoothstep(-0.04, 0.14, y);
   float panelA = sin(az * 2.0 + 0.6) * 0.5 + 0.5;
   float panelB = sin(az * 5.0 - 1.1 + y * 3.8) * 0.5 + 0.5;
@@ -1297,7 +1602,6 @@ void main() {
   float zenithWindow = smoothstep(0.28, 0.88, y);
   col = mix(col * 0.62, col * 1.75 + horizon * 0.35, skylight * skyMask);
   col += (zenith + horizon * 0.6) * zenithWindow * (0.28 + 0.45 * panelA);
-
   float sector = floor((az + 3.14159265) * 3.82);
   float bldgH = 0.03 + envHash(sector) * 0.16;
   float bldgH2 = 0.02 + envHash(sector * 2.0 + 13.0) * 0.10;
@@ -1305,22 +1609,29 @@ void main() {
   float inSkyline = smoothstep(skylineH + 0.025, skylineH - 0.02, y) * smoothstep(-0.08, 0.02, y);
   float bayGap = smoothstep(0.35, 0.72, sin(az * 12.0 + sector * 1.7) * 0.5 + 0.5);
   col = mix(col, nadir * (0.35 + 0.30 * bayGap), inSkyline * 0.82);
-
   float horizonRim = exp(-pow((y - skylineH) * 18.0, 2.0));
   col += horizon * horizonRim * 0.55;
-
   float groundMask = smoothstep(0.02, -0.14, y);
   float floorVar = 0.65 + 0.35 * sin(az * 4.0 + y * 9.0) * cos(az * 2.0 - 0.5);
   col = mix(col, nadir * (0.55 + 0.75 * floorVar), groundMask * 0.65);
-
   vec3 keyDir = length(uKeyDir) > 0.001 ? normalize(uKeyDir) : normalize(vec3(-0.32, 0.72, -0.62));
   float dk = max(dot(d, keyDir), 0.0);
   col += uKeyColor * (pow(dk, 160.0) * 3.6 + pow(dk, 22.0) * 0.72 + pow(dk, 5.0) * 0.16);
-
   vec3 fillDir = normalize(vec3(-keyDir.x, 0.35, -keyDir.z));
   float df = max(dot(d, fillDir), 0.0);
   col += horizon * pow(df, 8.0) * 0.65;
-
+  return col;
+}
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  vec3 d = cubeFaceDir(uFace, p);
+  vec3 col;
+  if (uSkyExtMode > 0.5) {
+    vec3 keyDir = length(uSkySunDir) > 0.001 ? normalize(uSkySunDir) : normalize(uKeyDir);
+    col = skyExtColor(d, uSkyZenithLin, uSkyHorizonLin, uSkyNadirLin, keyDir, uSkySunLin, uEnvSkyMist, uEnvTime);
+  } else {
+    col = envLegacyColor(d);
+  }
   fragColor = vec4(max(col, vec3(0.0)), 1.0);
 }
 "

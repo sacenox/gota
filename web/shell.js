@@ -651,7 +651,7 @@ export async function bootGame(config) {
   }
 
   try {
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true, colorSpace: 'srgb', powerPreference: 'high-performance' });
     if (!gl) throw new Error('WebGL2 context unavailable.');
 
     const textureEntries = normalizeTextures(textures);
@@ -1246,6 +1246,33 @@ export async function bootGame(config) {
       },
       pointer(kind, x, y, button = 0, wheel = 0) {
         fnInputPointer?.(statePtr, kind >>> 0, x, y, button >>> 0, wheel);
+      },
+      readPixels() {
+        const w = canvas.width;
+        const h = canvas.height;
+        const raw = new Uint8Array(w * h * 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        return { width: w, height: h, data: raw };
+      },
+      readPixelsPng() {
+        const w = canvas.width;
+        const h = canvas.height;
+        const raw = new Uint8Array(w * h * 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        const flipped = new Uint8ClampedArray(w * h * 4);
+        for (let y = 0; y < h; y++) {
+          const src = (h - 1 - y) * w * 4;
+          const dst = y * w * 4;
+          flipped.set(raw.subarray(src, src + w * 4), dst);
+        }
+        const out = document.createElement('canvas');
+        out.width = w;
+        out.height = h;
+        const ctx = out.getContext('2d');
+        ctx.putImageData(new ImageData(flipped, w, h), 0, 0);
+        return out.toDataURL('image/png');
       },
       requestPointerLock() {
         requestPointerLock();

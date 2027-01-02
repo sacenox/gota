@@ -35,6 +35,12 @@ pub const CMD_SHADOW_CASCADE_FAR: u32 = 30
 pub const CMD_FOG_HEIGHT: u32 = 31
 pub const CMD_DRAW_MESH_INSTANCED: u32 = 32
 pub const CMD_CUSTOM_UNIFORMS: u32 = 33
+pub const CMD_WIND: u32 = 34
+pub const CMD_DRAW_ASSET_INSTANCED_EXT: u32 = 35
+pub const CMD_UPLOAD_ASSET_INSTANCES: u32 = 36
+pub const CMD_DRAW_CACHED_INSTANCES: u32 = 37
+pub const CMD_MSAA: u32 = 38
+pub const CMD_SKYBOX_EXT: u32 = 39
 
 pub const MAX_BONES: u64 = 32
 pub const SKINNED_BONES_PER_POSE: u64 = MAX_BONES
@@ -42,6 +48,9 @@ pub const SKINNED_POSE_STRIDE: u64 = 256
 pub const SKINNED_POSE_STRIDE_32: u64 = 512
 pub const SKINNED_INSTANCE_STRIDE: u64 = 24
 pub const MESH_INSTANCE_STRIDE: u64 = 12
+pub const ASSET_INSTANCE_EXT_STRIDE: u64 = 16
+pub const SKYBOX_EXT_STRIDE: u64 = 24
+pub const MAX_CACHED_INSTANCE_SLOTS: u64 = 32
 
 pub const TONEMAP_ACES: i32 = 0
 pub const TONEMAP_AGX: i32 = 1
@@ -232,6 +241,143 @@ pub fn MeshInstance.new(pos: gota.math.Vec3, yaw: f32, scale: gota.math.Vec3) ->
         b: 1.0
         em_boost: 0.0
     }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct AssetInstanceExt {
+    pub tx: f32
+    pub ty: f32
+    pub tz: f32
+    pub yaw: f32
+    pub pitch: f32
+    pub roll: f32
+    pub sx: f32
+    pub sy: f32
+    pub sz: f32
+    pub shading: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub em: f32
+    pub wind_amp: f32
+    pub wind_phase: f32
+}
+
+pub const EMPTY_ASSET_INSTANCE_EXT: AssetInstanceExt = AssetInstanceExt {
+    tx: 0.0
+    ty: 0.0
+    tz: 0.0
+    yaw: 0.0
+    pitch: 0.0
+    roll: 0.0
+    sx: 1.0
+    sy: 1.0
+    sz: 1.0
+    shading: SHADING_PBR
+    r: 1.0
+    g: 1.0
+    b: 1.0
+    em: 0.0
+    wind_amp: 0.0
+    wind_phase: 0.0
+}
+
+pub fn AssetInstanceExt.new(pos: gota.math.Vec3, yaw: f32, scale: gota.math.Vec3) -> AssetInstanceExt {
+    AssetInstanceExt {
+        tx: pos.x
+        ty: pos.y
+        tz: pos.z
+        yaw
+        pitch: 0.0
+        roll: 0.0
+        sx: scale.x
+        sy: scale.y
+        sz: scale.z
+        shading: SHADING_PBR
+        r: 1.0
+        g: 1.0
+        b: 1.0
+        em: 0.0
+        wind_amp: 0.0
+        wind_phase: 0.0
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum InstanceLod {
+    Culled
+    Base
+    Reduced
+}
+
+pub fn clamp_msaa_samples(requested: u32, max_samples: u32) -> u32 {
+    let cap = if max_samples > 1u32 { max_samples } else { 1u32 }
+    if requested == 0u32 {
+        return 1u32
+    }
+    if requested > cap {
+        return cap
+    }
+    requested
+}
+
+pub fn select_instance_lod(
+    camera_pos: gota.math.Vec3,
+    instance_pos: gota.math.Vec3,
+    max_dist: f32,
+    lod_dist: f32,
+) -> InstanceLod {
+    let dist = gota.math.Vec3.dist(camera_pos, instance_pos)
+    if max_dist > 0.0 && dist > max_dist {
+        return .Culled
+    }
+    if lod_dist > 0.0 && dist >= lod_dist {
+        return .Reduced
+    }
+    .Base
+}
+
+pub fn resolve_instance_lod_asset(lod: InstanceLod, base_asset_id: u32, lod_asset_id: u32) -> Option<u32> {
+    match lod {
+        .Culled => .None
+        .Reduced => if lod_asset_id > 0u32 { .Some(lod_asset_id) } else { .Some(base_asset_id) }
+        .Base => .Some(base_asset_id)
+    }
+}
+
+pub fn partition_asset_instances_ext_by_lod(
+    camera_pos: gota.math.Vec3,
+    instances: [AssetInstanceExt],
+    count: u32,
+    max_dist: f32,
+    lod_dist: f32,
+    mut base_out: [AssetInstanceExt],
+    mut lod_out: [AssetInstanceExt],
+) -> (u32, u32) {
+    let n = std.num.min(count.to_u64(), instances.len)
+    let bc: u64 = 0u64
+    let lc: u64 = 0u64
+    for i in 0u64..n {
+        let inst = instances[i]
+        let p = gota.math.vec3(inst.tx, inst.ty, inst.tz)
+        match select_instance_lod(camera_pos, p, max_dist, lod_dist) {
+            .Culled => {}
+            .Base => {
+                if bc < base_out.len {
+                    base_out[bc] = inst
+                    bc += 1u64
+                }
+            }
+            .Reduced => {
+                if lc < lod_out.len {
+                    lod_out[lc] = inst
+                    lc += 1u64
+                }
+            }
+        }
+    }
+    (bc.to_u32(), lc.to_u32())
 }
 
 pub fn select_nearest_point_lights(
@@ -836,6 +982,78 @@ pub fn CmdWriter.emit_skybox(
     w.push_cmd1(mut cmd, CMD_SKYBOX, off)
 }
 
+pub fn CmdWriter.emit_skybox_ext(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    zenith_rgb: gota.math.Vec3,
+    horizon_rgb: gota.math.Vec3,
+    nadir_rgb: gota.math.Vec3,
+    sun_dir: gota.math.Vec3,
+    sun_rgb: gota.math.Vec3,
+    mist_strength: f32,
+    horizon_power: f32,
+    cloud_coverage: f32,
+    cloud_density: f32,
+    cloud_speed: f32,
+    cloud_scale: f32,
+    haze_strength: f32,
+    sun_glow: f32,
+    sky_tex_id: u32,
+) {
+    if w.data_len + SKYBOX_EXT_STRIDE > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = zenith_rgb.x
+    data[w.data_len + 1] = zenith_rgb.y
+    data[w.data_len + 2] = zenith_rgb.z
+    data[w.data_len + 3] = horizon_rgb.x
+    data[w.data_len + 4] = horizon_rgb.y
+    data[w.data_len + 5] = horizon_rgb.z
+    data[w.data_len + 6] = nadir_rgb.x
+    data[w.data_len + 7] = nadir_rgb.y
+    data[w.data_len + 8] = nadir_rgb.z
+    data[w.data_len + 9] = sun_dir.x
+    data[w.data_len + 10] = sun_dir.y
+    data[w.data_len + 11] = sun_dir.z
+    data[w.data_len + 12] = sun_rgb.x
+    data[w.data_len + 13] = sun_rgb.y
+    data[w.data_len + 14] = sun_rgb.z
+    data[w.data_len + 15] = mist_strength
+    data[w.data_len + 16] = horizon_power
+    data[w.data_len + 17] = cloud_coverage
+    data[w.data_len + 18] = cloud_density
+    data[w.data_len + 19] = cloud_speed
+    data[w.data_len + 20] = cloud_scale
+    data[w.data_len + 21] = haze_strength
+    data[w.data_len + 22] = sun_glow
+    data[w.data_len + 23] = sky_tex_id.to_f32()
+    w.data_len += SKYBOX_EXT_STRIDE
+    w.push_cmd1(mut cmd, CMD_SKYBOX_EXT, off)
+}
+
+pub fn CmdWriter.emit_wind(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    dir_x: f32,
+    dir_z: f32,
+    gust_strength: f32,
+    speed: f32,
+) {
+    if w.data_len + 4 > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = dir_x
+    data[w.data_len + 1] = dir_z
+    data[w.data_len + 2] = gust_strength
+    data[w.data_len + 3] = speed
+    w.data_len += 4
+    w.push_cmd1(mut cmd, CMD_WIND, off)
+}
+
+pub fn CmdWriter.emit_msaa(mut w: CmdWriter, mut cmd: [u32], samples: u32) {
+    w.push_cmd1(mut cmd, CMD_MSAA, samples)
+}
+
 pub fn CmdWriter.emit_camera(
     mut w: CmdWriter,
     mut cmd: [u32],
@@ -1222,6 +1440,137 @@ pub fn CmdWriter.emit_draw_asset_instanced(
 ) {
     if instance_count == 0 { return }
     w.push_cmd4(mut cmd, CMD_DRAW_ASSET_INSTANCED, asset_id, instance_count, flags, data_off)
+}
+
+pub fn CmdWriter.emit_draw_asset_instanced_ext(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    asset_id: u32,
+    instance_count: u32,
+    flags: u32,
+    data_off: u32,
+) {
+    if instance_count == 0 { return }
+    w.push_cmd4(mut cmd, CMD_DRAW_ASSET_INSTANCED_EXT, asset_id, instance_count, flags, data_off)
+}
+
+pub fn CmdWriter.push_asset_instance_ext(
+    mut w: CmdWriter,
+    mut data: [f32],
+    inst: AssetInstanceExt,
+) -> bool {
+    if w.data_len + ASSET_INSTANCE_EXT_STRIDE > data.len {
+        w.overflowed = true
+        return false
+    }
+    let at = w.data_len
+    data[at] = inst.tx
+    data[at + 1] = inst.ty
+    data[at + 2] = inst.tz
+    data[at + 3] = inst.yaw
+    data[at + 4] = inst.pitch
+    data[at + 5] = inst.roll
+    data[at + 6] = inst.sx
+    data[at + 7] = inst.sy
+    data[at + 8] = inst.sz
+    data[at + 9] = inst.shading
+    data[at + 10] = inst.r
+    data[at + 11] = inst.g
+    data[at + 12] = inst.b
+    data[at + 13] = inst.em
+    data[at + 14] = inst.wind_amp
+    data[at + 15] = inst.wind_phase
+    w.data_len += ASSET_INSTANCE_EXT_STRIDE
+    true
+}
+
+pub fn CmdWriter.emit_draw_asset_instances_ext(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    asset_id: u32,
+    flags: u32,
+    instances: [AssetInstanceExt],
+    instance_count: u32,
+) {
+    if instance_count == 0 { return }
+    let ic = instance_count.to_u64()
+    if ic > instances.len {
+        w.overflowed = true
+        return
+    }
+    let needed = ic * ASSET_INSTANCE_EXT_STRIDE
+    if w.data_len + needed > data.len || w.cmd_len + 6 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    for i in 0u64..ic {
+        let _ = w.push_asset_instance_ext(mut data, instances[i])
+    }
+    w.emit_draw_asset_instanced_ext(mut cmd, asset_id, instance_count, flags, off)
+}
+
+pub fn CmdWriter.emit_upload_asset_instances(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    slot: u32,
+    instances: [AssetInstanceExt],
+    instance_count: u32,
+) {
+    if instance_count == 0 { return }
+    if slot.to_u64() >= MAX_CACHED_INSTANCE_SLOTS {
+        w.overflowed = true
+        return
+    }
+    let ic = instance_count.to_u64()
+    if ic > instances.len {
+        w.overflowed = true
+        return
+    }
+    let needed = ic * ASSET_INSTANCE_EXT_STRIDE
+    if w.data_len + needed > data.len || w.cmd_len + 5 > cmd.len {
+        w.overflowed = true
+        return
+    }
+    let off = w.data_len.to_u32()
+    for i in 0u64..ic {
+        let _ = w.push_asset_instance_ext(mut data, instances[i])
+    }
+    w.push_cmd3(mut cmd, CMD_UPLOAD_ASSET_INSTANCES, slot, instance_count, off)
+}
+
+pub fn CmdWriter.emit_draw_cached_instances(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    slot: u32,
+    asset_id: u32,
+    part_mask: u32,
+    flags: u32,
+    max_dist: f32 = 0.0,
+    lod_asset_id: u32 = 0u32,
+    lod_dist: f32 = 0.0,
+) {
+    if slot.to_u64() >= MAX_CACHED_INSTANCE_SLOTS { w.overflowed = true; return }
+    if w.data_len + 4 > data.len { w.overflowed = true; return }
+    let off = w.data_len.to_u32()
+    data[w.data_len] = max_dist
+    data[w.data_len + 1] = lod_dist
+    data[w.data_len + 2] = 0.0
+    data[w.data_len + 3] = 0.0
+    w.data_len += 4
+    w.push_cmd6(
+        mut cmd,
+        CMD_DRAW_CACHED_INSTANCES,
+        slot,
+        asset_id,
+        part_mask,
+        flags,
+        lod_asset_id,
+        off,
+    )
 }
 
 pub fn CmdWriter.push_mesh_instance(

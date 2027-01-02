@@ -117,6 +117,7 @@ pub struct Gl {
     priv delete_renderbuffers_fp: u64
     priv bind_renderbuffer_fp: u64
     priv renderbuffer_storage_fp: u64
+    priv renderbuffer_storage_multisample_fp: u64
 
     priv draw_arrays_fp: u64
     priv draw_arrays_instanced_fp: u64
@@ -283,6 +284,7 @@ priv fn load_gl_table(gpa: u64, lib: u64, is_wgl: bool, lib_name: str) -> Gl nee
         delete_renderbuffers_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDeleteRenderbuffers")?
         bind_renderbuffer_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glBindRenderbuffer")?
         renderbuffer_storage_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glRenderbufferStorage")?
+        renderbuffer_storage_multisample_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glRenderbufferStorageMultisample")?
 
         draw_arrays_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDrawArrays")?
         draw_arrays_instanced_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glDrawArraysInstanced")?
@@ -590,6 +592,9 @@ pub fn Gl.delete_renderbuffer(gl: Gl, id: u32) needs { std.Unsafe, GlSys } {
 pub fn Gl.bind_renderbuffer(gl: Gl, target: u32, rb: u32) needs { std.Unsafe, GlSys } { GlSys.gl_bind_renderbuffer(gl.bind_renderbuffer_fp, target, rb) }
 pub fn Gl.renderbuffer_storage(gl: Gl, target: u32, internal_fmt: u32, w: i32, h: i32) needs { std.Unsafe, GlSys } {
     GlSys.gl_renderbuffer_storage(gl.renderbuffer_storage_fp, target, internal_fmt, w, h)
+}
+pub fn Gl.renderbuffer_storage_multisample(gl: Gl, target: u32, samples: i32, internal_fmt: u32, w: i32, h: i32) needs { std.Unsafe, GlSys } {
+    GlSys.gl_renderbuffer_storage_multisample(gl.renderbuffer_storage_multisample_fp, target, samples, internal_fmt, w, h)
 }
 
 pub fn Gl.draw_arrays(gl: Gl, mode: u32, first: i32, count: i32) needs { std.Unsafe, GlSys } { GlSys.gl_draw_arrays(gl.draw_arrays_fp, mode, first, count) }

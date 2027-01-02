@@ -40,6 +40,7 @@ pub struct GlbPartGpu {
     pub part_index: u32
     pub vao: u32
     pub inst_vao: u32
+    pub inst_ext_vao: u32
     pub count: i32
     pub indexed: bool
     pub mode: u32
@@ -86,7 +87,7 @@ pub fn destroy_fallback_textures(gl: gota.gl.Gl, fb: FallbackTextures) needs { s
     gl.delete_texture(fb.black_srgb)
 }
 
-priv fn upload_glb_image(gl: gota.gl.Gl, img_bytes: [u8], srgb: bool, max_aniso: f32) -> u32 needs { std.Unsafe, gota.gl.GlSys } fails { HostError } {
+priv fn upload_glb_image(gl: gota.gl.Gl, img_bytes: [u8], srgb: bool, max_aniso: f32, mask_cutoff: f32) -> u32 needs { std.Unsafe, gota.gl.GlSys } fails { HostError } {
     let img = decode_image(img_bytes)?
     let rgba: Vec<u8> = if img.channels == 1u8 {
         expand_r8_to_rgba(img.pixels.view_of())
@@ -98,8 +99,33 @@ priv fn upload_glb_image(gl: gota.gl.Gl, img_bytes: [u8], srgb: bool, max_aniso:
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
     gl.pixel_storei(gota.gl.GL_UNPACK_ALIGNMENT, 1)
     let fmt = if srgb { gota.gl.GL_SRGB8_ALPHA8.to_i32() } else { gota.gl.GL_RGBA8.to_i32() }
-    gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, fmt, img.width.to_i32(), img.height.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .Some(rgba.view_of()))
-    gl.generate_mipmap(gota.gl.GL_TEXTURE_2D)
+    if mask_cutoff > 0.0f32 {
+        let cw = img.width
+        let ch = img.height
+        let cov = alpha_coverage(rgba.view_of(), mask_cutoff)
+        let level = 0i32
+        let cur = rgba
+        while true {
+            if level > 0i32 {
+                let (next, nw, nh) = downsample_rgba_half(cur.view_of(), cw, ch)
+                cw = nw
+                ch = nh
+                cur = move next
+                rescale_alpha_coverage(mut cur.slice_mut(0u64, cur.len()), cw, ch, mask_cutoff, cov)
+            }
+            gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, level, fmt, cw.to_i32(), ch.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .Some(cur.view_of()))
+            if cw <= 1u32 && ch <= 1u32 {
+                break
+            }
+            if level == 0i32 {
+                cov = alpha_coverage(cur.view_of(), mask_cutoff)
+            }
+            level += 1i32
+        }
+    } else {
+        gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, fmt, img.width.to_i32(), img.height.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .Some(rgba.view_of()))
+        gl.generate_mipmap(gota.gl.GL_TEXTURE_2D)
+    }
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_LINEAR_MIPMAP_LINEAR)
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_LINEAR)
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_REPEAT)
@@ -122,6 +148,7 @@ priv fn bind_part_vao(
     wgt_vbo: u32,
     tan_vbo: u32,
     instance_vbo: u32,
+    instance_ext: bool,
 ) needs { std.Unsafe, gota.gl.GlSys } {
     gl.bind_vertex_array(vao)
     if ibo != 0u32 {
@@ -160,18 +187,25 @@ priv fn bind_part_vao(
     }
 
     if instance_vbo != 0u32 {
+        let stride = if instance_ext { 64 } else { 48 }
         gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, instance_vbo)
         gl.enable_vertex_attrib_array(6u32)
-        gl.vertex_attrib_pointer(6u32, 4, gota.gl.GL_FLOAT, false, 48, 0u64)
+        gl.vertex_attrib_pointer(6u32, 4, gota.gl.GL_FLOAT, false, stride, 0u64)
         gl.vertex_attrib_divisor(6u32, 1u32)
 
         gl.enable_vertex_attrib_array(7u32)
-        gl.vertex_attrib_pointer(7u32, 4, gota.gl.GL_FLOAT, false, 48, 16u64)
+        gl.vertex_attrib_pointer(7u32, 4, gota.gl.GL_FLOAT, false, stride, 16u64)
         gl.vertex_attrib_divisor(7u32, 1u32)
 
         gl.enable_vertex_attrib_array(8u32)
-        gl.vertex_attrib_pointer(8u32, 4, gota.gl.GL_FLOAT, false, 48, 32u64)
+        gl.vertex_attrib_pointer(8u32, 4, gota.gl.GL_FLOAT, false, stride, 32u64)
         gl.vertex_attrib_divisor(8u32, 1u32)
+
+        if instance_ext {
+            gl.enable_vertex_attrib_array(10u32)
+            gl.vertex_attrib_pointer(10u32, 4, gota.gl.GL_FLOAT, false, 64, 48u64)
+            gl.vertex_attrib_divisor(10u32, 1u32)
+        }
     }
     gl.bind_vertex_array(0u32)
 }
@@ -194,10 +228,14 @@ pub fn upload_glb_bytes(
     let doc = gota.gltf.parse_glb(glb_bytes)?
 
     let srgb_img = Vec.filled<bool>(doc.images.len(), false)
+    let mask_cutoff_img = Vec.filled<f32>(doc.images.len(), 0.0f32)
     for mi in 0u64..doc.materials.len() {
         let m = doc.materials[mi]
         if m.base_color_image >= 0 && m.base_color_image.to_u64() < srgb_img.len() {
             srgb_img[m.base_color_image.to_u64()] = true
+            if m.alpha_mode is .Mask {
+                mask_cutoff_img[m.base_color_image.to_u64()] = m.alpha_cutoff
+            }
         }
         if m.emissive_image >= 0 && m.emissive_image.to_u64() < srgb_img.len() {
             srgb_img[m.emissive_image.to_u64()] = true
@@ -209,7 +247,7 @@ pub fn upload_glb_bytes(
     let owned_texs: Vec<u32> = []
     for ii in 0u64..doc.images.len() {
         if doc.images[ii].bytes.len() > 0u64 {
-            let tid = upload_glb_image(gl, doc.images[ii].bytes.view_of(), srgb_img[ii], max_aniso)?
+            let tid = upload_glb_image(gl, doc.images[ii].bytes.view_of(), srgb_img[ii], max_aniso, mask_cutoff_img[ii])?
             tex_ids[ii] = tid
             owned_texs.push(tid)
         }
@@ -343,12 +381,15 @@ pub fn upload_glb_bytes(
             }
 
             let vao = gl.create_vertex_array()
-            bind_part_vao(gl, vao, ibo, pos_vbo, nrm_vbo, uv_vbo, col_vbo, jnt_vbo, wgt_vbo, tan_vbo, 0u32)
+            bind_part_vao(gl, vao, ibo, pos_vbo, nrm_vbo, uv_vbo, col_vbo, jnt_vbo, wgt_vbo, tan_vbo, 0u32, false)
             owned_vaos.push(vao)
 
             let inst_vao = gl.create_vertex_array()
-            bind_part_vao(gl, inst_vao, ibo, pos_vbo, nrm_vbo, uv_vbo, col_vbo, jnt_vbo, wgt_vbo, tan_vbo, instance_vbo)
+            bind_part_vao(gl, inst_vao, ibo, pos_vbo, nrm_vbo, uv_vbo, col_vbo, jnt_vbo, wgt_vbo, tan_vbo, instance_vbo, false)
             owned_vaos.push(inst_vao)
+            let inst_ext_vao = gl.create_vertex_array()
+            bind_part_vao(gl, inst_ext_vao, ibo, pos_vbo, nrm_vbo, uv_vbo, col_vbo, jnt_vbo, wgt_vbo, tan_vbo, instance_vbo, true)
+            owned_vaos.push(inst_ext_vao)
 
             let mat = if prim.material_index >= 0 && prim.material_index.to_u64() < mats.len() {
                 mats[prim.material_index.to_u64()]
@@ -364,6 +405,7 @@ pub fn upload_glb_bytes(
                 part_index
                 vao
                 inst_vao
+                inst_ext_vao
                 count
                 indexed
                 mode: prim.mode

@@ -94,16 +94,101 @@ export function createFallbackTextures(gl) {
   };
 }
 
-function uploadBitmap(gl, bitmap, srgb, maxAniso, anisoExt) {
-  const tex = gl.createTexture();
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-  const levels = 1 + Math.floor(Math.log2(Math.max(1, bitmap.width, bitmap.height)));
-  gl.texStorage2D(gl.TEXTURE_2D, levels, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, bitmap.width, bitmap.height);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-  gl.generateMipmap(gl.TEXTURE_2D);
+function cutoffByte(cutoff) {
+  const c = Math.min(1, Math.max(0, cutoff));
+  return Math.min(255, Math.max(0, Math.round(c * 255)));
+}
+
+function alphaCoverageBytes(data, cutoff) {
+  const n = (data.length / 4) | 0;
+  if (n === 0) return 0;
+  const cut = cutoffByte(cutoff);
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    if (data[i * 4 + 3] >= cut) count++;
+  }
+  return count / n;
+}
+
+function rescaleAlphaCoverage(data, cutoff, targetCoverage) {
+  const n = (data.length / 4) | 0;
+  if (n === 0) return;
+  const cut = cutoffByte(cutoff);
+  const target = Math.min(1, Math.max(0, targetCoverage));
+  const targetCount = Math.round(target * n);
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < n; i++) hist[data[i * 4 + 3]]++;
+  let acc = 0;
+  let threshold = 0;
+  let found = false;
+  for (let a = 255; a >= 0; a--) {
+    const next = acc + hist[a];
+    if (next >= targetCount) {
+      threshold = a;
+      found = true;
+      break;
+    }
+    acc = next;
+  }
+  if (!found) threshold = 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4 + 3;
+    const v = data[o];
+    let mapped;
+    if (v < threshold) {
+      mapped = threshold <= 0 ? 0 : Math.round((v * cut) / threshold);
+    } else {
+      const span = 255 - threshold;
+      mapped = span <= 0 ? 255 : cut + Math.round(((v - threshold) * (255 - cut)) / span);
+    }
+    data[o] = mapped < 0 ? 0 : mapped > 255 ? 255 : mapped;
+  }
+}
+
+function downsampleRgbaHalf(src, w, h) {
+  const nw = Math.max(1, w >> 1);
+  const nh = Math.max(1, h >> 1);
+  const out = new Uint8Array(nw * nh * 4);
+  for (let y = 0; y < nh; y++) {
+    const y0 = Math.min(y * 2, h - 1);
+    const y1 = Math.min(y * 2 + 1, h - 1);
+    for (let x = 0; x < nw; x++) {
+      const x0 = Math.min(x * 2, w - 1);
+      const x1 = Math.min(x * 2 + 1, w - 1);
+      const i00 = (y0 * w + x0) * 4;
+      const i10 = (y0 * w + x1) * 4;
+      const i01 = (y1 * w + x0) * 4;
+      const i11 = (y1 * w + x1) * 4;
+      const d = (y * nw + x) * 4;
+      for (let c = 0; c < 4; c++) {
+        out[d + c] = (src[i00 + c] + src[i10 + c] + src[i01 + c] + src[i11 + c] + 2) >> 2;
+      }
+    }
+  }
+  return { data: out, w: nw, h: nh };
+}
+
+export function uploadCoverageMipChain(gl, rgba, width, height, internalFormat, cutoff) {
+  let w = width;
+  let h = height;
+  let cur = new Uint8Array(rgba);
+  const targetCoverage = alphaCoverageBytes(cur, cutoff);
+  let level = 0;
+  for (;;) {
+    if (level > 0) {
+      const next = downsampleRgbaHalf(cur, w, h);
+      cur = next.data;
+      w = next.w;
+      h = next.h;
+      rescaleAlphaCoverage(cur, cutoff, targetCoverage);
+    }
+    gl.texImage2D(gl.TEXTURE_2D, level, internalFormat, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, cur);
+    if (w <= 1 && h <= 1) break;
+    level++;
+  }
+}
+
+function setCoverageTexParams(gl, maxAniso, anisoExt) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
@@ -111,6 +196,33 @@ function uploadBitmap(gl, bitmap, srgb, maxAniso, anisoExt) {
   if (anisoExt && maxAniso > 1) {
     gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
   }
+}
+
+function uploadBitmap(gl, bitmap, srgb, maxAniso, anisoExt, maskCutoff = 0) {
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  if (maskCutoff > 0 && typeof document !== 'undefined' && bitmap.width > 0 && bitmap.height > 0) {
+    const scratch = document.createElement('canvas');
+    scratch.width = bitmap.width;
+    scratch.height = bitmap.height;
+    const ctx = scratch.getContext('2d', { willReadFrequently: true });
+    if (ctx) {
+      ctx.drawImage(bitmap, 0, 0);
+      const imgData = ctx.getImageData(0, 0, scratch.width, scratch.height);
+      const fmt = srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+      uploadCoverageMipChain(gl, imgData.data, scratch.width, scratch.height, fmt, maskCutoff);
+      setCoverageTexParams(gl, maxAniso, anisoExt);
+      return tex;
+    }
+  }
+  const levels = 1 + Math.floor(Math.log2(Math.max(1, bitmap.width, bitmap.height)));
+  gl.texStorage2D(gl.TEXTURE_2D, levels, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, bitmap.width, bitmap.height);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  setCoverageTexParams(gl, maxAniso, anisoExt);
   return tex;
 }
 
@@ -148,7 +260,7 @@ function createAttrBuffer(gl, gltf, bin, index, loc, forcedNormalized) {
   };
 }
 
-function bindVaoAttributes(gl, vao, indexBuffer, attrs, instanceVbo) {
+function bindVaoAttributes(gl, vao, indexBuffer, attrs, instanceVbo, instanceExt = false) {
   gl.bindVertexArray(vao);
   if (indexBuffer) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
   for (let i = 0; i < attrs.length; i++) {
@@ -158,16 +270,22 @@ function bindVaoAttributes(gl, vao, indexBuffer, attrs, instanceVbo) {
     gl.vertexAttribPointer(a.loc, a.components, a.type, a.normalized, a.stride, 0);
   }
   if (instanceVbo) {
+    const stride = instanceExt ? 64 : 48;
     gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
     gl.enableVertexAttribArray(6);
-    gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 48, 0);
+    gl.vertexAttribPointer(6, 4, gl.FLOAT, false, stride, 0);
     gl.vertexAttribDivisor(6, 1);
     gl.enableVertexAttribArray(7);
-    gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 48, 16);
+    gl.vertexAttribPointer(7, 4, gl.FLOAT, false, stride, 16);
     gl.vertexAttribDivisor(7, 1);
     gl.enableVertexAttribArray(8);
-    gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 48, 32);
+    gl.vertexAttribPointer(8, 4, gl.FLOAT, false, stride, 32);
     gl.vertexAttribDivisor(8, 1);
+    if (instanceExt) {
+      gl.enableVertexAttribArray(10);
+      gl.vertexAttribPointer(10, 4, gl.FLOAT, false, 64, 48);
+      gl.vertexAttribDivisor(10, 1);
+    }
   }
 }
 
@@ -258,6 +376,15 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
     }
   }
 
+  const maskCutoffByImage = new Map();
+  for (const mat of gltf.materials ?? []) {
+    if (mat.alphaMode !== 'MASK') continue;
+    const baseRef = mat.pbrMetallicRoughness?.baseColorTexture?.index;
+    if (baseRef === undefined) continue;
+    const source = gltfTextures[baseRef]?.source;
+    if (source !== undefined) maskCutoffByImage.set(source, mat.alphaCutoff ?? 0.5);
+  }
+
   const anisoExt = gl.getExtension('EXT_texture_filter_anisotropic');
   const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
 
@@ -274,7 +401,8 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
 
   const textures = bitmaps.map((bitmap, index) => {
     if (!bitmap) return null;
-    const tex = uploadBitmap(gl, bitmap, srgbImages.has(index), maxAniso, anisoExt);
+    const cutoff = maskCutoffByImage.get(index) ?? 0;
+    const tex = uploadBitmap(gl, bitmap, srgbImages.has(index), maxAniso, anisoExt, cutoff);
     bitmap.close();
     return tex;
   });
@@ -411,8 +539,11 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
       ownedVaos.push(vao);
 
       const instVao = gl.createVertexArray();
-      bindVaoAttributes(gl, instVao, indexBuffer, attrs, instanceVbo);
+      bindVaoAttributes(gl, instVao, indexBuffer, attrs, instanceVbo, false);
       ownedVaos.push(instVao);
+      const instExtVao = gl.createVertexArray();
+      bindVaoAttributes(gl, instExtVao, indexBuffer, attrs, instanceVbo, true);
+      ownedVaos.push(instExtVao);
 
       gl.bindVertexArray(null);
 
@@ -426,6 +557,7 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
         name: node.name ?? '',
         vao,
         instVao,
+        instExtVao,
         count,
         indexType,
         mode,

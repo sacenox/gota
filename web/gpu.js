@@ -1,4 +1,4 @@
-import { createFallbackTextures } from './glb.js';
+import { createFallbackTextures, uploadCoverageMipChain } from './glb.js';
 
 export const CMD_CLEAR = 1;
 export const CMD_CAMERA = 2;
@@ -31,6 +31,14 @@ export const CMD_SHADOW_CASCADE_FAR = 30;
 export const CMD_FOG_HEIGHT = 31;
 export const CMD_DRAW_MESH_INSTANCED = 32;
 export const CMD_CUSTOM_UNIFORMS = 33;
+export const CMD_WIND = 34;
+export const CMD_DRAW_ASSET_INSTANCED_EXT = 35;
+export const CMD_UPLOAD_ASSET_INSTANCES = 36;
+export const CMD_DRAW_CACHED_INSTANCES = 37;
+export const CMD_MSAA = 38;
+export const CMD_SKYBOX_EXT = 39;
+const ASSET_INSTANCE_EXT_STRIDE = 16;
+const MAX_CACHED_INSTANCE_SLOTS = 32;
 
 export const TONEMAP_ACES = 0;
 export const TONEMAP_AGX = 1;
@@ -93,23 +101,64 @@ void main() {
 
 const SHADOW_INST_VS = `#version 300 es
 precision highp float;
-
 layout(location = 0) in vec3 aPos;
 layout(location = 6) in vec4 iPosYaw;
 layout(location = 7) in vec4 iScaleMat;
-
+layout(location = 8) in vec4 iColorEmissive;
+layout(location = 10) in vec4 iExt;
 uniform mat4 uLightViewProj;
 uniform mat4 uPartModel;
-
-void main() {
-  vec4 lp = uPartModel * vec4(aPos, 1.0);
-  vec3 p = lp.xyz * iScaleMat.xyz;
-  float cy = cos(iPosYaw.w);
-  float sy = sin(iPosYaw.w);
-  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
-  gl_Position = uLightViewProj * vec4(wp, 1.0);
+uniform vec4 uCamPosTime;
+uniform vec4 uWindParams;
+uniform float uInstanceExt;
+uniform vec4 uInstanceCull;
+vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float sy) {
+  vec3 r = vec3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+  r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  return vec3(r.x * cy + r.z * sy, r.y, -r.x * sy + r.z * cy);
 }
-`;
+void main() {
+  float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec4 a0 = iPosYaw;
+  vec4 a1 = iScaleMat;
+  vec4 a2 = iColorEmissive;
+  vec4 a3 = iExt;
+  float pitch = 0.0;
+  float roll = 0.0;
+  vec3 sc = a1.xyz;
+  float windAmp = 0.0;
+  float windPhase = 0.0;
+  if (uInstanceExt > 0.5) {
+    pitch = a1.x;
+    roll = a1.y;
+    sc = vec3(a1.z, a1.w, a2.x);
+    windAmp = a3.z;
+    windPhase = a3.w;
+  } else {
+    windAmp = a3.z;
+    windPhase = a3.w;
+  }
+  vec4 lp = uPartModel * vec4(aPos, 1.0);
+  vec3 p = lp.xyz * sc;
+  float cr = cos(roll);
+  float sr = sin(roll);
+  float cp = cos(pitch);
+  float sp = sin(pitch);
+  float cy = cos(a0.w);
+  float sy = sin(a0.w);
+  vec3 wp = instRotate(p, cr, sr, cp, sp, cy, sy) + a0.xyz;
+  float wlen = length(uWindParams.xy);
+  if (wlen > 0.0001 && windAmp > 0.0 && uWindParams.z > 0.0) {
+    float worldPhase = a0.x * 0.37 + a0.z * 0.29;
+    float bend = pow(max(lp.y, 0.0), 1.5) * windAmp * uWindParams.z * sin(uCamPosTime.w * uWindParams.w + worldPhase + windPhase);
+    wp += vec3(uWindParams.x / wlen, 0.0, uWindParams.y / wlen) * bend;
+  }
+  gl_Position = uLightViewProj * vec4(wp, 1.0);
+}`;
 
 const SHADOW_SKIN_VS = `#version 300 es
 precision highp float;
@@ -207,27 +256,67 @@ void main() {
 
 const SHADOW_MASK_INST_VS = `#version 300 es
 precision highp float;
-
 layout(location = 0) in vec3 aPos;
 layout(location = 2) in vec2 aUv;
 layout(location = 6) in vec4 iPosYaw;
 layout(location = 7) in vec4 iScaleMat;
-
+layout(location = 8) in vec4 iColorEmissive;
+layout(location = 10) in vec4 iExt;
 uniform mat4 uLightViewProj;
 uniform mat4 uPartModel;
-
+uniform vec4 uCamPosTime;
+uniform vec4 uWindParams;
+uniform float uInstanceExt;
+uniform vec4 uInstanceCull;
 out vec2 vUv;
-
+vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float sy) {
+  vec3 r = vec3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+  r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  return vec3(r.x * cy + r.z * sy, r.y, -r.x * sy + r.z * cy);
+}
 void main() {
   vUv = aUv;
+  float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec4 a0 = iPosYaw;
+  vec4 a1 = iScaleMat;
+  vec4 a2 = iColorEmissive;
+  vec4 a3 = iExt;
+  float pitch = 0.0;
+  float roll = 0.0;
+  vec3 sc = a1.xyz;
+  float windAmp = 0.0;
+  float windPhase = 0.0;
+  if (uInstanceExt > 0.5) {
+    pitch = a1.x;
+    roll = a1.y;
+    sc = vec3(a1.z, a1.w, a2.x);
+    windAmp = a3.z;
+    windPhase = a3.w;
+  } else {
+    windAmp = a3.z;
+    windPhase = a3.w;
+  }
   vec4 lp = uPartModel * vec4(aPos, 1.0);
-  vec3 p = lp.xyz * iScaleMat.xyz;
-  float cy = cos(iPosYaw.w);
-  float sy = sin(iPosYaw.w);
-  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+  vec3 p = lp.xyz * sc;
+  float cr = cos(roll);
+  float sr = sin(roll);
+  float cp = cos(pitch);
+  float sp = sin(pitch);
+  float cy = cos(a0.w);
+  float sy = sin(a0.w);
+  vec3 wp = instRotate(p, cr, sr, cp, sp, cy, sy) + a0.xyz;
+  float wlen = length(uWindParams.xy);
+  if (wlen > 0.0001 && windAmp > 0.0 && uWindParams.z > 0.0) {
+    float worldPhase = a0.x * 0.37 + a0.z * 0.29;
+    float bend = pow(max(lp.y, 0.0), 1.5) * windAmp * uWindParams.z * sin(uCamPosTime.w * uWindParams.w + worldPhase + windPhase);
+    wp += vec3(uWindParams.x / wlen, 0.0, uWindParams.y / wlen) * bend;
+  }
   gl_Position = uLightViewProj * vec4(wp, 1.0);
-}
-`;
+}`;
 
 const SHADOW_MASK_SKIN_VS = `#version 300 es
 precision highp float;
@@ -754,7 +843,6 @@ void main() {
 
 const GLB_INST3D_VS = `#version 300 es
 precision highp float;
-
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
@@ -763,11 +851,14 @@ layout(location = 6) in vec4 iPosYaw;
 layout(location = 7) in vec4 iScaleMat;
 layout(location = 8) in vec4 iColorEmissive;
 layout(location = 9) in vec4 aTangent;
-
+layout(location = 10) in vec4 iExt;
 uniform mat4 uViewProj;
 uniform mat4 uPartModel;
 uniform mat4 uLightViewProj;
-
+uniform vec4 uCamPosTime;
+uniform vec4 uWindParams;
+uniform float uInstanceExt;
+uniform vec4 uInstanceCull;
 out vec3 vWorldPos;
 out vec3 vLocalPos;
 out vec3 vNormal;
@@ -779,47 +870,102 @@ out float vEmBoost;
 out float vMat;
 out vec4 vShadowPos;
 out float vIsSkinned;
-
+vec3 instRotate(vec3 v, float cr, float sr, float cp, float sp, float cy, float sy) {
+  vec3 r = vec3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+  r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  return vec3(r.x * cy + r.z * sy, r.y, -r.x * sy + r.z * cy);
+}
 void main() {
+  float instDist = distance(iPosYaw.xz, uCamPosTime.xz);
+  if (instDist < uInstanceCull.x || (uInstanceCull.y > 0.0 && instDist > uInstanceCull.y)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vWorldPos = vec3(0.0);
+    vLocalPos = vec3(0.0);
+    vNormal = vec3(0.0, 1.0, 0.0);
+    vTangent = vec4(0.0);
+    vUv = vec2(0.0);
+    vColor = vec4(0.0);
+    vEmissive = vec3(0.0);
+    vEmBoost = 0.0;
+    vMat = 0.0;
+    vShadowPos = vec4(0.0);
+    vIsSkinned = 0.0;
+    return;
+  }
+  vec4 a0 = iPosYaw;
+  vec4 a1 = iScaleMat;
+  vec4 a2 = iColorEmissive;
+  vec4 a3 = iExt;
+  float pitch = 0.0;
+  float roll = 0.0;
+  float sx = a1.x;
+  float sy = a1.y;
+  float sz = a1.z;
+  float shading = a1.w;
+  float colR = a2.x;
+  float colG = a2.y;
+  float colB = a2.z;
+  float em = a2.w;
+  float windAmp = a3.z;
+  float windPhase = a3.w;
+  if (uInstanceExt > 0.5) {
+    pitch = a1.x;
+    roll = a1.y;
+    sx = a1.z;
+    sy = a1.w;
+    sz = a2.x;
+    shading = a2.y;
+    colR = a2.z;
+    colG = a2.w;
+    colB = a3.x;
+    em = a3.y;
+    windAmp = a3.z;
+    windPhase = a3.w;
+  }
   vec4 lp = uPartModel * vec4(aPos, 1.0);
   mat3 pm3 = mat3(uPartModel);
   float pdet = determinant(pm3);
   vec3 ln = abs(pdet) > 1e-6 ? (transpose(inverse(pm3)) * aNormal) : (pm3 * aNormal);
-
-  vec3 sc = iScaleMat.xyz;
+  vec3 sc = vec3(sx, sy, sz);
   vec3 p = lp.xyz * sc;
-  float cy = cos(iPosYaw.w);
-  float sy = sin(iPosYaw.w);
-  vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+  float cr = cos(roll);
+  float sr = sin(roll);
+  float cp = cos(pitch);
+  float sp = sin(pitch);
+  float cy = cos(a0.w);
+  float syw = sin(a0.w);
+  vec3 wp = instRotate(p, cr, sr, cp, sp, cy, syw) + a0.xyz;
+  float wlen = length(uWindParams.xy);
+  if (wlen > 0.0001 && windAmp > 0.0 && uWindParams.z > 0.0) {
+    float worldPhase = a0.x * 0.37 + a0.z * 0.29;
+    float bend = pow(max(lp.y, 0.0), 1.5) * windAmp * uWindParams.z * sin(uCamPosTime.w * uWindParams.w + worldPhase + windPhase);
+    wp += vec3(uWindParams.x / wlen, 0.0, uWindParams.y / wlen) * bend;
+  }
   gl_Position = uViewProj * vec4(wp, 1.0);
   vWorldPos = wp;
   vLocalPos = lp.xyz;
-
   vec3 safeSc = vec3(
-    abs(sc.x) > 1e-4 ? sc.x : 1.0,
-    abs(sc.y) > 1e-4 ? sc.y : 1.0,
-    abs(sc.z) > 1e-4 ? sc.z : 1.0
+    abs(sx) > 1e-4 ? sx : 1.0,
+    abs(sy) > 1e-4 ? sy : 1.0,
+    abs(sz) > 1e-4 ? sz : 1.0
   );
   vec3 sn = ln / safeSc;
-  vec3 rotN = vec3(sn.x * cy + sn.z * sy, sn.y, -sn.x * sy + sn.z * cy);
+  vec3 rotN = instRotate(sn, cr, sr, cp, sp, cy, syw);
   vNormal = length(rotN) > 1e-6 ? normalize(rotN) : vec3(0.0, 1.0, 0.0);
-
   vec3 lt = pm3 * aTangent.xyz;
   vec3 st = lt * sc;
-  vec3 rotT = vec3(st.x * cy + st.z * sy, st.y, -st.x * sy + st.z * cy);
+  vec3 rotT = instRotate(st, cr, sr, cp, sp, cy, syw);
   vTangent = vec4(length(rotT) > 1e-6 ? normalize(rotT) : vec3(0.0), aTangent.w);
-
   vUv = aUv;
-  vec3 tintLin = pow(max(iColorEmissive.rgb, vec3(0.0)), vec3(2.2));
+  vec3 tintLin = pow(max(vec3(colR, colG, colB), vec3(0.0)), vec3(2.2));
   vec3 col = aColor.rgb * tintLin;
   vColor = vec4(col, aColor.a);
   vEmissive = vec3(0.0);
-  vEmBoost = iColorEmissive.a;
-  vMat = iScaleMat.w;
+  vEmBoost = em;
+  vMat = shading;
   vShadowPos = uLightViewProj * vec4(wp, 1.0);
   vIsSkinned = 0.0;
-}
-`;
+}`;
 
 const GLB_SKIN3D_VS = `#version 300 es
 precision highp float;
@@ -1052,6 +1198,7 @@ uniform vec4 uSunScreenPos;
 uniform vec4 uCustomParams[4];
 uniform int uMaterialId;
 uniform int uMaterialFlags;
+uniform float uAlphaToCoverage;
 
 out vec4 fragColor;
 
@@ -1267,7 +1414,18 @@ void main() {
 
   vec4 baseTex = texture(uBaseMap, vUv);
   float alpha = baseTex.a * uBaseColor.a * vColor.a;
-  if (uMatPbr.w > 0.0 && alpha < uMatPbr.w) discard;
+  if (uMatPbr.w > 0.0) {
+    float cutoff = clamp(uMatPbr.w, 0.001, 0.999);
+    float aWidth = max(fwidth(alpha), 1e-4);
+    float cov = clamp((alpha - cutoff) / aWidth + 0.5, 0.0, 1.0);
+    if (uAlphaToCoverage > 0.5) {
+      if (cov <= 0.0001) discard;
+      alpha = cov;
+    } else {
+      if (cov < 0.5) discard;
+      alpha = 1.0;
+    }
+  }
 
   vec3 albedo = baseTex.rgb * uBaseColor.rgb * vColor.rgb;
   vec3 orm = texture(uMrMap, vUv).rgb;
@@ -1405,9 +1563,7 @@ void main() {
 
 const SKYBOX_FS = `#version 300 es
 precision highp float;
-
 in vec2 vNdc;
-
 uniform mat4 uInvViewProj;
 uniform vec4 uCamPosTime;
 uniform vec3 uSkyZenith;
@@ -1415,11 +1571,87 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uSkyNadir;
 uniform vec3 uSkySunDir;
 uniform vec4 uSkySunRgbMist;
-
+uniform vec4 uSkyExtA;
+uniform vec4 uSkyExtB;
+uniform float uSkyUseTex;
+uniform sampler2D uSkyTex;
 out vec4 fragColor;
 
+const float SKY_PI = 3.14159265359;
+float skyHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 float skyNoise(vec2 p) {
-  return sin(p.x * 1.7 + sin(p.y * 1.3)) * 0.5 + 0.5;
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i);
+  float b = skyHash(i + vec2(1.0, 0.0));
+  float c = skyHash(i + vec2(0.0, 1.0));
+  float d = skyHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float skyFbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.03 + vec2(17.3, 9.1);
+    a *= 0.5;
+  }
+  return v;
+}
+vec3 skyEquirectUv(vec3 d) {
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  return vec3(uv, 0.0);
+}
+
+vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 sunDir, vec3 sunLin, float mist, float time) {
+  float y = clamp(dir.y, -1.0, 1.0);
+  float hp = max(uSkyExtA.x, 0.05);
+  vec3 col = y >= 0.0
+    ? mix(horizonLin, zenithLin, pow(y, hp))
+    : mix(horizonLin, nadirLin, pow(-y, 0.65));
+  if (uSkyUseTex > 0.5) {
+    vec2 uv = skyEquirectUv(dir).xy;
+    col = texture(uSkyTex, uv).rgb;
+  }
+  float density = clamp(uSkyExtA.z, 0.0, 1.0);
+  float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
+  float cloudSpeed = uSkyExtA.w;
+  float cloudScale = max(uSkyExtB.x, 0.05);
+  float haze = clamp(uSkyExtB.y, 0.0, 1.0);
+  float sunGlow = max(uSkyExtB.z, 0.0);
+  if (density > 0.001 && y > 0.0) {
+    vec2 cuv = dir.xz / max(y * 0.85 + 0.18, 0.08) * cloudScale * 0.35;
+    cuv += vec2(time * cloudSpeed * 0.035, time * cloudSpeed * 0.017);
+    float n = skyFbm(cuv);
+    float n2 = skyFbm(cuv + normalize(sunDir.xz + vec2(0.0001)) * 0.22);
+    float cov = smoothstep(1.0 - coverage * 0.90, 1.0 - coverage * 0.38 + 0.12, n);
+    float litCloud = mix(0.62, 1.18, clamp(n2 * 1.1 + max(dot(dir, sunDir), 0.0) * 0.35, 0.0, 1.0));
+    vec3 cloudCol = mix(horizonLin * 1.12 + vec3(0.05), sunLin * 1.35, pow(max(dot(dir, sunDir), 0.0), 4.0) * 0.45) * litCloud;
+    col = mix(col, cloudCol, cov * density * smoothstep(0.0, 0.07, y));
+  }
+  if (haze > 0.001) {
+    float band = exp(-max(y, 0.0) * 5.5) * (1.0 - smoothstep(0.12, 0.55, y));
+    col = mix(col, mix(horizonLin, sunLin, 0.18), band * haze * 0.78);
+  }
+  if (mist > 0.001) {
+    float az = atan(dir.z, dir.x);
+    float drift = time * 0.035;
+    float w1 = sin((az * 2.4 + drift) * 1.7 + sin((y * 6.5) * 1.3)) * 0.5 + 0.5;
+    float w2 = sin((az * 5.2 - drift * 0.7) * 1.7 + sin((y * 11.0 + 1.4) * 1.3)) * 0.5 + 0.5;
+    float cloud = smoothstep(0.32, 0.86, w1 * 0.65 + w2 * 0.35);
+    float band = exp(-pow((y - 0.06) * 5.2, 2.0));
+    col = mix(col, mix(horizonLin, sunLin, 0.25) * 1.12, cloud * band * mist * 0.65);
+  }
+  float sd = max(dot(dir, sunDir), 0.0);
+  float halo = (pow(sd, 10.0) * 0.26 + pow(sd, 96.0) * 0.72) * sunGlow;
+  float disc = smoothstep(0.9982, 0.9994, sd) * 2.4 * sunGlow;
+  col += sunLin * (halo + disc);
+  return max(col, vec3(0.0));
 }
 
 void main() {
@@ -1428,37 +1660,14 @@ void main() {
   vec3 p0 = nearP.xyz / (abs(nearP.w) > 1e-5 ? nearP.w : 1.0);
   vec3 p1 = farP.xyz / (abs(farP.w) > 1e-5 ? farP.w : 1.0);
   vec3 dir = normalize(p1 - p0);
-
   vec3 zenithLin = pow(max(uSkyZenith, vec3(0.0)), vec3(2.2));
   vec3 horizonLin = pow(max(uSkyHorizon, vec3(0.0)), vec3(2.2));
   vec3 nadirLin = pow(max(uSkyNadir, vec3(0.0)), vec3(2.2));
   vec3 sunLin = pow(max(uSkySunRgbMist.rgb, vec3(0.0)), vec3(2.2));
-
-  float y = clamp(dir.y, -1.0, 1.0);
-  vec3 col = y >= 0.0
-    ? mix(horizonLin, zenithLin, pow(y, 0.52))
-    : mix(horizonLin, nadirLin, pow(-y, 0.65));
-
-  float mist = clamp(uSkySunRgbMist.w, 0.0, 1.0);
-  if (mist > 0.001) {
-    float az = atan(dir.z, dir.x);
-    float drift = uCamPosTime.w * 0.035;
-    float w1 = skyNoise(vec2(az * 2.4 + drift, y * 6.5));
-    float w2 = skyNoise(vec2(az * 5.2 - drift * 0.7, y * 11.0 + 1.4));
-    float cloud = smoothstep(0.32, 0.86, w1 * 0.65 + w2 * 0.35);
-    float band = exp(-pow((y - 0.06) * 5.2, 2.0));
-    col = mix(col, mix(horizonLin, sunLin, 0.25) * 1.12, cloud * band * mist * 0.65);
-  }
-
   vec3 sunDir = length(uSkySunDir) > 0.001 ? normalize(uSkySunDir) : normalize(vec3(-0.4, 0.75, -0.35));
-  float sd = max(dot(dir, sunDir), 0.0);
-  float halo = pow(sd, 10.0) * 0.26 + pow(sd, 96.0) * 0.72;
-  float disc = smoothstep(0.9982, 0.9994, sd) * 2.4;
-  col += sunLin * (halo + disc);
-
+  vec3 col = skyExtColor(dir, zenithLin, horizonLin, nadirLin, sunDir, sunLin, clamp(uSkySunRgbMist.w, 0.0, 1.0), uCamPosTime.w);
   fragColor = vec4(max(col, vec3(0.0)), 1.0);
-}
-`;
+}`;
 
 const ENV_FACE_FS = `#version 300 es
 precision highp float;
@@ -1469,7 +1678,96 @@ uniform vec3 uEnvHorizon;
 uniform vec3 uEnvNadir;
 uniform vec3 uKeyDir;
 uniform vec3 uKeyColor;
+uniform float uSkyExtMode;
+uniform vec3 uSkyZenithLin;
+uniform vec3 uSkyHorizonLin;
+uniform vec3 uSkyNadirLin;
+uniform vec3 uSkySunDir;
+uniform vec3 uSkySunLin;
+uniform float uEnvSkyMist;
+uniform vec4 uSkyExtA;
+uniform vec4 uSkyExtB;
+uniform float uSkyUseTex;
+uniform float uEnvTime;
+uniform sampler2D uSkyTex;
 out vec4 fragColor;
+
+const float SKY_PI = 3.14159265359;
+float skyHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float skyNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i);
+  float b = skyHash(i + vec2(1.0, 0.0));
+  float c = skyHash(i + vec2(0.0, 1.0));
+  float d = skyHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float skyFbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    v += a * skyNoise(p);
+    p = p * 2.03 + vec2(17.3, 9.1);
+    a *= 0.5;
+  }
+  return v;
+}
+vec3 skyEquirectUv(vec3 d) {
+  vec2 uv = vec2(atan(d.z, d.x) / (2.0 * SKY_PI) + 0.5, asin(clamp(d.y, -1.0, 1.0)) / SKY_PI + 0.5);
+  return vec3(uv, 0.0);
+}
+
+vec3 skyExtColor(vec3 dir, vec3 zenithLin, vec3 horizonLin, vec3 nadirLin, vec3 sunDir, vec3 sunLin, float mist, float time) {
+  float y = clamp(dir.y, -1.0, 1.0);
+  float hp = max(uSkyExtA.x, 0.05);
+  vec3 col = y >= 0.0
+    ? mix(horizonLin, zenithLin, pow(y, hp))
+    : mix(horizonLin, nadirLin, pow(-y, 0.65));
+  if (uSkyUseTex > 0.5) {
+    vec2 uv = skyEquirectUv(dir).xy;
+    col = texture(uSkyTex, uv).rgb;
+  }
+  float density = clamp(uSkyExtA.z, 0.0, 1.0);
+  float coverage = clamp(uSkyExtA.y, 0.0, 1.0);
+  float cloudSpeed = uSkyExtA.w;
+  float cloudScale = max(uSkyExtB.x, 0.05);
+  float haze = clamp(uSkyExtB.y, 0.0, 1.0);
+  float sunGlow = max(uSkyExtB.z, 0.0);
+  if (density > 0.001 && y > 0.0) {
+    vec2 cuv = dir.xz / max(y * 0.85 + 0.18, 0.08) * cloudScale * 0.35;
+    cuv += vec2(time * cloudSpeed * 0.035, time * cloudSpeed * 0.017);
+    float n = skyFbm(cuv);
+    float n2 = skyFbm(cuv + normalize(sunDir.xz + vec2(0.0001)) * 0.22);
+    float cov = smoothstep(1.0 - coverage * 0.90, 1.0 - coverage * 0.38 + 0.12, n);
+    float litCloud = mix(0.62, 1.18, clamp(n2 * 1.1 + max(dot(dir, sunDir), 0.0) * 0.35, 0.0, 1.0));
+    vec3 cloudCol = mix(horizonLin * 1.12 + vec3(0.05), sunLin * 1.35, pow(max(dot(dir, sunDir), 0.0), 4.0) * 0.45) * litCloud;
+    col = mix(col, cloudCol, cov * density * smoothstep(0.0, 0.07, y));
+  }
+  if (haze > 0.001) {
+    float band = exp(-max(y, 0.0) * 5.5) * (1.0 - smoothstep(0.12, 0.55, y));
+    col = mix(col, mix(horizonLin, sunLin, 0.18), band * haze * 0.78);
+  }
+  if (mist > 0.001) {
+    float az = atan(dir.z, dir.x);
+    float drift = time * 0.035;
+    float w1 = sin((az * 2.4 + drift) * 1.7 + sin((y * 6.5) * 1.3)) * 0.5 + 0.5;
+    float w2 = sin((az * 5.2 - drift * 0.7) * 1.7 + sin((y * 11.0 + 1.4) * 1.3)) * 0.5 + 0.5;
+    float cloud = smoothstep(0.32, 0.86, w1 * 0.65 + w2 * 0.35);
+    float band = exp(-pow((y - 0.06) * 5.2, 2.0));
+    col = mix(col, mix(horizonLin, sunLin, 0.25) * 1.12, cloud * band * mist * 0.65);
+  }
+  float sd = max(dot(dir, sunDir), 0.0);
+  float halo = (pow(sd, 10.0) * 0.26 + pow(sd, 96.0) * 0.72) * sunGlow;
+  float disc = smoothstep(0.9982, 0.9994, sd) * 2.4 * sunGlow;
+  col += sunLin * (halo + disc);
+  return max(col, vec3(0.0));
+}
 
 vec3 cubeFaceDir(int face, vec2 p) {
   if (face == 0) return normalize(vec3(1.0, -p.y, -p.x));
@@ -1479,25 +1777,18 @@ vec3 cubeFaceDir(int face, vec2 p) {
   if (face == 4) return normalize(vec3(p.x, -p.y, 1.0));
   return normalize(vec3(-p.x, -p.y, -1.0));
 }
-
 float envHash(float n) {
   return fract(sin(n * 127.1 + 311.7) * 43758.5453);
 }
-
-void main() {
-  vec2 p = vUv * 2.0 - 1.0;
-  vec3 d = cubeFaceDir(uFace, p);
+vec3 envLegacyColor(vec3 d) {
   float y = d.y;
   float az = atan(d.z, d.x);
-
   vec3 zenith = uEnvZenith * 2.4;
   vec3 horizon = uEnvHorizon * 2.3;
   vec3 nadir = uEnvNadir * 1.9;
-
   vec3 col = y >= 0.0
     ? mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55))
     : mix(horizon, nadir, pow(clamp(-y, 0.0, 1.0), 0.52));
-
   float skyMask = smoothstep(-0.04, 0.14, y);
   float panelA = sin(az * 2.0 + 0.6) * 0.5 + 0.5;
   float panelB = sin(az * 5.0 - 1.1 + y * 3.8) * 0.5 + 0.5;
@@ -1506,7 +1797,6 @@ void main() {
   float zenithWindow = smoothstep(0.28, 0.88, y);
   col = mix(col * 0.62, col * 1.75 + horizon * 0.35, skylight * skyMask);
   col += (zenith + horizon * 0.6) * zenithWindow * (0.28 + 0.45 * panelA);
-
   float sector = floor((az + 3.14159265) * 3.82);
   float bldgH = 0.03 + envHash(sector) * 0.16;
   float bldgH2 = 0.02 + envHash(sector * 2.0 + 13.0) * 0.10;
@@ -1514,25 +1804,31 @@ void main() {
   float inSkyline = smoothstep(skylineH + 0.025, skylineH - 0.02, y) * smoothstep(-0.08, 0.02, y);
   float bayGap = smoothstep(0.35, 0.72, sin(az * 12.0 + sector * 1.7) * 0.5 + 0.5);
   col = mix(col, nadir * (0.35 + 0.30 * bayGap), inSkyline * 0.82);
-
   float horizonRim = exp(-pow((y - skylineH) * 18.0, 2.0));
   col += horizon * horizonRim * 0.55;
-
   float groundMask = smoothstep(0.02, -0.14, y);
   float floorVar = 0.65 + 0.35 * sin(az * 4.0 + y * 9.0) * cos(az * 2.0 - 0.5);
   col = mix(col, nadir * (0.55 + 0.75 * floorVar), groundMask * 0.65);
-
   vec3 keyDir = length(uKeyDir) > 0.001 ? normalize(uKeyDir) : normalize(vec3(-0.32, 0.72, -0.62));
   float dk = max(dot(d, keyDir), 0.0);
   col += uKeyColor * (pow(dk, 160.0) * 3.6 + pow(dk, 22.0) * 0.72 + pow(dk, 5.0) * 0.16);
-
   vec3 fillDir = normalize(vec3(-keyDir.x, 0.35, -keyDir.z));
   float df = max(dot(d, fillDir), 0.0);
   col += horizon * pow(df, 8.0) * 0.65;
-
-  fragColor = vec4(max(col, vec3(0.0)), 1.0);
+  return col;
 }
-`;
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  vec3 d = cubeFaceDir(uFace, p);
+  vec3 col;
+  if (uSkyExtMode > 0.5) {
+    vec3 keyDir = length(uSkySunDir) > 0.001 ? normalize(uSkySunDir) : normalize(uKeyDir);
+    col = skyExtColor(d, uSkyZenithLin, uSkyHorizonLin, uSkyNadirLin, keyDir, uSkySunLin, uEnvSkyMist, uEnvTime);
+  } else {
+    col = envLegacyColor(d);
+  }
+  fragColor = vec4(max(col, vec3(0.0)), 1.0);
+}`;
 
 const ENV_PREFILTER_FS = `#version 300 es
 precision highp float;
@@ -2520,6 +2816,10 @@ function queryShadowUniforms(gl, prog) {
     uBones: gl.getUniformLocation(prog, 'uBones[0]'),
     uMaxPoseRow: gl.getUniformLocation(prog, 'uMaxPoseRow'),
     uAlphaParams: gl.getUniformLocation(prog, 'uAlphaParams'),
+    uCamPosTime: gl.getUniformLocation(prog, 'uCamPosTime'),
+    uWindParams: gl.getUniformLocation(prog, 'uWindParams'),
+    uInstanceExt: gl.getUniformLocation(prog, 'uInstanceExt'),
+    uInstanceCull: gl.getUniformLocation(prog, 'uInstanceCull'),
     shadowVersion: -1,
   };
   const bmLoc = gl.getUniformLocation(prog, 'uBaseMap');
@@ -2615,6 +2915,10 @@ function queryLitUniforms(gl, prog) {
     uCamForward: gl.getUniformLocation(prog, 'uCamForward'),
     uSunScreenPos: gl.getUniformLocation(prog, 'uSunScreenPos'),
     uCustomParams: gl.getUniformLocation(prog, 'uCustomParams[0]'),
+    uWindParams: gl.getUniformLocation(prog, 'uWindParams'),
+    uInstanceExt: gl.getUniformLocation(prog, 'uInstanceExt'),
+    uInstanceCull: gl.getUniformLocation(prog, 'uInstanceCull'),
+    uAlphaToCoverage: gl.getUniformLocation(prog, 'uAlphaToCoverage'),
     camVersion: -1,
     customVersion: -1,
     envVersion: -1,
@@ -2696,7 +3000,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uSkyNadir: gl.getUniformLocation(skyProg, 'uSkyNadir'),
     uSkySunDir: gl.getUniformLocation(skyProg, 'uSkySunDir'),
     uSkySunRgbMist: gl.getUniformLocation(skyProg, 'uSkySunRgbMist'),
+    uSkyExtA: gl.getUniformLocation(skyProg, 'uSkyExtA'),
+    uSkyExtB: gl.getUniformLocation(skyProg, 'uSkyExtB'),
+    uSkyUseTex: gl.getUniformLocation(skyProg, 'uSkyUseTex'),
+    uSkyTex: gl.getUniformLocation(skyProg, 'uSkyTex'),
   };
+  gl.useProgram(skyProg);
+  if (skyPass.uSkyTex !== null) gl.uniform1i(skyPass.uSkyTex, 9);
 
   const envFaceProg = linkProgram(gl, FULLSCREEN_VS, ENV_FACE_FS, 'envFace');
   const envFacePass = {
@@ -2707,7 +3017,21 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uEnvNadir: gl.getUniformLocation(envFaceProg, 'uEnvNadir'),
     uKeyDir: gl.getUniformLocation(envFaceProg, 'uKeyDir'),
     uKeyColor: gl.getUniformLocation(envFaceProg, 'uKeyColor'),
+    uSkyExtMode: gl.getUniformLocation(envFaceProg, 'uSkyExtMode'),
+    uSkyZenithLin: gl.getUniformLocation(envFaceProg, 'uSkyZenithLin'),
+    uSkyHorizonLin: gl.getUniformLocation(envFaceProg, 'uSkyHorizonLin'),
+    uSkyNadirLin: gl.getUniformLocation(envFaceProg, 'uSkyNadirLin'),
+    uSkySunDir: gl.getUniformLocation(envFaceProg, 'uSkySunDir'),
+    uSkySunLin: gl.getUniformLocation(envFaceProg, 'uSkySunLin'),
+    uEnvSkyMist: gl.getUniformLocation(envFaceProg, 'uEnvSkyMist'),
+    uSkyExtA: gl.getUniformLocation(envFaceProg, 'uSkyExtA'),
+    uSkyExtB: gl.getUniformLocation(envFaceProg, 'uSkyExtB'),
+    uSkyUseTex: gl.getUniformLocation(envFaceProg, 'uSkyUseTex'),
+    uEnvTime: gl.getUniformLocation(envFaceProg, 'uEnvTime'),
+    uSkyTex: gl.getUniformLocation(envFaceProg, 'uSkyTex'),
   };
+  gl.useProgram(envFaceProg);
+  if (envFacePass.uSkyTex !== null) gl.uniform1i(envFacePass.uSkyTex, 9);
 
   const envPrefilterProg = linkProgram(gl, FULLSCREEN_VS, ENV_PREFILTER_FS, 'envPrefilter');
   const envPrefilterPass = {
@@ -2951,13 +3275,21 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   gl.bindTexture(gl.TEXTURE_CUBE_MAP, envPrefilterCube);
   gl.activeTexture(gl.TEXTURE0);
 
-  const lastBakedEnv = new Float32Array(15);
+  const lastBakedEnv = new Float32Array(48);
   let envCubeBaked = false;
+  let textureVersion = 0;
 
   const maxRbSize = Math.min(
     gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 4096,
     gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096,
   );
+  const maxMsaaSamples = Math.max(1, gl.getParameter(gl.MAX_SAMPLES) || 1);
+  let msaaSamples = 1;
+  let rtSamples = 1;
+  let msaaFbo = null;
+  let msaaColorRb = null;
+  let msaaDepthRb = null;
+  let msaaDirty = false;
   let rtWidth = 0;
   let rtHeight = 0;
   let ssaoW = 0;
@@ -2986,16 +3318,81 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     return tex;
   }
 
+  function clampMsaa(requested) {
+    const n = Math.max(1, Math.floor(requested || 1));
+    return Math.min(n, maxMsaaSamples);
+  }
+
+  function deleteMsaaTargets() {
+    if (msaaFbo) gl.deleteFramebuffer(msaaFbo);
+    if (msaaColorRb) gl.deleteRenderbuffer(msaaColorRb);
+    if (msaaDepthRb) gl.deleteRenderbuffer(msaaDepthRb);
+    msaaFbo = null;
+    msaaColorRb = null;
+    msaaDepthRb = null;
+  }
+
+  function createMsaaTarget(w, h, samples) {
+    const fbo = gl.createFramebuffer();
+    const colorRb = gl.createRenderbuffer();
+    const depthRb = gl.createRenderbuffer();
+    let colorFmt = hasHdrFbo ? gl.RGBA16F : gl.RGBA8;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, colorFmt, w, h);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRb);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+    let complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    if (!complete) {
+      colorFmt = gl.RGBA8;
+      gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, colorFmt, w, h);
+      complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    }
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!complete) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteRenderbuffer(colorRb);
+      gl.deleteRenderbuffer(depthRb);
+      return false;
+    }
+    msaaFbo = fbo;
+    msaaColorRb = colorRb;
+    msaaDepthRb = depthRb;
+    return true;
+  }
+
+  function resolveMsaaScene() {
+    if (msaaSamples <= 1 || !msaaFbo || !sceneFbo || !msaaDirty) return;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaaFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, sceneFbo);
+    gl.blitFramebuffer(
+      0, 0, rtWidth, rtHeight,
+      0, 0, rtWidth, rtHeight,
+      gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,
+      gl.NEAREST,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+    msaaDirty = false;
+  }
+
   function ensureRenderTargets(reqW, reqH) {
     if (reqW <= 0 || reqH <= 0) return;
     const w = Math.max(1, Math.min(reqW, maxRbSize));
     const h = Math.max(1, Math.min(reqH, maxRbSize));
-    if (rtWidth === w && rtHeight === h && sceneFbo && fboReady) return;
+    const wantedSamples = clampMsaa(msaaSamples);
+    msaaSamples = wantedSamples;
+    if (rtWidth === w && rtHeight === h && rtSamples === wantedSamples && sceneFbo && fboReady) return;
     rtWidth = w;
     rtHeight = h;
+    rtSamples = wantedSamples;
     ssaoW = Math.max(1, w >> 1);
     ssaoH = Math.max(1, h >> 1);
 
+    deleteMsaaTargets();
     if (sceneFbo) gl.deleteFramebuffer(sceneFbo);
     if (sceneColorTex) gl.deleteTexture(sceneColorTex);
     if (sceneDepthTex) gl.deleteTexture(sceneDepthTex);
@@ -3023,8 +3420,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneColorTex, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, sceneDepthTex, 0);
     const sceneStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-
     let allComplete = sceneStatus === gl.FRAMEBUFFER_COMPLETE;
+    if (wantedSamples > 1) {
+      if (!createMsaaTarget(w, h, wantedSamples)) {
+        msaaSamples = 1;
+        rtSamples = 1;
+      }
+    }
     let mw = w;
     let mh = h;
     for (let m = 0; m < BLOOM_MIPS; m++) {
@@ -3063,6 +3465,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let instanceCapFloats = 1024 * 12;
   gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
   gl.bufferData(gl.ARRAY_BUFFER, instanceCapFloats * 4, gl.DYNAMIC_DRAW);
+  const instanceExtVbo = gl.createBuffer();
+  let instanceExtCapFloats = 1024 * ASSET_INSTANCE_EXT_STRIDE;
+  gl.bindBuffer(gl.ARRAY_BUFFER, instanceExtVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, instanceExtCapFloats * 4, gl.DYNAMIC_DRAW);
+  const cachedInstanceSlots = new Array(MAX_CACHED_INSTANCE_SLOTS).fill(null);
 
   const skinnedInstVbo = gl.createBuffer();
   let skinnedInstCapFloats = 256 * SKINNED_INSTANCE_STRIDE;
@@ -3137,6 +3544,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   gl.vertexAttrib4f(4, 0, 0, 0, 0);
   gl.vertexAttrib4f(5, 1, 0, 0, 0);
   gl.vertexAttrib4f(9, 0, 0, 0, 0);
+  gl.vertexAttrib4f(10, 0, 0, 0, 1);
+  gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
 
   const meshes = new Array(MAX_MESHES).fill(null);
   const textures = new Array(MAX_TEXTURES).fill(null);
@@ -3158,6 +3567,18 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   const customParams = new Float32Array(16);
   const skySunDir = new Float32Array(3);
   let hasSkySunDir = false;
+  const windParams = new Float32Array(4);
+  let skyExtMode = 0;
+  const skyExtA = new Float32Array([0.52, 0, 0, 0]);
+  const skyExtB = new Float32Array([1, 0, 1, 0]);
+  let skyUseTex = 0;
+  let skyTexId = 0;
+  let skyMist = 0.0;
+  const skyZenithLin = new Float32Array(3);
+  const skyHorizonLin = new Float32Array(3);
+  const skyNadirLin = new Float32Array(3);
+  const skySunLin = new Float32Array(3);
+  const skyExtDir = new Float32Array(3);
   let customVersion = 0;
   let camExposure = 1.0;
   let camVersion = 0;
@@ -3240,6 +3661,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let stBlend = false;
   let stBlendMode = 0;
   let stCull = true;
+  let stAlphaToCoverage = false;
   let stProg = null;
   let stVao = null;
   let stTex0 = fallbackTex;
@@ -3247,6 +3669,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let stTex2 = null;
   let stTex3 = null;
   let stTex6 = null;
+  let stTex9 = null;
 
   function setDepthTest(enabled) {
     if (stDepthTest !== enabled) {
@@ -3286,6 +3709,14 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       stCull = enabled;
       if (enabled) gl.enable(gl.CULL_FACE);
       else gl.disable(gl.CULL_FACE);
+    }
+  }
+
+  function setAlphaToCoverage(enabled) {
+    if (stAlphaToCoverage !== enabled) {
+      stAlphaToCoverage = enabled;
+      if (enabled) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     }
   }
 
@@ -3341,6 +3772,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.activeTexture(gl.TEXTURE0);
       }
+    } else if (unit === 9) {
+      if (stTex9 !== tex) {
+        stTex9 = tex;
+        gl.activeTexture(gl.TEXTURE9);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.activeTexture(gl.TEXTURE0);
+      }
     }
   }
 
@@ -3358,16 +3796,29 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       ky = 0.72;
       kz = -0.62;
     }
-    const cur = [
-      envZenith[0], envZenith[1], envZenith[2],
-      envHorizon[0], envHorizon[1], envHorizon[2],
-      envNadir[0], envNadir[1], envNadir[2],
-      kx, ky, kz,
-      envKeyColor[0], envKeyColor[1], envKeyColor[2],
-    ];
+    const cur = new Float32Array(48);
+    cur.set(envZenith, 0);
+    cur.set(envHorizon, 3);
+    cur.set(envNadir, 6);
+    cur[9] = kx;
+    cur[10] = ky;
+    cur[11] = kz;
+    cur.set(envKeyColor, 12);
+    cur[15] = skyExtMode;
+    cur.set(skyExtA, 16);
+    cur.set(skyExtB, 20);
+    cur[24] = skyUseTex;
+    cur[25] = skyTexId;
+    cur.set(skyZenithLin, 26);
+    cur.set(skyHorizonLin, 29);
+    cur.set(skyNadirLin, 32);
+    cur.set(skyExtDir, 35);
+    cur.set(skySunLin, 38);
+    cur[41] = skyMist;
+    cur[42] = textureVersion;
     let dirty = !envCubeBaked;
     if (!dirty) {
-      for (let i = 0; i < 15; i++) {
+      for (let i = 0; i < 48; i++) {
         if (Math.abs(lastBakedEnv[i] - cur[i]) > 1e-4) {
           dirty = true;
           break;
@@ -3375,7 +3826,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       }
     }
     if (!dirty) return;
-    for (let i = 0; i < 15; i++) lastBakedEnv[i] = cur[i];
+    lastBakedEnv.set(cur);
     envCubeBaked = true;
 
     setDepthTest(false);
@@ -3383,6 +3834,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     setBlend(false);
     setCull(false);
     setVao(emptyVao);
+
+    const skySlot = skyUseTex > 0.5 && skyTexId > 0 && skyTexId < MAX_TEXTURES ? textures[skyTexId] : null;
+    setTexUnit(9, skySlot ? skySlot.glTex : fallbackTex);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, envFbo);
     gl.viewport(0, 0, ENV_CUBE_SIZE, ENV_CUBE_SIZE);
@@ -3392,6 +3846,17 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.uniform3fv(envFacePass.uEnvNadir, envNadir);
     gl.uniform3f(envFacePass.uKeyDir, kx, ky, kz);
     gl.uniform3fv(envFacePass.uKeyColor, envKeyColor);
+    if (envFacePass.uSkyExtMode !== null) gl.uniform1f(envFacePass.uSkyExtMode, skyExtMode);
+    if (envFacePass.uSkyZenithLin !== null) gl.uniform3fv(envFacePass.uSkyZenithLin, skyZenithLin);
+    if (envFacePass.uSkyHorizonLin !== null) gl.uniform3fv(envFacePass.uSkyHorizonLin, skyHorizonLin);
+    if (envFacePass.uSkyNadirLin !== null) gl.uniform3fv(envFacePass.uSkyNadirLin, skyNadirLin);
+    if (envFacePass.uSkySunDir !== null) gl.uniform3fv(envFacePass.uSkySunDir, skyExtDir);
+    if (envFacePass.uSkySunLin !== null) gl.uniform3fv(envFacePass.uSkySunLin, skySunLin);
+    if (envFacePass.uEnvSkyMist !== null) gl.uniform1f(envFacePass.uEnvSkyMist, skyMist);
+    if (envFacePass.uSkyExtA !== null) gl.uniform4fv(envFacePass.uSkyExtA, skyExtA);
+    if (envFacePass.uSkyExtB !== null) gl.uniform4fv(envFacePass.uSkyExtB, skyExtB);
+    if (envFacePass.uSkyUseTex !== null) gl.uniform1f(envFacePass.uSkyUseTex, skyUseTex);
+    if (envFacePass.uEnvTime !== null) gl.uniform1f(envFacePass.uEnvTime, camPosTime[3]);
     for (let f = 0; f < 6; f++) {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, envSrcCube, 0);
       gl.uniform1i(envFacePass.uFace, f);
@@ -3416,15 +3881,22 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, envPrefilterCube);
+    gl.activeTexture(gl.TEXTURE9);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    stTex9 = null;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
     stTex0 = null;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, usingSceneFbo && sceneFbo ? sceneFbo : null);
+    const restore = usingSceneFbo && sceneFbo
+      ? (msaaSamples > 1 && msaaFbo && msaaDirty ? msaaFbo : sceneFbo)
+      : null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, restore);
     gl.viewport(0, 0, canvas.width, canvas.height);
   }
 
   function runSsaoPass() {
     if (!sceneFbo || !ssaoFboA || !ssaoFboB || !hasWorldCam) return;
+    resolveMsaaScene();
     setDepthTest(false);
     setDepthWrite(false);
     setBlend(false);
@@ -3618,6 +4090,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       if (pass.uFarLightViewProj) gl.uniformMatrix4fv(pass.uFarLightViewProj, false, farLightViewProj);
       if (pass.uShadowCascade) gl.uniform4fv(pass.uShadowCascade, shadowCascadeParams);
     }
+    if (pass.uWindParams) gl.uniform4fv(pass.uWindParams, windParams);
   }
 
   function syncShadowUniforms(pass) {
@@ -3625,6 +4098,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       pass.shadowVersion = shadowVersion;
       gl.uniformMatrix4fv(pass.uLightViewProj, false, activeShadowVp);
     }
+    if (pass.uCamPosTime) gl.uniform4fv(pass.uCamPosTime, camPosTime);
+    if (pass.uWindParams) gl.uniform4fv(pass.uWindParams, windParams);
   }
 
   function bindGlbPart(pass, part, flags) {
@@ -3655,6 +4130,11 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (pass.uMaterialFlags !== null) {
       gl.uniform1i(pass.uMaterialFlags, mat.materialFlags ?? 0);
     }
+    const a2c = mat.alphaMode === 'MASK' && msaaSamples > 1;
+    if (pass.uAlphaToCoverage !== undefined && pass.uAlphaToCoverage !== null) {
+      gl.uniform1f(pass.uAlphaToCoverage, a2c ? 1.0 : 0.0);
+    }
+    setAlphaToCoverage(a2c);
   }
 
   function uploadBonePalette(data, palOff, poseCount, bonesPerPose) {
@@ -3712,7 +4192,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  function drawPartWithMode(part, instCount, useSkinnedInst) {
+  function drawPartWithMode(part, instCount, useSkinnedInst, extLayout = false, instBuffer = null) {
     if (useSkinnedInst && instCount > 0) {
       setVao(part.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, skinnedInstVbo);
@@ -3730,7 +4210,24 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         gl.disableVertexAttribArray(loc);
       }
     } else if (instCount > 0) {
-      setVao(part.instVao);
+      if (extLayout && instBuffer) {
+        setVao(part.instExtVao ?? part.instVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, instBuffer);
+        gl.enableVertexAttribArray(6);
+        gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 64, 0);
+        gl.vertexAttribDivisor(6, 1);
+        gl.enableVertexAttribArray(7);
+        gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 64, 16);
+        gl.vertexAttribDivisor(7, 1);
+        gl.enableVertexAttribArray(8);
+        gl.vertexAttribPointer(8, 4, gl.FLOAT, false, 64, 32);
+        gl.vertexAttribDivisor(8, 1);
+        gl.enableVertexAttribArray(10);
+        gl.vertexAttribPointer(10, 4, gl.FLOAT, false, 64, 48);
+        gl.vertexAttribDivisor(10, 1);
+      } else {
+        setVao(part.instVao);
+      }
       if (part.indexType !== null) {
         gl.drawElementsInstanced(part.mode, part.count, part.indexType, 0, instCount);
       } else {
@@ -3746,7 +4243,24 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     }
   }
 
-  function drawGlbParts(pass, asset, partMask, flags, instCount, useSkinnedInst = false) {
+  function drawGlbParts(
+    pass,
+    asset,
+    partMask,
+    flags,
+    instCount,
+    useSkinnedInst = false,
+    extLayout = false,
+    instBuffer = null,
+    cullMin = 0.0,
+    cullMax = 0.0,
+  ) {
+    if (pass.uInstanceExt !== undefined && pass.uInstanceExt !== null) {
+      gl.uniform1f(pass.uInstanceExt, extLayout ? 1.0 : 0.0);
+    }
+    if (pass.uInstanceCull !== undefined && pass.uInstanceCull !== null) {
+      gl.uniform4f(pass.uInstanceCull, cullMin, cullMax, 0.0, 0.0);
+    }
     const parts = asset.parts;
     const passes = asset.hasBlend ? 2 : 1;
     for (let p = 0; p < passes; p++) {
@@ -3757,12 +4271,28 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         if (part.partIndex < 32 && ((partMask >>> part.partIndex) & 1) === 0) continue;
         if (part.count === 0) continue;
         bindGlbPart(pass, part, flags);
-        drawPartWithMode(part, instCount, useSkinnedInst);
+        drawPartWithMode(part, instCount, useSkinnedInst, extLayout, instBuffer);
       }
     }
+    setAlphaToCoverage(false);
   }
 
-  function drawShadowParts(opaquePass, maskPass, asset, partMask, instCount, modelMat, bones, tintAlpha, useSkinnedInst = false, maxPoseRow = 0) {
+  function drawShadowParts(
+    opaquePass,
+    maskPass,
+    asset,
+    partMask,
+    instCount,
+    modelMat,
+    bones,
+    tintAlpha,
+    useSkinnedInst = false,
+    maxPoseRow = 0,
+    extLayout = false,
+    instBuffer = null,
+    cullMin = 0.0,
+    cullMax = 0.0,
+  ) {
     setDepthTest(true);
     setDepthWrite(true);
     setBlend(false);
@@ -3779,6 +4309,12 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       const pass = isMask ? maskPass : opaquePass;
       setProg(pass.prog);
       syncShadowUniforms(pass);
+      if (pass.uInstanceExt !== undefined && pass.uInstanceExt !== null) {
+        gl.uniform1f(pass.uInstanceExt, extLayout ? 1.0 : 0.0);
+      }
+      if (pass.uInstanceCull !== undefined && pass.uInstanceCull !== null) {
+        gl.uniform4f(pass.uInstanceCull, cullMin, cullMax, 0.0, 0.0);
+      }
       if (isMask) {
         if (!maskBound) {
           maskBound = true;
@@ -3798,12 +4334,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       }
       setCull(!mat.doubleSided);
       gl.uniformMatrix4fv(pass.uPartModel, false, part.nodeMatrix);
-      drawPartWithMode(part, instCount, useSkinnedInst);
+      drawPartWithMode(part, instCount, useSkinnedInst, extLayout, instBuffer);
     }
   }
 
   function runPostProcess(threshold, bloomStrength, vignette, exposure) {
     if (!usingSceneFbo || !sceneFbo) return;
+    resolveMsaaScene();
     usingSceneFbo = false;
     setDepthTest(false);
     setDepthWrite(false);
@@ -3987,6 +4524,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       slot.premultiplied = premul;
     }
     setTex0(slot.glTex);
+    textureVersion++;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -3999,6 +4537,23 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       return;
     }
     const internalFormat = options && options.srgb === true ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+    if (options && options.alphaCoverage === true && typeof document !== 'undefined' && bitmap.width > 0 && bitmap.height > 0) {
+      const scratch = document.createElement('canvas');
+      scratch.width = bitmap.width;
+      scratch.height = bitmap.height;
+      const ctx = scratch.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0);
+        const imgData = ctx.getImageData(0, 0, scratch.width, scratch.height);
+        uploadCoverageMipChain(gl, imgData.data, scratch.width, scratch.height, internalFormat, options.alphaCutoff ?? 0.5);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        const wrapCov = options.wrap === 'repeat' ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapCov);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapCov);
+        return;
+      }
+    }
     const isImageBitmap = typeof ImageBitmap !== 'undefined' && bitmap instanceof ImageBitmap;
     if (premul) {
       if (options && options.alreadyPremultiplied === true) {
@@ -4129,6 +4684,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
   function runPost2D() {
     if (!usingSceneFbo || !sceneFbo) return;
+    resolveMsaaScene();
     usingSceneFbo = false;
     setDepthTest(false);
     setDepthWrite(false);
@@ -4240,6 +4796,20 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     customParams.fill(0);
     customVersion++;
     hasSkySunDir = false;
+    windParams.fill(0);
+    msaaSamples = 1;
+    msaaDirty = false;
+    skyExtMode = 0;
+    skyExtA.set([0.52, 0, 0, 0]);
+    skyExtB.set([1, 0, 1, 0]);
+    skyUseTex = 0;
+    skyTexId = 0;
+    skyMist = 0.0;
+    skyZenithLin.fill(0);
+    skyHorizonLin.fill(0);
+    skyNadirLin.fill(0);
+    skySunLin.fill(0);
+    skyExtDir.fill(0);
     let used2dPass = mode2dDefault;
     let used3dPass = false;
     hasCam2d = false;
@@ -4370,6 +4940,16 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           fogHeightParams[3] = Math.min(1.0, Math.max(0.0, data[off + 3]));
           envVersion++;
         }
+      } else if (op === CMD_WIND && argCount >= 1) {
+        const off = cmd[args];
+        if (off + 4 <= data.length) {
+          windParams[0] = data[off];
+          windParams[1] = data[off + 1];
+          windParams[2] = data[off + 2];
+          windParams[3] = data[off + 3];
+        }
+      } else if (op === CMD_MSAA && argCount >= 1) {
+        msaaSamples = clampMsaa(cmd[args]);
       } else if (op === CMD_CLEAR && argCount >= 1) {
         const off = cmd[args];
         const clearFlags = argCount >= 2 ? cmd[args + 1] : CLEAR_BOTH;
@@ -4380,11 +4960,18 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         if ((clearFlags & CLEAR_COLOR) !== 0) {
           ensureRenderTargets(canvas.width, canvas.height);
           if (fboReady && sceneFbo) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+            if (msaaSamples > 1 && msaaFbo) {
+              gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+              msaaDirty = true;
+            } else {
+              gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+              msaaDirty = false;
+            }
             usingSceneFbo = true;
           } else {
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
             usingSceneFbo = false;
+            msaaDirty = false;
           }
           if (!mode2dDefault) {
             gl.activeTexture(gl.TEXTURE4);
@@ -4398,7 +4985,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         } else if ((clearFlags & CLEAR_DEPTH) !== 0 && usingSceneFbo && ssaoParams[0] > 0.001 && !ssaoCapturedBeforeClear && hasWorldCam) {
           runSsaoPass();
           ssaoCapturedBeforeClear = true;
-          gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+          const ct = msaaSamples > 1 && msaaFbo && msaaDirty ? msaaFbo : sceneFbo;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, ct);
           gl.viewport(0, 0, canvas.width, canvas.height);
         }
         let mask = 0;
@@ -4424,6 +5012,29 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         if (!inShadowPass && off + 16 <= data.length) {
           used3dPass = true;
           ensureCamInverse();
+          skyExtMode = 0;
+          skyExtA.set([0.52, 0, 0, 0]);
+          skyExtB.set([1, 0, 1, 0]);
+          skyUseTex = 0;
+          skyTexId = 0;
+          skyMist = data[off + 15];
+          const zR = Math.pow(Math.max(0.0, data[off]), 2.2);
+          const zG = Math.pow(Math.max(0.0, data[off + 1]), 2.2);
+          const zB = Math.pow(Math.max(0.0, data[off + 2]), 2.2);
+          const hR = Math.pow(Math.max(0.0, data[off + 3]), 2.2);
+          const hG = Math.pow(Math.max(0.0, data[off + 4]), 2.2);
+          const hB = Math.pow(Math.max(0.0, data[off + 5]), 2.2);
+          const nR = Math.pow(Math.max(0.0, data[off + 6]), 2.2);
+          const nG = Math.pow(Math.max(0.0, data[off + 7]), 2.2);
+          const nB = Math.pow(Math.max(0.0, data[off + 8]), 2.2);
+          const sR = Math.pow(Math.max(0.0, data[off + 12]), 2.2);
+          const sG = Math.pow(Math.max(0.0, data[off + 13]), 2.2);
+          const sB = Math.pow(Math.max(0.0, data[off + 14]), 2.2);
+          skyZenithLin[0] = zR; skyZenithLin[1] = zG; skyZenithLin[2] = zB;
+          skyHorizonLin[0] = hR; skyHorizonLin[1] = hG; skyHorizonLin[2] = hB;
+          skyNadirLin[0] = nR; skyNadirLin[1] = nG; skyNadirLin[2] = nB;
+          skySunLin[0] = sR; skySunLin[1] = sG; skySunLin[2] = sB;
+          skyExtDir[0] = data[off + 9]; skyExtDir[1] = data[off + 10]; skyExtDir[2] = data[off + 11];
           setDepthTest(true);
           setDepthWrite(false);
           setBlend(false);
@@ -4437,6 +5048,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           gl.uniform3f(skyPass.uSkyNadir, data[off + 6], data[off + 7], data[off + 8]);
           gl.uniform3f(skyPass.uSkySunDir, data[off + 9], data[off + 10], data[off + 11]);
           gl.uniform4f(skyPass.uSkySunRgbMist, data[off + 12], data[off + 13], data[off + 14], data[off + 15]);
+          if (skyPass.uSkyExtA) gl.uniform4fv(skyPass.uSkyExtA, skyExtA);
+          if (skyPass.uSkyExtB) gl.uniform4fv(skyPass.uSkyExtB, skyExtB);
+          if (skyPass.uSkyUseTex) gl.uniform1f(skyPass.uSkyUseTex, 0);
+          setTexUnit(9, fallbackTex);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
           const sdx = data[off + 9];
           const sdy = data[off + 10];
@@ -4449,6 +5064,42 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             camVersion++;
             updateCameraDerived();
           }
+          envZenith[0] = zR * 0.38;
+          envZenith[1] = zG * 0.38;
+          envZenith[2] = zB * 0.38;
+          envHorizon[0] = hR * 0.32;
+          envHorizon[1] = hG * 0.32;
+          envHorizon[2] = hB * 0.32;
+          envNadir[0] = nR * 0.20;
+          envNadir[1] = nG * 0.20;
+          envNadir[2] = nB * 0.20;
+          hasSkyboxEnv = true;
+          fogHorizonColor[0] = hR;
+          fogHorizonColor[1] = hG;
+          fogHorizonColor[2] = hB;
+          if (!hasEnvOverride) {
+            envFogColorDensity[0] = hR;
+            envFogColorDensity[1] = hG;
+            envFogColorDensity[2] = hB;
+          }
+          envVersion++;
+        }
+      } else if (op === CMD_SKYBOX_EXT && argCount >= 1) {
+        const off = cmd[args];
+        if (!inShadowPass && off + 24 <= data.length) {
+          used3dPass = true;
+          ensureCamInverse();
+          skyExtMode = 1;
+          skyExtA.set(data.subarray(off + 16, off + 20));
+          skyExtB[0] = data[off + 20];
+          skyExtB[1] = data[off + 21];
+          skyExtB[2] = data[off + 22];
+          skyExtB[3] = 0;
+          const tid = Math.max(0, Math.round(data[off + 23]));
+          skyTexId = tid;
+          const skySlot = tid > 0 && tid < MAX_TEXTURES ? textures[tid] : null;
+          skyUseTex = skySlot ? 1 : 0;
+          skyMist = data[off + 15];
           const zR = Math.pow(Math.max(0.0, data[off]), 2.2);
           const zG = Math.pow(Math.max(0.0, data[off + 1]), 2.2);
           const zB = Math.pow(Math.max(0.0, data[off + 2]), 2.2);
@@ -4458,6 +5109,43 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           const nR = Math.pow(Math.max(0.0, data[off + 6]), 2.2);
           const nG = Math.pow(Math.max(0.0, data[off + 7]), 2.2);
           const nB = Math.pow(Math.max(0.0, data[off + 8]), 2.2);
+          const sR = Math.pow(Math.max(0.0, data[off + 12]), 2.2);
+          const sG = Math.pow(Math.max(0.0, data[off + 13]), 2.2);
+          const sB = Math.pow(Math.max(0.0, data[off + 14]), 2.2);
+          skyZenithLin[0] = zR; skyZenithLin[1] = zG; skyZenithLin[2] = zB;
+          skyHorizonLin[0] = hR; skyHorizonLin[1] = hG; skyHorizonLin[2] = hB;
+          skyNadirLin[0] = nR; skyNadirLin[1] = nG; skyNadirLin[2] = nB;
+          skySunLin[0] = sR; skySunLin[1] = sG; skySunLin[2] = sB;
+          skyExtDir[0] = data[off + 9]; skyExtDir[1] = data[off + 10]; skyExtDir[2] = data[off + 11];
+          setDepthTest(true);
+          setDepthWrite(false);
+          setBlend(false);
+          setCull(false);
+          setProg(skyPass.prog);
+          setVao(emptyVao);
+          gl.uniformMatrix4fv(skyPass.uInvViewProj, false, camInvViewProj);
+          gl.uniform4fv(skyPass.uCamPosTime, camPosTime);
+          gl.uniform3f(skyPass.uSkyZenith, data[off], data[off + 1], data[off + 2]);
+          gl.uniform3f(skyPass.uSkyHorizon, data[off + 3], data[off + 4], data[off + 5]);
+          gl.uniform3f(skyPass.uSkyNadir, data[off + 6], data[off + 7], data[off + 8]);
+          gl.uniform3f(skyPass.uSkySunDir, data[off + 9], data[off + 10], data[off + 11]);
+          gl.uniform4f(skyPass.uSkySunRgbMist, data[off + 12], data[off + 13], data[off + 14], data[off + 15]);
+          if (skyPass.uSkyExtA) gl.uniform4fv(skyPass.uSkyExtA, skyExtA);
+          if (skyPass.uSkyExtB) gl.uniform4fv(skyPass.uSkyExtB, skyExtB);
+          if (skyPass.uSkyUseTex) gl.uniform1f(skyPass.uSkyUseTex, skyUseTex);
+          setTexUnit(9, skySlot ? skySlot.glTex : fallbackTex);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          const sdx = data[off + 9];
+          const sdy = data[off + 10];
+          const sdz = data[off + 11];
+          if (sdx * sdx + sdy * sdy + sdz * sdz > 1e-8) {
+            skySunDir[0] = sdx;
+            skySunDir[1] = sdy;
+            skySunDir[2] = sdz;
+            hasSkySunDir = true;
+            camVersion++;
+            updateCameraDerived();
+          }
           envZenith[0] = zR * 0.38;
           envZenith[1] = zG * 0.38;
           envZenith[2] = zB * 0.38;
@@ -4937,6 +5625,21 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             drawGlbParts(glb3d, asset, partMask, flags, 0);
           }
         }
+      } else if (op === CMD_UPLOAD_ASSET_INSTANCES && argCount >= 3) {
+        const slot = cmd[args];
+        const count = cmd[args + 1];
+        const off = cmd[args + 2];
+        const needed = count * ASSET_INSTANCE_EXT_STRIDE;
+        if (slot >= 0 && slot < MAX_CACHED_INSTANCE_SLOTS && count > 0 && off + needed <= data.length) {
+          let entry = cachedInstanceSlots[slot];
+          if (!entry) {
+            entry = { vbo: gl.createBuffer(), count: 0 };
+            cachedInstanceSlots[slot] = entry;
+          }
+          gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbo);
+          gl.bufferData(gl.ARRAY_BUFFER, data.subarray(off, off + needed), gl.DYNAMIC_DRAW);
+          entry.count = count;
+        }
       } else if (op === CMD_DRAW_ASSET_INSTANCED && argCount >= 4) {
         const assetId = cmd[args];
         const count = cmd[args + 1];
@@ -4959,6 +5662,63 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             setProg(glbInst3d.prog);
             syncLitUniforms(glbInst3d);
             drawGlbParts(glbInst3d, asset, 0xffffffff, flags, count);
+          }
+        }
+      } else if (op === CMD_DRAW_ASSET_INSTANCED_EXT && argCount >= 4) {
+        const assetId = cmd[args];
+        const count = cmd[args + 1];
+        const flags = cmd[args + 2];
+        const off = cmd[args + 3];
+        const asset = assetId < MAX_ASSETS ? assets[assetId] : null;
+        const needed = count * ASSET_INSTANCE_EXT_STRIDE;
+        if (asset && count > 0 && off + needed <= data.length) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, instanceExtVbo);
+          if (needed > instanceExtCapFloats) {
+            instanceExtCapFloats = Math.max(needed, instanceExtCapFloats * 2);
+            gl.bufferData(gl.ARRAY_BUFFER, instanceExtCapFloats * 4, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(off, off + needed));
+          if (inShadowPass) {
+            drawShadowParts(shadowInst, shadowMaskInst, asset, 0xffffffff, count, null, null, 1.0, false, 0, true, instanceExtVbo, 0, 0);
+          } else {
+            used3dPass = true;
+            ensureEnvCubemap();
+            setProg(glbInst3d.prog);
+            syncLitUniforms(glbInst3d);
+            drawGlbParts(glbInst3d, asset, 0xffffffff, flags, count, false, true, instanceExtVbo, 0, 0);
+          }
+        }
+      } else if (op === CMD_DRAW_CACHED_INSTANCES && argCount >= 6) {
+        const slot = cmd[args];
+        const assetId = cmd[args + 1];
+        const partMask = cmd[args + 2];
+        const flags = cmd[args + 3];
+        const lodAssetId = cmd[args + 4];
+        const off = cmd[args + 5];
+        const entry = slot >= 0 && slot < MAX_CACHED_INSTANCE_SLOTS ? cachedInstanceSlots[slot] : null;
+        if (entry && entry.count > 0 && off + 4 <= data.length) {
+          const count = entry.count;
+          const maxDist = data[off];
+          const lodDist = data[off + 1];
+          const useLod = lodAssetId > 0 && lodAssetId !== assetId && lodAssetId < MAX_ASSETS && assets[lodAssetId] && lodDist > 0;
+          if (!inShadowPass) {
+            used3dPass = true;
+            ensureEnvCubemap();
+          }
+          const passCount = useLod ? 2 : 1;
+          for (let passI = 0; passI < passCount; passI++) {
+            const curId = passI === 0 ? assetId : lodAssetId;
+            const asset = curId >= 0 && curId < MAX_ASSETS ? assets[curId] : null;
+            if (!asset) continue;
+            const cullMin = passI === 0 ? 0 : lodDist;
+            const cullMax = passI === 0 ? (useLod ? lodDist : maxDist) : maxDist;
+            if (inShadowPass) {
+              drawShadowParts(shadowInst, shadowMaskInst, asset, partMask, count, null, null, 1.0, false, 0, true, entry.vbo, cullMin, cullMax);
+            } else {
+              setProg(glbInst3d.prog);
+              syncLitUniforms(glbInst3d);
+              drawGlbParts(glbInst3d, asset, partMask, flags, count, false, true, entry.vbo, cullMin, cullMax);
+            }
           }
         }
       } else if (op === CMD_DRAW_SKINNED_INSTANCED && argCount >= 7) {

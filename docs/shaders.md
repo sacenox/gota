@@ -225,13 +225,14 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
   - Emitting `CmdWriter.emit_fog_height(mut cmd, mut data, base_y, height_falloff, max_opacity, aerial_sky_blend)` (`CMD_FOG_HEIGHT = 31`, auto-reset each frame) modulates exponential fog by analytic ray height falloff above `base_y`, caps opacity at `max_opacity`, and mixes distant aerial haze toward `uFogHorizonColor`.
   - Effective post-tonemap exposure equals `camExposure * postExposure`. When `emit_camera` passes `exposure <= 0.0`, `camExposure` defaults to `1.0`; when `emit_post_process` passes `exposure <= 0.001`, `postExposure` defaults to `1.0`.
 
-### Environment Lighting Precedence (`CMD_ENVIRONMENT` & `CMD_SKYBOX`)
+### Environment Lighting Precedence (`CMD_ENVIRONMENT`, `CMD_SKYBOX` & `CMD_SKYBOX_EXT`)
 
 Every frame resets lighting uniforms to neutral defaults. Commands override them with order-independent precedence:
 
-1. `CMD_SKYBOX` alone converts sRGB `zenith_rgb`, `horizon_rgb`, and `nadir_rgb` to linear (`pow(c, 2.2)`), drives GLB `envRadiance` sky reflections (`uEnvZenith`, `uEnvHorizon`, `uEnvNadir`), and sets the default fog RGB to linear `horizon_rgb` so distant fog blends into the horizon.
-2. `CMD_ENVIRONMENT` (`25`) via `CmdWriter.emit_environment(mut cmd, mut data, key_rgb, sky_ambient_rgb, ground_ambient_rgb, fog_rgb, env_spec_strength)` sets directional `uKeyColor`, hemisphere `uSkyAmbientColor` / `uGroundAmbientColor` (and bounce/rim tint), sRGB-to-linear `uFogColorDensity.rgb`, and `uEnvSpecStrength`. When `CMD_SKYBOX` does not run in the same frame, `CMD_ENVIRONMENT` also derives `uEnvZenith`/`uEnvHorizon`/`uEnvNadir` from `sky_ambient_rgb` and `ground_ambient_rgb`.
-3. Both `CMD_SKYBOX` and `CMD_ENVIRONMENT`: `CMD_SKYBOX` supplies the directional sky reflection dome (`zenith`/`horizon`/`nadir`), while `CMD_ENVIRONMENT` controls key light RGB, hemisphere ambient RGB, fog RGB, and reflection intensity (`env_spec_strength`).
+1. `CMD_SKYBOX` alone converts sRGB `zenith_rgb`, `horizon_rgb`, and `nadir_rgb` to linear (`pow(c, 2.2)`), drives GLB `envRadiance` sky reflections (`uEnvZenith`, `uEnvHorizon`, `uEnvNadir`), and sets the default fog RGB to linear `horizon_rgb` so distant fog blends into the horizon. Legacy `CMD_SKYBOX` keeps the original 3-stop gradient, mist band, and procedural env cubemap appearance intact.
+2. `CMD_SKYBOX_EXT` (`39`) drives `uSkyExtA` `(horizon_power, cloud_coverage, cloud_density, cloud_speed)` and `uSkyExtB` `(cloud_scale, haze_strength, sun_glow, sky_tex_id)`: the same procedural sky model renders the visible skybox and the 5-mip GGX prefiltered IBL env cubemap (`ENV_FACE_FS` ext branch), adding layered FBM clouds lit by `uKeyDir`, horizon haze, optional equirectangular `uSkyTex` (unit `9`, UV `(atan(d.z, d.x)/(2π)+0.5, asin(clamp(d.y,-1,1))/π+0.5)`), and a configurable horizon exponent. The env cubemap re-bakes automatically whenever sky parameters or the bound sky texture version change.
+3. `CMD_ENVIRONMENT` (`25`) via `CmdWriter.emit_environment(mut cmd, mut data, key_rgb, sky_ambient_rgb, ground_ambient_rgb, fog_rgb, env_spec_strength)` sets directional `uKeyColor`, hemisphere `uSkyAmbientColor` / `uGroundAmbientColor` (and bounce/rim tint), sRGB-to-linear `uFogColorDensity.rgb`, and `uEnvSpecStrength`. When `CMD_SKYBOX` does not run in the same frame, `CMD_ENVIRONMENT` also derives `uEnvZenith`/`uEnvHorizon`/`uEnvNadir` from `sky_ambient_rgb` and `ground_ambient_rgb`.
+4. Both `CMD_SKYBOX` and `CMD_ENVIRONMENT`: `CMD_SKYBOX` supplies the directional sky reflection dome (`zenith`/`horizon`/`nadir`), while `CMD_ENVIRONMENT` controls key light RGB, hemisphere ambient RGB, fog RGB, and reflection intensity (`env_spec_strength`).
 
 ### Built-In Post-Process Grading (`CMD_POST_GRADE = 26`)
 
@@ -244,7 +245,7 @@ Every frame resets lighting uniforms to neutral defaults. Commands override them
 | Mode / Extension | Rendering & Shadow Behavior |
 | :--- | :--- |
 | `alphaMode: "OPAQUE"` | Standard PBR, writes depth, casts fast unmasked directional shadows (`shadowStatic`/`shadowInst`/`shadowSkin`) |
-| `alphaMode: "MASK"` | Discards fragments with `texAlpha * baseAlpha < alphaCutoff` in both main PBR and directional shadow passes (`shadowMaskStatic`/`shadowMaskInst`/`shadowMaskSkin`), respecting `doubleSided` |
+| `alphaMode: "MASK"` | Screen-space derivative sharpening (`(alpha - cutoff) / max(fwidth(alpha), 1e-4) + 0.5`) replaces raw binary cutoff in the main PBR pass and enables `SAMPLE_ALPHA_TO_COVERAGE` on MSAA scene targets (`emit_msaa`). Shadow passes retain cutout discard (`shadowMask*`). GLB MASK base-color images generate coverage-preserving alpha mip chains (`web/glb.js`, `pkg/native_host/assets.blood`) rescaling each mip around `alphaCutoff` so distant foliage avoids pinprick collapse and shimmer. |
 | `alphaMode: "BLEND"` | Standard glTF 2.0 alpha blending (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, `depthMask(false)`) through Cook-Torrance GGX PBR honoring `metallicFactor`, `roughnessFactor`, and `baseColorFactor.a` with zero forced Fresnel rim |
 | `KHR_materials_transmission` | Enables transmissive glass Fresnel specular highlights scaled by `transmissionFactor` (`uMatPbr.z > 0.0`) |
 
@@ -294,3 +295,8 @@ Every frame resets lighting uniforms to neutral defaults. Commands override them
 | `sprite2d_custom_fs` | `sprite2dCustomFs` | `sprite2d_custom.glsl` | `sprite2d` (`Renderer2D` and `web/gpu.js`) |
 
 `Renderer3D` binds `vIsSkinned` across static, instanced, and skinned GLB vertex shaders and supplies `uResolution`, `uTime`, `uExposure`, and `uVignette` inside `postComposite`, matching `web/gpu.js`. `examples/sandbox/` shares one `examples/sandbox/web/shaders/world_custom.glsl` file across both `examples/sandbox/web/main.js` (`shaders: { world_custom: 'shaders/world_custom.glsl' }`) and `examples/sandbox/native/main.blood` (`ShaderHooks.load_dir`).
+
+
+## Capture Color Transfer & Canonical Readback
+
+Both backends write display-referred sRGB RGBA8 bytes in `postComposite` (`tonemap -> pow(1/2.2) -> grade -> clamp`). Native `dump_framebuffer_png` reads the bound FBO with `glReadPixels(GL_RGBA, GL_UNSIGNED_BYTE)`, flips rows, and writes those raw bytes into PNG without an extra transfer curve. Web capture parity uses the canonical readback path instead of Chromium compositor screenshots: `web/shell.js` requests `preserveDrawingBuffer: true` with `colorSpace: 'srgb'` and exposes `window[globalName].readPixels()` (raw bottom-up RGBA bytes) plus `window[globalName].readPixelsPng()` (top-down flipped PNG data URL). `scripts/shots.sh --readback` calls `readPixelsPng()` and decodes its base64 PNG, eliminating browser compositor color management from web-vs-native comparisons while keeping `--readback` opt-in so default compositor screenshots stay unchanged.

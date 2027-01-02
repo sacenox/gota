@@ -230,6 +230,7 @@ pub shareable extern service GlSys {
     @indirect fn gl_delete_renderbuffers(fp: u64, n: i32, @ptr rbs: [u32])
     @indirect fn gl_bind_renderbuffer(fp: u64, target: u32, rb: u32)
     @indirect fn gl_renderbuffer_storage(fp: u64, target: u32, internal_fmt: u32, w: i32, h: i32)
+    @indirect fn gl_renderbuffer_storage_multisample(fp: u64, target: u32, samples: i32, internal_fmt: u32, w: i32, h: i32)
 
     @indirect fn gl_draw_arrays(fp: u64, mode: u32, first: i32, count: i32)
     @indirect fn gl_draw_arrays_instanced(fp: u64, mode: u32, first: i32, count: i32, instance_count: i32)

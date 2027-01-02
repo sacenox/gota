@@ -775,3 +775,133 @@ test "cmd writer encodes dual shadow cascade, height fog, and instanced procedur
     w_short.emit_draw_mesh_instances(mut cmd, mut data, 4, 0, insts, 28)
     assert w_short.overflowed
 }
+
+@repr(C)
+priv struct EmbeddedAssetInstExt {
+    pub instances: [AssetInstanceExt; 2]
+}
+
+test "cmd writer encodes wave 2b wind, extended instances, cached instances, msaa, and skybox ext" {
+    let _holder = EmbeddedAssetInstExt { instances: [EMPTY_ASSET_INSTANCE_EXT; 2] }
+    assert std.mem.size_of<AssetInstanceExt>() == ASSET_INSTANCE_EXT_STRIDE * 4
+    assert std.mem.size_of<EmbeddedAssetInstExt>() == 2 * ASSET_INSTANCE_EXT_STRIDE * 4
+    assert ASSET_INSTANCE_EXT_STRIDE == 16
+    assert MAX_CACHED_INSTANCE_SLOTS == 32
+
+    let base = AssetInstanceExt.new(gota.math.vec3(1.0, 2.0, 3.0), 0.5, gota.math.vec3(2.0, 3.0, 4.0))
+    assert base.tx == 1.0 && base.ty == 2.0 && base.tz == 3.0
+    assert base.yaw == 0.5 && base.pitch == 0.0 && base.roll == 0.0
+    assert base.sx == 2.0 && base.sy == 3.0 && base.sz == 4.0
+    base.pitch = 0.25
+    base.roll = -0.125
+    base.r = 0.7
+    base.g = 0.8
+    base.b = 0.9
+    base.em = 1.5
+    base.wind_amp = 0.6
+    base.wind_phase = 1.25
+
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 512]
+    let w = CmdWriter.new()
+    w.emit_wind(mut cmd, mut data, 1.0, 0.25, 0.8, 2.5)
+    assert cmd[0] == CMD_WIND && cmd[1] == 1 && cmd[2] == 0
+    assert data[0] == 1.0 && data[1] == 0.25 && data[2] == 0.8 && data[3] == 2.5
+    assert w.data_len == 4
+
+    w.emit_msaa(mut cmd, 4)
+    assert cmd[3] == CMD_MSAA && cmd[4] == 1 && cmd[5] == 4
+
+    let ext_off = w.data_len.to_u32()
+    assert w.push_asset_instance_ext(mut data, base)
+    assert w.data_len == ext_off.to_u64() + ASSET_INSTANCE_EXT_STRIDE
+    assert data[ext_off.to_u64()] == 1.0 && data[ext_off.to_u64() + 3u64] == 0.5
+    assert data[ext_off.to_u64() + 4u64] == 0.25 && data[ext_off.to_u64() + 5u64] == -0.125
+    assert data[ext_off.to_u64() + 6u64] == 2.0 && data[ext_off.to_u64() + 8u64] == 4.0
+    assert data[ext_off.to_u64() + 10u64] == 0.7 && data[ext_off.to_u64() + 13u64] == 1.5
+    assert data[ext_off.to_u64() + 14u64] == 0.6 && data[ext_off.to_u64() + 15u64] == 1.25
+    let ext_cmd = w.cmd_len
+    w.emit_draw_asset_instanced_ext(mut cmd, 7, 1, 0, ext_off)
+    assert cmd[ext_cmd] == CMD_DRAW_ASSET_INSTANCED_EXT && cmd[ext_cmd + 1] == 4
+    assert cmd[ext_cmd + 2] == 7 && cmd[ext_cmd + 3] == 1 && cmd[ext_cmd + 5] == ext_off
+
+    let insts = [base, base]
+    let conv_cmd = w.cmd_len
+    let conv_data = w.data_len
+    w.emit_draw_asset_instances_ext(mut cmd, mut data, 9, 2, insts, 2)
+    assert cmd[conv_cmd] == CMD_DRAW_ASSET_INSTANCED_EXT
+    assert w.data_len == conv_data + 2 * ASSET_INSTANCE_EXT_STRIDE
+
+    let up_cmd = w.cmd_len
+    let up_data = w.data_len
+    w.emit_upload_asset_instances(mut cmd, mut data, 5, insts, 2)
+    assert cmd[up_cmd] == CMD_UPLOAD_ASSET_INSTANCES
+    assert cmd[up_cmd + 2] == 5 && cmd[up_cmd + 3] == 2 && cmd[up_cmd + 4] == up_data.to_u32()
+    assert w.data_len == up_data + 2 * ASSET_INSTANCE_EXT_STRIDE
+
+    let bad = CmdWriter.new()
+    bad.emit_upload_asset_instances(mut cmd, mut data, 32, insts, 2)
+    assert bad.overflowed
+
+    let cached_cmd = w.cmd_len
+    let cached_data = w.data_len
+    w.emit_draw_cached_instances(mut cmd, mut data, 5, 7, 0xffffffff, 0, 120.0, 8, 45.0)
+    assert cmd[cached_cmd] == CMD_DRAW_CACHED_INSTANCES
+    assert cmd[cached_cmd + 1] == 6
+    assert cmd[cached_cmd + 2] == 5
+    assert cmd[cached_cmd + 3] == 7
+    assert cmd[cached_cmd + 4] == 0xffffffff
+    assert cmd[cached_cmd + 5] == 0
+    assert cmd[cached_cmd + 6] == 8
+    assert cmd[cached_cmd + 7] == cached_data.to_u32()
+    assert data[cached_data] == 120.0 && data[cached_data + 1u64] == 45.0
+
+    let sky_cmd = w.cmd_len
+    let sky_data = w.data_len
+    w.emit_skybox_ext(
+        mut cmd, mut data,
+        gota.math.vec3(0.20, 0.45, 0.90),
+        gota.math.vec3(0.95, 0.80, 0.55),
+        gota.math.vec3(0.20, 0.18, 0.16),
+        gota.math.vec3(-0.4, 0.7, -0.3),
+        gota.math.vec3(1.0, 0.92, 0.78),
+        0.4,
+        1.35, 0.55, 0.75, 2.2, 3.1, 0.32, 1.5, 12,
+    )
+    assert cmd[sky_cmd] == CMD_SKYBOX_EXT
+    assert w.data_len == sky_data + SKYBOX_EXT_STRIDE
+    assert data[sky_data + 16u64] == 1.35
+    assert data[sky_data + 17u64] == 0.55
+    assert data[sky_data + 18u64] == 0.75
+    assert data[sky_data + 19u64] == 2.2
+    assert data[sky_data + 20u64] == 3.1
+    assert data[sky_data + 21u64] == 0.32
+    assert data[sky_data + 22u64] == 1.5
+    assert data[sky_data + 23u64] == 12.0
+
+    assert clamp_msaa_samples(0, 8) == 1
+    assert clamp_msaa_samples(4, 8) == 4
+    assert clamp_msaa_samples(16, 4) == 4
+
+    let cam = gota.math.vec3(0.0, 0.0, 0.0)
+    assert select_instance_lod(cam, gota.math.vec3(10.0, 0.0, 0.0), 100.0, 50.0) is .Base
+    assert select_instance_lod(cam, gota.math.vec3(60.0, 0.0, 0.0), 100.0, 50.0) is .Reduced
+    assert select_instance_lod(cam, gota.math.vec3(120.0, 0.0, 0.0), 100.0, 50.0) is .Culled
+    assert resolve_instance_lod_asset(.Culled, 3, 9) is .None
+    assert resolve_instance_lod_asset(.Base, 3, 9) == .Some(3)
+    assert resolve_instance_lod_asset(.Reduced, 3, 9) == .Some(9)
+    assert resolve_instance_lod_asset(.Reduced, 3, 0) == .Some(3)
+
+    let near = base
+    near.tx = 5.0
+    let far = base
+    far.tx = 70.0
+    let gone = base
+    gone.tx = 150.0
+    let many = [near, far, gone]
+    let base_out = [EMPTY_ASSET_INSTANCE_EXT; 8]
+    let lod_out = [EMPTY_ASSET_INSTANCE_EXT; 8]
+    let (count_base, count_lod) = partition_asset_instances_ext_by_lod(cam, many, 3, 100.0, 50.0, mut base_out, mut lod_out)
+    assert count_base == 1u32 && count_lod == 1u32
+    assert base_out[0].tx == 5.0 && lod_out[0].tx == 70.0
+}
