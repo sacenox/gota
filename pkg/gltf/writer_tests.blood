@@ -423,3 +423,228 @@ test "GlbWriter enforces parent-before-child joint topological order and input i
     }
     assert bad_times
 }
+
+priv fn make_solid_png(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+    let rgba = Vec.with_capacity<u8>(width.to_u64() * height.to_u64() * 4u64)
+    for y in 0u64..height.to_u64() {
+        for x in 0u64..width.to_u64() {
+            rgba.push((r.to_u32() + (x * 3u64).to_u32()).to_u8())
+            rgba.push((g.to_u32() + (y * 5u64).to_u32()).to_u8())
+            rgba.push(b)
+            rgba.push(a)
+        }
+    }
+    encode_rgba_png(width, height, rgba.view_of())
+}
+
+test "GlbWriter full PBR textures, samplers, material flags, and TANGENT round-trip" {
+    let w = GlbWriter.new()
+    let png_base = make_solid_png(2u32, 2u32, 20u8, 40u8, 60u8, 255u8)
+    let png_mr = make_solid_png(3u32, 2u32, 10u8, 20u8, 30u8, 255u8)
+    let png_normal = make_solid_png(2u32, 3u32, 128u8, 128u8, 255u8, 255u8)
+    let png_occ = make_solid_png(2u32, 2u32, 0u8, 0u8, 0u8, 255u8)
+    let png_emissive = make_solid_png(4u32, 1u32, 90u8, 10u8, 5u8, 255u8)
+
+    let tex_base = w.add_png_texture(png_base.view_of())?
+    assert tex_base == 0u32
+    let sampler_clamp = w.add_sampler(SamplerSpec {
+        wrap_s: WRAP_CLAMP_TO_EDGE
+        wrap_t: WRAP_CLAMP_TO_EDGE
+        mag_filter: FILTER_NEAREST
+        min_filter: FILTER_LINEAR_MIPMAP_NEAREST
+    })?
+    let sampler_clamp_dup = w.add_sampler(SamplerSpec {
+        wrap_s: 33071u32
+        wrap_t: 33071u32
+        mag_filter: 9728u32
+        min_filter: 9985u32
+    })?
+    assert sampler_clamp_dup == sampler_clamp
+    let sampler_mirror = w.add_sampler(SamplerSpec {
+        wrap_s: WRAP_MIRRORED_REPEAT
+        wrap_t: WRAP_MIRRORED_REPEAT
+        mag_filter: FILTER_LINEAR
+        min_filter: FILTER_NEAREST_MIPMAP_NEAREST
+    })?
+    assert sampler_mirror != sampler_clamp
+
+    let tex_mr = w.add_png_texture_with_sampler(png_mr.view_of(), sampler_clamp)?
+    let tex_normal = w.add_png_texture_with_sampler(png_normal.view_of(), sampler_clamp)?
+    let tex_occ = w.add_png_texture_with_sampler(png_occ.view_of(), sampler_mirror)?
+    let tex_emissive = w.add_png_texture_with_sampler(png_emissive.view_of(), sampler_clamp)?
+    assert tex_mr == 1u32
+    assert tex_normal == 2u32
+    assert tex_occ == 3u32
+    assert tex_emissive == 4u32
+
+    let mat = w.add_material(MaterialSpec {
+        name: "full_pbr"
+        base_color_factor: [0.9f32, 0.8f32, 0.7f32, 0.95f32]
+        metallic_factor: 0.85f32
+        roughness_factor: 0.35f32
+        emissive_factor: [1.0f32, 0.45f32, 0.2f32]
+        base_color_texture: tex_base.to_i32()
+        metallic_roughness_texture: tex_mr.to_i32()
+        normal_texture: tex_normal.to_i32()
+        normal_scale: 0.65f32
+        occlusion_texture: tex_occ.to_i32()
+        occlusion_strength: 0.42f32
+        emissive_texture: tex_emissive.to_i32()
+        material_flags: 7u32
+    })?
+
+    let mesh_id = w.add_mesh("pbr_quad")
+    let prim = PrimitiveData.new(mat.to_i32())
+    let pos: [f32; 12] = [
+        -1.0f32, -1.0f32, 0.0f32,
+         1.0f32, -1.0f32, 0.0f32,
+         1.0f32,  1.0f32, 0.0f32,
+        -1.0f32,  1.0f32, 0.0f32,
+    ]
+    for i in 0u64..12u64 { prim.positions.push(pos[i]) }
+    let nrm: [f32; 12] = [
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+    ]
+    for i in 0u64..12u64 { prim.normals.push(nrm[i]) }
+    let uvs: [f32; 8] = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32]
+    for i in 0u64..8u64 { prim.uvs.push(uvs[i]) }
+    let idx: [u16; 6] = [0u16, 1u16, 2u16, 0u16, 2u16, 3u16]
+    for i in 0u64..6u64 { prim.indices_u16.push(idx[i]) }
+    let computed = compute_tangents(
+        pos,
+        nrm,
+        uvs,
+        [0u32, 1u32, 2u32, 0u32, 2u32, 3u32],
+    )
+    assert computed.len() == 16u64
+    for vi in 0u64..4u64 {
+        let b = vi * 4u64
+        assert std.f32.abs(computed[b] - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(computed[b + 1u64]) < 1.0e-5f32
+        assert std.f32.abs(computed[b + 2u64]) < 1.0e-5f32
+        assert std.f32.abs(computed[b + 3u64] - 1.0f32) < 1.0e-5f32
+    }
+    for i in 0u64..16u64 { prim.tangents.push(computed[i]) }
+    w.add_primitive(mesh_id, prim)?
+    let node_id = w.add_node(NodeSpec { name: "pbr_node", mesh: mesh_id.to_i32() })?
+    assert node_id == 0u32
+
+    let glb = w.finish_glb()
+    let doc = parse_glb(glb.view_of())?
+
+    assert doc.images.len() == 5u64
+    assert doc.images[0u64].mime_type == "image/png"
+    assert doc.images[0u64].bytes.len() == png_base.len()
+    assert doc.images[3u64].bytes.len() == png_occ.len()
+    let decoded_base = decode_rgba_png(doc.images[0u64].bytes.view_of())?
+    assert decoded_base.width == 2u32 && decoded_base.height == 2u32
+    assert decoded_base.rgba[0u64] == 20u8 && decoded_base.rgba[1u64] == 40u8 && decoded_base.rgba[2u64] == 60u8
+    let decoded_em = decode_rgba_png(doc.images[4u64].bytes.view_of())?
+    assert decoded_em.width == 4u32 && decoded_em.height == 1u32
+    assert decoded_em.rgba[0u64] == 90u8 && decoded_em.rgba[1u64] == 10u8 && decoded_em.rgba[2u64] == 5u8
+
+    assert doc.textures.len() == 5u64
+    assert doc.textures[0u64].source == 0
+    assert doc.textures[0u64].sampler == 0
+    assert doc.textures[1u64].source == 1
+    assert doc.textures[1u64].sampler == sampler_clamp.to_i32()
+    assert doc.textures[2u64].source == 2
+    assert doc.textures[2u64].sampler == sampler_clamp.to_i32()
+    assert doc.textures[3u64].source == 3
+    assert doc.textures[3u64].sampler == sampler_mirror.to_i32()
+    assert doc.textures[4u64].source == 4
+    assert doc.textures[4u64].sampler == sampler_clamp.to_i32()
+
+    assert doc.samplers.len() == 3u64
+    assert doc.samplers[0u64].wrap_s == WRAP_REPEAT
+    assert doc.samplers[0u64].wrap_t == WRAP_REPEAT
+    assert doc.samplers[0u64].mag_filter == FILTER_LINEAR
+    assert doc.samplers[0u64].min_filter == FILTER_LINEAR_MIPMAP_LINEAR
+    assert doc.samplers[1u64].wrap_s == WRAP_CLAMP_TO_EDGE
+    assert doc.samplers[1u64].wrap_t == WRAP_CLAMP_TO_EDGE
+    assert doc.samplers[1u64].mag_filter == FILTER_NEAREST
+    assert doc.samplers[1u64].min_filter == FILTER_LINEAR_MIPMAP_NEAREST
+    assert doc.samplers[2u64].wrap_s == WRAP_MIRRORED_REPEAT
+    assert doc.samplers[2u64].wrap_t == WRAP_MIRRORED_REPEAT
+    assert doc.samplers[2u64].mag_filter == FILTER_LINEAR
+    assert doc.samplers[2u64].min_filter == FILTER_NEAREST_MIPMAP_NEAREST
+
+    assert doc.materials.len() == 1u64
+    let m = doc.materials[0u64]
+    assert m.name == "full_pbr"
+    assert m.base_color_image == 0
+    assert m.metallic_roughness_image == 1
+    assert m.normal_image == 2
+    assert m.occlusion_image == 3
+    assert m.emissive_image == 4
+    assert m.base_color_texture == 0
+    assert m.metallic_roughness_texture == 1
+    assert m.normal_texture == 2
+    assert m.occlusion_texture == 3
+    assert m.emissive_texture == 4
+    assert std.f32.abs(m.normal_scale - 0.65f32) < 1.0e-5f32
+    assert std.f32.abs(m.occlusion_strength - 0.42f32) < 1.0e-5f32
+    assert std.f32.abs(m.emissive_factor[0u64] - 1.0f32) < 1.0e-5f32
+    assert std.f32.abs(m.emissive_factor[1u64] - 0.45f32) < 1.0e-5f32
+    assert m.material_flags == 7u32
+
+    let rp = doc.meshes[0u64].primitives[0u64]
+    assert rp.has_tangents
+    assert rp.tangents.len() == 16u64
+    assert rp.material_index == 0
+    for vi in 0u64..4u64 {
+        let b = vi * 4u64
+        assert std.f32.abs(rp.tangents[b] - 1.0f32) < 1.0e-5f32
+        assert std.f32.abs(rp.tangents[b + 1u64]) < 1.0e-5f32
+        assert std.f32.abs(rp.tangents[b + 2u64]) < 1.0e-5f32
+        assert std.f32.abs(rp.tangents[b + 3u64] - 1.0f32) < 1.0e-5f32
+    }
+}
+
+test "GlbWriter rejects invalid sampler modes and malformed tangent lengths" {
+    let w = GlbWriter.new()
+    let bad_wrap = match (try w.add_sampler(SamplerSpec { wrap_s: 12345u32 })) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_wrap
+
+    let bad_min = match (try w.add_sampler(SamplerSpec { min_filter: 9999u32 })) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_min
+
+    let png = make_solid_png(1u32, 1u32, 1u8, 2u8, 3u8, 255u8)
+    let tex = w.add_png_texture(png.view_of())?
+    let mat = w.add_material(MaterialSpec { base_color_texture: tex.to_i32() })?
+    let mesh_id = w.add_mesh("bad_mesh")
+    let prim = PrimitiveData.new(mat.to_i32())
+    prim.positions.push(0.0f32)
+    prim.positions.push(0.0f32)
+    prim.positions.push(0.0f32)
+    prim.positions.push(1.0f32)
+    prim.positions.push(0.0f32)
+    prim.positions.push(0.0f32)
+    prim.positions.push(0.0f32)
+    prim.positions.push(1.0f32)
+    prim.positions.push(0.0f32)
+    prim.tangents.push(1.0f32)
+    prim.tangents.push(0.0f32)
+    prim.tangents.push(0.0f32)
+    prim.tangents.push(1.0f32)
+    let bad_tan = match (try w.add_primitive(mesh_id, prim)) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_tan
+
+    let bad_tex = match (try w.add_material(MaterialSpec { normal_texture: 99 })) {
+        .Err(GltfError.MalformedGlb { .. }) => true
+        _ => false
+    }
+    assert bad_tex
+}

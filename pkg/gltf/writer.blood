@@ -2,9 +2,15 @@ namespace gota.gltf
 
 priv const TARGET_ARRAY_BUFFER: u32 = 34962u32
 priv const TARGET_ELEMENT_ARRAY_BUFFER: u32 = 34963u32
-priv const FILTER_LINEAR: u32 = 9729u32
-priv const FILTER_LINEAR_MIPMAP_LINEAR: u32 = 9987u32
-priv const WRAP_REPEAT: u32 = 10497u32
+pub const FILTER_NEAREST: u32 = 9728u32
+pub const FILTER_LINEAR: u32 = 9729u32
+pub const FILTER_NEAREST_MIPMAP_NEAREST: u32 = 9984u32
+pub const FILTER_LINEAR_MIPMAP_NEAREST: u32 = 9985u32
+pub const FILTER_NEAREST_MIPMAP_LINEAR: u32 = 9986u32
+pub const FILTER_LINEAR_MIPMAP_LINEAR: u32 = 9987u32
+pub const WRAP_REPEAT: u32 = 10497u32
+pub const WRAP_CLAMP_TO_EDGE: u32 = 33071u32
+pub const WRAP_MIRRORED_REPEAT: u32 = 33648u32
 
 @derive(Copy, Eq, Show)
 pub enum AnimPath {
@@ -19,6 +25,14 @@ pub enum AnimInterpolation {
     Step
 }
 
+@derive(Copy, Eq, Show)
+pub struct SamplerSpec {
+    pub wrap_s: u32 = 10497u32
+    pub wrap_t: u32 = 10497u32
+    pub mag_filter: u32 = 9729u32
+    pub min_filter: u32 = 9987u32
+}
+
 pub struct MaterialSpec {
     pub name: str = ""
     pub base_color_factor: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
@@ -30,11 +44,19 @@ pub struct MaterialSpec {
     pub alpha_cutoff: f32 = 0.5f32
     pub double_sided: bool = false
     pub base_color_texture: i32 = -1
+    pub normal_texture: i32 = -1
+    pub normal_scale: f32 = 1.0f32
+    pub metallic_roughness_texture: i32 = -1
+    pub occlusion_texture: i32 = -1
+    pub occlusion_strength: f32 = 1.0f32
+    pub emissive_texture: i32 = -1
+    pub material_flags: u32 = 0u32
 }
 
 pub struct PrimitiveData {
     pub positions: Vec<f32>
     pub normals: Vec<f32>
+    pub tangents: Vec<f32>
     pub uvs: Vec<f32>
     pub colors: Vec<f32>
     pub color_components: u32
@@ -49,6 +71,7 @@ pub fn PrimitiveData.new(material: i32) -> PrimitiveData {
     PrimitiveData {
         positions: []
         normals: []
+        tangents: []
         uvs: []
         colors: []
         color_components: 4u32
@@ -58,6 +81,134 @@ pub fn PrimitiveData.new(material: i32) -> PrimitiveData {
         indices_u32: []
         material
     }
+}
+
+priv fn norm3_or(x: f32, y: f32, z: f32, fallback: [f32; 3]) -> [f32; 3] {
+    let len = std.f32.sqrt(x * x + y * y + z * z)
+    if len > 1.0e-8f32 {
+        [x / len, y / len, z / len]
+    } else {
+        fallback
+    }
+}
+
+pub fn compute_tangents(positions: [f32], normals: [f32], uvs: [f32], indices: [u32]) -> Vec<f32> {
+    let vcount = positions.len / 3u64
+    if vcount == 0u64 {
+        return []
+    }
+    let tan = Vec.filled<f32>(vcount * 3u64, 0.0f32)
+    let bit = Vec.filled<f32>(vcount * 3u64, 0.0f32)
+    let use_indices = indices.len >= 3u64
+    let tri_count = if use_indices {
+        indices.len / 3u64
+    } else if vcount >= 3u64 {
+        vcount / 3u64
+    } else {
+        0u64
+    }
+    let has_uvs = uvs.len >= vcount * 2u64
+    if has_uvs {
+        for t in 0u64..tri_count {
+            let i0 = if use_indices { indices[t * 3u64].to_u64() } else { t * 3u64 }
+            let i1 = if use_indices { indices[t * 3u64 + 1u64].to_u64() } else { t * 3u64 + 1u64 }
+            let i2 = if use_indices { indices[t * 3u64 + 2u64].to_u64() } else { t * 3u64 + 2u64 }
+            if i0 >= vcount || i1 >= vcount || i2 >= vcount {
+                continue
+            }
+            let p0 = i0 * 3u64
+            let p1 = i1 * 3u64
+            let p2 = i2 * 3u64
+            let e1x = positions[p1] - positions[p0]
+            let e1y = positions[p1 + 1u64] - positions[p0 + 1u64]
+            let e1z = positions[p1 + 2u64] - positions[p0 + 2u64]
+            let e2x = positions[p2] - positions[p0]
+            let e2y = positions[p2 + 1u64] - positions[p0 + 1u64]
+            let e2z = positions[p2 + 2u64] - positions[p0 + 2u64]
+            let u0 = i0 * 2u64
+            let u1 = i1 * 2u64
+            let u2 = i2 * 2u64
+            let du1 = uvs[u1] - uvs[u0]
+            let dv1 = uvs[u1 + 1u64] - uvs[u0 + 1u64]
+            let du2 = uvs[u2] - uvs[u0]
+            let dv2 = uvs[u2 + 1u64] - uvs[u0 + 1u64]
+            let det = du1 * dv2 - du2 * dv1
+            if std.f32.abs(det) <= 1.0e-12f32 {
+                continue
+            }
+            let r = 1.0f32 / det
+            let tx = (e1x * dv2 - e2x * dv1) * r
+            let ty = (e1y * dv2 - e2y * dv1) * r
+            let tz = (e1z * dv2 - e2z * dv1) * r
+            let bx = (e2x * du1 - e1x * du2) * r
+            let by = (e2y * du1 - e1y * du2) * r
+            let bz = (e2z * du1 - e1z * du2) * r
+            let a = i0 * 3u64
+            tan[a] += tx
+            tan[a + 1u64] += ty
+            tan[a + 2u64] += tz
+            bit[a] += bx
+            bit[a + 1u64] += by
+            bit[a + 2u64] += bz
+            let b1 = i1 * 3u64
+            tan[b1] += tx
+            tan[b1 + 1u64] += ty
+            tan[b1 + 2u64] += tz
+            bit[b1] += bx
+            bit[b1 + 1u64] += by
+            bit[b1 + 2u64] += bz
+            let c1 = i2 * 3u64
+            tan[c1] += tx
+            tan[c1 + 1u64] += ty
+            tan[c1 + 2u64] += tz
+            bit[c1] += bx
+            bit[c1 + 1u64] += by
+            bit[c1 + 2u64] += bz
+        }
+    }
+    let out = Vec.with_capacity<f32>(vcount * 4u64)
+    let has_normals = normals.len >= vcount * 3u64
+    for vi in 0u64..vcount {
+        let b = vi * 3u64
+        let nx_raw = if has_normals { normals[b] } else { 0.0f32 }
+        let ny_raw = if has_normals { normals[b + 1u64] } else { 0.0f32 }
+        let nz_raw = if has_normals { normals[b + 2u64] } else { 1.0f32 }
+        let n = norm3_or(nx_raw, ny_raw, nz_raw, [0.0f32, 0.0f32, 1.0f32])
+        let nx = n[0u64]
+        let ny = n[1u64]
+        let nz = n[2u64]
+        let tx0 = tan[b]
+        let ty0 = tan[b + 1u64]
+        let tz0 = tan[b + 2u64]
+        let ndt = nx * tx0 + ny * ty0 + nz * tz0
+        let tx1 = tx0 - nx * ndt
+        let ty1 = ty0 - ny * ndt
+        let tz1 = tz0 - nz * ndt
+        let ax = std.f32.abs(nx)
+        let ay = std.f32.abs(ny)
+        let az = std.f32.abs(nz)
+        let fb_candidate = if ax <= ay && ax <= az {
+            [0.0f32, -nz, ny]
+        } else if ay <= az {
+            [nz, 0.0f32, -nx]
+        } else {
+            [-ny, nx, 0.0f32]
+        }
+        let fallback = norm3_or(fb_candidate[0u64], fb_candidate[1u64], fb_candidate[2u64], [1.0f32, 0.0f32, 0.0f32])
+        let ft = norm3_or(tx1, ty1, tz1, fallback)
+        let bx0 = bit[b]
+        let by0 = bit[b + 1u64]
+        let bz0 = bit[b + 2u64]
+        let cx = ny * ft[2u64] - nz * ft[1u64]
+        let cy = nz * ft[0u64] - nx * ft[2u64]
+        let cz = nx * ft[1u64] - ny * ft[0u64]
+        let handed = if cx * bx0 + cy * by0 + cz * bz0 < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        out.push(ft[0u64])
+        out.push(ft[1u64])
+        out.push(ft[2u64])
+        out.push(handed)
+    }
+    out
 }
 
 pub struct NodeSpec {
@@ -105,6 +256,7 @@ priv struct WriterTexture {
 priv struct WriterPrimitive {
     pub pos_acc: u32
     pub norm_acc: i32
+    pub tang_acc: i32
     pub uv_acc: i32
     pub color_acc: i32
     pub joints_acc: i32
@@ -162,6 +314,7 @@ pub struct GlbWriter {
     accessors: Vec<WriterAccessor>
     images: Vec<WriterImage>
     textures: Vec<WriterTexture>
+    samplers: Vec<SamplerSpec>
     materials: Vec<MaterialSpec>
     meshes: Vec<WriterMesh>
     nodes: Vec<WriterNode>
@@ -177,6 +330,7 @@ pub fn GlbWriter.new() -> GlbWriter {
         accessors: []
         images: []
         textures: []
+        samplers: []
         materials: []
         meshes: []
         nodes: []
@@ -268,7 +422,62 @@ priv fn push_accessor(
     idx
 }
 
-pub fn GlbWriter.add_image_texture(mut w: GlbWriter, mime_type: str, bytes: [u8]) -> u32 fails { GltfError } {
+priv fn valid_wrap_mode(v: u32) -> bool {
+    v == WRAP_REPEAT || v == WRAP_CLAMP_TO_EDGE || v == WRAP_MIRRORED_REPEAT
+}
+
+priv fn valid_mag_filter(v: u32) -> bool {
+    v == FILTER_NEAREST || v == FILTER_LINEAR
+}
+
+priv fn valid_min_filter(v: u32) -> bool {
+    v == FILTER_NEAREST
+        || v == FILTER_LINEAR
+        || v == FILTER_NEAREST_MIPMAP_NEAREST
+        || v == FILTER_LINEAR_MIPMAP_NEAREST
+        || v == FILTER_NEAREST_MIPMAP_LINEAR
+        || v == FILTER_LINEAR_MIPMAP_LINEAR
+}
+
+priv fn add_sampler_dedup(mut w: GlbWriter, spec: SamplerSpec) -> u32 fails { GltfError } {
+    if !valid_wrap_mode(spec.wrap_s) || !valid_wrap_mode(spec.wrap_t) {
+        fail GltfError.MalformedGlb { detail: "sampler wrap mode must be REPEAT, CLAMP_TO_EDGE, or MIRRORED_REPEAT" }
+    }
+    if !valid_mag_filter(spec.mag_filter) {
+        fail GltfError.MalformedGlb { detail: "sampler mag_filter must be NEAREST or LINEAR" }
+    }
+    if !valid_min_filter(spec.min_filter) {
+        fail GltfError.MalformedGlb { detail: "sampler min_filter is not a supported glTF filter mode" }
+    }
+    for i in 0u64..w.samplers.len() {
+        let s = w.samplers[i]
+        if s.wrap_s == spec.wrap_s && s.wrap_t == spec.wrap_t
+            && s.mag_filter == spec.mag_filter && s.min_filter == spec.min_filter {
+            return i.to_u32()
+        }
+    }
+    let idx = w.samplers.len().to_u32()
+    w.samplers.push(spec)
+    idx
+}
+
+pub fn GlbWriter.add_sampler(mut w: GlbWriter, spec: SamplerSpec) -> u32 fails { GltfError } {
+    add_sampler_dedup(mut w, spec)?
+}
+
+priv fn ensure_default_sampler(mut w: GlbWriter) -> u32 fails { GltfError } {
+    add_sampler_dedup(mut w, SamplerSpec {})?
+}
+
+pub fn GlbWriter.add_image_texture_with_sampler(
+    mut w: GlbWriter,
+    mime_type: str,
+    bytes: [u8],
+    sampler_idx: u32,
+) -> u32 fails { GltfError } {
+    if sampler_idx.to_u64() >= w.samplers.len() {
+        fail GltfError.MalformedGlb { detail: "texture sampler index out of range" }
+    }
     if bytes.len == 0u64 {
         fail GltfError.MalformedGlb { detail: "embedded image bytes cannot be empty" }
     }
@@ -279,17 +488,42 @@ pub fn GlbWriter.add_image_texture(mut w: GlbWriter, mime_type: str, bytes: [u8]
     let img_idx = w.images.len().to_u32()
     w.images.push(WriterImage { buffer_view: bv, mime_type: mime_type.clone() })
     let tex_idx = w.textures.len().to_u32()
-    w.textures.push(WriterTexture { source: img_idx, sampler: 0u32 })
+    w.textures.push(WriterTexture { source: img_idx, sampler: sampler_idx })
     tex_idx
+}
+
+pub fn GlbWriter.add_image_texture(mut w: GlbWriter, mime_type: str, bytes: [u8]) -> u32 fails { GltfError } {
+    let sampler_idx = ensure_default_sampler(mut w)?
+    w.add_image_texture_with_sampler(mime_type, bytes, sampler_idx)?
 }
 
 pub fn GlbWriter.add_png_texture(mut w: GlbWriter, png_bytes: [u8]) -> u32 fails { GltfError } {
     w.add_image_texture("image/png", png_bytes)?
 }
 
+pub fn GlbWriter.add_png_texture_with_sampler(
+    mut w: GlbWriter,
+    png_bytes: [u8],
+    sampler_idx: u32,
+) -> u32 fails { GltfError } {
+    w.add_image_texture_with_sampler("image/png", png_bytes, sampler_idx)?
+}
+
 pub fn GlbWriter.add_material(mut w: GlbWriter, spec: MaterialSpec) -> u32 fails { GltfError } {
     if spec.base_color_texture >= 0 && spec.base_color_texture.to_u64() >= w.textures.len() {
         fail GltfError.MalformedGlb { detail: "material base_color_texture index out of range" }
+    }
+    if spec.normal_texture >= 0 && spec.normal_texture.to_u64() >= w.textures.len() {
+        fail GltfError.MalformedGlb { detail: "material normal_texture index out of range" }
+    }
+    if spec.metallic_roughness_texture >= 0 && spec.metallic_roughness_texture.to_u64() >= w.textures.len() {
+        fail GltfError.MalformedGlb { detail: "material metallic_roughness_texture index out of range" }
+    }
+    if spec.occlusion_texture >= 0 && spec.occlusion_texture.to_u64() >= w.textures.len() {
+        fail GltfError.MalformedGlb { detail: "material occlusion_texture index out of range" }
+    }
+    if spec.emissive_texture >= 0 && spec.emissive_texture.to_u64() >= w.textures.len() {
+        fail GltfError.MalformedGlb { detail: "material emissive_texture index out of range" }
     }
     for i in 0u64..4u64 {
         if !is_finite_f32(spec.base_color_factor[i]) {
@@ -302,7 +536,8 @@ pub fn GlbWriter.add_material(mut w: GlbWriter, spec: MaterialSpec) -> u32 fails
         }
     }
     if !is_finite_f32(spec.metallic_factor) || !is_finite_f32(spec.roughness_factor)
-        || !is_finite_f32(spec.emissive_strength) || !is_finite_f32(spec.alpha_cutoff) {
+        || !is_finite_f32(spec.emissive_strength) || !is_finite_f32(spec.alpha_cutoff)
+        || !is_finite_f32(spec.normal_scale) || !is_finite_f32(spec.occlusion_strength) {
         fail GltfError.MalformedGlb { detail: "material scalar factor contains non-finite value" }
     }
     if std.f32.abs(spec.emissive_strength - 1.0f32) > 1.0e-6f32 {
@@ -320,6 +555,13 @@ pub fn GlbWriter.add_material(mut w: GlbWriter, spec: MaterialSpec) -> u32 fails
         alpha_cutoff: spec.alpha_cutoff
         double_sided: spec.double_sided
         base_color_texture: spec.base_color_texture
+        normal_texture: spec.normal_texture
+        normal_scale: spec.normal_scale
+        metallic_roughness_texture: spec.metallic_roughness_texture
+        occlusion_texture: spec.occlusion_texture
+        occlusion_strength: spec.occlusion_strength
+        emissive_texture: spec.emissive_texture
+        material_flags: spec.material_flags
     })
     idx
 }
@@ -363,6 +605,14 @@ pub fn GlbWriter.add_primitive(mut w: GlbWriter, mesh_idx: u32, prim: PrimitiveD
 
     if prim.normals.len() > 0u64 && prim.normals.len() != vcount * 3u64 {
         fail GltfError.MalformedGlb { detail: "NORMAL count does not match POSITION vertex count" }
+    }
+    if prim.tangents.len() > 0u64 && prim.tangents.len() != vcount * 4u64 {
+        fail GltfError.MalformedGlb { detail: "TANGENT count does not match POSITION vertex count" }
+    }
+    for i in 0u64..prim.tangents.len() {
+        if !is_finite_f32(prim.tangents[i]) {
+            fail GltfError.MalformedGlb { detail: "TANGENT contains non-finite value" }
+        }
     }
     if prim.uvs.len() > 0u64 && prim.uvs.len() != vcount * 2u64 {
         fail GltfError.MalformedGlb { detail: "TEXCOORD_0 count does not match POSITION vertex count" }
@@ -417,6 +667,13 @@ pub fn GlbWriter.add_primitive(mut w: GlbWriter, mesh_idx: u32, prim: PrimitiveD
         -1
     }
 
+    let tang_acc: i32 = if prim.tangents.len() > 0u64 {
+        let bv = push_f32_slice_view(mut w, prim.tangents.view_of(), TARGET_ARRAY_BUFFER)
+        push_accessor(mut w, bv, COMP_F32, vcount, "VEC4").to_i32()
+    } else {
+        -1
+    }
+
     let uv_acc: i32 = if prim.uvs.len() > 0u64 {
         let bv = push_f32_slice_view(mut w, prim.uvs.view_of(), TARGET_ARRAY_BUFFER)
         push_accessor(mut w, bv, COMP_F32, vcount, "VEC2").to_i32()
@@ -459,6 +716,7 @@ pub fn GlbWriter.add_primitive(mut w: GlbWriter, mesh_idx: u32, prim: PrimitiveD
     w.meshes[mesh_idx.to_u64()].primitives.push(WriterPrimitive {
         pos_acc
         norm_acc
+        tang_acc
         uv_acc
         color_acc
         joints_acc
@@ -859,6 +1117,10 @@ pub fn GlbWriter.finish_glb(w: GlbWriter) -> Vec<u8> {
                     json.push_str(",\"NORMAL\":")
                     json.push_u64(p.norm_acc.to_u64())
                 }
+                if p.tang_acc >= 0 {
+                    json.push_str(",\"TANGENT\":")
+                    json.push_u64(p.tang_acc.to_u64())
+                }
                 if p.uv_acc >= 0 {
                     json.push_str(",\"TEXCOORD_0\":")
                     json.push_u64(p.uv_acc.to_u64())
@@ -913,7 +1175,31 @@ pub fn GlbWriter.finish_glb(w: GlbWriter) -> Vec<u8> {
                 json.push_u64(mat.base_color_texture.to_u64())
                 json.push_byte(125u8)
             }
+            if mat.metallic_roughness_texture >= 0 {
+                json.push_str(",\"metallicRoughnessTexture\":{\"index\":")
+                json.push_u64(mat.metallic_roughness_texture.to_u64())
+                json.push_byte(125u8)
+            }
             json.push_byte(125u8)
+            if mat.normal_texture >= 0 {
+                json.push_str(",\"normalTexture\":{\"index\":")
+                json.push_u64(mat.normal_texture.to_u64())
+                json.push_str(",\"scale\":")
+                push_json_f32(mut json, mat.normal_scale)
+                json.push_byte(125u8)
+            }
+            if mat.occlusion_texture >= 0 {
+                json.push_str(",\"occlusionTexture\":{\"index\":")
+                json.push_u64(mat.occlusion_texture.to_u64())
+                json.push_str(",\"strength\":")
+                push_json_f32(mut json, mat.occlusion_strength)
+                json.push_byte(125u8)
+            }
+            if mat.emissive_texture >= 0 {
+                json.push_str(",\"emissiveTexture\":{\"index\":")
+                json.push_u64(mat.emissive_texture.to_u64())
+                json.push_byte(125u8)
+            }
             let has_emissive_ext = std.f32.abs(mat.emissive_strength - 1.0f32) > 1.0e-6f32
             if has_non_zero3(mat.emissive_factor) || has_emissive_ext {
                 json.push_str(",\"emissiveFactor\":")
@@ -937,22 +1223,35 @@ pub fn GlbWriter.finish_glb(w: GlbWriter) -> Vec<u8> {
             if mat.double_sided {
                 json.push_str(",\"doubleSided\":true")
             }
+            if mat.material_flags != 0u32 {
+                json.push_str(",\"extras\":{\"gotaMaterialFlags\":")
+                json.push_u64(mat.material_flags.to_u64())
+                json.push_byte(125u8)
+            }
+            json.push_byte(125u8)
+        }
+        json.push_byte(93u8)
+    }
+
+    if w.samplers.len() > 0u64 {
+        json.push_str(",\"samplers\":[")
+        for i in 0u64..w.samplers.len() {
+            if i > 0u64 { json.push_byte(44u8) }
+            let smp = w.samplers[i]
+            json.push_str("{\"magFilter\":")
+            json.push_u64(smp.mag_filter.to_u64())
+            json.push_str(",\"minFilter\":")
+            json.push_u64(smp.min_filter.to_u64())
+            json.push_str(",\"wrapS\":")
+            json.push_u64(smp.wrap_s.to_u64())
+            json.push_str(",\"wrapT\":")
+            json.push_u64(smp.wrap_t.to_u64())
             json.push_byte(125u8)
         }
         json.push_byte(93u8)
     }
 
     if w.textures.len() > 0u64 {
-        json.push_str(",\"samplers\":[{\"magFilter\":")
-        json.push_u64(FILTER_LINEAR.to_u64())
-        json.push_str(",\"minFilter\":")
-        json.push_u64(FILTER_LINEAR_MIPMAP_LINEAR.to_u64())
-        json.push_str(",\"wrapS\":")
-        json.push_u64(WRAP_REPEAT.to_u64())
-        json.push_str(",\"wrapT\":")
-        json.push_u64(WRAP_REPEAT.to_u64())
-        json.push_str("}]")
-
         json.push_str(",\"images\":[")
         for i in 0u64..w.images.len() {
             if i > 0u64 { json.push_byte(44u8) }

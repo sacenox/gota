@@ -330,6 +330,18 @@ priv fn tex_image_idx(tex_sources: [i32], tex_ref: Option<std.json.Cursor>) -> i
     }
 }
 
+priv fn tex_ref_index(tex_ref: Option<std.json.Cursor>) -> i32 fails { std.json.Bad } {
+    match tex_ref {
+        .Some(tr) => {
+            match tr.opt_u64("index")? {
+                .Some(ti) => ti.to_i32()
+                .None => -1
+            }
+        }
+        .None => -1
+    }
+}
+
 priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfError, std.json.Bad } {
     let root = std.json.Cursor.new(json_bytes)
 
@@ -442,7 +454,29 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
         .None => {}
     }
 
+    let samplers: Vec<Sampler> = []
+    match root.opt_field("samplers")? {
+        .Some(sam_arr) => {
+            let cur = sam_arr
+            while true {
+                match cur.next_elem()? {
+                    .Some(el) => {
+                        let smp = Sampler {}
+                        smp.mag_filter = el.u64_or("magFilter", 9729u64)?.to_u32()
+                        smp.min_filter = el.u64_or("minFilter", 9987u64)?.to_u32()
+                        smp.wrap_s = el.u64_or("wrapS", 10497u64)?.to_u32()
+                        smp.wrap_t = el.u64_or("wrapT", 10497u64)?.to_u32()
+                        samplers.push(smp)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+
     let tex_sources: Vec<i32> = []
+    let textures: Vec<Texture> = []
     match root.opt_field("textures")? {
         .Some(tex_arr) => {
             let cur = tex_arr
@@ -450,7 +484,9 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                 match cur.next_elem()? {
                     .Some(el) => {
                         let src = match el.opt_i64("source")? { .Some(v) => v.to_i32(), .None => -1 }
+                        let smp = match el.opt_i64("sampler")? { .Some(v) => v.to_i32(), .None => -1 }
                         tex_sources.push(src)
+                        textures.push(Texture { source: src, sampler: smp })
                     }
                     .None => break
                 }
@@ -483,6 +519,8 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                 m.roughness_factor = pbr.f64_or("roughnessFactor", 1.0)?.to_f32()
                                 m.base_color_image = tex_image_idx(tex_sources.view_of(), pbr.opt_field("baseColorTexture")?)?
                                 m.metallic_roughness_image = tex_image_idx(tex_sources.view_of(), pbr.opt_field("metallicRoughnessTexture")?)?
+                                m.base_color_texture = tex_ref_index(pbr.opt_field("baseColorTexture")?)?
+                                m.metallic_roughness_texture = tex_ref_index(pbr.opt_field("metallicRoughnessTexture")?)?
                             }
                             .None => {}
                         }
@@ -490,6 +528,7 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                         match el.opt_field("normalTexture")? {
                             .Some(nt) => {
                                 m.normal_image = tex_image_idx(tex_sources.view_of(), .Some(nt))?
+                                m.normal_texture = tex_ref_index(.Some(nt))?
                                 m.normal_scale = nt.f64_or("scale", 1.0)?.to_f32()
                             }
                             .None => {}
@@ -498,14 +537,23 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                         match el.opt_field("occlusionTexture")? {
                             .Some(ot) => {
                                 m.occlusion_image = tex_image_idx(tex_sources.view_of(), .Some(ot))?
+                                m.occlusion_texture = tex_ref_index(.Some(ot))?
                                 m.occlusion_strength = ot.f64_or("strength", 1.0)?.to_f32()
                             }
                             .None => {}
                         }
 
                         m.emissive_image = tex_image_idx(tex_sources.view_of(), el.opt_field("emissiveTexture")?)?
+                        m.emissive_texture = tex_ref_index(el.opt_field("emissiveTexture")?)?
                         match el.opt_field("emissiveFactor")? {
                             .Some(ef) => read_f32_array(ef, mut m.emissive_factor)?
+                            .None => {}
+                        }
+
+                        match el.opt_field("extras")? {
+                            .Some(ex) => {
+                                m.material_flags = ex.u64_or("gotaMaterialFlags", 0u64)?.to_u32()
+                            }
                             .None => {}
                         }
 
@@ -928,6 +976,8 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
         nodes: move nodes
         scene_roots: move scene_roots
         skins: move skins
+        textures: move textures
+        samplers: move samplers
     }
 }
 

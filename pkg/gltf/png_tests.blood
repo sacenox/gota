@@ -1,0 +1,153 @@
+namespace gota.gltf
+
+priv fn read_u32_le_png_test(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8)
+        | (b[off + 2u64].to_u32() << 16)
+        | (b[off + 3u64].to_u32() << 24)
+}
+
+test "png encode and decode round-trip 1x1 with transparency" {
+    let rgba: [u8; 4] = [12u8, 34u8, 56u8, 128u8]
+    let png = encode_rgba_png(1u32, 1u32, rgba)
+    assert png.len() > 33u64
+    assert png[0u64] == 137u8 && png[1u64] == 80u8 && png[2u64] == 78u8 && png[3u64] == 71u8
+    assert png[4u64] == 13u8 && png[5u64] == 10u8 && png[6u64] == 26u8 && png[7u64] == 10u8
+    assert read_u32_le_png_test(png.view_of(), 8u64) == 0x0D000000u32
+    let decoded = decode_rgba_png(png.view_of())?
+    assert decoded.width == 1u32
+    assert decoded.height == 1u32
+    assert decoded.channels == 4u8
+    assert decoded.rgba.len() == 4u64
+    assert decoded.pixels.len() == 4u64
+    assert decoded.rgba[0u64] == 12u8
+    assert decoded.rgba[1u64] == 34u8
+    assert decoded.rgba[2u64] == 56u8
+    assert decoded.rgba[3u64] == 128u8
+    assert decoded.pixels[3u64] == 128u8
+}
+
+test "png encode and decode round-trip odd dimensions and checkerboard" {
+    let w = 7u32
+    let h = 5u32
+    let rgba = Vec.with_capacity<u8>(35u64 * 4u64)
+    for y in 0u64..5u64 {
+        for x in 0u64..7u64 {
+            let even = ((x + y) % 2u64) == 0u64
+            if even {
+                rgba.push(230u8)
+                rgba.push(40u8)
+                rgba.push(90u8)
+                rgba.push(255u8)
+            } else {
+                rgba.push(12u8)
+                rgba.push(210u8)
+                rgba.push(240u8)
+                rgba.push((x * 17u64 + y * 29u64).to_u8())
+            }
+        }
+    }
+    let png = encode_rgba_png(w, h, rgba.view_of())
+    let decoded = decode_rgba_png(png.view_of())?
+    assert decoded.width == w
+    assert decoded.height == h
+    assert decoded.rgba.len() == rgba.len()
+    for i in 0u64..rgba.len() {
+        assert decoded.rgba[i] == rgba[i]
+    }
+}
+
+test "png encode and decode round-trip gradient and flipped encoding" {
+    let w = 16u32
+    let h = 9u32
+    let rgba = Vec.with_capacity<u8>(144u64 * 4u64)
+    for y in 0u64..9u64 {
+        for x in 0u64..16u64 {
+            rgba.push((x * 16u64).to_u8())
+            rgba.push((y * 28u64).to_u8())
+            rgba.push(((x + y) * 10u64).to_u8())
+            rgba.push((255u64 - x * 12u64).to_u8())
+        }
+    }
+    let png = encode_rgba_png(w, h, rgba.view_of())
+    let decoded = decode_rgba_png(png.view_of())?
+    assert decoded.width == w
+    assert decoded.height == h
+    for i in 0u64..rgba.len() {
+        assert decoded.rgba[i] == rgba[i]
+    }
+    let flipped = encode_rgba_png_flipped(w, h, rgba.view_of())
+    let decoded_flipped = decode_rgba_png(flipped.view_of())?
+    let row = 16u64 * 4u64
+    for y in 0u64..9u64 {
+        let src_y = 8u64 - y
+        for x in 0u64..row {
+            assert decoded_flipped.rgba[y * row + x] == rgba[src_y * row + x]
+        }
+    }
+}
+
+test "png decoder rejects bad magic, truncated input, and corrupted CRC" {
+    let rgba: [u8; 16] = [
+        1u8, 2u8, 3u8, 4u8,
+        5u8, 6u8, 7u8, 8u8,
+        9u8, 10u8, 11u8, 12u8,
+        13u8, 14u8, 15u8, 16u8,
+    ]
+    let png = encode_rgba_png(2u32, 2u32, rgba)
+
+    let bad_magic = png.clone()
+    bad_magic[0u64] = 0u8
+    let magic_err = match (try decode_rgba_png(bad_magic.view_of())) {
+        .Err(PngError.MalformedPng { .. }) => true
+        _ => false
+    }
+    assert magic_err
+
+    let short_res = match (try decode_rgba_png([1u8, 2u8, 3u8])) {
+        .Err(PngError.MalformedPng { .. }) => true
+        _ => false
+    }
+    assert short_res
+
+    let bad_crc = png.clone()
+    let ihdr_body_start = 16u64
+    bad_crc[ihdr_body_start + 5u64] = bad_crc[ihdr_body_start + 5u64] ^ 0x01u8
+    let crc_err = match (try decode_rgba_png(bad_crc.view_of())) {
+        .Err(PngError.MalformedPng { .. }) => true
+        _ => false
+    }
+    assert crc_err
+
+    let idat_crc = png.clone()
+    let final_byte = idat_crc.len() - 1u64
+    idat_crc[final_byte] = idat_crc[final_byte] ^ 0xFFu8
+    let iend_err = match (try decode_rgba_png(idat_crc.view_of())) {
+        .Err(PngError.MalformedPng { .. }) => true
+        _ => false
+    }
+    assert iend_err
+}
+
+test "png RGBA helpers premultiply and fix alpha edges" {
+    let rgba: [u8; 16] = [
+        200u8, 100u8, 50u8, 128u8,
+        0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8,
+        40u8, 20u8, 10u8, 255u8,
+    ]
+    premultiply_rgba(mut rgba)
+    assert rgba[3u64] == 128u8
+    assert rgba[0u64] == 100u8
+    assert rgba[4u64] == 0u8
+
+    let edges: [u8; 16] = [
+        100u8, 100u8, 100u8, 255u8,
+        0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8,
+        200u8, 200u8, 200u8, 255u8,
+    ]
+    fix_alpha_edges_rgba(mut edges, 2u32, 2u32)
+    assert edges[4u64] == 150u8
+    assert edges[8u64] == 150u8
+}
