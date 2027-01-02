@@ -1,0 +1,544 @@
+namespace gota.native_host
+
+priv fn pb_target(gl: gota.gl.Gl, w: u32, h: u32) -> (u32, u32) needs { std.Unsafe, gota.gl.GlSys } {
+    let fbo = gl.create_framebuffer()
+    let tex = gl.create_texture()
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
+    gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), w.to_i32(), h.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, fbo)
+    gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, tex, 0)
+    (fbo, tex)
+}
+
+priv fn pb_quad_prim(material: i32) -> gota.gltf.PrimitiveData {
+    let prim = gota.gltf.PrimitiveData.new(material)
+    let pos: [f32; 12] = [
+        -1.0f32, -1.0f32, 0.0f32,
+         1.0f32, -1.0f32, 0.0f32,
+         1.0f32,  1.0f32, 0.0f32,
+        -1.0f32,  1.0f32, 0.0f32,
+    ]
+    for i in 0u64..12u64 { prim.positions.push(pos[i]) }
+    let nrm: [f32; 12] = [
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+    ]
+    for i in 0u64..12u64 { prim.normals.push(nrm[i]) }
+    let uvs: [f32; 8] = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32]
+    for i in 0u64..8u64 { prim.uvs.push(uvs[i]) }
+    let idx: [u16; 6] = [0u16, 1u16, 2u16, 0u16, 2u16, 3u16]
+    for i in 0u64..6u64 { prim.indices_u16.push(idx[i]) }
+    prim
+}
+
+priv fn pb_build_solid_glb(r: f32, g: f32, b: f32) -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let mat = gw.add_material(gota.gltf.MaterialSpec {
+        name: "solid"
+        base_color_factor: [r, g, b, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.9f32
+        double_sided: true
+    })?
+    let mesh_id = gw.add_mesh("solid_quad")
+    gw.add_primitive(mesh_id, pb_quad_prim(mat.to_i32()))?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "solid_quad", mesh: mesh_id.to_i32() })?
+    gw.finish_glb()
+}
+
+priv fn pb_build_base_tex_glb(
+    mime: str,
+    bytes: [u8],
+    alpha_mode: gota.gltf.AlphaMode,
+    cutoff: f32,
+) -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let tex = gw.add_image_texture(mime, bytes)?
+    let mat = gw.add_material(gota.gltf.MaterialSpec {
+        name: "textured_quad"
+        base_color_factor: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.9f32
+        alpha_mode
+        alpha_cutoff: cutoff
+        double_sided: true
+        base_color_texture: tex.to_i32()
+    })?
+    let mesh_id = gw.add_mesh("textured_quad")
+    gw.add_primitive(mesh_id, pb_quad_prim(mat.to_i32()))?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "textured_quad", mesh: mesh_id.to_i32() })?
+    gw.finish_glb()
+}
+
+priv fn pb_build_normal_tex_glb(mime: str, bytes: [u8]) -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let tex = gw.add_image_texture(mime, bytes)?
+    let mat = gw.add_material(gota.gltf.MaterialSpec {
+        name: "normal_quad"
+        base_color_factor: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.9f32
+        double_sided: true
+        normal_texture: tex.to_i32()
+        normal_scale: 1.0f32
+    })?
+    let mesh_id = gw.add_mesh("normal_quad")
+    gw.add_primitive(mesh_id, pb_quad_prim(mat.to_i32()))?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "normal_quad", mesh: mesh_id.to_i32() })?
+    gw.finish_glb()
+}
+
+priv fn pb_gradient_rgba(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    let xd = if w > 1u32 { (w - 1u32).to_u64() } else { 1u64 }
+    let yd = if h > 1u32 { (h - 1u32).to_u64() } else { 1u64 }
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            out.push((20u64 + (x * 210u64) / xd).to_u8())
+            out.push((30u64 + (y * 200u64) / yd).to_u8())
+            out.push((50u64 + ((x + y) * 170u64) / (xd + yd)).to_u8())
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+priv fn pb_alpha_rgba(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    let cx = w.to_i64() / 2i64
+    let cy = h.to_i64() / 2i64
+    let r2 = (w.to_i64() / 3i64) * (w.to_i64() / 3i64)
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let dx = x.to_i64() - cx
+            let dy = y.to_i64() - cy
+            let inside = dx * dx + dy * dy <= r2
+            out.push(if inside { 60u8 } else { 220u8 })
+            out.push(if inside { 200u8 } else { 40u8 })
+            out.push(30u8)
+            out.push(if inside { 255u8 } else { 0u8 })
+        }
+    }
+    out
+}
+
+priv fn pb_normal_rgba(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    let xd = if w > 1u32 { (w - 1u32).to_f32() } else { 1.0f32 }
+    let yd = if h > 1u32 { (h - 1u32).to_f32() } else { 1.0f32 }
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let nx = (x.to_f32() / xd) * 1.4f32 - 0.7f32
+            let ny = (y.to_f32() / yd) * 1.4f32 - 0.7f32
+            out.push(std.num.clamp(std.f32.round((nx * 0.5f32 + 0.5f32) * 255.0f32).to_i32(), 0, 255).to_u8())
+            out.push(std.num.clamp(std.f32.round((ny * 0.5f32 + 0.5f32) * 255.0f32).to_i32(), 0, 255).to_u8())
+            out.push(128u8)
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+priv fn pb_mean_abs_diff(a: [u8], b: [u8]) -> f32 {
+    let n = std.num.min(a.len, b.len)
+    if n == 0u64 {
+        return 0.0f32
+    }
+    let sum: f64 = 0.0f64
+    for i in 0u64..n {
+        let d = a[i].to_i32() - b[i].to_i32()
+        sum += (if d < 0i32 { -d } else { d }).to_f64()
+    }
+    (sum / n.to_f64()).to_f32()
+}
+
+priv fn pb_center_rgb(px: [u8], w: u32, h: u32) -> [i32; 3] {
+    let o = ((h.to_u64() / 2u64) * w.to_u64() + (w.to_u64() / 2u64)) * 4u64
+    [px[o].to_i32(), px[o + 1u64].to_i32(), px[o + 2u64].to_i32()]
+}
+
+priv fn pb_render_asset_at(
+    mut r3d: Renderer3D,
+    gl: gota.gl.Gl,
+    out_fbo: u32,
+    w: u32,
+    h: u32,
+    asset_id: u32,
+    dist: f32,
+    shading: f32,
+) -> Vec<u8> needs { std.Unsafe, gota.gl.GlSys } {
+    let cmd = Vec.filled<u32>(512u64, 0u32)
+    let data = Vec.filled<f32>(4096u64, 0.0f32)
+    let idx = Vec.filled<u32>(64u64, 0u32)
+    let eye = gota.math.vec3(0.0f32, 0.0f32, dist)
+    let vp = gota.math.mat4_mul(
+        gota.math.mat4_ortho(-1.5f32, 1.5f32, -1.5f32, 1.5f32, 0.1f32, 500.0f32),
+        gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+    )
+    let wc = gota.render.CmdWriter.new()
+    wc.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.01f32, 0.01f32, 0.02f32, 1.0f32)
+    wc.emit_camera(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        vp,
+        eye,
+        0.0f32,
+        gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+        0.5f32,
+        0.0f32,
+        1.0f32,
+    )
+    wc.emit_environment(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        gota.math.vec3(1.0f32, 1.0f32, 1.0f32),
+        gota.math.vec3(0.6f32, 0.65f32, 0.72f32),
+        gota.math.vec3(0.25f32, 0.25f32, 0.25f32),
+        gota.math.vec3(0.35f32, 0.42f32, 0.52f32),
+        0.1f32,
+    )
+    wc.emit_draw_asset(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        asset_id,
+        0xFFFFFFFFu32,
+        0u32,
+        gota.math.IDENTITY_MAT4,
+        1.0f32,
+        1.0f32,
+        1.0f32,
+        1.0f32,
+        0.0f32,
+        0.0f32,
+        0.0f32,
+        shading,
+    )
+    wc.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+    r3d.execute(gl, cmd.view_of(), wc.cmd_len, data.view_of(), wc.data_len, idx.view_of(), out_fbo)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+    gl.read_pixels_rgba(0, 0, w, h)
+}
+
+priv fn pb_render_instanced_ext_at(
+    mut r3d: Renderer3D,
+    gl: gota.gl.Gl,
+    out_fbo: u32,
+    w: u32,
+    h: u32,
+    asset_id: u32,
+    dist: f32,
+) -> Vec<u8> needs { std.Unsafe, gota.gl.GlSys } {
+    let cmd = Vec.filled<u32>(512u64, 0u32)
+    let data = Vec.filled<f32>(4096u64, 0.0f32)
+    let idx = Vec.filled<u32>(64u64, 0u32)
+    let eye = gota.math.vec3(0.0f32, 0.0f32, dist)
+    let vp = gota.math.mat4_mul(
+        gota.math.mat4_ortho(-1.5f32, 1.5f32, -1.5f32, 1.5f32, 0.1f32, 500.0f32),
+        gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+    )
+    let inst = gota.render.AssetInstanceExt.new(gota.math.ZERO, 0.0f32, gota.math.vec3(1.0f32, 1.0f32, 1.0f32))
+    inst.shading = gota.render.SHADING_UNLIT
+    let wc = gota.render.CmdWriter.new()
+    wc.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.01f32, 0.01f32, 0.02f32, 1.0f32)
+    wc.emit_camera(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        vp,
+        eye,
+        0.0f32,
+        gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+        0.5f32,
+        0.0f32,
+        1.0f32,
+    )
+    wc.emit_draw_asset_instances_ext(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        asset_id,
+        0u32,
+        [inst],
+        1u32,
+    )
+    wc.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+    r3d.execute(gl, cmd.view_of(), wc.cmd_len, data.view_of(), wc.data_len, idx.view_of(), out_fbo)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+    gl.read_pixels_rgba(0, 0, w, h)
+}
+
+priv fn pb_render_cached_at(
+    mut r3d: Renderer3D,
+    gl: gota.gl.Gl,
+    out_fbo: u32,
+    w: u32,
+    h: u32,
+    asset_id: u32,
+    dist: f32,
+    max_dist: f32,
+    lod_asset_id: u32,
+    lod_dist: f32,
+) -> Vec<u8> needs { std.Unsafe, gota.gl.GlSys } {
+    let cmd = Vec.filled<u32>(512u64, 0u32)
+    let data = Vec.filled<f32>(4096u64, 0.0f32)
+    let idx = Vec.filled<u32>(64u64, 0u32)
+    let eye = gota.math.vec3(0.0f32, 0.0f32, dist)
+    let vp = gota.math.mat4_mul(
+        gota.math.mat4_ortho(-1.5f32, 1.5f32, -1.5f32, 1.5f32, 0.1f32, 500.0f32),
+        gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+    )
+    let inst = gota.render.AssetInstanceExt.new(gota.math.ZERO, 0.0f32, gota.math.vec3(1.0f32, 1.0f32, 1.0f32))
+    inst.shading = gota.render.SHADING_UNLIT
+    let wc = gota.render.CmdWriter.new()
+    wc.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.01f32, 0.01f32, 0.02f32, 1.0f32)
+    wc.emit_camera(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        vp,
+        eye,
+        0.0f32,
+        gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+        0.5f32,
+        0.0f32,
+        1.0f32,
+    )
+    wc.emit_upload_asset_instances(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        3u32,
+        [inst],
+        1u32,
+    )
+    wc.emit_draw_cached_instances(
+        mut cmd.slice_mut(0u64, 512u64),
+        mut data.slice_mut(0u64, 4096u64),
+        3u32,
+        asset_id,
+        0xFFFFFFFFu32,
+        0u32,
+        max_dist,
+        lod_asset_id,
+        lod_dist,
+    )
+    wc.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+    r3d.execute(gl, cmd.view_of(), wc.cmd_len, data.view_of(), wc.data_len, idx.view_of(), out_fbo)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+    gl.read_pixels_rgba(0, 0, w, h)
+}
+
+priv fn pb_is_dominant(c: [i32; 3], idx: u64) -> bool {
+    let a = c[idx]
+    let o1 = c[(idx + 1u64) % 3u64]
+    let o2 = c[(idx + 2u64) % 3u64]
+    a > 60 && a > o1 + 30 && a > o2 + 30
+}
+
+test "path_b manifest lods parse filters, sorts ascending, and caps at four" {
+    let raw = "{\"assets\":[{\"id\":3,\"path\":\"assets/pine.glb\",\"lods\":[{\"path\":\"a.glb\",\"minDist\":120},{\"path\":\"b.glb\",\"min_dist\":45},{\"path\":\"\",\"minDist\":10},{\"path\":\"c.glb\",\"minDist\":0},{\"path\":\"d.glb\",\"minDist\":-5},{\"path\":\"e.glb\",\"minDist\":200},{\"path\":\"f.glb\",\"minDist\":10},{\"path\":\"g.glb\",\"minDist\":300}]},{\"id\":4,\"path\":\"assets/rock.glb\"}]}"
+    let manifest = parse_asset_manifest_full(std.bytes.of_str(raw))?
+    assert manifest.assets.len() == 2u64
+    let lods = manifest.assets[0u64].lods
+    assert lods.len() == 4u64
+    assert lods[0u64].path == "f.glb" && lods[0u64].min_dist == 10.0f32
+    assert lods[1u64].path == "b.glb" && lods[1u64].min_dist == 45.0f32
+    assert lods[2u64].path == "a.glb" && lods[2u64].min_dist == 120.0f32
+    assert lods[3u64].path == "e.glb" && lods[3u64].min_dist == 200.0f32
+    assert manifest.assets[1u64].lods.len() == 0u64
+    assert MAX_ASSET_LODS == 4u64
+}
+
+test "path_b BC5 perturbNormal shader reconstructs Z for two-channel normal maps" {
+    let hooks = default_shader_hooks()
+    let fs = build_glb3d_fs(hooks.glb_pre_sample_fs, hooks.glb_custom_fs, hooks.post_pbr_hook)
+    assert fs.contains("vec3 rawN = texture(uNormalMap, uv).xyz;")
+    assert fs.contains("vec2 nxy = rawN.xy * 2.0 - 1.0;")
+    assert fs.contains("float nz = rawN.z > 0.001 ? (rawN.z * 2.0 - 1.0) : sqrt(max(0.0, 1.0 - dot(nxy, nxy)));")
+    assert fs.contains("vec3 mapN = vec3(nxy * scale, nz);")
+}
+
+test "path_b KTX2 BC1_SRGB, BC3_SRGB MASK, and BC5_UNORM render hardware and software fallback identically" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 64u32
+        let h_px: u32 = 64u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = pb_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+        let fb = create_fallback_textures(ctx.gl)
+        defer destroy_fallback_textures(ctx.gl, fb)
+        let inst_vbo = ctx.gl.create_buffer()
+        defer ctx.gl.delete_buffer(inst_vbo)
+
+        let grad = pb_gradient_rgba(32u32, 32u32)
+        let ktx_bc1 = gota.gltf.encode_rgba_to_ktx2(grad.view_of(), 32u32, 32u32, .Bc1Srgb, 0.0f32, true)?
+        let glb_bc1 = pb_build_base_tex_glb("image/ktx2", ktx_bc1.view_of(), .Opaque, 0.0f32)?
+        let hw_bc1 = upload_glb_bytes(ctx.gl, glb_bc1.view_of(), fb, inst_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, move hw_bc1)
+        let px_bc1_hw = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 5.0f32, gota.render.SHADING_UNLIT)
+        ctx.gl.check_error("path_b_bc1_hw")?
+        let sw_bc1_asset = upload_glb_bytes(ctx.gl, glb_bc1.view_of(), fb, inst_vbo, .Off)?
+        let sw_bc1_tex = upload_ktx2_texture(ctx.gl, ktx_bc1.view_of(), true)?
+        sw_bc1_asset.parts[0u64].material.base_map = sw_bc1_tex
+        sw_bc1_asset.owned_texs.push(sw_bc1_tex)
+        r3d.set_asset(ctx.gl, 1u32, move sw_bc1_asset)
+        let px_bc1_sw = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 5.0f32, gota.render.SHADING_UNLIT)
+        ctx.gl.check_error("path_b_bc1_sw")?
+        let diff_bc1 = pb_mean_abs_diff(px_bc1_hw.view_of(), px_bc1_sw.view_of())
+        assert diff_bc1 < 3.0f32
+        let c_bc1 = pb_center_rgb(px_bc1_hw.view_of(), w_px, h_px)
+        assert c_bc1[0] > 40 || c_bc1[1] > 40 || c_bc1[2] > 40
+
+        let alpha = pb_alpha_rgba(32u32, 32u32)
+        let ktx_bc3 = gota.gltf.encode_rgba_to_ktx2(alpha.view_of(), 32u32, 32u32, .Bc3Srgb, 0.5f32, true)?
+        let glb_bc3 = pb_build_base_tex_glb("image/ktx2", ktx_bc3.view_of(), .Mask, 0.5f32)?
+        let hw_bc3 = upload_glb_bytes(ctx.gl, glb_bc3.view_of(), fb, inst_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 2u32, move hw_bc3)
+        let px_bc3_hw = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 2u32, 5.0f32, gota.render.SHADING_UNLIT)
+        ctx.gl.check_error("path_b_bc3_hw")?
+        let sw_bc3_asset = upload_glb_bytes(ctx.gl, glb_bc3.view_of(), fb, inst_vbo, .Off)?
+        let sw_bc3_tex = upload_ktx2_texture(ctx.gl, ktx_bc3.view_of(), true)?
+        sw_bc3_asset.parts[0u64].material.base_map = sw_bc3_tex
+        sw_bc3_asset.owned_texs.push(sw_bc3_tex)
+        r3d.set_asset(ctx.gl, 2u32, move sw_bc3_asset)
+        let px_bc3_sw = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 2u32, 5.0f32, gota.render.SHADING_UNLIT)
+        ctx.gl.check_error("path_b_bc3_sw")?
+        let diff_bc3 = pb_mean_abs_diff(px_bc3_hw.view_of(), px_bc3_sw.view_of())
+        assert diff_bc3 < 3.0f32
+        let c_bc3 = pb_center_rgb(px_bc3_hw.view_of(), w_px, h_px)
+        assert c_bc3[0] > 40 || c_bc3[1] > 40 || c_bc3[2] > 40
+
+        let normals = pb_normal_rgba(32u32, 32u32)
+        let ktx_bc5 = gota.gltf.encode_rgba_to_ktx2(normals.view_of(), 32u32, 32u32, .Bc5Unorm, 0.0f32, true)?
+        let glb_bc5 = pb_build_normal_tex_glb("image/ktx2", ktx_bc5.view_of())?
+        let hw_bc5 = upload_glb_bytes(ctx.gl, glb_bc5.view_of(), fb, inst_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 3u32, move hw_bc5)
+        let px_bc5_hw = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 3u32, 5.0f32, gota.render.SHADING_PBR)
+        ctx.gl.check_error("path_b_bc5_hw")?
+        let sw_bc5_asset = upload_glb_bytes(ctx.gl, glb_bc5.view_of(), fb, inst_vbo, .Off)?
+        let sw_bc5_tex = upload_ktx2_texture(ctx.gl, ktx_bc5.view_of(), true)?
+        sw_bc5_asset.parts[0u64].material.normal_map = sw_bc5_tex
+        sw_bc5_asset.owned_texs.push(sw_bc5_tex)
+        r3d.set_asset(ctx.gl, 3u32, move sw_bc5_asset)
+        let px_bc5_sw = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 3u32, 5.0f32, gota.render.SHADING_PBR)
+        ctx.gl.check_error("path_b_bc5_sw")?
+        let diff_bc5 = pb_mean_abs_diff(px_bc5_hw.view_of(), px_bc5_sw.view_of())
+        assert diff_bc5 < 3.0f32
+        let c_bc5 = pb_center_rgb(px_bc5_hw.view_of(), w_px, h_px)
+        assert c_bc5[0] > 20 || c_bc5[1] > 20 || c_bc5[2] > 20
+    }
+}
+
+test "path_b automatic multi-LOD dispatch switches tiers across single, instanced ext, and cached draws with explicit override precedence" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 64u32
+        let h_px: u32 = 64u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = pb_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+        let fb = create_fallback_textures(ctx.gl)
+        defer destroy_fallback_textures(ctx.gl, fb)
+        let inst_vbo = ctx.gl.create_buffer()
+        defer ctx.gl.delete_buffer(inst_vbo)
+
+        let red_glb = pb_build_solid_glb(1.0f32, 0.02f32, 0.02f32)?
+        let green_glb = pb_build_solid_glb(0.02f32, 1.0f32, 0.02f32)?
+        let blue_glb = pb_build_solid_glb(0.02f32, 0.08f32, 1.0f32)?
+        let yellow_glb = pb_build_solid_glb(1.0f32, 1.0f32, 0.02f32)?
+        let red_asset = upload_glb_bytes(ctx.gl, red_glb.view_of(), fb, inst_vbo, .Off)?
+        let green_asset = upload_glb_bytes(ctx.gl, green_glb.view_of(), fb, inst_vbo, .Off)?
+        let blue_asset = upload_glb_bytes(ctx.gl, blue_glb.view_of(), fb, inst_vbo, .Off)?
+        let yellow_asset = upload_glb_bytes(ctx.gl, yellow_glb.view_of(), fb, inst_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, move red_asset)
+        r3d.set_asset(ctx.gl, 5u32, move yellow_asset)
+        let lods: Vec<AssetLodGpu> = []
+        lods.push(AssetLodGpu { min_dist: 45.0f32, asset: move green_asset })
+        lods.push(AssetLodGpu { min_dist: 120.0f32, asset: move blue_asset })
+        r3d.set_asset_lods(ctx.gl, 1u32, move lods)
+
+        let s15 = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 15.0f32, gota.render.SHADING_UNLIT)
+        let s60 = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 60.0f32, gota.render.SHADING_UNLIT)
+        let s150 = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 150.0f32, gota.render.SHADING_UNLIT)
+        ctx.gl.check_error("path_b_lod_single")?
+        assert pb_is_dominant(pb_center_rgb(s15.view_of(), w_px, h_px), 0u64)
+        assert pb_is_dominant(pb_center_rgb(s60.view_of(), w_px, h_px), 1u64)
+        assert pb_is_dominant(pb_center_rgb(s150.view_of(), w_px, h_px), 2u64)
+
+        let i15 = pb_render_instanced_ext_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 15.0f32)
+        let i60 = pb_render_instanced_ext_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 60.0f32)
+        let i150 = pb_render_instanced_ext_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 150.0f32)
+        ctx.gl.check_error("path_b_lod_inst_ext")?
+        assert pb_is_dominant(pb_center_rgb(i15.view_of(), w_px, h_px), 0u64)
+        assert pb_is_dominant(pb_center_rgb(i60.view_of(), w_px, h_px), 1u64)
+        assert pb_is_dominant(pb_center_rgb(i150.view_of(), w_px, h_px), 2u64)
+
+        let c15 = pb_render_cached_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 15.0f32, 0.0f32, 0u32, 0.0f32)
+        let c60 = pb_render_cached_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 60.0f32, 0.0f32, 0u32, 0.0f32)
+        let c150 = pb_render_cached_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 150.0f32, 0.0f32, 0u32, 0.0f32)
+        ctx.gl.check_error("path_b_lod_cached")?
+        assert pb_is_dominant(pb_center_rgb(c15.view_of(), w_px, h_px), 0u64)
+        assert pb_is_dominant(pb_center_rgb(c60.view_of(), w_px, h_px), 1u64)
+        assert pb_is_dominant(pb_center_rgb(c150.view_of(), w_px, h_px), 2u64)
+
+        let e15 = pb_render_cached_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 15.0f32, 200.0f32, 5u32, 45.0f32)
+        let e150 = pb_render_cached_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 150.0f32, 200.0f32, 5u32, 45.0f32)
+        ctx.gl.check_error("path_b_lod_override")?
+        let ec15 = pb_center_rgb(e15.view_of(), w_px, h_px)
+        let ec150 = pb_center_rgb(e150.view_of(), w_px, h_px)
+        assert pb_is_dominant(ec15, 0u64)
+        assert ec150[0] > 60 && ec150[1] > 60 && ec150[2] + 30 < ec150[0]
+
+        let clamped = pb_render_cached_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 1u32, 150.0f32, 100.0f32, 0u32, 0.0f32)
+        ctx.gl.check_error("path_b_lod_clamped")?
+        let cc = pb_center_rgb(clamped.view_of(), w_px, h_px)
+        assert cc[0] < 40 && cc[1] < 40 && cc[2] < 40
+    }
+}
+
+test "path_b load_manifest_dir_with auto-loads lod assets from manifest" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("gota_path_b_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        std.sys.Fs.make_dir_all(std.path.join(dir, "assets"))?
+        let red = pb_build_solid_glb(1.0f32, 0.02f32, 0.02f32)?
+        let green = pb_build_solid_glb(0.02f32, 1.0f32, 0.02f32)?
+        let blue = pb_build_solid_glb(0.02f32, 0.08f32, 1.0f32)?
+        std.sys.Fs.write(std.path.join(dir, "assets/pine.glb"), red)?
+        std.sys.Fs.write(std.path.join(dir, "assets/pine_lod1.glb"), green)?
+        std.sys.Fs.write(std.path.join(dir, "assets/pine_lod2.glb"), blue)?
+        let manifest = "{\"assets\":[{\"id\":7,\"path\":\"assets/pine.glb\",\"lods\":[{\"path\":\"assets/pine_lod1.glb\",\"minDist\":45},{\"path\":\"assets/pine_lod2.glb\",\"minDist\":120}]}]}"
+        std.sys.Fs.write(std.path.join(dir, "assets/manifest.json"), std.bytes.of_str(manifest))?
+
+        let w_px: u32 = 64u32
+        let h_px: u32 = 64u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = pb_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+        let loaded = r3d.load_manifest_dir_with(ctx.gl, dir, "assets/manifest.json", .Off)?
+        assert loaded == 1u32
+        let px60 = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 7u32, 60.0f32, gota.render.SHADING_UNLIT)
+        let px150 = pb_render_asset_at(mut r3d, ctx.gl, out_fbo, w_px, h_px, 7u32, 150.0f32, gota.render.SHADING_UNLIT)
+        ctx.gl.check_error("path_b_manifest_lods")?
+        assert pb_is_dominant(pb_center_rgb(px60.view_of(), w_px, h_px), 1u64)
+        assert pb_is_dominant(pb_center_rgb(px150.view_of(), w_px, h_px), 2u64)
+    }
+}
