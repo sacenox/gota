@@ -1,0 +1,840 @@
+namespace gota.physics
+
+@repr(C)
+@derive(Copy)
+pub struct HeightfieldHeader {
+    pub nx: u32
+    pub nz: u32
+    pub min_x: f32
+    pub min_z: f32
+    pub cell_x: f32
+    pub cell_z: f32
+}
+
+@repr(C)
+pub struct StepOut {
+    pub body: CapsuleBody
+    pub landed: bool
+    pub land_speed: f32
+    pub jumped: bool
+    pub hit_wall: bool
+    pub wall_normal: gota.math.Vec3
+    pub hit_floor: bool
+    pub floor_normal: gota.math.Vec3
+}
+
+pub const EMPTY_STEP_OUT: StepOut = StepOut {
+    body: EMPTY_CAPSULE_BODY
+    landed: false
+    land_speed: 0.0
+    jumped: false
+    hit_wall: false
+    wall_normal: gota.math.ZERO
+    hit_floor: false
+    floor_normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+}
+
+priv fn hf_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+priv fn hf_valid(hdr: HeightfieldHeader, heights: [f32]) -> bool {
+    if hdr.nx == 0u32 || hdr.nz == 0u32 { return false }
+    if !(hdr.cell_x > 0.0) || !(hdr.cell_z > 0.0) { return false }
+    if !hf_finite(hdr.cell_x) || !hf_finite(hdr.cell_z)
+        || !hf_finite(hdr.min_x) || !hf_finite(hdr.min_z) {
+        return false
+    }
+    let cols = hdr.nx.to_u64() + 1u64
+    let rows = hdr.nz.to_u64() + 1u64
+    if cols == 0u64 || rows == 0u64 { return false }
+    if cols > 1u64 + std.u64.MAX / rows { return false }
+    heights.len >= cols * rows
+}
+
+priv fn hf_height(hdr: HeightfieldHeader, heights: [f32], ix: u64, iz: u64) -> f32 {
+    heights[iz * (hdr.nx.to_u64() + 1u64) + ix]
+}
+
+priv fn hf_tri_a(hdr: HeightfieldHeader, heights: [f32], ix: u64, iz: u64) -> Tri {
+    let x0 = hdr.min_x + ix.to_f32() * hdr.cell_x
+    let z0 = hdr.min_z + iz.to_f32() * hdr.cell_z
+    let x1 = x0 + hdr.cell_x
+    let z1 = z0 + hdr.cell_z
+    let h00 = hf_height(hdr, heights, ix, iz)
+    let h10 = hf_height(hdr, heights, ix + 1u64, iz)
+    let h11 = hf_height(hdr, heights, ix + 1u64, iz + 1u64)
+    Tri.new(
+        gota.math.vec3(x0, h00, z0),
+        gota.math.vec3(x1, h11, z1),
+        gota.math.vec3(x1, h10, z0),
+        0u32,
+        -1,
+    )
+}
+
+priv fn hf_tri_b(hdr: HeightfieldHeader, heights: [f32], ix: u64, iz: u64) -> Tri {
+    let x0 = hdr.min_x + ix.to_f32() * hdr.cell_x
+    let z0 = hdr.min_z + iz.to_f32() * hdr.cell_z
+    let x1 = x0 + hdr.cell_x
+    let z1 = z0 + hdr.cell_z
+    let h00 = hf_height(hdr, heights, ix, iz)
+    let h01 = hf_height(hdr, heights, ix, iz + 1u64)
+    let h11 = hf_height(hdr, heights, ix + 1u64, iz + 1u64)
+    Tri.new(
+        gota.math.vec3(x0, h00, z0),
+        gota.math.vec3(x0, h01, z1),
+        gota.math.vec3(x1, h11, z1),
+        0u32,
+        -1,
+    )
+}
+
+priv fn hf_cell_xy(
+    hdr: HeightfieldHeader,
+    x: f32,
+    z: f32,
+) -> (u64, u64, f32, f32) {
+    let gx = gota.math.clampf((x - hdr.min_x) / hdr.cell_x, 0.0, hdr.nx.to_f32())
+    let gz = gota.math.clampf((z - hdr.min_z) / hdr.cell_z, 0.0, hdr.nz.to_f32())
+    let ix_f = gota.math.floorf(gx)
+    let iz_f = gota.math.floorf(gz)
+    let ix = gota.math.minf(ix_f, (hdr.nx - 1u32).to_f32()).to_u64()
+    let iz = gota.math.minf(iz_f, (hdr.nz - 1u32).to_f32()).to_u64()
+    (ix, iz, gx - ix.to_f32(), gz - iz.to_f32())
+}
+
+pub fn heightfield_sample_height(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    x: f32,
+    z: f32,
+) -> f32 {
+    if !hf_valid(hdr, heights) { return 0.0 }
+    let (ix, iz, fx, fz) = hf_cell_xy(hdr, x, z)
+    let h00 = hf_height(hdr, heights, ix, iz)
+    let h10 = hf_height(hdr, heights, ix + 1u64, iz)
+    let h01 = hf_height(hdr, heights, ix, iz + 1u64)
+    let h11 = hf_height(hdr, heights, ix + 1u64, iz + 1u64)
+    if fx >= fz {
+        h00 + fx * (h10 - h00) + fz * (h11 - h10)
+    } else {
+        h00 + fz * (h01 - h00) + fx * (h11 - h01)
+    }
+}
+
+pub fn heightfield_sample_normal(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    x: f32,
+    z: f32,
+) -> gota.math.Vec3 {
+    if !hf_valid(hdr, heights) { return gota.math.vec3(0.0, 1.0, 0.0) }
+    let (ix, iz, fx, fz) = hf_cell_xy(hdr, x, z)
+    let tri = if fx >= fz {
+        hf_tri_a(hdr, heights, ix, iz)
+    } else {
+        hf_tri_b(hdr, heights, ix, iz)
+    }
+    tri.normal
+}
+
+pub fn heightfield_ring_min(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    x: f32,
+    z: f32,
+    radius: f32,
+    samples: u32,
+    extra_sink: f32,
+) -> f32 {
+    if !hf_valid(hdr, heights) { return 0.0 }
+    let center_h = heightfield_sample_height(hdr, heights, x, z)
+    let lo = center_h
+    let r = if hf_finite(radius) { gota.math.maxf(radius, 0.0) } else { 0.0 }
+    if r > 0.0 && samples > 0u32 {
+        let n = samples.to_u64()
+        let step = gota.math.TAU / n.to_f32()
+        for i in 0u64..n {
+            let ang = step * i.to_f32()
+            let sx = x + gota.math.cosf(ang) * r
+            let sz = z + gota.math.sinf(ang) * r
+            let h = heightfield_sample_height(hdr, heights, sx, sz)
+            if h < lo { lo = h }
+        }
+    }
+    if hf_finite(extra_sink) {
+        lo - extra_sink
+    } else {
+        lo
+    }
+}
+
+priv fn hf_ray_slab(
+    origin: f32,
+    dir: f32,
+    lo: f32,
+    hi: f32,
+    mut t_enter: f32,
+    mut t_exit: f32,
+) -> bool {
+    if gota.math.absf(dir) < 1.0e-8 {
+        return origin >= lo && origin <= hi
+    }
+    let inv = 1.0 / dir
+    let t0 = (lo - origin) * inv
+    let t1 = (hi - origin) * inv
+    let enter = gota.math.minf(t0, t1)
+    let exit = gota.math.maxf(t0, t1)
+    if enter > t_enter { t_enter = enter }
+    if exit < t_exit { t_exit = exit }
+    t_enter <= t_exit
+}
+
+pub fn heightfield_raycast_hit(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    origin: gota.math.Vec3,
+    dir: gota.math.Vec3,
+    max_t: f32,
+) -> Option<RayHit> {
+    if !hf_valid(hdr, heights) { return .None }
+    if !hf_finite_vec(origin) || !hf_finite_vec(dir) || !hf_finite(max_t) || max_t < 0.0 {
+        return .None
+    }
+    let unit_dir = dir.normalize_or(gota.math.vec3(0.0, 0.0, -1.0))
+    let x_lo = hdr.min_x
+    let x_hi = hdr.min_x + hdr.nx.to_f32() * hdr.cell_x
+    let z_lo = hdr.min_z
+    let z_hi = hdr.min_z + hdr.nz.to_f32() * hdr.cell_z
+    let t_enter: f32 = 0.0
+    let t_exit: f32 = max_t
+    if !hf_ray_slab(origin.x, unit_dir.x, x_lo, x_hi, mut t_enter, mut t_exit) { return .None }
+    if !hf_ray_slab(origin.z, unit_dir.z, z_lo, z_hi, mut t_enter, mut t_exit) { return .None }
+    if t_enter > t_exit || t_enter > max_t || t_exit < 0.0 { return .None }
+    let t_start = gota.math.maxf(t_enter, 0.0)
+    let t_end = gota.math.minf(t_exit, max_t)
+    if t_end < t_start { return .None }
+
+    let start = origin.add(unit_dir.scale(t_start))
+    let nx_i = hdr.nx.to_i64()
+    let nz_i = hdr.nz.to_i64()
+    let ix = (gota.math.floorf((start.x - hdr.min_x) / hdr.cell_x)).to_i64()
+    let iz = (gota.math.floorf((start.z - hdr.min_z) / hdr.cell_z)).to_i64()
+    if ix < 0i64 { ix = 0i64 }
+    if iz < 0i64 { iz = 0i64 }
+    if ix >= nx_i { ix = nx_i - 1i64 }
+    if iz >= nz_i { iz = nz_i - 1i64 }
+
+    let step_x: i64 = if unit_dir.x > 0.0 { 1i64 } else if unit_dir.x < 0.0 { -1i64 } else { 0i64 }
+    let step_z: i64 = if unit_dir.z > 0.0 { 1i64 } else if unit_dir.z < 0.0 { -1i64 } else { 0i64 }
+    let inf: f32 = 1.0e30
+    let t_delta_x = if step_x == 0i64 { inf } else { hdr.cell_x / gota.math.absf(unit_dir.x) }
+    let t_delta_z = if step_z == 0i64 { inf } else { hdr.cell_z / gota.math.absf(unit_dir.z) }
+    let t_max_x = if step_x == 0i64 {
+        inf
+    } else if step_x > 0i64 {
+        let boundary = hdr.min_x + (ix + 1i64).to_f32() * hdr.cell_x
+        (boundary - origin.x) / unit_dir.x
+    } else {
+        let boundary = hdr.min_x + ix.to_f32() * hdr.cell_x
+        (boundary - origin.x) / unit_dir.x
+    }
+    let t_max_z = if step_z == 0i64 {
+        inf
+    } else if step_z > 0i64 {
+        let boundary = hdr.min_z + (iz + 1i64).to_f32() * hdr.cell_z
+        (boundary - origin.z) / unit_dir.z
+    } else {
+        let boundary = hdr.min_z + iz.to_f32() * hdr.cell_z
+        (boundary - origin.z) / unit_dir.z
+    }
+
+    let found = false
+    let best_t = max_t
+    let best_tri_index: u32 = 0u32
+    let best_normal = gota.math.vec3(0.0, 1.0, 0.0)
+    let t_cur = t_start
+    let t_next_x = t_max_x
+    let t_next_z = t_max_z
+    while ix >= 0i64 && ix < nx_i && iz >= 0i64 && iz < nz_i && t_cur <= t_end + 1.0e-5 && t_cur <= best_t + 1.0e-5 {
+        let ux = ix.to_u64()
+        let uz = iz.to_u64()
+        let tri_a = hf_tri_a(hdr, heights, ux, uz)
+        let tri_b = hf_tri_b(hdr, heights, ux, uz)
+        let base_index = (uz * hdr.nx.to_u64() + ux) * 2u64
+        if ray_hit_tri(origin, unit_dir, best_t, tri_a) is .Some(t) {
+            if !found || t < best_t {
+                best_t = t
+                best_tri_index = base_index.to_u32()
+                best_normal = tri_a.normal
+                found = true
+            }
+        }
+        if ray_hit_tri(origin, unit_dir, best_t, tri_b) is .Some(t) {
+            if !found || t < best_t {
+                best_t = t
+                best_tri_index = (base_index + 1u64).to_u32()
+                best_normal = tri_b.normal
+                found = true
+            }
+        }
+        if step_x == 0i64 && step_z == 0i64 { break }
+        if t_next_x < t_next_z {
+            ix += step_x
+            t_cur = t_next_x
+            t_next_x += t_delta_x
+        } else {
+            iz += step_z
+            t_cur = t_next_z
+            t_next_z += t_delta_z
+        }
+    }
+    if !found { return .None }
+    let normal = if best_normal.dot(unit_dir) > 0.0 { best_normal.neg() } else { best_normal }
+    .Some(RayHit {
+        t: best_t
+        pos: origin.add(unit_dir.scale(best_t))
+        normal
+        surface_id: 0u32
+        body_id: -1
+        tri_index: best_tri_index
+    })
+}
+
+pub fn heightfield_raycast(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    origin: gota.math.Vec3,
+    dir: gota.math.Vec3,
+    max_t: f32,
+) -> Option<f32> {
+    match heightfield_raycast_hit(hdr, heights, origin, dir, max_t) {
+        .Some(hit) => .Some(hit.t)
+        .None => .None
+    }
+}
+
+priv fn hf_finite_vec(v: gota.math.Vec3) -> bool {
+    hf_finite(v.x) && hf_finite(v.y) && hf_finite(v.z)
+}
+
+priv fn hf_take_better(found: bool, best: SphereHit, cand: SphereHit) -> bool {
+    if !found { return true }
+    if cand.t < best.t - 1.0e-5 { return true }
+    if gota.math.absf(cand.t - best.t) <= 1.0e-5 {
+        if !cand.on_edge && best.on_edge { return true }
+        if cand.on_edge == best.on_edge { return cand.depth > best.depth }
+    }
+    false
+}
+
+priv fn hf_query_cell_range(
+    hdr: HeightfieldHeader,
+    qmin: f32,
+    qmax: f32,
+    origin: f32,
+    cell: f32,
+    count: u32,
+) -> (u64, u64, bool) {
+    let g0 = (qmin - origin) / cell
+    let g1 = (qmax - origin) / cell
+    if g0 > count.to_f32() || g1 < 0.0 { return (0u64, 0u64, false) }
+    let lo_f = gota.math.maxf(gota.math.floorf(g0), 0.0)
+    let hi_f = gota.math.minf(gota.math.floorf(g1), (count - 1u32).to_f32())
+    if lo_f > hi_f { return (0u64, 0u64, false) }
+    (lo_f.to_u64(), hi_f.to_u64(), true)
+}
+
+priv fn hf_smooth_seam(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    hit: SphereHit,
+    radius: f32,
+) -> SphereHit {
+    if !hit.on_edge { return hit }
+    let probe = Aabb.from_sphere(hit.point, radius * 0.25 + 0.05)
+    let (x0, x1, ok_x) = hf_query_cell_range(hdr, probe.min.x, probe.max.x, hdr.min_x, hdr.cell_x, hdr.nx)
+    let (z0, z1, ok_z) = hf_query_cell_range(hdr, probe.min.z, probe.max.z, hdr.min_z, hdr.cell_z, hdr.nz)
+    if !ok_x || !ok_z { return hit }
+    let shared = false
+    for iz in z0..(z1 + 1u64) {
+        for ix in x0..(x1 + 1u64) {
+            let base_index = (iz * hdr.nx.to_u64() + ix) * 2u64
+            let tris = [hf_tri_a(hdr, heights, ix, iz), hf_tri_b(hdr, heights, ix, iz)]
+            for k in 0u64..2u64 {
+                if (base_index + k).to_u32() == hit.tri_index { continue }
+                let other = tris[k]
+                let (ocp, _) = closest_point_on_tri(hit.point, other.v0, other.v1, other.v2)
+                if ocp.dist_sq(hit.point) < 0.0025 && other.normal.dot(hit.face_normal) > 0.99 {
+                    shared = true
+                }
+            }
+        }
+    }
+    let out = hit
+    if shared && hit.face_normal.dot(hit.normal) > 0.5 {
+        out.normal = hit.face_normal
+    }
+    out
+}
+
+pub fn heightfield_cast_capsule(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    start: gota.math.Vec3,
+    delta: gota.math.Vec3,
+    radius: f32,
+    half_height: f32,
+) -> Option<SphereHit> {
+    if !hf_valid(hdr, heights) { return .None }
+    if !hf_finite_vec(start) || !hf_finite_vec(delta) || !hf_finite(radius) || !hf_finite(half_height) {
+        return .None
+    }
+    let r = gota.math.maxf(radius, 0.001)
+    let hh = gota.math.maxf(half_height, 0.0)
+    let end_pos = start.add(delta)
+    let ext = gota.math.vec3(r, hh + r, r)
+    let a0 = Aabb { min: start.sub(ext), max: start.add(ext) }
+    let a1 = Aabb { min: end_pos.sub(ext), max: end_pos.add(ext) }
+    let query = a0.union(a1).expand_margin(0.02)
+    let (x0, x1, ok_x) = hf_query_cell_range(hdr, query.min.x, query.max.x, hdr.min_x, hdr.cell_x, hdr.nx)
+    let (z0, z1, ok_z) = hf_query_cell_range(hdr, query.min.z, query.max.z, hdr.min_z, hdr.cell_z, hdr.nz)
+    if !ok_x || !ok_z { return .None }
+    let found = false
+    let best = SphereHit {
+        t: 2.0
+        point: start
+        normal: gota.math.vec3(0.0, 1.0, 0.0)
+        face_normal: gota.math.vec3(0.0, 1.0, 0.0)
+        depth: 0.0
+        surface_id: 0u32
+        body_id: -1
+        tri_index: 0u32
+        on_edge: false
+    }
+    for iz in z0..(z1 + 1u64) {
+        for ix in x0..(x1 + 1u64) {
+            let base_index = (iz * hdr.nx.to_u64() + ix) * 2u64
+            let tris = [hf_tri_a(hdr, heights, ix, iz), hf_tri_b(hdr, heights, ix, iz)]
+            for k in 0u64..2u64 {
+                let lim = if found { best.t } else { 1.0 }
+                if sweep_capsule_tri(start, delta, r, hh, tris[k], (base_index + k).to_u32(), lim) is .Some(h) {
+                    if hf_take_better(found, best, h) {
+                        best = h
+                        found = true
+                    }
+                }
+            }
+        }
+    }
+    if !found { return .None }
+    .Some(hf_smooth_seam(hdr, heights, best, r))
+}
+
+priv fn hf_clip_velocity(vel: gota.math.Vec3, normal: gota.math.Vec3, overbounce: f32) -> gota.math.Vec3 {
+    let backoff = vel.dot(normal)
+    let adj = if backoff < 0.0 { backoff * overbounce } else { backoff / overbounce }
+    let out = vel.sub(normal.scale(adj))
+    let rem = out.dot(normal)
+    if rem < 0.0 {
+        out = out.sub(normal.scale(rem))
+    }
+    out
+}
+
+@derive(Copy)
+priv struct HfSlideOut {
+    pub pos: gota.math.Vec3
+    pub vel: gota.math.Vec3
+    pub hit_floor: bool
+    pub floor_normal: gota.math.Vec3
+    pub hit_wall: bool
+    pub wall_normal: gota.math.Vec3
+    pub land_speed: f32
+}
+
+priv fn hf_slide_move(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    start_pos: gota.math.Vec3,
+    start_vel: gota.math.Vec3,
+    radius: f32,
+    half_height: f32,
+    slope_min_ny: f32,
+    dt: f32,
+) -> HfSlideOut {
+    let pos = start_pos
+    let vel = start_vel
+    let primal_vel = start_vel
+    let planes = [gota.math.ZERO; 4]
+    let num_planes: u64 = 0
+    let time_left = dt
+    let hit_floor = false
+    let floor_normal = gota.math.vec3(0.0, 1.0, 0.0)
+    let hit_wall = false
+    let wall_normal = gota.math.ZERO
+    let land_speed: f32 = 0.0
+
+    for _ in 0u64..CAPSULE_MAX_CLIP_PLANES {
+        if time_left <= 1.0e-6 { break }
+        let delta = vel.scale(time_left)
+        let hit_opt = heightfield_cast_capsule(hdr, heights, pos, delta, radius, half_height)
+        let .Some(hit) = hit_opt else {
+            pos = pos.add(delta)
+            break
+        }
+        if hit.t > 0.0 {
+            pos = pos.add(delta.scale(hit.t))
+            time_left *= (1.0 - hit.t)
+        }
+        let raw_n = hit.normal.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+        if hit.depth > 0.0005 {
+            pos = pos.add(raw_n.scale(hit.depth + 0.0005))
+        } else {
+            pos = pos.add(raw_n.scale(0.0005))
+        }
+        let steep = raw_n.y < slope_min_ny
+        let clip_n = if steep {
+            gota.math.vec3(raw_n.x, 0.0, raw_n.z).normalize_or(raw_n)
+        } else {
+            raw_n
+        }
+        if !steep {
+            hit_floor = true
+            floor_normal = raw_n
+            if -vel.y > land_speed {
+                land_speed = -vel.y
+            }
+        } else if raw_n.y > -0.7 {
+            hit_wall = true
+            wall_normal = raw_n
+        }
+        let dup = for pi in 0u64..num_planes {
+            if planes[pi].dot(clip_n) > 0.99 { break true }
+        } else {
+            false
+        }
+        if !dup && num_planes < CAPSULE_MAX_CLIP_PLANES {
+            planes[num_planes] = clip_n
+            num_planes += 1u64
+        }
+        let resolved = for i in 0u64..num_planes {
+            let cand = hf_clip_velocity(vel, planes[i], 1.001)
+            let ok = for j in 0u64..num_planes {
+                if j != i && cand.dot(planes[j]) < -1.0e-4 { break false }
+            } else {
+                true
+            }
+            if ok {
+                vel = cand
+                break true
+            }
+        } else {
+            false
+        }
+        if !resolved {
+            if num_planes >= 2u64 {
+                let crease_ok = false
+                for i in 0u64..num_planes {
+                    for j in (i + 1u64)..num_planes {
+                        let dir = planes[i].cross(planes[j])
+                        let dlen = dir.len()
+                        if dlen > 1.0e-5 {
+                            let udir = dir.scale(1.0 / dlen)
+                            let cand = udir.scale(vel.dot(udir))
+                            let ok = for k in 0u64..num_planes {
+                                if cand.dot(planes[k]) < -1.0e-4 { break false }
+                            } else {
+                                true
+                            }
+                            if ok {
+                                vel = cand
+                                crease_ok = true
+                                break
+                            }
+                        }
+                    }
+                    if crease_ok { break }
+                }
+                if !crease_ok {
+                    vel = gota.math.ZERO
+                    break
+                }
+            } else {
+                vel = gota.math.ZERO
+                break
+            }
+        }
+        if vel.dot(primal_vel) <= 0.0 {
+            vel = gota.math.ZERO
+            break
+        }
+    }
+
+    HfSlideOut {
+        pos
+        vel
+        hit_floor
+        floor_normal
+        hit_wall
+        wall_normal
+        land_speed
+    }
+}
+
+priv fn hf_apply_friction(mut body: CapsuleBody, cfg: CapsuleConfig, dt: f32) {
+    let speed = gota.math.sqrtf(body.vel.x * body.vel.x + body.vel.z * body.vel.z)
+    if speed < 1.0e-5 {
+        body.vel.x = 0.0
+        body.vel.z = 0.0
+        return
+    }
+    let control = gota.math.maxf(speed, cfg.stop_speed)
+    let drop = control * cfg.friction * dt
+    let new_speed = gota.math.maxf(speed - drop, 0.0)
+    let scale = new_speed / speed
+    body.vel.x *= scale
+    body.vel.z *= scale
+}
+
+pub fn heightfield_step_capsule(
+    hdr: HeightfieldHeader,
+    heights: [f32],
+    mut body: CapsuleBody,
+    move_xz: gota.math.Vec3,
+    dt: f32,
+    cfg: CapsuleConfig,
+) -> StepOut {
+    if !hf_valid(hdr, heights) || !hf_finite(dt) || dt <= 0.0 || dt > 1.0 {
+        return EMPTY_STEP_OUT
+    }
+    if !hf_finite_vec(body.pos) || !hf_finite_vec(body.vel) {
+        return EMPTY_STEP_OUT
+    }
+    let was_grounded = body.grounded != 0
+    let pre_vel_y = body.vel.y
+    let landed = false
+    let land_speed: f32 = 0.0
+    let jumped = false
+
+    let check_ground_start = body.vel.y <= 0.1 || (was_grounded && body.vel.dot(body.ground_normal) <= 0.5)
+    if check_ground_start {
+        if heightfield_cast_capsule(
+            hdr,
+            heights,
+            body.pos,
+            gota.math.vec3(0.0, -0.04, 0.0),
+            cfg.radius,
+            cfg.half_height,
+        ) is .Some(gh) {
+            if gh.normal.y >= cfg.slope_min_ny {
+                if gh.t == 0.0 && gh.depth > 0.0 {
+                    body.pos = body.pos.add(gh.normal.scale(gh.depth + 0.001))
+                }
+                body.grounded = 1u32
+                body.ground_normal = gh.normal
+                body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
+                if !was_grounded && body.vel.y < -0.5 {
+                    landed = true
+                    land_speed = -body.vel.y
+                }
+                if body.vel.dot(gh.normal) < 0.0 {
+                    body.vel = hf_clip_velocity(body.vel, gh.normal, 1.0)
+                }
+            } else {
+                body.grounded = 0u32
+            }
+        } else {
+            body.grounded = 0u32
+        }
+    } else {
+        body.grounded = 0u32
+    }
+
+    if body.grounded != 0u32 {
+        body.coyote_timer = CAPSULE_COYOTE_SEC
+    } else {
+        body.coyote_timer = gota.math.maxf(0.0, body.coyote_timer - dt)
+    }
+
+    let raw_wish = if hf_finite_vec(move_xz) {
+        gota.math.vec3(move_xz.x, 0.0, move_xz.z)
+    } else {
+        gota.math.ZERO
+    }
+    let wish_len = raw_wish.len()
+    let wish_dir = if wish_len > 1.0e-6 { raw_wish.scale(1.0 / wish_len) } else { gota.math.ZERO }
+    let wish_mag = gota.math.minf(wish_len, 1.0)
+    let wish_speed = cfg.max_speed * wish_mag
+
+    if body.grounded != 0u32 {
+        hf_apply_friction(mut body, cfg, dt)
+        if wish_speed > 0.0 {
+            let cur_speed = body.vel.x * wish_dir.x + body.vel.z * wish_dir.z
+            let add_speed = wish_speed - cur_speed
+            if add_speed > 0.0 {
+                let accel_speed = gota.math.minf(cfg.ground_accel * wish_speed * dt, add_speed)
+                body.vel.x += wish_dir.x * accel_speed
+                body.vel.z += wish_dir.z * accel_speed
+            }
+        }
+    } else {
+        if wish_speed > 0.0 {
+            let wishspd = gota.math.minf(wish_speed, cfg.air_wish_cap)
+            let cur_speed = body.vel.x * wish_dir.x + body.vel.z * wish_dir.z
+            let add_speed = wishspd - cur_speed
+            if add_speed > 0.0 {
+                let accel_speed = gota.math.minf(cfg.air_accel * wish_speed * dt, add_speed)
+                body.vel.x += wish_dir.x * accel_speed
+                body.vel.z += wish_dir.z * accel_speed
+            }
+        }
+        body.vel.y -= cfg.gravity * dt
+    }
+
+    if cfg.max_speed_cap > 0.0 {
+        let total_spd = body.vel.len()
+        if total_spd > cfg.max_speed_cap {
+            body.vel = body.vel.scale(cfg.max_speed_cap / total_spd)
+        }
+    }
+
+    let started_grounded = body.grounded != 0u32
+    let start_pos = body.pos
+    let start_vel = body.vel
+
+    let down = hf_slide_move(
+        hdr,
+        heights,
+        start_pos,
+        start_vel,
+        cfg.radius,
+        cfg.half_height,
+        cfg.slope_min_ny,
+        dt,
+    )
+
+    let chosen = down
+    if started_grounded && cfg.step_height > 0.001 && down.hit_wall {
+        let up_delta = gota.math.vec3(0.0, cfg.step_height, 0.0)
+        let actual_up = cfg.step_height
+        if heightfield_cast_capsule(
+            hdr,
+            heights,
+            start_pos,
+            up_delta,
+            cfg.radius,
+            cfg.half_height,
+        ) is .Some(uh) {
+            actual_up = gota.math.maxf(0.0, uh.t * cfg.step_height - 0.002)
+        }
+        if actual_up > 0.01 {
+            let up_pos = gota.math.vec3(start_pos.x, start_pos.y + actual_up, start_pos.z)
+            let horiz_vel = gota.math.vec3(start_vel.x, 0.0, start_vel.z)
+            let stepped = hf_slide_move(
+                hdr,
+                heights,
+                up_pos,
+                horiz_vel,
+                cfg.radius,
+                cfg.half_height,
+                cfg.slope_min_ny,
+                dt,
+            )
+            let drop_dist = actual_up + 0.02
+            if heightfield_cast_capsule(
+                hdr,
+                heights,
+                stepped.pos,
+                gota.math.vec3(0.0, -drop_dist, 0.0),
+                cfg.radius,
+                cfg.half_height,
+            ) is .Some(dh) {
+                if dh.normal.y >= cfg.slope_min_ny {
+                    let settled_y = stepped.pos.y - drop_dist * dh.t + 0.0005
+                    let dx0 = down.pos.x - start_pos.x
+                    let dz0 = down.pos.z - start_pos.z
+                    let dx1 = stepped.pos.x - start_pos.x
+                    let dz1 = stepped.pos.z - start_pos.z
+                    if dx1 * dx1 + dz1 * dz1 > dx0 * dx0 + dz0 * dz0 + 1.0e-6 {
+                        chosen = HfSlideOut {
+                            pos: gota.math.vec3(stepped.pos.x, settled_y, stepped.pos.z)
+                            vel: gota.math.vec3(stepped.vel.x, 0.0, stepped.vel.z)
+                            hit_floor: true
+                            floor_normal: dh.normal
+                            hit_wall: stepped.hit_wall
+                            wall_normal: stepped.wall_normal
+                            land_speed: stepped.land_speed
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    body.pos = chosen.pos
+    body.vel = chosen.vel
+
+    if !jumped {
+        if chosen.hit_floor {
+            body.grounded = 1u32
+            body.ground_normal = chosen.floor_normal
+            body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
+            if chosen.floor_normal.y > 0.99 && body.vel.y < 0.0 {
+                body.vel.y = 0.0
+            }
+        } else if body.vel.y <= 0.1 || (started_grounded && body.vel.dot(body.ground_normal) <= 0.5) {
+            let probe = if started_grounded { 0.08 } else { 0.02 }
+            if heightfield_cast_capsule(
+                hdr,
+                heights,
+                body.pos,
+                gota.math.vec3(0.0, -probe, 0.0),
+                cfg.radius,
+                cfg.half_height,
+            ) is .Some(ph) {
+                if ph.normal.y >= cfg.slope_min_ny {
+                    if ph.t == 0.0 && ph.depth > 0.0 {
+                        body.pos = body.pos.add(ph.normal.scale(ph.depth + 0.001))
+                    } else if started_grounded && ph.t > 0.0 {
+                        body.pos.y = body.pos.y - probe * ph.t + 0.0005
+                    }
+                    body.grounded = 1u32
+                    body.ground_normal = ph.normal
+                    body.last_ground_y = body.pos.y - (cfg.half_height + cfg.radius)
+                    if body.vel.dot(ph.normal) < 0.0 {
+                        body.vel = hf_clip_velocity(body.vel, ph.normal, 1.0)
+                    }
+                } else {
+                    body.grounded = 0u32
+                }
+            } else {
+                body.grounded = 0u32
+            }
+        } else {
+            body.grounded = 0u32
+        }
+    } else {
+        body.grounded = 0u32
+    }
+
+    if body.grounded != 0u32 {
+        body.coyote_timer = CAPSULE_COYOTE_SEC
+        if !was_grounded && pre_vel_y < -0.1 {
+            landed = true
+            land_speed = gota.math.maxf(land_speed, gota.math.maxf(chosen.land_speed, -pre_vel_y))
+        }
+    }
+
+    StepOut {
+        body
+        landed
+        land_speed
+        jumped
+        hit_wall: chosen.hit_wall
+        wall_normal: chosen.wall_normal
+        hit_floor: chosen.hit_floor
+        floor_normal: chosen.floor_normal
+    }
+}

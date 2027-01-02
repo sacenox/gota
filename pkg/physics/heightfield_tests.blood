@@ -1,0 +1,239 @@
+namespace gota.physics
+
+priv fn hf_flat_grid(nx: u32, nz: u32, cell_x: f32, cell_z: f32, y: f32) -> Vec<f32> {
+    let hs: Vec<f32> = []
+    let cols = nx.to_u64() + 1u64
+    let rows = nz.to_u64() + 1u64
+    for _ in 0u64..(cols * rows) {
+        hs.push(y)
+    }
+    hs
+}
+
+priv fn hf_ramp_grid(nx: u32, nz: u32, cell_z: f32, rise_per_x: f32) -> Vec<f32> {
+    let hs: Vec<f32> = []
+    let rows = nz.to_u64() + 1u64
+    for _ in 0u64..rows {
+        for ix in 0u64..(nx.to_u64() + 1u64) {
+            hs.push(rise_per_x * ix.to_f32())
+        }
+    }
+    hs
+}
+
+test "heightfield sample height matches canonical i00 i11 diagonal triangulation" {
+    let hdr = HeightfieldHeader {
+        nx: 1u32
+        nz: 1u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let heights = [0.0f32, 1.0f32, 2.0f32, 4.0f32]
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 0.0, 0.0) - 0.0) < 1.0e-6
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 1.0, 0.0) - 1.0) < 1.0e-6
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 0.0, 1.0) - 2.0) < 1.0e-6
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 1.0, 1.0) - 4.0) < 1.0e-6
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 0.5, 0.5) - 2.0) < 1.0e-6
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 0.75, 0.25) - 1.5) < 1.0e-6
+    assert gota.math.absf(heightfield_sample_height(hdr, heights, 0.25, 0.75) - 2.0) < 1.0e-6
+    let a: f32 = 0.4
+    let b: f32 = -0.3
+    let plane_heights = [0.0f32, a, b, a + b]
+    assert gota.math.absf(heightfield_sample_height(hdr, plane_heights, 0.8, 0.15) - (a * 0.8 + b * 0.15)) < 1.0e-5
+    assert gota.math.absf(heightfield_sample_height(hdr, plane_heights, 0.15, 0.8) - (a * 0.15 + b * 0.8)) < 1.0e-5
+}
+
+test "heightfield sample normal matches exact rendered triangle face normal" {
+    let hdr = HeightfieldHeader {
+        nx: 1u32
+        nz: 1u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let flat = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let n_flat = heightfield_sample_normal(hdr, flat, 0.7, 0.2)
+    assert gota.math.absf(n_flat.x) < 1.0e-6 && gota.math.absf(n_flat.y - 1.0) < 1.0e-6 && gota.math.absf(n_flat.z) < 1.0e-6
+    let a: f32 = 0.35
+    let b: f32 = -0.2
+    let heights = [0.0f32, a, b, a + b]
+    let expected = gota.math.vec3(-a, 1.0, -b).normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+    let n_a = heightfield_sample_normal(hdr, heights, 0.8, 0.2)
+    let n_b = heightfield_sample_normal(hdr, heights, 0.2, 0.8)
+    assert n_a.dist(expected) < 1.0e-5
+    assert n_b.dist(expected) < 1.0e-5
+    let tri_a = Tri.new(
+        gota.math.vec3(0.0, 0.0, 0.0),
+        gota.math.vec3(1.0, a + b, 1.0),
+        gota.math.vec3(1.0, a, 0.0),
+        0u32,
+        -1,
+    )
+    assert n_a.dist(tri_a.normal) < 1.0e-5
+}
+
+test "heightfield ring minimum sinks props below the lowest footprint sample" {
+    let flat_hdr = HeightfieldHeader {
+        nx: 3u32
+        nz: 3u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let flat = hf_flat_grid(3u32, 3u32, 1.0, 1.0, 2.0)
+    let flat_min = heightfield_ring_min(flat_hdr, flat.view_of(), 1.5, 1.5, 0.5, 8u32, 0.1)
+    assert gota.math.absf(flat_min - 1.9) < 1.0e-5
+    let zero_ring = heightfield_ring_min(flat_hdr, flat.view_of(), 1.5, 1.5, 0.5, 0u32, 0.0)
+    assert gota.math.absf(zero_ring - 2.0) < 1.0e-5
+
+    let hdr = HeightfieldHeader {
+        nx: 4u32
+        nz: 4u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let hs: Vec<f32> = []
+    for _ in 0u64..5u64 {
+        for ix in 0u64..5u64 {
+            hs.push(if ix <= 1u64 { 0.0f32 } else { 4.0f32 })
+        }
+    }
+    let center = heightfield_sample_height(hdr, hs.view_of(), 2.0, 2.0)
+    assert gota.math.absf(center - 4.0) < 1.0e-5
+    let cliff_min = heightfield_ring_min(hdr, hs.view_of(), 2.0, 2.0, 1.5, 16u32, 0.25)
+    assert gota.math.absf(cliff_min + 0.25) < 1.0e-5
+}
+
+test "heightfield capsule lands and walks up and down walkable slopes" {
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let flat_hdr = HeightfieldHeader {
+        nx: 8u32
+        nz: 8u32
+        min_x: -4.0
+        min_z: -4.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let flat = hf_flat_grid(8u32, 8u32, 1.0, 1.0, 0.0)
+    let body = CapsuleBody.new(gota.math.vec3(0.0, stand_y + 1.5, 0.0))
+    let landed = false
+    for _ in 0u32..180u32 {
+        let out = heightfield_step_capsule(flat_hdr, flat.view_of(), mut body, gota.math.ZERO, FIXED_DT, cfg)
+        if out.landed { landed = true }
+    }
+    assert landed
+    assert body.grounded == 1u32
+    assert gota.math.absf(body.pos.y - stand_y) < 0.03
+
+    let hdr = HeightfieldHeader {
+        nx: 32u32
+        nz: 4u32
+        min_x: 0.0
+        min_z: -4.0
+        cell_x: 1.0
+        cell_z: 2.0
+    }
+    let ramp = hf_ramp_grid(32u32, 4u32, 2.0, 0.25)
+    let start_x: f32 = 2.0
+    let start_h = heightfield_sample_height(hdr, ramp.view_of(), start_x, 0.0)
+    let walker = CapsuleBody.new(gota.math.vec3(start_x, start_h + stand_y, 0.0))
+    walker.grounded = 1u32
+    walker.ground_normal = heightfield_sample_normal(hdr, ramp.view_of(), start_x, 0.0)
+    for _ in 0u32..240u32 {
+        let out = heightfield_step_capsule(hdr, ramp.view_of(), mut walker, gota.math.vec3(1.0, 0.0, 0.0), FIXED_DT, cfg)
+        let _ = out
+        assert walker.pos.y > 0.0
+    }
+    assert walker.grounded == 1u32
+    assert walker.pos.x > 6.0
+    let feet_h = walker.pos.y - stand_y
+    let surface_h = heightfield_sample_height(hdr, ramp.view_of(), walker.pos.x, walker.pos.z)
+    assert gota.math.absf(feet_h - surface_h) < 0.08
+    let climbed_y = walker.pos.y
+    assert climbed_y > start_h + stand_y + 0.5
+
+    let high_x: f32 = 20.0
+    let high_h = heightfield_sample_height(hdr, ramp.view_of(), high_x, 0.0)
+    let descender = CapsuleBody.new(gota.math.vec3(high_x, high_h + stand_y, 0.0))
+    descender.grounded = 1u32
+    descender.ground_normal = heightfield_sample_normal(hdr, ramp.view_of(), high_x, 0.0)
+    for _ in 0u32..180u32 {
+        let _ = heightfield_step_capsule(hdr, ramp.view_of(), mut descender, gota.math.vec3(-1.0, 0.0, 0.0), FIXED_DT, cfg)
+    }
+    assert descender.grounded == 1u32
+    assert descender.pos.x < 15.0
+    assert descender.pos.y < high_h + stand_y - 0.5
+    let desc_feet = descender.pos.y - stand_y
+    let desc_surface = heightfield_sample_height(hdr, ramp.view_of(), descender.pos.x, descender.pos.z)
+    assert gota.math.absf(desc_feet - desc_surface) < 0.08
+}
+
+test "heightfield capsule blocks steep slopes instead of climbing them" {
+    let cfg = DEFAULT_QW_CAPSULE_CONFIG
+    let stand_y = cfg.half_height + cfg.radius
+    let hdr = HeightfieldHeader {
+        nx: 20u32
+        nz: 4u32
+        min_x: 0.0
+        min_z: -4.0
+        cell_x: 1.0
+        cell_z: 2.0
+    }
+    let hs: Vec<f32> = []
+    for _ in 0u64..5u64 {
+        for ix in 0u64..21u64 {
+            if ix <= 4u64 {
+                hs.push(0.0f32)
+            } else {
+                hs.push((ix - 4u64).to_f32() * 2.0)
+            }
+        }
+    }
+    let body = CapsuleBody.new(gota.math.vec3(2.0, stand_y, 0.0))
+    body.grounded = 1u32
+    let wall_hits: u32 = 0u32
+    for _ in 0u32..240u32 {
+        let out = heightfield_step_capsule(hdr, hs.view_of(), mut body, gota.math.vec3(1.0, 0.0, 0.0), FIXED_DT, cfg)
+        if out.hit_wall { wall_hits += 1u32 }
+    }
+    assert wall_hits > 0u32
+    assert body.pos.x < 4.6
+    assert body.pos.y < stand_y + 0.75
+}
+
+test "heightfield raycast hits exact triangulated surface and misses outside" {
+    let hdr = HeightfieldHeader {
+        nx: 1u32
+        nz: 1u32
+        min_x: 0.0
+        min_z: 0.0
+        cell_x: 1.0
+        cell_z: 1.0
+    }
+    let heights = [0.0f32, 1.0f32, 2.0f32, 4.0f32]
+    let origin = gota.math.vec3(0.75, 5.0, 0.25)
+    let hit_opt = heightfield_raycast_hit(hdr, heights, origin, gota.math.vec3(0.0, -1.0, 0.0), 10.0)
+    let .Some(hit) = hit_opt else { assert false; return }
+    assert gota.math.absf(hit.t - 3.5) < 1.0e-5
+    assert gota.math.absf(hit.pos.y - 1.5) < 1.0e-5
+    assert gota.math.absf(hit.normal.y - heightfield_sample_normal(hdr, heights, 0.75, 0.25).y) < 1.0e-5
+    let ray_opt = heightfield_raycast(hdr, heights, origin, gota.math.vec3(0.0, -1.0, 0.0), 10.0)
+    let .Some(t) = ray_opt else { assert false; return }
+    assert gota.math.absf(t - 3.5) < 1.0e-5
+    assert heightfield_raycast(hdr, heights, origin, gota.math.vec3(0.0, -1.0, 0.0), 2.0) is .None
+    assert heightfield_raycast(hdr, heights, origin, gota.math.vec3(0.0, 1.0, 0.0), 10.0) is .None
+    assert heightfield_raycast(hdr, heights, gota.math.vec3(5.0, 5.0, 0.5), gota.math.vec3(0.0, -1.0, 0.0), 10.0) is .None
+
+    let diag_origin = gota.math.vec3(0.4, 5.0, 0.4)
+    let diag_dir = gota.math.vec3(0.1, -1.0, 0.15).normalize_or(gota.math.vec3(0.0, -1.0, 0.0))
+    let .Some(dhit) = heightfield_raycast_hit(hdr, heights, diag_origin, diag_dir, 20.0) else { assert false; return }
+    let expected_h = heightfield_sample_height(hdr, heights, dhit.pos.x, dhit.pos.z)
+    assert gota.math.absf(dhit.pos.y - expected_h) < 1.0e-4
+}

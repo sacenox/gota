@@ -1,0 +1,49 @@
+namespace gota.native_host
+
+pub struct StateBox<T> {
+    priv slot: Vec<T>
+}
+
+priv fn forge_zero_vec<T: std.Copy + std.Storable>(size: u64) -> Vec<T> needs { std.Unsafe, gota.window.WindowSys } {
+    let hdr_off = (size + 15u64) / 16u64 * 16u64
+    let base = gota.window.WindowSys.calloc(1u64, hdr_off + 16u64)
+    assert base != 0u64
+    let hdr = base + hdr_off
+    let h = std.ffi.MutPtr.from_raw<u64>(hdr)
+    h.write_at(0u64, base)
+    h.write_at(1u64, 1u64)
+    let xs: [T] = std.ffi.MutPtr.from_raw<[T]>(hdr).read()
+    let v = xs.to_vec()
+    gota.window.WindowSys.free(base)
+    v
+}
+
+pub fn StateBox.alloc_zeroed<T: std.Copy + std.Storable>() -> StateBox<T> needs { std.Unsafe, gota.window.WindowSys } {
+    StateBox<T> { slot: forge_zero_vec<T>(std.mem.size_of<T>()) }
+}
+
+pub fn alloc_zeroed_state<T: std.Copy + std.Storable>() -> StateBox<T> needs { std.Unsafe, gota.window.WindowSys } {
+    StateBox.alloc_zeroed<T>()
+}
+
+pub fn StateBox.init<T: std.Copy + std.Storable>(mut box: StateBox<T>, init: |mut T| -> () from { init }) {
+    let xs = box.slot.slice_mut(0u64, 1u64)
+    init(mut xs[0u64])
+}
+
+pub fn StateBox.with_mut<T: std.Copy + std.Storable, R>(mut box: StateBox<T>, f: |mut T| -> R from { f }) -> R {
+    let xs = box.slot.slice_mut(0u64, 1u64)
+    f(mut xs[0u64])
+}
+
+pub fn StateBox.view<T: std.Copy + std.Storable>(box: StateBox<T>) -> view T from { box } {
+    box.slot[0u64]
+}
+
+pub fn StateBox.free<T: std.Copy + std.Storable>(move box: StateBox<T>) {
+    let _ = box
+}
+
+pub fn free_state<T: std.Copy + std.Storable>(move box: StateBox<T>) {
+    StateBox.free<T>(move box)
+}

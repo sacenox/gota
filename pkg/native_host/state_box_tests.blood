@@ -1,0 +1,60 @@
+namespace gota.native_host
+
+@repr(C)
+@derive(Copy)
+priv struct BigState {
+    pub data: [u8; 16000000]
+    pub acc: u64
+    pub flag: u32
+    pub weight: f32
+}
+
+test "StateBox allocates and initializes 16 MB repr C state on the heap without stack overflow" {
+    provide { std.Unsafe, gota.window.WindowSys } {
+        let box = StateBox<BigState>.alloc_zeroed()
+        let zero = StateBox.view(box)
+        assert zero.acc == 0u64
+        assert zero.flag == 0u32
+        assert zero.weight == 0.0f32
+        assert zero.data[0u64] == 0u8
+        assert zero.data[15999999u64] == 0u8
+
+        StateBox<BigState>.init(mut box) { mut s =>
+            s.acc = 42u64
+            s.flag = 7u32
+            s.weight = 1.5f32
+            s.data[123u64] = 9u8
+            s.data[15999999u64] = 3u8
+        }
+        let initialized = StateBox.view(box)
+        assert initialized.acc == 42u64
+        assert initialized.flag == 7u32
+        assert initialized.weight == 1.5f32
+        assert initialized.data[123u64] == 9u8
+        assert initialized.data[15999999u64] == 3u8
+        assert initialized.data[777u64] == 0u8
+
+        let bumped: u64 = StateBox.with_mut<BigState, u64>(mut box) { mut s =>
+            s.acc += 8u64
+            s.acc
+        }
+        assert bumped == 50u64
+        assert StateBox.view(box).acc == 50u64
+
+        free_state(move box)
+    }
+}
+
+test "StateBox zero allocation helper returns fresh zeroed state" {
+    provide { std.Unsafe, gota.window.WindowSys } {
+        let box = alloc_zeroed_state<BigState>()
+        assert StateBox.view(box).acc == 0u64
+        assert StateBox.view(box).data[4096u64] == 0u8
+        StateBox<BigState>.init(mut box) { mut s => s.acc = 99u64 }
+        assert StateBox.view(box).acc == 99u64
+        StateBox.free(move box)
+        let second = alloc_zeroed_state<BigState>()
+        assert StateBox.view(second).acc == 0u64
+        StateBox.free(move second)
+    }
+}
