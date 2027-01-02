@@ -1,5 +1,10 @@
 namespace gota.audio
 
+@derive(Show)
+pub struct WavError {
+    pub message: str
+}
+
 priv const IMA_INDEX_TABLE: [i32; 16] = [
     -1, -1, -1, -1, 2, 4, 6, 8,
     -1, -1, -1, -1, 2, 4, 6, 8,
@@ -293,6 +298,33 @@ pub fn encode_wav_ima_adpcm_mono_loop(sample_rate: u32, mono_samples: [f32]) -> 
     let out_rate = align_ima_adpcm_loop_sample_rate(sample_rate, src_total, aligned)
     let resampled = resample_mono_loop(mono_samples, frames, cycles, aligned)
     encode_wav_ima_adpcm_mono(out_rate, resampled.view_of())
+}
+
+pub fn encode_wav_ima_adpcm_loop_exact(
+    sample_rate: u32,
+    stereo_samples: [f32],
+    stereo: bool,
+) -> Vec<u8> fails { WavError } {
+    let frames = stereo_samples.len / 2u64
+    if stereo_samples.len % 2u64 != 0u64 || frames == 0u64 || !validate_ima_adpcm_loop_frames(frames) {
+        fail WavError {
+            message: "IMA-ADPCM loop length ${frames} frames must be a positive multiple of ${IMA_ADPCM_BLOCK_FRAMES}; use encode_wav_ima_adpcm_loop to align and resample"
+        }
+    }
+    encode_wav_ima_adpcm(sample_rate, stereo_samples, stereo)
+}
+
+pub fn encode_wav_ima_adpcm_mono_loop_exact(
+    sample_rate: u32,
+    mono_samples: [f32],
+) -> Vec<u8> fails { WavError } {
+    let frames = mono_samples.len
+    if frames == 0u64 || !validate_ima_adpcm_loop_frames(frames) {
+        fail WavError {
+            message: "IMA-ADPCM mono loop length ${frames} frames must be a positive multiple of ${IMA_ADPCM_BLOCK_FRAMES}; use encode_wav_ima_adpcm_mono_loop to align and resample"
+        }
+    }
+    encode_wav_ima_adpcm_mono(sample_rate, mono_samples)
 }
 
 pub fn encode_wav_pcm16(sample_rate: u32, stereo_samples: [f32]) -> Vec<u8> {

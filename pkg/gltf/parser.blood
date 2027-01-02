@@ -559,7 +559,16 @@ priv fn parse_json_doc(json_bytes: [u8], bin: [u8]) -> GlbDocument fails { GltfE
                                                 m.material_flags = mf.as_u64()?.to_u32()
                                             }
                                         }
-                                        .None => {}
+                                        .None => {
+                                            match ex.opt_field("gota_material_flags")? {
+                                                .Some(mf) => {
+                                                    if mf.kind()? == std.json.Kind.Number {
+                                                        m.material_flags = mf.as_u64()?.to_u32()
+                                                    }
+                                                }
+                                                .None => {}
+                                            }
+                                        }
                                     }
                                 }
                             }

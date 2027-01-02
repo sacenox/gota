@@ -1021,7 +1021,36 @@ priv fn has_non_unit_scale(s: [f32; 3]) -> bool {
         || std.f32.abs(s[2u64] - 1.0f32) > 1.0e-7f32
 }
 
+pub fn GlbWriter.finish_glb_checked(w: GlbWriter) -> Vec<u8> fails { GltfError } {
+    for i in 0u64..w.meshes.len() {
+        if w.meshes[i].primitives.len() == 0u64 {
+            let name = w.meshes[i].name
+            let label = if name.len() > 0u64 { name } else { "<unnamed>" }
+            fail GltfError.MalformedGlb { detail: "mesh '${label}' has 0 primitives" }
+        }
+    }
+    for i in 0u64..w.nodes.len() {
+        let node = w.nodes[i]
+        if node.mesh >= 0 && node.mesh.to_u64() < w.meshes.len() {
+            let mesh_idx = node.mesh.to_u64()
+            if w.meshes[mesh_idx].primitives.len() == 0u64 {
+                let name = node.name
+                let label = if name.len() > 0u64 { name } else { "<unnamed>" }
+                fail GltfError.MalformedGlb { detail: "node '${label}' references mesh ${mesh_idx} with 0 primitives" }
+            }
+        }
+    }
+    finish_glb_impl(w)
+}
+
 pub fn GlbWriter.finish_glb(w: GlbWriter) -> Vec<u8> {
+    match (try w.finish_glb_checked()) {
+        .Ok(v) => v
+        .Err(_) => []
+    }
+}
+
+priv fn finish_glb_impl(w: GlbWriter) -> Vec<u8> {
     let json = std.bytes.Bytes.new()
     json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"gota.gltf\"}")
 

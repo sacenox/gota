@@ -1,0 +1,215 @@
+namespace gota.glb_tools
+
+priv fn info_is_finite_f32(v: f32) -> bool {
+    let bits = v.to_bits()
+    (bits & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+priv fn info_fmt_f32(v: f32) -> str {
+    let clean = if !info_is_finite_f32(v) || v == 0.0f32 { 0.0f32 } else { v }
+    let s = ""
+    std.text.push_f32_shortest(mut s, clean)
+    s
+}
+
+priv fn info_fmt_vec3(v: [f32; 3]) -> str {
+    "[${info_fmt_f32(v[0u64])}, ${info_fmt_f32(v[1u64])}, ${info_fmt_f32(v[2u64])}]"
+}
+
+priv fn info_bounds_finite(min_v: [f32; 3], max_v: [f32; 3]) -> bool {
+    for i in 0u64..3u64 {
+        if !info_is_finite_f32(min_v[i]) || !info_is_finite_f32(max_v[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn info_expand_point(mut min_v: [f32; 3], mut max_v: [f32; 3], has: bool, p: [f32; 3]) -> bool {
+    if !info_is_finite_f32(p[0u64]) || !info_is_finite_f32(p[1u64]) || !info_is_finite_f32(p[2u64]) {
+        return has
+    }
+    if !has {
+        min_v[0u64] = p[0u64]
+        min_v[1u64] = p[1u64]
+        min_v[2u64] = p[2u64]
+        max_v[0u64] = p[0u64]
+        max_v[1u64] = p[1u64]
+        max_v[2u64] = p[2u64]
+        return true
+    }
+    for i in 0u64..3u64 {
+        if p[i] < min_v[i] { min_v[i] = p[i] }
+        if p[i] > max_v[i] { max_v[i] = p[i] }
+    }
+    true
+}
+
+priv fn info_scan_prim_bounds(
+    prim: gota.gltf.Primitive,
+    xform: [f32; 16],
+    mut min_v: [f32; 3],
+    mut max_v: [f32; 3],
+    mut has: bool,
+) -> bool {
+    if !prim.has_bounds || !info_bounds_finite(prim.min, prim.max) {
+        return has
+    }
+    for corner in 0u64..8u64 {
+        let x = if (corner & 1u64) == 0u64 { prim.min[0u64] } else { prim.max[0u64] }
+        let y = if (corner & 2u64) == 0u64 { prim.min[1u64] } else { prim.max[1u64] }
+        let z = if (corner & 4u64) == 0u64 { prim.min[2u64] } else { prim.max[2u64] }
+        let p = gota.gltf.transform_point_mat4(xform, [x, y, z])
+        has = info_expand_point(mut min_v, mut max_v, has, p)
+    }
+    has
+}
+
+pub fn format_glb_info(
+    path: str,
+    bytes: [u8],
+) -> str fails { gota.gltf.GltfError, gota.rig.RigError } {
+    let doc = gota.gltf.parse_glb(bytes)?
+    let out = "GLB: ${path}\n"
+    out.push("  nodes: ${doc.nodes.len()}\n")
+
+    let prim_count: u64 = 0u64
+    let vertex_count: u64 = 0u64
+    let triangle_count: u64 = 0u64
+    let tangent_prims: u64 = 0u64
+    let skin_prims: u64 = 0u64
+    let warnings: Vec<str> = []
+    let local_min: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let local_max: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let has_local = false
+
+    for mi in 0u64..doc.meshes.len() {
+        let mesh = doc.meshes[mi]
+        if mesh.primitives.len() == 0u64 {
+            warnings.push("empty mesh '${mesh.name}' (0 primitives)")
+        }
+        for pi in 0u64..mesh.primitives.len() {
+            let prim = mesh.primitives[pi]
+            prim_count += 1u64
+            vertex_count += prim.vertex_count.to_u64()
+            if prim.mode == gota.gltf.MODE_TRIANGLES {
+                if prim.indices.len() >= 3u64 {
+                    triangle_count += prim.indices.len() / 3u64
+                } else {
+                    triangle_count += prim.vertex_count.to_u64() / 3u64
+                }
+            }
+            if prim.has_tangents { tangent_prims += 1u64 }
+            if prim.has_skin { skin_prims += 1u64 }
+            if prim.has_bounds && !info_bounds_finite(prim.min, prim.max) {
+                warnings.push("non-finite bounds on mesh '${mesh.name}' primitive ${pi}")
+            }
+            let id_xform = gota.gltf.identity_mat4()
+            has_local = info_scan_prim_bounds(prim, id_xform, mut local_min, mut local_max, mut has_local)
+        }
+    }
+
+    let world_min: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let world_max: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let has_world = false
+    for ni in 0u64..doc.nodes.len() {
+        let node = doc.nodes[ni]
+        if node.mesh < 0 {
+            continue
+        }
+        let mi = node.mesh.to_u64()
+        if mi >= doc.meshes.len() {
+            warnings.push("node '${node.name}' references missing mesh ${mi}")
+            continue
+        }
+        let mesh = doc.meshes[mi]
+        if mesh.primitives.len() == 0u64 {
+            warnings.push("empty mesh node '${node.name}' references mesh ${mi}")
+            continue
+        }
+        for pi in 0u64..mesh.primitives.len() {
+            let prim = mesh.primitives[pi]
+            has_world = info_scan_prim_bounds(prim, node.world_matrix, mut world_min, mut world_max, mut has_world)
+        }
+    }
+
+    out.push("  meshes: ${doc.meshes.len()}  primitives: ${prim_count}  vertices: ${vertex_count}  triangles: ${triangle_count}\n")
+    let has_tangent = if tangent_prims > 0u64 { "yes" } else { "no" }
+    let has_skin = if skin_prims > 0u64 || doc.skins.len() > 0u64 { "yes" } else { "no" }
+    out.push("  TANGENT: ${has_tangent} (${tangent_prims} primitives)  SKIN: ${has_skin} (${skin_prims} primitives, ${doc.skins.len()} skins)\n")
+    if has_world {
+        out.push("  bounds: min ${info_fmt_vec3(world_min)} max ${info_fmt_vec3(world_max)}\n")
+    } else if has_local {
+        out.push("  bounds: min ${info_fmt_vec3(local_min)} max ${info_fmt_vec3(local_max)}\n")
+    } else {
+        out.push("  bounds: none\n")
+    }
+
+    let clips = gota.rig.list_clips(bytes)?
+    out.push("  animations: ${clips.len()}\n")
+    for ci in 0u64..clips.len() {
+        let clip = clips[ci]
+        let cname = if clip.name.len() > 0u64 { clip.name } else { "<unnamed>" }
+        out.push("    [${ci}] name=\"${cname}\" duration=${info_fmt_f32(clip.duration)}s channels=${clip.channel_count}\n")
+    }
+
+    out.push("  materials: ${doc.materials.len()}\n")
+    for mi in 0u64..doc.materials.len() {
+        let mat = doc.materials[mi]
+        let alpha_mode = match mat.alpha_mode {
+            .Opaque => "OPAQUE"
+            .Mask => "MASK"
+            .Blend => "BLEND"
+        }
+        let ds = if mat.double_sided { "true" } else { "false" }
+        out.push("    [${mi}] name=\"${mat.name}\" alphaMode=${alpha_mode} doubleSided=${ds} gotaMaterialFlags=${mat.material_flags}\n")
+    }
+
+    let total_image_bytes: u64 = 0u64
+    out.push("  embedded images: ${doc.images.len()}\n")
+    for ii in 0u64..doc.images.len() {
+        let img = doc.images[ii]
+        let nbytes = img.bytes.len()
+        total_image_bytes += nbytes
+        out.push("    [${ii}] mime=${img.mime_type} bytes=${nbytes}\n")
+    }
+    out.push("  embedded image bytes: ${total_image_bytes}  textures: ${doc.textures.len()}\n")
+
+    out.push("  warnings: ${warnings.len()}\n")
+    for wi in 0u64..warnings.len() {
+        out.push("    WARN ${warnings[wi]}\n")
+    }
+    out
+}
+
+pub fn format_grig_info(path: str, bytes: [u8]) -> str fails { gota.rig.RigError } {
+    let rig = gota.rig.load_rig_bin(bytes)?
+    let version = read_u32_le(bytes, 4u64)
+    let out = "GRIG: ${path}\n"
+    out.push("  version: ${version}\n")
+    out.push("  joints: ${rig.skeleton.joint_count}\n")
+    out.push("  clips: ${rig.clips.len()}\n")
+    for ci in 0u64..rig.clips.len() {
+        let clip = rig.clips[ci]
+        let raw_name = if ci < rig.clip_names.len() { rig.clip_names[ci] } else { "" }
+        let cname = if raw_name.len() > 0u64 { raw_name } else { "<unnamed>" }
+        out.push("    [${ci}] name=\"${cname}\" duration=${info_fmt_f32(clip.duration)}s keys=${clip.key_count} morphs=${clip.morph_count}\n")
+    }
+    out
+}
+
+pub fn run_info(
+    path: str,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, gota.gltf.GltfError, gota.rig.RigError, ToolError } {
+    let bytes = std.sys.Fs.read(path)?
+    let lower = std.text.ascii_lower_str(path)
+    let report = if lower.ends_with(".glb") {
+        format_glb_info(path, bytes.view_of())?
+    } else if lower.ends_with(".grig") {
+        format_grig_info(path, bytes.view_of())?
+    } else {
+        fail ToolError { message: "info expects a .glb or .grig file: '$path'" }
+    }
+    std.sys.Stdio.write_out(report)?
+    0u8
+}

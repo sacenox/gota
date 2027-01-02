@@ -663,3 +663,153 @@ test "GlbWriter skinned animated GLB round-trips cleanly through gota.rig Skelet
     let pose = skel.eval_pose(walk_clip, 0.5f32, gota.math.ZERO, 1.0f32)
     assert pose.joint_count == 2u64
 }
+
+test "gen-manifest emits tri-state doubleSided true false and gltf cleanly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-ds-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let spec_path = "$dir/assets.json"
+        let out_manifest = "$dir/manifest.json"
+        let out_blood = "$dir/bindings.blood"
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"const_name\":\"A\",\"name\":\"a\",\"path\":\"a.glb\",\"double_sided\":true},{\"const_name\":\"B\",\"name\":\"b\",\"path\":\"b.glb\",\"double_sided\":false},{\"const_name\":\"C\",\"name\":\"c\",\"path\":\"c.glb\",\"double_sided\":\"gltf\"},{\"const_name\":\"D\",\"name\":\"d\",\"path\":\"d.glb\"}],\"rigs\":[]}")?
+
+        let (ac, rc) = run_gen_manifest(ManifestConfig {
+            spec_path: spec_path.clone()
+            out_manifest_path: out_manifest.clone()
+            out_blood_path: out_blood.clone()
+            shaders_dir: ""
+        })?
+        assert ac == 4u64 && rc == 0u64
+        let mtxt = std.sys.Fs.read_text(out_manifest)?
+        assert mtxt.contains("\"name\": \"a\", \"path\": \"a.glb\", \"doubleSided\": true}")
+        assert mtxt.contains("\"name\": \"b\", \"path\": \"b.glb\", \"doubleSided\": false}")
+        assert mtxt.contains("\"name\": \"c\", \"path\": \"c.glb\", \"doubleSided\": \"gltf\"}")
+        assert mtxt.contains("\"name\": \"d\", \"path\": \"d.glb\", \"doubleSided\": false}")
+        let root = std.json.Cursor.new(std.bytes.of_str(mtxt))
+        let assets_cur = root.field("assets")?
+        let c_el = assets_cur.index(2u64)?
+        let ds_c = c_el.field("doubleSided")?
+        assert ds_c.kind()? == .Str
+        assert ds_c.as_str()? == "gltf"
+
+        let invalid_spec = "$dir/invalid.json"
+        std.sys.write_text(invalid_spec, "{\"assets\":[{\"const_name\":\"X\",\"name\":\"x\",\"path\":\"x.glb\",\"double_sided\":\"always\"}],\"rigs\":[]}")?
+        let invalid_failed = try {
+            let _ = run_gen_manifest(ManifestConfig {
+                spec_path: invalid_spec
+                out_manifest_path: out_manifest
+                out_blood_path: out_blood
+                shaders_dir: ""
+            })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert invalid_failed
+    }
+}
+
+test "glb_tools info reports GLB contents, warnings, and GRIG clip details" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-info-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/model.glb"
+        let w = gota.gltf.GlbWriter.new()
+        let png = gota.gltf.encode_rgba_png(1u32, 1u32, [10u8, 20u8, 30u8, 255u8])
+        let tex = w.add_png_texture(png.view_of())?
+        let mat = w.add_material(gota.gltf.MaterialSpec {
+            name: "foliage"
+            alpha_mode: .Mask
+            double_sided: true
+            material_flags: 3u32
+            base_color_texture: tex.to_i32()
+        })?
+        let mesh = w.add_mesh("leaf")
+        let prim = gota.gltf.PrimitiveData.new(mat.to_i32())
+        let pos: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        let nrm: [f32; 9] = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32]
+        let tan: [f32; 12] = [1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32]
+        let jnt: [u16; 12] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+        let wgt: [f32; 12] = [1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32]
+        for i in 0u64..9u64 { prim.positions.push(pos[i]) }
+        for i in 0u64..9u64 { prim.normals.push(nrm[i]) }
+        for i in 0u64..12u64 { prim.tangents.push(tan[i]) }
+        for i in 0u64..12u64 { prim.joints.push(jnt[i]) }
+        for i in 0u64..12u64 { prim.weights.push(wgt[i]) }
+        w.add_primitive(mesh, prim)?
+        let j0 = w.add_node(gota.gltf.NodeSpec { name: "root" })?
+        let ibm: [f32; 16] = [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ]
+        let skin = w.add_skin("leaf_skin", [j0], ibm)?
+        let _n = w.add_node(gota.gltf.NodeSpec { name: "leaf_node", mesh: mesh.to_i32(), skin: skin.to_i32() })?
+        let anim = w.add_animation("sway")
+        w.add_anim_channel(anim, j0, .Translation, [0.0f32, 0.5f32], [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.25f32, 0.0f32], .Linear)?
+        let glb = w.finish_glb()
+        std.sys.Fs.write(glb_path, glb)?
+
+        let report = format_glb_info(glb_path, glb.view_of())?
+        assert report.contains("nodes: 2")
+        assert report.contains("meshes: 1  primitives: 1  vertices: 3  triangles: 1")
+        assert report.contains("TANGENT: yes")
+        assert report.contains("SKIN: yes")
+        assert report.contains("bounds: min [0.0, 0.0, 0.0] max [1.0, 1.0, 0.0]")
+        assert report.contains("name=\"sway\" duration=0.5s")
+        assert report.contains("name=\"foliage\" alphaMode=MASK doubleSided=true gotaMaterialFlags=3")
+        assert report.contains("embedded images: 1")
+        assert report.contains("mime=image/png bytes=${png.len()}")
+        assert report.contains("warnings: 0")
+        assert run_info(glb_path)? == 0u8
+
+        let bad_path = "$dir/bad.glb"
+        let bad_json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"EmptyNode\",\"mesh\":0}],\"meshes\":[{\"name\":\"EmptyMesh\",\"primitives\":[]}]}"
+        std.sys.Fs.write(bad_path, pack_glb(std.bytes.of_str(bad_json), []))?
+        let bad_report = format_glb_info(bad_path, std.sys.Fs.read(bad_path)?.view_of())?
+        assert bad_report.contains("WARN empty mesh 'EmptyMesh' (0 primitives)")
+        assert bad_report.contains("WARN empty mesh node 'EmptyNode' references mesh 0")
+
+        let nan_path = "$dir/nan.glb"
+        let nan_bin = Vec.filled<u8>(36u64, 0u8)
+        nan_bin[0u64] = 0x00u8
+        nan_bin[1u64] = 0x00u8
+        nan_bin[2u64] = 0xC0u8
+        nan_bin[3u64] = 0x7Fu8
+        let nan_json = "{\"asset\":{\"version\":\"2.0\"},\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"meshes\":[{\"name\":\"BadBounds\",\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"name\":\"BadNode\",\"mesh\":0}]}"
+        std.sys.Fs.write(nan_path, pack_glb(std.bytes.of_str(nan_json), nan_bin.view_of()))?
+        let nan_report = format_glb_info(nan_path, std.sys.Fs.read(nan_path)?.view_of())?
+        assert nan_report.contains("WARN non-finite bounds on mesh 'BadBounds' primitive 0")
+
+        let skel = gota.rig.EMPTY_SKELETON
+        skel.joint_count = 2u64
+        skel.joints[0u64] = gota.rig.SkinJoint { parent: gota.rig.NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }
+        skel.joints[1u64] = gota.rig.SkinJoint { parent: 0u64, unbind: gota.math.IDENTITY_AFFINE }
+        let keys = Vec.filled<gota.rig.TrsKey>(4u64, gota.rig.STILL_KEY)
+        let clip = gota.rig.AnimClip {
+            keys: move keys
+            morphs: []
+            joint_count: 2u64
+            key_count: 2u64
+            morph_count: 0u64
+            duration: 0.75f32
+        }
+        let grig = gota.rig.encode_rig_bin(skel, [clip], ["walk"])
+        let grig_path = "$dir/rig.grig"
+        std.sys.Fs.write(grig_path, grig)?
+        let rig_report = format_grig_info(grig_path, grig.view_of())?
+        assert rig_report.contains("version: 1")
+        assert rig_report.contains("joints: 2")
+        assert rig_report.contains("clips: 1")
+        assert rig_report.contains("name=\"walk\" duration=0.75s keys=2 morphs=0")
+        assert run_info(grig_path)? == 0u8
+    }
+}
