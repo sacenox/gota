@@ -1,0 +1,337 @@
+namespace gota.gltf
+
+priv fn bcn_test_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn bcn_test_u64_le(b: [u8], off: u64) -> u64 {
+    b[off].to_u64()
+        | (b[off + 1u64].to_u64() << 8u64)
+        | (b[off + 2u64].to_u64() << 16u64)
+        | (b[off + 3u64].to_u64() << 24u64)
+        | (b[off + 4u64].to_u64() << 32u64)
+        | (b[off + 5u64].to_u64() << 40u64)
+        | (b[off + 6u64].to_u64() << 48u64)
+        | (b[off + 7u64].to_u64() << 56u64)
+}
+
+priv fn bcn_test_psnr_rgb(a: [u8], b: [u8], pixels: u64) -> f32 {
+    let sum: f64 = 0.0f64
+    for i in 0u64..pixels {
+        let o = i * 4u64
+        for c in 0u64..3u64 {
+            let d = a[o + c].to_f64() - b[o + c].to_f64()
+            sum += d * d
+        }
+    }
+    if pixels == 0u64 {
+        return 99.0f32
+    }
+    let mse = sum / (pixels * 3u64).to_f64()
+    if mse <= 0.0000001f64 {
+        return 99.0f32
+    }
+    (10.0f64 * std.f64.log10(65025.0f64 / mse)).to_f32()
+}
+
+priv fn bcn_test_gradient(width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let out = Vec.with_capacity<u8>(w * h * 4u64)
+    let xd = if w > 1u64 { w - 1u64 } else { 1u64 }
+    let yd = if h > 1u64 { h - 1u64 } else { 1u64 }
+    for y in 0u64..h {
+        for x in 0u64..w {
+            out.push((20u64 + (x * 210u64) / xd).to_u8())
+            out.push((30u64 + (y * 200u64) / yd).to_u8())
+            out.push((50u64 + ((x + y) * 170u64) / (xd + yd)).to_u8())
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+priv fn bcn_test_alpha_image(width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let out = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let dx = x.to_i64() - (w.to_i64() / 2i64)
+            let dy = y.to_i64() - (h.to_i64() / 2i64)
+            let inside = dx * dx + dy * dy <= 400i64
+            out.push(if inside { 60u8 } else { 150u8 })
+            out.push(if inside { 170u8 } else { 90u8 })
+            out.push(40u8)
+            out.push(if inside { 255u8 } else { 0u8 })
+        }
+    }
+    out
+}
+
+test "bcn level byte sizes cover block rounding" {
+    assert bcn_level_byte_size(.Bc1Unorm, 1u32, 1u32) == 8u64
+    assert bcn_level_byte_size(.Bc1Srgb, 4u32, 4u32) == 8u64
+    assert bcn_level_byte_size(.Bc1Unorm, 5u32, 5u32) == 32u64
+    assert bcn_level_byte_size(.Bc3Unorm, 8u32, 8u32) == 64u64
+    assert bcn_level_byte_size(.Bc3Srgb, 7u32, 3u32) == 32u64
+    assert bcn_level_byte_size(.Bc5Unorm, 16u32, 16u32) == 256u64
+    assert bcn_level_byte_size(.Bc1Unorm, 0u32, 8u32) == 0u64
+    assert bcn_level_byte_size(.Bc5Unorm, 8u32, 0u32) == 0u64
+}
+
+test "bc1 encode and decode round-trip gradient and checker" {
+    let w = 32u32
+    let h = 32u32
+    let img = bcn_test_gradient(w, h)
+    let blocks = encode_bcn_level(.Bc1Unorm, w, h, img.view_of())
+    assert blocks.len() == bcn_level_byte_size(.Bc1Unorm, w, h)
+    let dec = decode_bcn_level_rgba(.Bc1Unorm, w, h, blocks.view_of())
+    assert dec.len() == img.len()
+    let psnr = bcn_test_psnr_rgb(img.view_of(), dec.view_of(), w.to_u64() * h.to_u64())
+    assert psnr >= 28.0f32
+    for i in 0u64..(w.to_u64() * h.to_u64()) {
+        assert dec[i * 4u64 + 3u64] == 255u8
+    }
+    let blocks_srgb = encode_bcn_level(.Bc1Srgb, w, h, img.view_of())
+    let dec_srgb = decode_bcn_level_rgba(.Bc1Srgb, w, h, blocks_srgb.view_of())
+    let psnr_srgb = bcn_test_psnr_rgb(img.view_of(), dec_srgb.view_of(), w.to_u64() * h.to_u64())
+    assert psnr_srgb >= 28.0f32
+
+    let checker = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            if ((x / 4u64) + (y / 4u64)) % 2u64 == 0u64 {
+                checker.push(230u8)
+                checker.push(40u8)
+                checker.push(70u8)
+                checker.push(255u8)
+            } else {
+                checker.push(30u8)
+                checker.push(200u8)
+                checker.push(220u8)
+                checker.push(255u8)
+            }
+        }
+    }
+    let cblocks = encode_bcn_level(.Bc1Unorm, w, h, checker.view_of())
+    let cdec = decode_bcn_level_rgba(.Bc1Unorm, w, h, cblocks.view_of())
+    let psnr_c = bcn_test_psnr_rgb(checker.view_of(), cdec.view_of(), w.to_u64() * h.to_u64())
+    assert psnr_c >= 28.0f32
+}
+
+test "bc3 encode and decode preserve color and binary alpha" {
+    let w = 32u32
+    let h = 32u32
+    let img = bcn_test_gradient(w, h)
+    let blocks = encode_bcn_level(.Bc3Unorm, w, h, img.view_of())
+    assert blocks.len() == bcn_level_byte_size(.Bc3Unorm, w, h)
+    let dec = decode_bcn_level_rgba(.Bc3Unorm, w, h, blocks.view_of())
+    let psnr = bcn_test_psnr_rgb(img.view_of(), dec.view_of(), w.to_u64() * h.to_u64())
+    assert psnr >= 28.0f32
+    for i in 0u64..(w.to_u64() * h.to_u64()) {
+        assert dec[i * 4u64 + 3u64] == 255u8
+    }
+
+    let mask = bcn_test_alpha_image(w, h)
+    let mblocks = encode_bcn_level(.Bc3Srgb, w, h, mask.view_of())
+    let mdec = decode_bcn_level_rgba(.Bc3Srgb, w, h, mblocks.view_of())
+    for i in 0u64..(w.to_u64() * h.to_u64()) {
+        let src_a = mask[i * 4u64 + 3u64]
+        let dst_a = mdec[i * 4u64 + 3u64]
+        if src_a == 0u8 {
+            assert dst_a == 0u8
+        } else {
+            assert dst_a == 255u8
+        }
+    }
+}
+
+test "bc5 encode and decode reconstruct unit-hemisphere normals" {
+    let w = 64u32
+    let h = 64u32
+    let w64 = w.to_u64()
+    let h64 = h.to_u64()
+    let normals = Vec.with_capacity<u8>(w64 * h64 * 4u64)
+    let xd = (w64 - 1u64).to_f32()
+    let yd = (h64 - 1u64).to_f32()
+    for y in 0u64..h64 {
+        for x in 0u64..w64 {
+            let nx = (x.to_f32() / xd) * 1.6f32 - 0.8f32
+            let ny = (y.to_f32() / yd) * 1.6f32 - 0.8f32
+            normals.push((std.f32.round((nx * 0.5f32 + 0.5f32) * 255.0f32)).to_i32().to_u8())
+            normals.push((std.f32.round((ny * 0.5f32 + 0.5f32) * 255.0f32)).to_i32().to_u8())
+            normals.push(128u8)
+            normals.push(255u8)
+        }
+    }
+    let blocks = encode_bcn_level(.Bc5Unorm, w, h, normals.view_of())
+    assert blocks.len() == bcn_level_byte_size(.Bc5Unorm, w, h)
+    let dec = decode_bcn_level_rgba(.Bc5Unorm, w, h, blocks.view_of())
+    assert dec.len() == normals.len()
+    let sum_dot: f64 = 0.0f64
+    let min_dot: f64 = 1.0f64
+    for i in 0u64..(w64 * h64) {
+        let o = i * 4u64
+        let dr = dec[o].to_i32()
+        let dg = dec[o + 1u64].to_i32()
+        assert dec[o + 3u64] == 255u8
+        let nx = dr.to_f32() / 127.5f32 - 1.0f32
+        let ny = dg.to_f32() / 127.5f32 - 1.0f32
+        let nz2 = 1.0f32 - nx * nx - ny * ny
+        let nz = if nz2 > 0.0f32 { std.f32.sqrt(nz2) } else { 0.0f32 }
+        let expected_b = std.num.clamp(
+            std.f32.round((nz * 0.5f32 + 0.5f32) * 255.0f32).to_i32(),
+            0,
+            255,
+        ).to_u8()
+        assert dec[o + 2u64] == expected_b
+        let orig_nx = normals[o].to_f32() / 127.5f32 - 1.0f32
+        let orig_ny = normals[o + 1u64].to_f32() / 127.5f32 - 1.0f32
+        let orig_nz = std.f32.sqrt(std.f32.max(0.0f32, 1.0f32 - orig_nx * orig_nx - orig_ny * orig_ny))
+        let dot = (nx.to_f64() * orig_nx.to_f64() + ny.to_f64() * orig_ny.to_f64() + nz.to_f64() * orig_nz.to_f64())
+        sum_dot += dot
+        if dot < min_dot { min_dot = dot }
+    }
+    let avg_dot = sum_dot / (w64 * h64).to_f64()
+    assert avg_dot > 0.999f64
+    assert min_dot > 0.96f64
+}
+
+test "build_rgba_mip_chain preserves mask coverage across mips" {
+    let w = 64u32
+    let h = 64u32
+    let img = bcn_test_alpha_image(w, h)
+    let cutoff = 0.5f32
+    let target = alpha_coverage(img.view_of(), cutoff)
+    assert target > 0.2f32 && target < 0.4f32
+    let mips = build_rgba_mip_chain(img.view_of(), w, h, cutoff)
+    assert mips.len() == 7u64
+    assert mips[0u64].width == 64u32 && mips[0u64].height == 64u32
+    assert mips[1u64].width == 32u32 && mips[1u64].height == 32u32
+    assert mips[6u64].width == 1u32 && mips[6u64].height == 1u32
+    let cov0 = alpha_coverage(mips[0u64].rgba.view_of(), cutoff)
+    assert std.f32.abs(cov0 - target) < 0.001f32
+    for i in 0u64..mips.len() {
+        let lw = mips[i].width
+        let lh = mips[i].height
+        let src_cov = alpha_coverage(mips[i].rgba.view_of(), cutoff)
+        let blocks = encode_bcn_level(.Bc3Unorm, lw, lh, mips[i].rgba.view_of())
+        let dec = decode_bcn_level_rgba(.Bc3Unorm, lw, lh, blocks.view_of())
+        let dec_cov = alpha_coverage(dec.view_of(), cutoff)
+        let tol = 1.0f32 / (lw.to_u64() * lh.to_u64()).to_f32() + 0.06f32
+        assert std.f32.abs(src_cov - target) <= tol
+        assert std.f32.abs(dec_cov - target) <= tol
+    }
+}
+
+test "ktx2 uncompressed and zlib round-trip all supported formats" {
+    let w = 16u32
+    let h = 16u32
+    let img = bcn_test_gradient(w, h)
+    let chain = build_rgba_mip_chain(img.view_of(), w, h, 0.0f32)
+    assert chain.len() == 5u64
+
+    let b1 = encode_rgba_to_ktx2(img.view_of(), w, h, .Bc1Unorm, 0.0f32, false)?
+    assert is_ktx2_bytes(b1.view_of())
+    assert !is_ktx2_bytes([1u8, 2u8, 3u8])
+    assert bcn_test_u32_le(b1.view_of(), 12u64) == 131u32
+    assert bcn_test_u32_le(b1.view_of(), 40u64) == 5u32
+    assert bcn_test_u32_le(b1.view_of(), 44u64) == 0u32
+    let off_mip0 = bcn_test_u64_le(b1.view_of(), 80u64)
+    let off_mip4 = bcn_test_u64_le(b1.view_of(), 80u64 + 4u64 * 24u64)
+    assert off_mip0 > off_mip4
+
+    let d1 = decode_ktx2(b1.view_of())?
+    assert d1.width == w && d1.height == h
+    assert d1.mips.len() == 5u64
+    assert d1.mips[0u64].width == 16u32 && d1.mips[1u64].width == 8u32
+    assert d1.mips[2u64].width == 4u32 && d1.mips[3u64].width == 2u32
+    assert d1.mips[4u64].width == 1u32
+    for i in 0u64..chain.len() {
+        let expected = encode_bcn_level(.Bc1Unorm, chain[i].width, chain[i].height, chain[i].rgba.view_of())
+        assert d1.mips[i].data.len() == expected.len()
+        assert d1.mips[i].data.len() == bcn_level_byte_size(.Bc1Unorm, chain[i].width, chain[i].height)
+        for k in 0u64..expected.len() {
+            assert d1.mips[i].data[k] == expected[k]
+        }
+    }
+
+    let b1z = encode_rgba_to_ktx2(img.view_of(), w, h, .Bc1Unorm, 0.0f32, true)?
+    assert bcn_test_u32_le(b1z.view_of(), 44u64) == 3u32
+    let d1z = decode_ktx2(b1z.view_of())?
+    assert d1z.mips.len() == 5u64
+    assert d1z.mips[0u64].data.len() == d1.mips[0u64].data.len()
+    for k in 0u64..d1.mips[0u64].data.len() {
+        assert d1z.mips[0u64].data[k] == d1.mips[0u64].data[k]
+    }
+
+    let formats: [BcnFormat; 5] = [.Bc1Unorm, .Bc1Srgb, .Bc3Unorm, .Bc3Srgb, .Bc5Unorm]
+    let vks: [u32; 5] = [131u32, 132u32, 137u32, 138u32, 141u32]
+    for fi in 0u64..5u64 {
+        let enc = encode_rgba_to_ktx2(img.view_of(), w, h, formats[fi], 0.0f32, true)?
+        assert bcn_test_u32_le(enc.view_of(), 12u64) == vks[fi]
+        let dec = decode_ktx2(enc.view_of())?
+        assert dec.format == formats[fi]
+        assert dec.width == w && dec.height == h
+        assert dec.mips.len() == 5u64
+        assert dec.mips[0u64].data.len() == bcn_level_byte_size(formats[fi], w, h)
+    }
+}
+
+test "ktx2 rejects malformed magic, truncated buffers, bad format, and zero dims" {
+    let w = 8u32
+    let h = 8u32
+    let img = bcn_test_gradient(w, h)
+    let valid = encode_rgba_to_ktx2(img.view_of(), w, h, .Bc1Srgb, 0.0f32, true)?
+
+    let bad_magic = valid.clone()
+    bad_magic[0u64] = 0u8
+    let r_magic = match (try decode_ktx2(bad_magic.view_of())) {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+    assert r_magic
+
+    let short = valid[0u64..40u64]
+    let r_short = match (try decode_ktx2(short)) {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+    assert r_short
+
+    let trunc = valid[0u64..(valid.len() - 4u64)]
+    let r_trunc = match (try decode_ktx2(trunc)) {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+    assert r_trunc
+
+    let bad_vk = valid.clone()
+    bad_vk[12u64] = 0xE7u8
+    bad_vk[13u64] = 0x03u8
+    bad_vk[14u64] = 0u8
+    bad_vk[15u64] = 0u8
+    let r_vk = match (try decode_ktx2(bad_vk.view_of())) {
+        .Err(Ktx2Error.UnsupportedVkFormat { .. }) => true
+        _ => false
+    }
+    assert r_vk
+
+    let bad_scheme = valid.clone()
+    bad_scheme[44u64] = 2u8
+    let r_scheme = match (try decode_ktx2(bad_scheme.view_of())) {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+    assert r_scheme
+
+    let r_zero = match (try encode_rgba_to_ktx2(img.view_of(), 0u32, h, .Bc1Unorm, 0.0f32, false)) {
+        .Err(Ktx2Error.MalformedKtx2 { .. }) => true
+        _ => false
+    }
+    assert r_zero
+}

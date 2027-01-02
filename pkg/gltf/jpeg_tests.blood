@@ -1,0 +1,159 @@
+namespace gota.gltf
+
+priv fn jpeg_test_psnr(a: [u8], b: [u8], pixel_count: u64) -> f32 {
+    let sum: f64 = 0.0f64
+    let count = pixel_count * 3u64
+    for i in 0u64..pixel_count {
+        let o = i * 4u64
+        for c in 0u64..3u64 {
+            let d = a[o + c].to_f64() - b[o + c].to_f64()
+            sum += d * d
+        }
+    }
+    if count == 0u64 {
+        return 99.0f32
+    }
+    let mse = sum / count.to_f64()
+    if mse <= 0.0000001f64 {
+        return 99.0f32
+    }
+    let psnr = 10.0f64 * std.f64.log10(65025.0f64 / mse)
+    psnr.to_f32()
+}
+
+priv fn jpeg_test_gradient(width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let out = Vec.with_capacity<u8>(w * h * 4u64)
+    let xd = if w > 1u64 { w - 1u64 } else { 1u64 }
+    let yd = if h > 1u64 { h - 1u64 } else { 1u64 }
+    let diag = if w + h > 2u64 { w + h - 2u64 } else { 1u64 }
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let r = 18u64 + (x * 200u64) / xd
+            let g = 24u64 + (y * 190u64) / yd
+            let b = 30u64 + ((x + y) * 180u64) / diag
+            out.push(r.to_u8())
+            out.push(g.to_u8())
+            out.push(b.to_u8())
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+priv fn jpeg_test_blocks(width: u32, height: u32) -> Vec<u8> {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let out = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let tile = ((x / 8u64) + (y / 8u64)) % 2u64
+            let r = if tile == 0u64 { 200u64 } else { 40u64 } + (x % 8u64) * 4u64
+            let g = 80u64 + ((y * 150u64) / if h > 1u64 { h - 1u64 } else { 1u64 })
+            let b = if tile == 0u64 { 70u64 } else { 190u64 }
+            out.push(r.to_u8())
+            out.push(g.to_u8())
+            out.push(b.to_u8())
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+test "jpeg encode and decode round-trip 4:2:0 and 4:4:4 at quality 85" {
+    let w = 64u32
+    let h = 48u32
+    let img = jpeg_test_gradient(w, h)
+    let enc420 = encode_rgb_jpeg(w, h, img.view_of(), 85u8, true)
+    assert enc420.len() > 4u64
+    assert enc420[0u64] == 0xFFu8 && enc420[1u64] == 0xD8u8
+    assert enc420[enc420.len() - 2u64] == 0xFFu8 && enc420[enc420.len() - 1u64] == 0xD9u8
+    let dec420 = decode_jpeg(enc420.view_of())?
+    assert dec420.width == w
+    assert dec420.height == h
+    assert dec420.rgba.len() == img.len()
+    let p420 = jpeg_test_psnr(img.view_of(), dec420.rgba.view_of(), w.to_u64() * h.to_u64())
+    assert p420 >= 32.0f32
+
+    let enc444 = encode_rgb_jpeg(w, h, img.view_of(), 85u8, false)
+    let dec444 = decode_jpeg(enc444.view_of())?
+    let p444 = jpeg_test_psnr(img.view_of(), dec444.rgba.view_of(), w.to_u64() * h.to_u64())
+    assert p444 >= 32.0f32
+    assert p444 >= p420
+}
+
+test "jpeg encode and decode round-trip odd dimensions 37x29" {
+    let w = 37u32
+    let h = 29u32
+    let img = jpeg_test_gradient(w, h)
+    let enc420 = encode_rgb_jpeg(w, h, img.view_of(), 85u8, true)
+    let dec420 = decode_jpeg(enc420.view_of())?
+    assert dec420.width == w
+    assert dec420.height == h
+    assert dec420.rgba.len() == img.len()
+    let p420 = jpeg_test_psnr(img.view_of(), dec420.rgba.view_of(), w.to_u64() * h.to_u64())
+    assert p420 >= 32.0f32
+
+    let enc444 = encode_rgb_jpeg(w, h, img.view_of(), 85u8, false)
+    let dec444 = decode_jpeg(enc444.view_of())?
+    assert dec444.width == w
+    assert dec444.height == h
+    let p444 = jpeg_test_psnr(img.view_of(), dec444.rgba.view_of(), w.to_u64() * h.to_u64())
+    assert p444 >= 32.0f32
+}
+
+test "jpeg encode and decode round-trip tile pattern and 1x1" {
+    let w = 32u32
+    let h = 32u32
+    let img = jpeg_test_blocks(w, h)
+    let enc = encode_rgb_jpeg(w, h, img.view_of(), 90u8, false)
+    let dec = decode_jpeg(enc.view_of())?
+    assert dec.width == w && dec.height == h
+    let psnr = jpeg_test_psnr(img.view_of(), dec.rgba.view_of(), w.to_u64() * h.to_u64())
+    assert psnr >= 30.0f32
+
+    let tiny: [u8; 4] = [12u8, 34u8, 56u8, 255u8]
+    let enc1 = encode_rgb_jpeg(1u32, 1u32, tiny, 85u8, true)
+    let dec1 = decode_jpeg(enc1.view_of())?
+    assert dec1.width == 1u32 && dec1.height == 1u32
+    assert dec1.rgba.len() == 4u64
+    assert dec1.rgba[3u64] == 255u8
+    assert diff_i32(dec1.rgba[0u64].to_i32(), 12i32) <= 16i32
+    assert diff_i32(dec1.rgba[1u64].to_i32(), 34i32) <= 16i32
+    assert diff_i32(dec1.rgba[2u64].to_i32(), 56i32) <= 16i32
+}
+
+priv fn diff_i32(a: i32, b: i32) -> i32 {
+    if a >= b { a - b } else { b - a }
+}
+
+test "jpeg rejects malformed streams and zero dimensions" {
+    let bad: [u8; 4] = [0u8, 1u8, 2u8, 3u8]
+    let bad_res = match (try decode_jpeg(bad)) {
+        .Err(JpegError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert bad_res
+
+    let trunc: [u8; 2] = [0xFFu8, 0xD8u8]
+    let trunc_res = match (try decode_jpeg(trunc)) {
+        .Err(JpegError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert trunc_res
+
+    let w = 8u32
+    let h = 8u32
+    let img = jpeg_test_gradient(w, h)
+    let enc = encode_rgb_jpeg(w, h, img.view_of(), 85u8, true)
+    let cut = enc[0u64..40u64]
+    let cut_res = match (try decode_jpeg(cut)) {
+        .Err(JpegError.MalformedJpeg { .. }) => true
+        _ => false
+    }
+    assert cut_res
+
+    assert encode_rgb_jpeg(0u32, 8u32, img.view_of(), 85u8, true).len() == 0u64
+    assert encode_rgb_jpeg(8u32, 0u32, img.view_of(), 85u8, true).len() == 0u64
+}
