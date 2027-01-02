@@ -851,6 +851,30 @@ export async function loadGrig(url, options = false) {
   return bytes;
 }
 
+function clampFiniteNumber(value, min, max, fallback = 0) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function readSubsurface(extras) {
+  const raw = extras.gotaSubsurface ?? extras.gota_subsurface;
+  if (raw && typeof raw === 'object') {
+    const tint = Array.isArray(raw.tint) ? raw.tint : [];
+    return {
+      strength: clampFiniteNumber(raw.strength, 0, 2, 0),
+      tint: [
+        clampFiniteNumber(tint[0], 0, 1, 1),
+        clampFiniteNumber(tint[1], 0, 1, 1),
+        clampFiniteNumber(tint[2], 0, 1, 1),
+      ],
+    };
+  }
+  return {
+    strength: clampFiniteNumber(raw, 0, 2, 0),
+    tint: [1, 1, 1],
+  };
+}
+
 export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) {
   const doubleSidedMode = typeof options === 'object' && options !== null
     ? (options.doubleSided ?? false)
@@ -946,6 +970,10 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
     const emissiveStrength = mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0;
     const emissiveFactor = mat.emissiveFactor ?? [0, 0, 0];
     const transmission = mat.extensions?.KHR_materials_transmission?.transmissionFactor ?? 0.0;
+    const clearcoatExt = mat.extensions?.KHR_materials_clearcoat;
+    const clearcoat = clampFiniteNumber(clearcoatExt?.clearcoatFactor, 0, 1, 0);
+    const clearcoatRoughness = clampFiniteNumber(clearcoatExt?.clearcoatRoughnessFactor, 0, 1, 0);
+    const subsurface = readSubsurface(extras);
     const normalTex = texAt(mat.normalTexture);
     const mrTex = texAt(pbr.metallicRoughnessTexture) ?? fallbacks.whiteLinear;
     const occTex = texAt(mat.occlusionTexture);
@@ -966,6 +994,10 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
       alphaMode: transmission > 0.001 ? 'BLEND' : (mat.alphaMode ?? 'OPAQUE'),
       alphaCutoff: mat.alphaCutoff ?? 0.5,
       transmission,
+      clearcoat,
+      clearcoat_roughness: clearcoatRoughness,
+      subsurface: subsurface.strength,
+      subsurfaceTint: subsurface.tint,
       doubleSided,
       normalScale: mat.normalTexture?.scale ?? 1.0,
       hasNormalMap: normalTex !== null,
@@ -989,6 +1021,10 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
     alphaMode: 'OPAQUE',
     alphaCutoff: 0.5,
     transmission: 0.0,
+    clearcoat: 0.0,
+    clearcoat_roughness: 0.0,
+    subsurface: 0.0,
+    subsurfaceTint: [1, 1, 1],
     doubleSided: doubleSidedMode === true,
     normalScale: 1.0,
     hasNormalMap: false,
