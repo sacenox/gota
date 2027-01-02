@@ -355,3 +355,12 @@ test "parse_glb accepts non-object material extras and falls back to zero flags"
     assert doc.materials[3u64].material_flags == 0u32
     assert doc.materials[4u64].material_flags == 5u32
 }
+
+test "parse_glb accepts legacy gota_material_flags extras and prefers gotaMaterialFlags" {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"legacy\",\"extras\":{\"gota_material_flags\":5}},{\"name\":\"both\",\"extras\":{\"gota_material_flags\":5,\"gotaMaterialFlags\":9}}]}"
+    let glb = build_test_glb(json, [])
+    let doc = parse_glb(glb.view_of())?
+    assert doc.materials.len() == 2u64
+    assert doc.materials[0u64].material_flags == 5u32
+    assert doc.materials[1u64].material_flags == 9u32
+}

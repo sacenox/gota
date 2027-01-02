@@ -161,3 +161,105 @@ test "png RGBA helpers premultiply and fix alpha edges" {
     assert gdec.rgba[0u64] == 10u8 && gdec.rgba[3u64] == 255u8
     assert gdec.rgba[12u64] == 250u8 && gdec.rgba[15u64] == 255u8
 }
+
+test "fix_alpha_edges_rgba_ex dilates across passes and fills backdrop" {
+    let img = Vec.with_capacity<u8>(7u64 * 4u64)
+    img.push(255u8)
+    img.push(0u8)
+    img.push(0u8)
+    img.push(255u8)
+    for _ in 0u64..5u64 {
+        img.push(0u8)
+        img.push(0u8)
+        img.push(0u8)
+        img.push(0u8)
+    }
+    img.push(255u8)
+    img.push(255u8)
+    img.push(255u8)
+    img.push(255u8)
+
+    let partial = img.clone()
+    fix_alpha_edges_rgba_ex(mut partial, 7u32, 1u32, 2u32, false)
+    assert partial[4u64] == 255u8 && partial[5u64] == 0u8 && partial[6u64] == 0u8
+    assert partial[8u64] == 255u8 && partial[9u64] == 0u8 && partial[10u64] == 0u8
+    assert partial[12u64] == 0u8 && partial[13u64] == 0u8 && partial[14u64] == 0u8
+    assert partial[16u64] == 255u8 && partial[17u64] == 255u8 && partial[18u64] == 255u8
+    assert partial[20u64] == 255u8 && partial[21u64] == 255u8 && partial[22u64] == 255u8
+
+    let filled = img.clone()
+    fix_alpha_edges_rgba_ex(mut filled, 7u32, 1u32, 1u32, true)
+    assert filled[4u64] == 255u8 && filled[5u64] == 0u8 && filled[6u64] == 0u8
+    assert filled[24u64] == 255u8 && filled[25u64] == 255u8 && filled[26u64] == 255u8
+    assert filled[12u64] == 255u8 && filled[13u64] == 128u8 && filled[14u64] == 128u8
+    assert filled[16u64] == 255u8 && filled[17u64] == 128u8 && filled[18u64] == 128u8
+    assert filled[20u64] == 255u8 && filled[21u64] == 255u8 && filled[22u64] == 255u8
+    assert filled[7u64] == 0u8 && filled[11u64] == 0u8 && filled[23u64] == 0u8
+}
+
+test "derive_normal_map_sobel emits flat and tilted tangent-space normals" {
+    let flat = Vec.filled<u8>(4u64 * 4u64 * 4u64, 128u8)
+    for p in 0u64..16u64 {
+        flat[p * 4u64 + 3u64] = 255u8
+    }
+    let flat_n = derive_normal_map_sobel(flat.view_of(), 4u32, 4u32, 2.0f32, false)
+    assert flat_n.len() == 64u64
+    for p in 0u64..16u64 {
+        assert flat_n[p * 4u64] == 128u8
+        assert flat_n[p * 4u64 + 1u64] == 128u8
+        assert flat_n[p * 4u64 + 2u64] == 255u8
+        assert flat_n[p * 4u64 + 3u64] == 255u8
+    }
+
+    let ramp = Vec.with_capacity<u8>(3u64 * 3u64 * 4u64)
+    for y in 0u64..3u64 {
+        for x in 0u64..3u64 {
+            let v = (40u64 + x * 80u64 + y * 20u64).to_u8()
+            ramp.push(v)
+            ramp.push(v)
+            ramp.push(v)
+            ramp.push(255u8)
+        }
+    }
+    let weak = derive_normal_map_sobel(ramp.view_of(), 3u32, 3u32, 1.0f32, false)
+    let strong = derive_normal_map_sobel(ramp.view_of(), 3u32, 3u32, 4.0f32, false)
+    let mid = (4u64 + 1u64) * 4u64
+    assert strong[mid] < 128u8
+    assert strong[mid] < weak[mid]
+    assert strong[mid + 1u64] > 128u8
+    assert strong[mid + 2u64] > 128u8
+    assert strong[mid + 3u64] == 255u8
+    assert derive_normal_map_sobel(ramp.view_of(), 0u32, 3u32, 1.0f32, false).len() == 0u64
+}
+
+test "pack_orm_map and resize_rgba_bilinear preserve channel layout" {
+    let src: [u8; 8] = [
+        255u8, 255u8, 255u8, 255u8,
+        0u8, 0u8, 0u8, 255u8,
+    ]
+    let orm = pack_orm_map(src, 2u32, 1u32, 0.2f32, 0.8f32, 0.5f32, 1.0f32)
+    assert orm.len() == 8u64
+    assert orm[0u64] == 255u8
+    assert orm[1u64] == 51u8
+    assert orm[2u64] == 128u8
+    assert orm[3u64] == 255u8
+    assert orm[4u64] == 0u8
+    assert orm[5u64] == 204u8
+    assert orm[6u64] == 128u8
+    assert orm[7u64] == 255u8
+
+    let quad: [u8; 16] = [
+        255u8, 0u8, 0u8, 255u8,
+        0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 255u8,
+    ]
+    let one = resize_rgba_bilinear(quad, 2u32, 2u32, 1u32, 1u32)
+    assert one.len() == 4u64
+    assert one[0u64] == 128u8 && one[1u64] == 128u8 && one[2u64] == 128u8 && one[3u64] == 255u8
+    let same = resize_rgba_bilinear(quad, 2u32, 2u32, 2u32, 2u32)
+    for i in 0u64..16u64 {
+        assert same[i] == quad[i]
+    }
+    assert resize_rgba_bilinear(quad, 0u32, 2u32, 1u32, 1u32).len() == 0u64
+}
