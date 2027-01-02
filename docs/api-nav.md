@@ -4,7 +4,7 @@
 
 ## Binary Format (`.gnav`)
 
-`pkg/nav/nav_bin.blood` encodes and loads compact little-endian `.gnav` navmesh binaries (`GNAV_MAGIC = 0x56414E47`, `GNAV_VERSION = 1`, `GNAV_HEADER_BYTES = 32`):
+`pkg/nav/nav_bin.blood` encodes and loads compact little-endian `.gnav` navmesh binaries (`GNAV_MAGIC = 0x56414E47`, `GNAV_VERSION = 1`, `GNAV_VERSION_V2 = 2` with per-polygon `cost_weight`, `GNAV_HEADER_BYTES = 32`):
 
 - `load_nav_bin(bytes: [u8]) -> NavMesh fails { NavError }`: validates magic, version, finite floats, polygon vertex counts (`3..=6`), vertex/neighbor indices, and spatial grid bounds before returning a ready `NavMesh`.
 - `load_nav_bin_into(bytes: [u8], mut verts: [Vec3], mut polys: [NavPoly], mut grid_offsets: [u32], mut grid_polys: [u32]) -> NavHeader fails { NavError }`: decodes `.gnav` once into caller-owned flat arrays inside `@repr(C) State` for zero-alloc WASM queries, failing with `NavError.BufferTooSmall` when any slice lacks capacity.
@@ -17,7 +17,7 @@
 | :--- | :--- |
 | `NavMesh` | Stores `verts`, `polys`, `grid` (`NavGrid`), `layer_count`, `cell_size`, `agent_radius`, and `agent_height` (`NavMesh.header()` extracts a flat `NavHeader`) |
 | `NavHeader` / `EMPTY_NAV_HEADER` | `@repr(C) @derive(Copy)` flat metadata (`vert_count`, `poly_count`, `layer_count`, `grid_cols`, `grid_rows`, `grid_origin_x`, `grid_origin_z`, `cell_size`, `agent_radius`, `agent_height`, `grid_ref_count`) for WASM `State` |
-| `NavPoly` / `EMPTY_NAV_POLY` | `@repr(C) @derive(Copy)` convex polygon with `3..=NAV_MAX_POLY_VERTS` (`6`) vertex indices, `neighbors: [i32; 6]` (`NAV_NO_NEIGHBOR = -1`), `layer_id` (stacked floor/bridge/ramp layer), `flags`, `center`, AABB bounds, `normal`, and `area` |
+| `NavPoly` / `EMPTY_NAV_POLY` | `@repr(C) @derive(Copy)` convex polygon with `3..=NAV_MAX_POLY_VERTS` (`6`) vertex indices, `neighbors: [i32; 6]` (`NAV_NO_NEIGHBOR = -1`), `layer_id` (stacked floor/bridge/ramp layer), `flags`, `center`, AABB bounds, `normal`, `area` (`NAV_AREA_DEFAULT = 0`, `NAV_AREA_TRAIL = 1`, `NAV_AREA_BRIDGE = 2`), and traversal `cost_weight` (`NAV_DEFAULT_COST = 1.0`, read via `nav_poly_cost_weight`) |
 | `NavFlowHeader` / `EMPTY_NAV_FLOW_HEADER` | `@repr(C) @derive(Copy)` flow-field header (`poly_count`, `goal_count`, `goal_positions: [Vec3; 8]`, `goal_polys: [i32; 8]`) for flat slice-backed flow fields |
 | `NavPoint` | `{ poly: i32, pos: Vec3, dist: f32 }` snapped surface point (`poly = -1` when invalid) |
 | `NavRayHit` | `{ hit: bool, t: f32, pos: Vec3, hit_normal: Vec3, end_poly: i32 }` boundary hit result |
@@ -36,7 +36,8 @@
 | `find_path_partial(nav, mut scratch, start, goal, mut out_waypoints) -> i32` | Same as `find_path`, falling back to the closest reachable polygon when `goal` sits off-mesh or behind a blocked barrier |
 | `nav_raycast(nav, start, target) -> NavRayHit` | Walks polygon portals from `start` toward `target` and stops at the first unlinked mesh boundary edge with outward `hit_normal` and parameter `t` in `[0..1]` |
 | `random_reachable_point(nav, mut scratch, origin, max_radius, seed) -> Option<NavPoint>` | Deterministically samples an area-weighted reachable polygon point within `max_radius` of `origin` using `seed` |
-| `build_flow_field(nav, goals, mut field)` | Runs reverse multi-source Dijkstra across the polygon graph from up to `8` goal points, storing distances and next-portal edges in `field` |
+| `build_flow_field(nav, goals, mut field)` / `build_flow_field_weighted(nav, goals, mut field)` | Runs reverse multi-source Dijkstra across the polygon graph from up to `8` goal points, storing distances and next-portal edges in `field` (`_weighted` scales edge costs by `nav_poly_cost_weight`) |
+| `count_nav_islands(nav) -> u32` | Counts disconnected walkable polygon islands for bake validation |
 | `sample_flow_direction(nav, field, pos) -> Vec3` | Returns a unit horizontal steering vector from `pos` toward the next portal or goal in `field` (zero vector when off-mesh or at goal) |
 | `steer_crowd_agent(nav, desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult` | Combines `desired_dir` with 3D-layered neighbor separation (filtering agents on other floors via `agent_height`), integrates velocity over `dt`, and constrains motion onto the navmesh |
 | `steer_crowd_agent_with_obstacles(nav, desired_dir, self_idx, positions, velocities, radii, obstacles: [NavObstacle], agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult` | Same crowd steering plus dynamic cylindrical obstacle avoidance (filtering obstacles by vertical `half_height` overlap) |
@@ -50,7 +51,7 @@ WASM `@export` functions require flat `@repr(C)` `State` structs with zero `Vec`
 - `find_path_slices` / `find_path_partial_slices(hdr, verts, polys, grid_offsets, grid_polys, start, goal, mut g_cost, mut f_cost, mut parent, mut state_arr, mut poly_chain, mut out_waypoints) -> i32`
 - `nav_raycast_slices(hdr, verts, polys, grid_offsets, grid_polys, start, target) -> NavRayHit`
 - `random_reachable_point_slices(hdr, verts, polys, grid_offsets, grid_polys, origin, max_radius, seed, mut visited, mut bfs_queue, mut reach_cum_area) -> Option<NavPoint>`
-- `build_flow_field_slices(hdr, verts, polys, grid_offsets, grid_polys, goals, mut dist, mut next_poly, mut heap) -> NavFlowHeader`
+- `build_flow_field_slices` / `build_flow_field_weighted_slices(hdr, verts, polys, grid_offsets, grid_polys, goals, mut dist, mut next_poly, mut heap) -> NavFlowHeader`
 - `sample_flow_direction_slices(hdr, verts, polys, grid_offsets, grid_polys, flow_hdr, next_poly, pos) -> Vec3`
 - `constrain_to_nav_slices(hdr, verts, polys, grid_offsets, grid_polys, prev_pos, next_pos) -> NavPoint`
 - `steer_crowd_agent_slices(hdr, verts, polys, grid_offsets, grid_polys, desired_dir, self_idx, positions, velocities, radii, agent_height, max_speed, sep_weight, dt) -> CrowdSteerResult`
@@ -95,3 +96,7 @@ Accepted inputs: a binary glTF `.glb`, a scene instance `.json` (same schema as 
 | `--cell-size <f32>` | `0.35` | Horizontal XZ voxel cell size in world units |
 | `--cell-height <f32>` | `0.15` | Vertical Y voxel resolution in world units |
 | `--scale <f32>` | `1.0` | Uniform input geometry scale factor |
+| `--corridor-cost <f32>` | `0.5` | Traversal cost multiplier for triangles matched by `--area-mask` / `--corridor-prefix` (`NAV_AREA_TRAIL` / `NAV_AREA_BRIDGE`) |
+| `--terrain-cost <f32>` | `1.0` | Traversal cost multiplier for standard walkable terrain triangles (`NAV_AREA_DEFAULT`) |
+| `--area-mask <list>` / `--corridor-prefix <list>` | none | Comma-separated node/mesh name prefixes tagged as preferred corridors or protected narrow bridges (repeatable; bridge spans preserve connectivity against radius erosion) |
+| `--exclude-mask <list>` / `--exclude-prefix <list>` | none | Comma-separated node/mesh name prefixes excluded from walkable rasterization (such as water or decorative props; repeatable) |

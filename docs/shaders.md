@@ -126,7 +126,9 @@ Inside `postProcessFs`, these uniforms and varyings stay in scope:
 - `float uVignette`: vignette strength from `CMD_POST_PROCESS`
 - `vec4 uPostGrade`: `rgb` color-grade tint, `w` contrast from `CMD_POST_GRADE`
 - `vec4 uPostAnalog`: `x` grain strength, `y` chromatic split px, `z` saturation, `w` frame seed
-- `sampler2D uSceneTex`, `uBloomTex`, `uDepthTex`: raw HDR scene, half-res bloom, and `DEPTH_COMPONENT24` depth textures
+- `vec4 uCustomParams[4]`: per-frame custom game uniforms from `CMD_CUSTOM_UNIFORMS` (`33`)
+- `sampler2D uSceneTex`: raw HDR scene color (available on both 3D `postComposite` and 2D `post2d`)
+- 3D `postComposite` only: `sampler2D uBloomTex`, `sampler2D uDepthTex` (`DEPTH_COMPONENT24`), `sampler2D uSsaoTex`, `mat4 uInvViewProj`, `vec3 uKeyDirView`, `vec3 uCamForward`, and `vec4 uSunScreenPos` (`xy` sun UV `[0..1]`, `z` facing visibility `[0..1]`, `w` sun direction Y). 2D `post2d` uses its own fragment head without `uDepthTex`, so 2D games never sample an unbound depth attachment.
 
 If `postProcessFs` omits an explicit `evalPostProcess` function declaration, `web/gpu.js` and `pkg/native_host` wrap the snippet body inside `vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) { ... return color; }`.
 
@@ -184,6 +186,7 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform vec4 uDynLightColInt[32]`: `rgb` dynamic light linear color, `w` intensity.
 - `uniform sampler2D uShadowMap`: near 2048px directional depth map (texture unit `4`).
 - `uniform sampler2D uShadowMapFar`: far 2048px directional depth map (texture unit `8`, bound to a white dummy texture when single-cascade).
+- `uniform mat4 uInvViewProj`, `uniform vec3 uKeyDirView`, `uniform vec3 uCamForward`, `uniform vec4 uSunScreenPos`, `uniform vec4 uCustomParams[4]`: inverse camera matrix, view-space key light direction, world camera forward vector, projected sun screen coordinates (`xy` UV, `z` facing weight, `w` sun Y), and 4 per-frame custom game `vec4` uniforms (`CMD_CUSTOM_UNIFORMS = 33`).
 
 ### GLB-Only Uniforms
 
@@ -192,6 +195,9 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 - `uniform vec4 uMatPbr`: `x` metallic, `y` roughness, `z` `transmissionFactor` from `KHR_materials_transmission` (`0.0` for non-transmissive `OPAQUE`/`MASK`/`BLEND` PBR), `w` alpha cutoff for `MASK` mode.
 - `uniform vec2 uNormalInfo`: `x` `1.0` when a normal map binds, `y` normal scale.
 - `uniform float uOcclusionStrength`: strength multiplier for `uOcclusionMap` (`1.0` default).
+- `uniform int uMaterialId`: 0-based glTF material index within the bound GLB asset (or `-1` for fallback material), usable inside `post_pbr.glsl` and `glb_custom.glsl`.
+- `uniform int uMaterialFlags`: per-material bitmask (`MAT_FLAG_MATTE = 1`, `MAT_FLAG_FOLIAGE = 2`, `MAT_FLAG_TRANSLUCENT = 4`, `MAT_FLAG_DOUBLE_SIDED = 8`) populated from glTF `extras.gota_material_flags` and material mode (`MASK` sets `MAT_FLAG_FOLIAGE`, high-roughness non-metals set `MAT_FLAG_MATTE`, `BLEND` sets `MAT_FLAG_TRANSLUCENT`, `doubleSided` sets `MAT_FLAG_DOUBLE_SIDED`). High-roughness matte and foliage materials automatically attenuate grazing IBL specular (`specAO`) to prevent plastic rim washout.
+- `uniform float uAlphaToCoverage`: `1.0` when `MASK` materials render into an MSAA target (`emit_msaa`).
 - `uniform vec3 uEnvZenith`, `uEnvHorizon`, `uEnvNadir`: linear environment colors driving the procedural 5-mip prefiltered IBL cubemap.
 - `uniform float uEnvSpecStrength`: environment specular reflection multiplier (`1.0` default, set by `CMD_ENVIRONMENT`).
 - `uniform sampler2D uBaseMap`, `uMrMap`, `uEmissiveMap`, `uNormalMap`, `uOcclusionMap` (defaults to `uMrMap` ORM red channel when `occlusionTexture` does not appear separately).
@@ -230,7 +236,7 @@ Both `world3d` and `glb*` fragment shaders expose these functions for reuse insi
 Every frame resets lighting uniforms to neutral defaults. Commands override them with order-independent precedence:
 
 1. `CMD_SKYBOX` alone converts sRGB `zenith_rgb`, `horizon_rgb`, and `nadir_rgb` to linear (`pow(c, 2.2)`), drives GLB `envRadiance` sky reflections (`uEnvZenith`, `uEnvHorizon`, `uEnvNadir`), and sets the default fog RGB to linear `horizon_rgb` so distant fog blends into the horizon. Legacy `CMD_SKYBOX` keeps the original 3-stop gradient, mist band, and procedural env cubemap appearance intact.
-2. `CMD_SKYBOX_EXT` (`39`) drives `uSkyExtA` `(horizon_power, cloud_coverage, cloud_density, cloud_speed)` and `uSkyExtB` `(cloud_scale, haze_strength, sun_glow, sky_tex_id)`: the same procedural sky model renders the visible skybox and the 5-mip GGX prefiltered IBL env cubemap (`ENV_FACE_FS` ext branch), adding layered FBM clouds lit by `uKeyDir`, horizon haze, optional equirectangular `uSkyTex` (unit `9`, UV `(atan(d.z, d.x)/(2π)+0.5, asin(clamp(d.y,-1,1))/π+0.5)`), and a configurable horizon exponent. The env cubemap re-bakes automatically whenever sky parameters or the bound sky texture version change.
+2. `CMD_SKYBOX_EXT` (`39`) drives `uSkyExtA` `(horizon_power, cloud_coverage, cloud_density, cloud_speed)` and `uSkyExtB` `(cloud_scale, haze_strength, sun_glow, sky_tex_id)`: the same procedural sky model renders the visible skybox and the 5-mip GGX prefiltered IBL env cubemap (`ENV_FACE_FS` ext branch), adding layered FBM clouds lit by `uKeyDir`, horizon haze, optional equirectangular `uSkyTex` (unit `9`, UV `(atan(d.z, d.x)/(2π)+0.5, 0.5 - asin(clamp(d.y,-1,1))/π)`, mapping top-of-image `v = 0` to zenith `+Y` and sampled via `textureLod(..., 0.0)` to avoid a `±π` derivative seam), and a configurable horizon exponent. The env cubemap re-bakes automatically whenever sky parameters or the bound sky texture version change.
 3. `CMD_ENVIRONMENT` (`25`) via `CmdWriter.emit_environment(mut cmd, mut data, key_rgb, sky_ambient_rgb, ground_ambient_rgb, fog_rgb, env_spec_strength)` sets directional `uKeyColor`, hemisphere `uSkyAmbientColor` / `uGroundAmbientColor` (and bounce/rim tint), sRGB-to-linear `uFogColorDensity.rgb`, and `uEnvSpecStrength`. When `CMD_SKYBOX` does not run in the same frame, `CMD_ENVIRONMENT` also derives `uEnvZenith`/`uEnvHorizon`/`uEnvNadir` from `sky_ambient_rgb` and `ground_ambient_rgb`.
 4. Both `CMD_SKYBOX` and `CMD_ENVIRONMENT`: `CMD_SKYBOX` supplies the directional sky reflection dome (`zenith`/`horizon`/`nadir`), while `CMD_ENVIRONMENT` controls key light RGB, hemisphere ambient RGB, fog RGB, and reflection intensity (`env_spec_strength`).
 

@@ -18,6 +18,7 @@
 - `cam.step(eye_pos: Vec3, vel: Vec3, grounded: bool, cfg, dt: f32)`: decays recoil/dip, updates strafe roll and walk bob.
 - `cam.basis() -> (fwd: Vec3, right: Vec3, up: Vec3)`: orthonormal world basis including roll tilt.
 - `cam.pose(aspect: f32, near: f32, far: f32) -> CameraOutput`: computes main 3D world view/projection.
+- `cam.pose_with_offset(local_offset: Vec3, yaw_offset: f32, pitch_offset: f32, roll_offset: f32, aspect: f32, near: f32, far: f32) -> CameraOutput`: `NaN`-safe offset pose for lean, peek, recoil shake, or camera-relative cutaway views without mutating `FpsCamera` state.
 
 ### World-Lit Viewmodel Recipe (`v0.7.0`, Recommended)
 

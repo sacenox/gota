@@ -25,8 +25,9 @@
 | Type / Method | Role / Behavior |
 | :--- | :--- |
 | `GlbWriter.new() -> GlbWriter` | Creates an empty glTF 2.0 writer with 4-byte aligned binary buffer packing |
-| `MaterialSpec` | PBR material fields with defaults: `name`, `base_color_factor` (`[1,1,1,1]`), `metallic_factor` (`0.0`), `roughness_factor` (`0.8`), `emissive_factor` (`[0,0,0]`), `emissive_strength` (`1.0`, writes `KHR_materials_emissive_strength` when `!= 1.0`), `alpha_mode` (`.Opaque`, `.Mask`, `.Blend`), `alpha_cutoff` (`0.5`), `double_sided` (`false`), and `base_color_texture` (`-1` default) |
-| `PrimitiveData.new(material: i32) -> PrimitiveData` | Mesh primitive container holding `positions` (`3*N`), optional `normals` (`3*N`), `uvs` (`2*N`), `colors` (`COLOR_0` with `color_components: 3` or `4`), `joints` (`4*N` `u16`), `weights` (`4*N` `f32`), and `indices_u16` or `indices_u32` |
+| `MaterialSpec` | PBR material fields with defaults: `name`, `base_color_factor` (`[1,1,1,1]`), `metallic_factor` (`0.0`), `roughness_factor` (`0.8`), `emissive_factor` (`[0,0,0]`), `emissive_strength` (`1.0`, writes `KHR_materials_emissive_strength` when `!= 1.0`), `alpha_mode` (`.Opaque`, `.Mask`, `.Blend`), `alpha_cutoff` (`0.5`), `double_sided` (`false`), `base_color_texture` (`-1`), `normal_texture` (`-1`), `normal_scale` (`1.0`), `metallic_roughness_texture` (`-1`), `occlusion_texture` (`-1`), `occlusion_strength` (`1.0`), `emissive_texture` (`-1`), and `material_flags` (`0`, written to `extras.gota_material_flags`) |
+| `SamplerSpec` | Texture sampler wrap (`WRAP_REPEAT`, `WRAP_CLAMP_TO_EDGE`, `WRAP_MIRRORED_REPEAT`) and filter (`FILTER_NEAREST`, `FILTER_LINEAR`, `FILTER_*_MIPMAP_*`) settings registered via `add_sampler(spec)` and attached with `add_png_texture_with_sampler` or `add_image_texture_with_sampler` |
+| `PrimitiveData.new(material: i32) -> PrimitiveData` | Mesh primitive container holding `positions` (`3*N`), optional `normals` (`3*N`), `tangents` (`4*N` `VEC4`, or generate via `compute_tangents(positions, normals, uvs, indices)`), `uvs` (`2*N`), `colors` (`COLOR_0` with `color_components: 3` or `4`), `joints` (`4*N` `u16`), `weights` (`4*N` `f32`), and `indices_u16` or `indices_u32` |
 | `NodeSpec` | Scene node descriptor: `name`, `mesh` (`-1`), `skin` (`-1`), `parent` (`-1`), `translation`, `rotation` (XYZW quaternion), and `scale` |
 | `w.add_png_texture(png_bytes: [u8]) -> u32 fails { GltfError }` | Embeds PNG bytes (`image/png`) into the GLB binary chunk and creates image + texture entries (`add_image_texture(mime_type, bytes)` accepts any MIME type) |
 | `w.add_material(spec: MaterialSpec) -> u32 fails { GltfError }` | Validates texture index and finite parameters, then appends a PBR material |
@@ -35,6 +36,14 @@
 | `w.add_skin(name, joints: [u32], inverse_bind_matrices: [f32]) -> u32 fails { GltfError }` | Validates parent-before-child topological joint order and optional `16 * joints.len` inverse bind matrices |
 | `w.add_animation(name: str) -> u32` / `w.add_anim_channel(anim_idx, target_node, path: AnimPath, times, values, interpolation: AnimInterpolation)` | Writes TRS animation clips (`AnimPath.Translation` / `.Rotation` / `.Scale`, `AnimInterpolation.Linear` / `.Step`) with keyframe min/max time bounds |
 | `w.finish_glb() -> Vec<u8>` | Emits a spec-compliant 12-byte GLB header + padded JSON and BIN chunks that round-trip cleanly through `gota.gltf.parse_glb`, `gota.rig`, `web/glb.js`, and `Renderer3D` |
+
+## Pure `caps: []` PNG Codec (`pkg/gltf/png.blood`)
+
+`gota.gltf` exports a zero-capability PNG encoder/decoder for procedural Blood texture generators and runtime decoders:
+
+- `encode_rgba_png(width, height, rgba_top_down) -> Vec<u8>` / `encode_rgba_png_flipped(width, height, rgba_bottom_up) -> Vec<u8>` / `encode_gray_png(width, height, gray_top_down) -> Vec<u8>`
+- `decode_rgba_png(bytes: [u8]) -> DecodedPng fails { PngError }` (`DecodedPng { width, height, pixels: Vec<u8> }`)
+- `premultiply_rgba(mut rgba)`, `fix_alpha_edges_rgba(mut rgba, width, height)`, `flip_rows_y(width, height, bpp, src)`, `crc32_bytes(data)`
 
 ## `.gcol` Binary Collision Format (`pkg/physics`)
 
@@ -106,9 +115,11 @@ Extracts a GLB skin (`--skin 0` default) and all embedded animation clips with a
 blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG [--fps 30] [--key-tol 0.001]
 ```
 
+Pass `--fps <10..240>` (`RIG_DEFAULT_FPS = 30`, clamped to `[RIG_MIN_BAKE_FPS, RIG_MAX_BAKE_FPS]`) to set clip baking rate and `--key-tol <f32>` to decimate redundant intermediate keyframes without altering endpoints.
+
 Generated Blood modules export `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT` (total `TrsKey` slots across all clips), per-clip index and duration constants (`<NAME>_CLIP_<CLIP>`, `<NAME>_CLIP_<CLIP>_DURATION`, `<NAME>_CLIP_DURATIONS`), and embedded `RIG_GRIG: [u8; N]` (or `<NAME>: [u8; N]` with `--const`) bytes loadable with `gota.rig.load_rig_bin` or zero-alloc `gota.rig.load_rig_bin_into`.
 
-Both `Skeleton.read_glb` and `glb_tools rig` require `skins[0].joints` to list parent joints before child joints in topological order.
+Both `Skeleton.read_glb` and `glb_tools rig` support up to `MAX_SKIN_JOINTS = 32` (`MAX_FK_JOINTS = 32`) joints and require `skins[0].joints` to list parent joints before child joints in topological order.
 
 ### `nav` (`.gnav` + `.blood`)
 
@@ -131,3 +142,6 @@ See [docs/api-nav.md](api-nav.md) for all voxelizer flags (`--radius`, `--height
 | `load_rig_bin(bytes) -> LoadedRig fails { RigError }` / `encode_rig_bin(skel, clips, clip_names)` | Decodes or encodes `.grig` binaries into `LoadedRig { skeleton, clips, clip_names }` with `LoadedRig.clip_count()` and `LoadedRig.find_clip(name)` |
 | `load_rig_bin_into(bytes, mut skel, mut clips, mut keys) -> i32 fails { RigError }` | Decodes `.grig` once directly into flat `@repr(C)` `Skeleton`, `[RigClipMeta]`, and `[TrsKey]` arrays inside WASM `State` (`load_rig_bin_into_with_morphs` also fills `[f32]` morph weights) |
 | `Skeleton.eval_flat_clip` / `eval_flat_clip_loop` / `blend_flat_clips` / `blend_flat_clips_loop` | Zero-alloc evaluators reading `RigClipMeta` slices directly from flat `[TrsKey]` buffers stored in `@repr(C) State` |
+| `RigPose.to_mat4s_32` / `write_skin_matrices` / `write_skin_matrices_f32` | Packs 1..32 joint skin matrices (`MAX_SKIN_JOINTS = 32`) into `[Mat4]` or flat `[f32]` slices |
+| `Skeleton.read_clip_opts` / `read_clip_auto_opts` / `read_clip_by_index_opts` / `decimate_clip` / `decimate_clip_wrap` | Configurable bake FPS (`auto_key_count_at_fps`, `clamp_bake_fps`) and tolerance-based keyframe decimation |
+| `PoseCacheHeader` / `pose_cache_header` / `pose_cache_begin` / `pose_cache_store` / `pose_cache_get` / `pose_cache_get_slice` / `pose_cache_read_matrices` | Per-frame reusable pose cache (`POSE_CACHE_STRIDE = 512`, `POSE_CACHE_LEGACY_STRIDE = 256`) stored in flat `@repr(C)` arrays so shadow and main passes evaluate each actor pose once per frame |

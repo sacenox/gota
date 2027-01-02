@@ -97,38 +97,18 @@ blood build my_game_native.main --target windows-x64 --emit ir -o build/win-ir
 
 ## Dual-Target `State.new()` and `State.init()` Convention
 
-On WebAssembly, `web/shell.js` allocates zeroed linear memory via `blood_alloc` and invokes `${ffiPrefix}_init(mut s)`. On native desktop targets, a launcher constructs `State` on the stack before calling `init`.
-
-Provide both methods on your game `State` struct inside `game/`:
+On WebAssembly, `web/shell.js` allocates zeroed linear memory via `blood_alloc` and invokes `${ffiPrefix}_init(mut s)`. On native desktop targets, small `State` structs live on the stack via `State.new()`, while multi-MB `State` structs allocate zeroed heap memory safely via `StateBox<T>` (`pkg/native_host/state_box.blood`) to avoid Windows 1 MB / Linux 8 MB stack overflows:
 
 ```blood
-@repr(C)
-pub struct State {
-    pub elapsed: f32
-    pub uploaded: u32
-}
-
-pub fn State.new() -> State {
-    let s = State {
-        elapsed: 0.0
-        uploaded: 0
-    }
-    s.init()
-    s
-}
-
-pub fn State.init(mut s: State) {
-    s.elapsed = 0.0
-    s.uploaded = 0
-}
-
-@export("game_init")
-pub fn game_init(mut s: State) {
-    s.init()
-}
+let state = gota.native_host.StateBox.alloc_zeroed<my_game.State>()
+defer state.free()
+state.init(|mut s| { s.init() })
+let written = state.with_mut(|mut s| {
+    my_game.game_step(mut s, dt, w, h, mut cmd, mut data, mut idx)
+})
 ```
 
-Browser builds call `game_init`, native binaries call `State.new()`, and both targets share identical starting state with zero duplicated field lists.
+`alloc_zeroed_state<T>()` and `free_state(move box)` wrap the same methods. Browser builds call `game_init`, native binaries call `State.new()` or `StateBox.alloc_zeroed<State>()`, and both targets share identical starting state with zero duplicated field lists.
 
 ## Renderers (`Renderer2D` and `Renderer3D`) and WGL OpenGL 3.3 Core
 
@@ -194,14 +174,16 @@ Both `validate_shader_hooks_3d` (which compiles world, static/instanced/skinned/
 Run `gota.audio_out.run_audio_worker(cfg, rx)` on a background `std.tasks` task and send `AudioCmd.LoadClip` messages over a channel sink. On Linux, `.Auto` selects PulseAudio/PipeWire then ALSA; on Windows, `.Auto` selects shared-mode event-driven WASAPI via `ole32.dll` (`IAudioClient` + `IAudioRenderClient`); both fall back cleanly to `.Null`.
 
 - `decode_wav(bytes, target_sample_rate)` decodes PCM8, PCM16, IEEE float32, and IMA-ADPCM (`0x0011`, mono and stereo, ~4:1 smaller than PCM16) and resamples cleanly to `target_sample_rate`.
-- For offline WAV synthesis and compression, use pure `caps: []` `gota.audio.{encode_wav_pcm16, encode_wav_ima_adpcm, encode_wav_ima_adpcm_mono}` (no `gota.audio_out` or `.Scheduler` needed); generated IMA-ADPCM WAVs decode identically in `web/audio.js` and `gota.audio_out.decode_wav`.
+- `Mixer` implements per-voice 1-pole lowpass filtering (`cutoff_hz` from 5-float audio events/loops, `Mixer.set_loop_cutoff`, `Mixer.loop_cutoff`), click-free priority voice stealing with short crossfades, and dirty-checked loop updates.
+- For offline WAV synthesis and compression, use pure `caps: []` `gota.audio.{encode_wav_pcm16, encode_wav_ima_adpcm, encode_wav_ima_adpcm_mono}` (with `align_ima_adpcm_loop_frames` / `align_ima_adpcm_loop_sample_rate` for click-free 505-frame block-aligned loops); generated IMA-ADPCM WAVs decode identically in `web/audio.js` and `gota.audio_out.decode_wav`.
 - `load_audio_file(path)` decodes `.wav` files directly at their native sample rate (the `Mixer` resamples to the active device rate at playback) and falls back automatically to a sibling `.wav` when handed a `.mp3` path.
 
 ## Recommended Launcher Pattern & Utilities (`host_util.blood`)
 
 Use `pkg/native_host/host_util.blood` as the primary launcher pattern (see `examples/native_2d/main.blood` and `scripts/new-project.sh`) to eliminate linear `Channel` scope errors and multi-arm `catch` matrices:
 
-- `parse_host_cli(args)` wraps `HostCli.parse(args)` (`--display`, `--windowed`, `--borderless`, `--fullscreen`, `--mode`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join`, `+connect_lobby`, `--port`, `--name`, `--help`) into a single `HostUtilError`, automatically disabling vsync when `--frames` runs without an explicit vsync flag.
+- `parse_host_cli(args)` wraps `HostCli.parse(args)` (`--display`, `--windowed`, `--borderless`, `--fullscreen`, `--mode`, `--audio`, `--width`, `--height`, `--frames`, `--dump-png`, `--dump-every`, `--frames-dir`, `--stats-json`, `--assets`, `--vsync`, `--no-vsync`, `--host`, `--join`, `+connect_lobby`, `--port`, `--name`, `--help`) into a single `HostUtilError`, automatically disabling vsync when `--frames` runs without an explicit vsync flag. Pair `--dump-every K`, `--frames-dir DIR`, and `--stats-json PATH` with `should_dump_frame(cli, frame_idx)` and `format_frame_stats_json(frame_idx, elapsed_ms, fps, w, h)` for deterministic native sequence capture and JSON frame telemetry.
+- `validate_buffer_caps(host_cmd, host_data, host_idx, game_cmd, game_data, game_idx)` and `validate_host_buffer_caps(host: HostBufferCaps, game: HostBufferCaps)` verify at boot that native backing vectors meet or exceed `game_cmd_capacity()`, `game_data_capacity()`, and `game_idx_capacity()`. Call `validate_shader_hooks_3d` / `validate_shader_hooks_2d` alongside buffer validation on boot to surface GLSL hook errors immediately.
 - `parse_host_cli_ext(args) -> HostCliExt` (and `HostCli.parse_ext(args)`) parses the same standard host flags while collecting unknown game-specific flags (and anything after `--`) into `ext.extra_args`. Read custom options with `extra_flag_value(ext.extra_args.view_of(), "--shot") -> Option<str>` (supports `--flag VALUE` and `--flag=VALUE`) and `has_extra_flag(ext.extra_args.view_of(), "--debug") -> bool`.
 - `preload_wav_cues(base_dir, rel_paths) -> Vec<PreloadedClip>` decodes 1-indexed audio cues BEFORE opening the linear `Channel`, and non-failing `send_preloaded_cues(tx, move clips)` posts them inside `Channel.with_receiver` without requiring `?` inside the linear channel closure.
 - `format_window_error`, `format_gl_error`, `format_audio_error`, and `format_host_error` format every native error variant into a single concise string so `run_app` collapses errors into `HostUtilError` and `main()` needs only two `catch` arms.

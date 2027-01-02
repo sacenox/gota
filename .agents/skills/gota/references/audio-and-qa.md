@@ -6,8 +6,8 @@ Keep audio scheduling in pure `caps: []` Blood (`gota.audio`), synthesize and co
 
 Cue IDs start at 1 (`0` means silence). Embed `@repr(C)` `SoundQueue` and `LoopBank` directly in `State`:
 
-- `SoundQueue` (`MAX_SOUND_EVENTS = 32`, `MAX_SOUND_CUES = 64`): configure per-cue cooldown and jitter with `configure(cue_id, min_interval, pitch_jitter, gain_jitter)`, advance timers with `advance(dt)`, queue cues via `push`, `push_world`, or `push_3d(cue_id, source_pos, listener_pos, listener_right, listener_fwd, ref_dist, max_dist, vol_scale, pitch_scale)` (backed by `NaN`-safe `spatialize_3d`), combine queues via `merge_into`, and mute via `toggle_mute` / `set_muted`.
-- `LoopBank` (`MAX_LOOP_VOICES = 8`): drive continuous engine hums, wind, or music beds via `set_slot`, `set_cue`, `stop_cue`, and `set_muted`.
+- `SoundQueue` (`MAX_SOUND_EVENTS = 32`, `MAX_SOUND_CUES = 64`): configure per-cue cooldown and jitter with `configure(cue_id, min_interval, pitch_jitter, gain_jitter)`, advance timers with `advance(dt)`, queue cues via `push`, `push_world`, or `push_3d` (with distance lowpass filtering via `air_absorption_cutoff` and `spatialize_3d_filtered`), combine queues via `merge_into`, and mute via `toggle_mute` / `set_muted`.
+- `LoopBank` (`MAX_LOOP_VOICES = 8`): drive continuous engine hums, wind, or music beds via `set_slot`, `set_cue`, `stop_cue`, `set_muted`, and dirty-checking (`revision`, `is_dirty`). Both `SoundQueue` and `LoopBank` emit 5-float records carrying per-voice lowpass `cutoff_hz`.
 - Command emission: emit `w.emit_audio_mute(mut cmd, muted)`, `w.emit_sound_queue(mut cmd, mut data, mut q)`, and `w.emit_loop_bank(mut cmd, mut data, bank)`. `[M]` mute works immediately across both browser Web Audio and native backends with zero JS glue.
 - Browser loading: pass 1-indexed `audioCues: [null, 'audio/click.wav', ...]` to `bootGame`. `web/audio.js` pre-decodes cues upfront via `OfflineAudioContext` (with a built-in mono/stereo IMA-ADPCM `0x0011` decoder) and unlocks `AudioContext` on the first real DOM `keydown` or `pointerdown`. Synthetic `window.__gota.key()` or `scancode()` calls do not satisfy browser autoplay policy.
 - Native loading: decode cues before entering `Channel.with_receiver` via `gota.native_host.preload_wav_cues(base_dir, rel_paths)?`, then start `gota.audio_out.run_audio_worker(cfg, rx)` on `std.tasks.PoolTasks` and dispatch them via non-failing `gota.native_host.send_preloaded_cues(tx, move clips)`. `.Auto` picks PipeWire/PulseAudio then ALSA on Linux, WASAPI on Windows, and `.Null` headless.
@@ -37,16 +37,17 @@ let mono_bytes = gota.audio.encode_wav_ima_adpcm_mono(48000u32, mono_samples.vie
 std.sys.Fs.write("web/audio/ambience.wav", wav_bytes)?
 ```
 
-IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16. `web/audio.js` decodes mono and stereo IMA-ADPCM directly in JavaScript across Chromium, Firefox, and Safari, and `gota.audio_out.decode_wav` decodes the same format natively on Linux and Windows 11. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
+IMA-ADPCM (`0x0011`) shrinks files roughly 4:1 versus PCM16. For click-free looping beds, align frame counts to `IMA_ADPCM_BLOCK_FRAMES` (`505`) via `align_ima_adpcm_loop_frames`, `align_ima_adpcm_loop_sample_rate`, and `validate_ima_adpcm_loop_frames` to prevent zero-pad wrap clicks. `web/audio.js` decodes mono and stereo IMA-ADPCM directly in JavaScript across Chromium, Firefox, and Safari, and `gota.audio_out.decode_wav` decodes the same format natively on Linux and Windows 11. `gota.audio_out.load_audio_file(path)` decodes `.wav` directly and falls back automatically from a `.mp3` path to a sibling `.wav`.
 
 ### Mandatory `gota.sfx_qa` Check
 
-Run `gota.sfx_qa` directly against shipped PCM16, PCM24, IEEE float32, or IMA-ADPCM (`0x0011`) WAVs (pass `--loop` for looping beds):
+Run `gota.sfx_qa` directly against shipped PCM16, PCM24, IEEE float32, or IMA-ADPCM (`0x0011`) WAVs (pass `--loop` for looping beds, `--dir <wav_dir>` to scan a directory, or `--cues <manifest.json>` to verify a shared cue manifest):
 
 ```bash
 blood run gota.sfx_qa.main -- synth-click web/audio/click.wav --rate 44100
 blood run gota.sfx_qa.main -- check web/audio/sfx_*.wav
 blood run gota.sfx_qa.main -- check --loop web/audio/loop_*.wav
+blood run gota.sfx_qa.main -- check --cues web/audio/cues.json
 ```
 
 `check` enforces strict pass criteria per file:
@@ -96,11 +97,11 @@ Never declare a rendering or gameplay task done without inspecting real rendered
 
 ```bash
 ./scripts/shots.sh examples/sandbox/web/ build/shot.png
-./scripts/shots.sh --dir /path/to/my_game/web --port 4195 --query "shot=0" build/shot.png
+./scripts/shots.sh --dir /path/to/my_game/web --port 4195 --frames 10 --readback --query "shot=0" build/shot.png
 WIDTH=1920 HEIGHT=1080 ./scripts/shots.sh web/ build/shot-1080p.png
 ```
 
-`shots.sh` serves the workspace (appending optional `--query <qs>` with any leading `?` stripped), waits for `window.__gota.ready`, saves a PNG, and prints `problem`, `webgl_error`, console errors, and `live_fps`. Pass `--readback` to capture `window.__gota.readPixelsPng()` (canonical WebGL2 `readPixels` sRGB PNG) instead of a Chromium compositor screenshot; that path matches native `dump_framebuffer_png` color transfer for parity QA. Open every output PNG directly at high resolution and inspect it for:
+`shots.sh` serves the workspace (appending optional `--frames N` and `--query <qs>` with any leading `?` stripped), waits for `window.__gota.ready`, saves a PNG, and prints `problem`, `webgl_error`, console errors, `qa:` telemetry (`window.__gota.qa`), and `live_fps`. Pass `--readback` to capture `window.__gota.readPixelsPng()` (canonical WebGL2 `readPixels` sRGB PNG) instead of a Chromium compositor screenshot; that path matches native `dump_framebuffer_png` color transfer for parity QA. Open every output PNG directly at high resolution and inspect it for:
 
 - Zero WebGL errors (`webgl_error: 0`) and zero console errors.
 - Clean alpha cutouts (no dark/green halos around sprites, foliage, or UI).
@@ -113,6 +114,7 @@ Verify native Linux and Windows renderers identically without a desktop display:
 
 ```bash
 ./build/my_game_native --display headless --audio null --width 1280 --height 720 --frames 10 --dump-png build/native-shot.png
+./build/my_game_native --display headless --audio null --frames 30 --dump-every 10 --frames-dir build/seq --stats-json build/stats.json
 ```
 
 Open `build/native-shot.png` at high resolution and compare against the browser capture for visual parity.

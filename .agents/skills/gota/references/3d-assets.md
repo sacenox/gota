@@ -4,7 +4,7 @@ Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, i
 
 ## Pure-Blood GLB 2.0 Authoring (`gota.gltf.GlbWriter`, `caps: []`)
 
-Never hand-roll glTF JSON or binary GLB chunk serialization in Blood. Use `gota.gltf.GlbWriter` (`pkg/gltf/writer.blood`, `caps: []`), which writes spec-compliant `.glb` files supporting `COLOR_0` vertex colors (`color_components: 3` or `4`), PBR metallic/roughness, `emissive_factor` + `emissive_strength` (`KHR_materials_emissive_strength`), `AlphaMode.Opaque` / `.Mask` / `.Blend`, `double_sided`, embedded PNG textures (`add_png_texture`), hierarchical nodes, skeletal skins (`add_skin`, validating parent-before-child topological joint order), and TRS animation clips (`add_animation` + `add_anim_channel` with `AnimPath.Translation` / `.Rotation` / `.Scale` and `AnimInterpolation.Linear` / `.Step`):
+Never hand-roll glTF JSON, binary GLB chunk serialization, or PNG codecs in Blood. Use `gota.gltf.GlbWriter` (`pkg/gltf/writer.blood`, `caps: []`), which writes spec-compliant `.glb` files supporting `COLOR_0` vertex colors (linear space; `color_components: 3` or `4`), `TANGENT` (`compute_tangents`), full PBR texture slots (`base_color_texture`, `normal_texture`/`normal_scale`, `metallic_roughness_texture`, `occlusion_texture`/`occlusion_strength`, `emissive_texture`), `material_flags` (`extras.gota_material_flags`), `emissive_factor` + `emissive_strength` (`KHR_materials_emissive_strength`), `AlphaMode.Opaque` / `.Mask` / `.Blend`, `double_sided`, `SamplerSpec` (`WRAP_*`/`FILTER_*`, `add_sampler`, `add_png_texture_with_sampler`), embedded PNG textures (`add_png_texture` paired with pure `caps: []` `gota.gltf.encode_rgba_png` / `decode_rgba_png`), hierarchical nodes, skeletal skins (`add_skin`, validating parent-before-child topological joint order), and TRS animation clips (`add_animation` + `add_anim_channel` with `AnimPath.Translation` / `.Rotation` / `.Scale` and `AnimInterpolation.Linear` / `.Step`):
 
 ```blood
 let w = gota.gltf.GlbWriter.new()
@@ -43,10 +43,10 @@ The generated `.blood` file contains zero comments (`caps: []`) and exports `COL
 Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` using web-root-relative paths (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
 
 ```bash
-blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] assets.json web/assets/manifest.json game/assets_gen.blood
+blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
-`gen-manifest` resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order. It also scans the web root `shaders/` directory (or `--shaders-dir` / `"shaders_dir"` in `assets.json`) for the 6 shader hook filenames and records found hooks under `"shaders"` in `manifest.json` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` loads only active shaders with zero `404` requests.
+`gen-manifest` honors explicit `"id"` (`0..127`) entries, rejects duplicate IDs or duplicate generated constants, resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order. It also scans the web root `shaders/` directory (or `--shaders-dir` / `"shaders_dir"` in `assets.json`) for the 6 shader hook filenames and records found hooks under `"shaders"` in `manifest.json` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` loads only active shaders with zero `404` requests.
 
 ### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
 
@@ -69,15 +69,15 @@ blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 -
 Bake a GLB skin (`--skin 0`) and all embedded clips (auto-computed glTF durations) into a `.grig` binary (`GRIG_MAGIC`) and/or a zero-comment `caps: []` `.blood` module exporting `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT`, clip index/duration constants, and embedded `RIG_GRIG` / `<NAME>` bytes:
 
 ```bash
-blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
+blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG --fps 30 --key-tol 0.001
 ```
 
 ### 6. NavMesh Baking (`nav` -> `.gnav` + `.blood`)
 
-Voxelize a `.glb`, scene `.json`, or `.gcol` file into a multi-level convex-polygon `.gnav` binary and/or `caps: []` `.blood` module (`NAV_POLY_COUNT`, `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`, `NAV_BIN_BYTES`, `load_nav()`):
+Voxelize a `.glb`, scene `.json`, or `.gcol` file into a multi-level convex-polygon `.gnav` v1/v2 binary and/or `caps: []` `.blood` module (`NAV_POLY_COUNT`, `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`, `NAV_BIN_BYTES`, `load_nav()`). Pass `--area-mask trail_,bridge_`, `--exclude-mask water_,creek_`, `--corridor-cost 0.5`, and `--terrain-cost 1.0` to tag preferred trails, preserve narrow bridges across radius erosion, and exclude unwalkable geometry:
 
 ```bash
-blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game --radius 0.45 --height 2.0 --max-slope 45.0 --step-height 0.45
+blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game --radius 0.45 --height 2.0 --max-slope 45.0 --step-height 0.45 --area-mask trail_,bridge_ --exclude-mask water_
 ```
 
 ## glTF 2.0 Material & Rendering Rules
@@ -87,23 +87,23 @@ Both `web/gpu.js` and `pkg/native_host` (`Renderer3D`) enforce identical glTF 2.
 | glTF Material Mode / Ext | Engine Behavior |
 | :--- | :--- |
 | `alphaMode: "OPAQUE"` | Standard Cook-Torrance GGX PBR, depth writes enabled, fast unmasked 2048px directional shadow pass |
-| `alphaMode: "MASK"` | Discards fragments where `texAlpha * baseAlpha < alphaCutoff` in both PBR and shadow cutout passes (`shadowMask*`) |
+| `alphaMode: "MASK"` | Screen-space derivative sharpening (`fwidth(alpha)`), `SAMPLE_ALPHA_TO_COVERAGE` on MSAA targets (`emit_msaa`), coverage-preserving alpha mip rescale on upload, and shadow cutout discard (`shadowMask*`) |
 | `alphaMode: "BLEND"` | Alpha-blended (`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, `depthMask(false)`) full Cook-Torrance GGX PBR with zero forced glass rim |
 | `KHR_materials_transmission` | `transmissionFactor > 0.0` activates transmissive Fresnel glass highlights scaled by `transmissionFactor` |
 | `KHR_materials_emissive_strength` | Multiplies linear `emissiveFactor` for 5-mip Jimenez HDR bloom pickup; pair with `emit_tonemap(TONEMAP_AGX)` to preserve saturated amber/orange rib separation |
 | `TANGENT` + `normalTexture` | Uses exported MikkTSpace `VEC4` `TANGENT` attributes (transformed by skinning matrices on skinned meshes) and falls back to `dFdx`/`dFdy` cotangent frames when omitted; samples all GLB textures with up to 8x anisotropic filtering |
-| `occlusionTexture` / ORM R-channel | Drives both diffuse ambient AO and Lagarde/de Rousiers specular AO (`specAO`) on prefiltered IBL cubemap reflections |
+| `occlusionTexture` / ORM R-channel | Drives both diffuse ambient AO and Lagarde/de Rousiers specular AO (`specAO`) on prefiltered IBL cubemap reflections; high-roughness matte and `MASK` foliage materials (`uMaterialId`, `uMaterialFlags`) attenuate grazing IBL specular automatically |
 | `doubleSided` | Controlled per asset in `manifest.json` or overridden via `bootGame({ assetOptions })` and `Renderer3D.load_manifest_dir_with(..., default_ds)` (`.Off`, `.Gltf`, `.Always`) |
 
-Export MikkTSpace `TANGENT` attributes whenever a model carries a `normalTexture`, and inspect parsed primitives directly with `gota.gltf.parse_glb` (`Primitive.has_tangents`, `Primitive.morph_targets`).
+Author `COLOR_0` vertex colors in linear space (both backends multiply `COLOR_0` directly into linear albedo). Export MikkTSpace `TANGENT` attributes whenever a model carries a `normalTexture`, and inspect parsed primitives directly with `gota.gltf.parse_glb` (`Primitive.has_tangents`, `Primitive.morph_targets`).
 
 ## Skeletal Rigging (`gota.rig`) & Instanced GPU Skinning (`CMD_DRAW_SKINNED_INSTANCED`)
 
-- Hard skinning ceiling: `MAX_SKIN_JOINTS = 16` (`MAX_FK_JOINTS = 16`) bones per pose and `MAX_MORPH_TARGETS = 4` per primitive.
+- Hard skinning ceiling: `MAX_SKIN_JOINTS = 32` (`MAX_FK_JOINTS = 32`) bones per pose and `MAX_MORPH_TARGETS = 4` per primitive.
 - Topological joint ordering: `Skeleton.read_glb` and `glb_tools rig` require `skins[0].joints` to list parent joints before child joints in topological order.
-- Auto-duration clips, looping, and `.grig`: inspect clips with `gota.rig.list_clips(glb_bytes)`, load clips directly via `Skeleton.read_clip_auto(glb_bytes, name)` or `read_clip_by_index`, evaluate cyclic loops with `SampleWrap.Loop`, and decode baked `.grig` binaries via `gota.rig.load_rig_bin(bytes)` (native `Vec`) or flat `@repr(C)` `load_rig_bin_into(bytes, mut skel, mut clips, mut keys)` once in `State.init()`.
-- Zero-alloc WASM skinning: store `Skeleton` (`EMPTY_SKELETON`), `[RigClipMeta; N]`, and `[TrsKey; K]` (sized with literals >= `<NAME>_CLIP_COUNT` and `<NAME>_KEY_COUNT`) in `@repr(C) State`, then evaluate per frame via `eval_flat_clip_loop` / `blend_flat_clips_loop` into `[Affine; 16]` -> `[Mat4; 16]`.
-- Instanced crowd skinning (`CMD_DRAW_SKINNED_INSTANCED`): pack up to `N` shared animated poses into a flat `[f32]` buffer (`N * 256` floats) via `gota.render.write_skinned_pose(mut bone_palettes, pose_slot, bones, bone_count)`, fill `[SkinnedInstance]` records (`em_boost = 0.0` preserves baked GLB `emissiveFactor`/`emissiveTexture`/`KHR_materials_emissive_strength`; `em_boost > 0.0` adds `albedo * em_boost`), and call `w.emit_draw_skinned_instanced_asset(...)`. Both WebGL2 and native `Renderer3D` sample `uBoneTex` on unit `7` across PBR and shadow (`OPAQUE` + `MASK`) passes.
+- Auto-duration clips, looping, key decimation, and `.grig`: inspect clips with `gota.rig.list_clips(glb_bytes)`, load clips directly via `Skeleton.read_clip_auto[_opts]` or `read_clip_by_index[_opts]`, evaluate cyclic loops with `SampleWrap.Loop`, and decode baked `.grig` binaries via `gota.rig.load_rig_bin(bytes)` (native `Vec`) or flat `@repr(C)` `load_rig_bin_into(bytes, mut skel, mut clips, mut keys)` once in `State.init()`.
+- Zero-alloc WASM skinning & reusable `PoseCache`: store `Skeleton` (`EMPTY_SKELETON`), `[RigClipMeta; N]`, `[TrsKey; K]`, and a flat `PoseCacheHeader` + `[f32]` palette + `[u32]` stamp array in `@repr(C) State`, evaluate each actor pose once per frame via `eval_flat_clip_loop` / `blend_flat_clips_loop` into `pose_cache_store`, and reuse the cached slice across shadow and main passes (`pose_cache_get_slice` / `pose_cache_read_matrices`).
+- Instanced crowd skinning (`CMD_DRAW_SKINNED_INSTANCED`): pack shared animated poses into `[f32]` rows (`256` floats for 16-bone rows via `write_skinned_pose`, or `512` floats via `SKINNED_POSE_STRIDE_32` with `emit_draw_skinned_instanced_asset_ex(..., 32u32)` for 17..32-bone rigs), fill `[SkinnedInstance]` records (`em_boost = 0.0` preserves baked GLB emissive; `em_boost > 0.0` adds `albedo * em_boost`), and emit once for shadow and main passes. Both WebGL2 and native `Renderer3D` sample `uBoneTex` on unit `7` across PBR and shadow (`OPAQUE` + `MASK`) passes.
 - Pure parser: `gota.gltf.parse_glb(bytes)` runs in `caps: []` code and exposes `GlbDocument`, `Primitive.tangents`, `Primitive.min`/`max`, `Primitive.morph_targets`, and `extract_world_triangles(doc, root_xform)`.
 
 ## Multi-Level 3D Navigation (`gota.nav`, `caps: []`)
