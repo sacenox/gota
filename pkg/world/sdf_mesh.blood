@@ -357,7 +357,20 @@ priv fn sdf_fbm3_vec(p: gota.math.Vec3, seed: u32, octaves: u32) -> gota.math.Ve
     )
 }
 
-pub fn sdf_eval(graph: SdfGraph, root: u32, p: gota.math.Vec3) -> f32 {
+priv const SDF_MAX_DEPTH: u32 = 128u32
+
+priv fn sdf_eval_child(graph: SdfGraph, parent: u32, child: u32, p: gota.math.Vec3, next_d: u32) -> f32 {
+    if child >= parent {
+        return 1.0e6f32
+    }
+    sdf_eval_depth(graph, child, p, next_d)
+}
+
+priv fn sdf_eval_depth(graph: SdfGraph, root: u32, p: gota.math.Vec3, depth: u32) -> f32 {
+    if depth >= SDF_MAX_DEPTH || root.to_u64() >= graph.nodes.len() {
+        return 1.0e6f32
+    }
+    let next_d = depth + 1u32
     let node = graph.nodes[root.to_u64()]
     match node {
         .Sphere { center, radius } => p.sub(center).len() - radius
@@ -400,15 +413,15 @@ pub fn sdf_eval(graph: SdfGraph, root: u32, p: gota.math.Vec3) -> f32 {
             let n = normal.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
             p.dot(n) + offset
         }
-        .Union { a, b } => gota.math.minf(sdf_eval(graph, a, p), sdf_eval(graph, b, p))
-        .SmoothUnion { a, b, k } => sdf_smin(sdf_eval(graph, a, p), sdf_eval(graph, b, p), k)
-        .Subtract { a, b } => gota.math.maxf(sdf_eval(graph, a, p), -sdf_eval(graph, b, p))
+        .Union { a, b } => gota.math.minf(sdf_eval_child(graph, root, a, p, next_d), sdf_eval_child(graph, root, b, p, next_d))
+        .SmoothUnion { a, b, k } => sdf_smin(sdf_eval_child(graph, root, a, p, next_d), sdf_eval_child(graph, root, b, p, next_d), k)
+        .Subtract { a, b } => gota.math.maxf(sdf_eval_child(graph, root, a, p, next_d), -sdf_eval_child(graph, root, b, p, next_d))
         .SmoothSubtract { a, b, k } => {
-            sdf_smax(sdf_eval(graph, a, p), -sdf_eval(graph, b, p), k)
+            sdf_smax(sdf_eval_child(graph, root, a, p, next_d), -sdf_eval_child(graph, root, b, p, next_d), k)
         }
-        .Intersect { a, b } => gota.math.maxf(sdf_eval(graph, a, p), sdf_eval(graph, b, p))
+        .Intersect { a, b } => gota.math.maxf(sdf_eval_child(graph, root, a, p, next_d), sdf_eval_child(graph, root, b, p, next_d))
         .SmoothIntersect { a, b, k } => {
-            sdf_smax(sdf_eval(graph, a, p), sdf_eval(graph, b, p), k)
+            sdf_smax(sdf_eval_child(graph, root, a, p, next_d), sdf_eval_child(graph, root, b, p, next_d), k)
         }
         .DisplaceFbm { child, seed, freq, octaves, amplitude, warp_amp, warp_freq } => {
             let f = if freq > 1.0e-8 { freq } else { 1.0 }
@@ -419,11 +432,11 @@ pub fn sdf_eval(graph: SdfGraph, root: u32, p: gota.math.Vec3) -> f32 {
                 p
             }
             let n = sdf_fbm_scalar(q.scale(f), seed, octaves)
-            sdf_eval(graph, child, p) + amplitude * n
+            sdf_eval_child(graph, root, child, p, next_d) + amplitude * n
         }
         .StratifyY { child, freq, amplitude, sharpness } => {
             if amplitude == 0.0 {
-                sdf_eval(graph, child, p)
+                sdf_eval_child(graph, root, child, p, next_d)
             } else {
                 let f = if freq > 1.0e-8 { freq } else { 1.0 }
                 let q = p.y * f
@@ -432,15 +445,19 @@ pub fn sdf_eval(graph: SdfGraph, root: u32, p: gota.math.Vec3) -> f32 {
                 let w = gota.math.maxf(sharpness, 1.0e-4)
                 let s = gota.math.smoothstepf(gota.math.clampf((frac - 0.5) * w + 0.5, 0.0, 1.0))
                 let yq = (fl + s) / f
-                sdf_eval(graph, child, gota.math.vec3(p.x, yq, p.z)) + amplitude * (p.y - yq)
+                sdf_eval_child(graph, root, child, gota.math.vec3(p.x, yq, p.z), next_d) + amplitude * (p.y - yq)
             }
         }
         .Transform { child, translation, inv_rot, inv_scale } => {
             let inv_s = if inv_scale > 1.0e-8 { inv_scale } else { 1.0 }
             let local = gota.math.quat_rotate(inv_rot, p.sub(translation)).scale(inv_s)
-            sdf_eval(graph, child, local) / inv_s
+            sdf_eval_child(graph, root, child, local, next_d) / inv_s
         }
     }
+}
+
+pub fn sdf_eval(graph: SdfGraph, root: u32, p: gota.math.Vec3) -> f32 {
+    sdf_eval_depth(graph, root, p, 0u32)
 }
 
 pub fn sdf_gradient(graph: SdfGraph, root: u32, p: gota.math.Vec3, h: f32) -> gota.math.Vec3 {
@@ -455,13 +472,14 @@ pub fn sdf_gradient(graph: SdfGraph, root: u32, p: gota.math.Vec3, h: f32) -> go
     gota.math.vec3(gx, gy, gz)
 }
 
-priv fn sdf_validate_node(node: SdfNode, node_count: u64) -> () fails { WorldError } {
-    match node {
+priv fn sdf_validate_node(node: SdfNode, node_idx: u64, depths: [u32]) -> u32 fails { WorldError } {
+    let depth: u32 = match node {
         .Sphere { center, radius } => {
             if !world_finite_vec3(center) || !world_finite(radius) {
                 fail WorldError.NonFiniteInput
             }
             if !(radius > 0.0) { fail WorldError.InvalidParam }
+            1u32
         }
         .Ellipsoid { center, radii } => {
             if !world_finite_vec3(center) || !world_finite_vec3(radii) {
@@ -470,6 +488,7 @@ priv fn sdf_validate_node(node: SdfNode, node_count: u64) -> () fails { WorldErr
             if !(radii.x > 0.0) || !(radii.y > 0.0) || !(radii.z > 0.0) {
                 fail WorldError.InvalidParam
             }
+            1u32
         }
         .RoundBox { center, half_extents, radius } => {
             if !world_finite_vec3(center) || !world_finite_vec3(half_extents) || !world_finite(radius) {
@@ -478,18 +497,21 @@ priv fn sdf_validate_node(node: SdfNode, node_count: u64) -> () fails { WorldErr
             if half_extents.x < 0.0 || half_extents.y < 0.0 || half_extents.z < 0.0 || radius < 0.0 {
                 fail WorldError.InvalidParam
             }
+            1u32
         }
         .Capsule { a, b, radius } => {
             if !world_finite_vec3(a) || !world_finite_vec3(b) || !world_finite(radius) {
                 fail WorldError.NonFiniteInput
             }
             if !(radius > 0.0) { fail WorldError.InvalidParam }
+            1u32
         }
         .CappedCone { a, b, r_a, r_b } => {
             if !world_finite_vec3(a) || !world_finite_vec3(b) || !world_finite(r_a) || !world_finite(r_b) {
                 fail WorldError.NonFiniteInput
             }
             if r_a < 0.0 || r_b < 0.0 { fail WorldError.InvalidParam }
+            1u32
         }
         .Torus { center, axis, major_r, minor_r } => {
             if !world_finite_vec3(center) || !world_finite_vec3(axis)
@@ -499,62 +521,72 @@ priv fn sdf_validate_node(node: SdfNode, node_count: u64) -> () fails { WorldErr
             if !(major_r > 0.0) || !(minor_r > 0.0) || !(axis.len() > 1.0e-8) {
                 fail WorldError.InvalidParam
             }
+            1u32
         }
         .Plane { normal, offset } => {
             if !world_finite_vec3(normal) || !world_finite(offset) {
                 fail WorldError.NonFiniteInput
             }
             if !(normal.len() > 1.0e-8) { fail WorldError.InvalidParam }
+            1u32
         }
         .Union { a, b } => {
-            if a.to_u64() >= node_count || b.to_u64() >= node_count {
+            if a.to_u64() >= node_idx || b.to_u64() >= node_idx {
                 fail WorldError.InvalidParam
             }
+            1u32 + std.num.max(depths[a.to_u64()], depths[b.to_u64()])
         }
         .SmoothUnion { a, b, k } => {
             if !world_finite(k) { fail WorldError.NonFiniteInput }
-            if a.to_u64() >= node_count || b.to_u64() >= node_count || k < 0.0 {
+            if a.to_u64() >= node_idx || b.to_u64() >= node_idx || k < 0.0 {
                 fail WorldError.InvalidParam
             }
+            1u32 + std.num.max(depths[a.to_u64()], depths[b.to_u64()])
         }
         .Subtract { a, b } => {
-            if a.to_u64() >= node_count || b.to_u64() >= node_count {
+            if a.to_u64() >= node_idx || b.to_u64() >= node_idx {
                 fail WorldError.InvalidParam
             }
+            1u32 + std.num.max(depths[a.to_u64()], depths[b.to_u64()])
         }
         .SmoothSubtract { a, b, k } => {
             if !world_finite(k) { fail WorldError.NonFiniteInput }
-            if a.to_u64() >= node_count || b.to_u64() >= node_count || k < 0.0 {
+            if a.to_u64() >= node_idx || b.to_u64() >= node_idx || k < 0.0 {
                 fail WorldError.InvalidParam
             }
+            1u32 + std.num.max(depths[a.to_u64()], depths[b.to_u64()])
         }
         .Intersect { a, b } => {
-            if a.to_u64() >= node_count || b.to_u64() >= node_count {
+            if a.to_u64() >= node_idx || b.to_u64() >= node_idx {
                 fail WorldError.InvalidParam
             }
+            1u32 + std.num.max(depths[a.to_u64()], depths[b.to_u64()])
         }
         .SmoothIntersect { a, b, k } => {
             if !world_finite(k) { fail WorldError.NonFiniteInput }
-            if a.to_u64() >= node_count || b.to_u64() >= node_count || k < 0.0 {
+            if a.to_u64() >= node_idx || b.to_u64() >= node_idx || k < 0.0 {
                 fail WorldError.InvalidParam
             }
+            1u32 + std.num.max(depths[a.to_u64()], depths[b.to_u64()])
         }
         .DisplaceFbm { child, seed, freq, octaves, amplitude, warp_amp, warp_freq } => {
             if !world_finite(freq) || !world_finite(amplitude)
                 || !world_finite(warp_amp) || !world_finite(warp_freq) {
                 fail WorldError.NonFiniteInput
             }
-            if child.to_u64() >= node_count || !(freq > 0.0) || warp_freq < 0.0 || octaves > 16u32 {
+            if child.to_u64() >= node_idx || !(freq > 0.0) || warp_freq < 0.0 || octaves > 16u32 {
                 fail WorldError.InvalidParam
             }
+            1u32 + depths[child.to_u64()]
         }
         .StratifyY { child, freq, amplitude, sharpness } => {
             if !world_finite(freq) || !world_finite(amplitude) || !world_finite(sharpness) {
                 fail WorldError.NonFiniteInput
             }
-            if child.to_u64() >= node_count || !(freq > 0.0) || !(sharpness > 0.0) {
+            if child.to_u64() >= node_idx || !(freq > 0.0) || !(sharpness > 0.0) {
                 fail WorldError.InvalidParam
             }
+            1u32 + depths[child.to_u64()]
         }
         .Transform { child, translation, inv_rot, inv_scale } => {
             if !world_finite_vec3(translation)
@@ -563,11 +595,16 @@ priv fn sdf_validate_node(node: SdfNode, node_count: u64) -> () fails { WorldErr
                 || !world_finite(inv_scale) {
                 fail WorldError.NonFiniteInput
             }
-            if child.to_u64() >= node_count || !(inv_scale > 0.0) {
+            if child.to_u64() >= node_idx || !(inv_scale > 0.0) {
                 fail WorldError.InvalidParam
             }
+            1u32 + depths[child.to_u64()]
         }
     }
+    if depth > SDF_MAX_DEPTH {
+        fail WorldError.InvalidParam
+    }
+    depth
 }
 
 priv fn sdf_validate_graph(graph: SdfGraph, root: u32, opts: SdfMeshOptions) -> () fails { WorldError } {
@@ -590,8 +627,9 @@ priv fn sdf_validate_graph(graph: SdfGraph, root: u32, opts: SdfMeshOptions) -> 
         fail WorldError.InvalidParam
     }
     let n = graph.nodes.len()
+    let depths = Vec.filled<u32>(n, 0u32)
     for i in 0u64..n {
-        sdf_validate_node(graph.nodes[i], n)?
+        depths[i] = sdf_validate_node(graph.nodes[i], i, depths.view_of())?
     }
 }
 
@@ -639,25 +677,31 @@ priv fn sdf_cell_vertex(
     graph: SdfGraph,
     root: u32,
     bounds_min: gota.math.Vec3,
+    bounds_max: gota.math.Vec3,
     dx: f32,
     dy: f32,
     dz: f32,
     cx: u32,
     cy: u32,
     cz: u32,
+    px: u32,
+    py: u32,
+    pz: u32,
     ny_nodes: u64,
     nz_nodes: u64,
     vals: [f32],
-    voxel_size: f32,
+    cell_h: f32,
     mut net_pos: Vec<f32>,
+    mut net_cap_nrm: Vec<f32>,
 ) -> u32 {
-    let px: [f32; 8] = [0.0f32; 8]
-    let py: [f32; 8] = [0.0f32; 8]
-    let pz: [f32; 8] = [0.0f32; 8]
+    let cpx: [f32; 8] = [0.0f32; 8]
+    let cpy: [f32; 8] = [0.0f32; 8]
+    let cpz: [f32; 8] = [0.0f32; 8]
     let fv: [f32; 8] = [0.0f32; 8]
-    let x0 = bounds_min.x + cx.to_f32() * dx
-    let y0 = bounds_min.y + cy.to_f32() * dy
-    let z0 = bounds_min.z + cz.to_f32() * dz
+    let x0 = bounds_min.x + (cx.to_f32() - 1.0f32) * dx
+    let y0 = bounds_min.y + (cy.to_f32() - 1.0f32) * dy
+    let z0 = bounds_min.z + (cz.to_f32() - 1.0f32) * dz
+    let touches_pad = cx == 0u32 || cx + 1u32 == px || cy == 0u32 || cy + 1u32 == py || cz == 0u32 || cz + 1u32 == pz
     for c in 0u64..8u64 {
         let ox = c & 1u64
         let oy = (c >> 1u64) & 1u64
@@ -665,9 +709,9 @@ priv fn sdf_cell_vertex(
         let gx = cx + ox.to_u32()
         let gy = cy + oy.to_u32()
         let gz = cz + oz.to_u32()
-        px[c] = x0 + ox.to_f32() * dx
-        py[c] = y0 + oy.to_f32() * dy
-        pz[c] = z0 + oz.to_f32() * dz
+        cpx[c] = x0 + ox.to_f32() * dx
+        cpy[c] = y0 + oy.to_f32() * dy
+        cpz[c] = z0 + oz.to_f32() * dz
         fv[c] = vals[sdf_grid_index(gx, gy, gz, ny_nodes, nz_nodes)]
     }
     let ea: [u64; 12] = [0u64, 2u64, 4u64, 6u64, 0u64, 1u64, 4u64, 5u64, 0u64, 1u64, 2u64, 3u64]
@@ -685,22 +729,46 @@ priv fn sdf_cell_vertex(
         let den = fa - fb
         if gota.math.absf(den) <= 1.0e-12 { continue }
         let t = gota.math.clampf(fa / den, 0.0, 1.0)
-        sx += gota.math.lerpf(px[ia], px[ib], t)
-        sy += gota.math.lerpf(py[ia], py[ib], t)
-        sz += gota.math.lerpf(pz[ia], pz[ib], t)
+        sx += gota.math.lerpf(cpx[ia], cpx[ib], t)
+        sy += gota.math.lerpf(cpy[ia], cpy[ib], t)
+        sz += gota.math.lerpf(cpz[ia], cpz[ib], t)
         count += 1u32
     }
     let inv_c = if count > 0u32 { 1.0 / count.to_f32() } else { 1.0 }
     let p0 = gota.math.vec3(sx * inv_c, sy * inv_c, sz * inv_c)
-    let g = sdf_gradient(graph, root, p0, voxel_size * 0.25)
-    let n = g.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
-    let f0 = sdf_eval(graph, root, p0)
-    let step = gota.math.clampf(f0, -0.45 * voxel_size, 0.45 * voxel_size)
-    let p = p0.sub(n.scale(step))
+    let p = if touches_pad {
+        gota.math.vec3(
+            gota.math.clampf(p0.x, bounds_min.x, bounds_max.x),
+            gota.math.clampf(p0.y, bounds_min.y, bounds_max.y),
+            gota.math.clampf(p0.z, bounds_min.z, bounds_max.z),
+        )
+    } else {
+        let g = sdf_gradient(graph, root, p0, cell_h * 0.25)
+        let glen = g.len()
+        if glen > 1.0e-6 {
+            let n = g.scale(1.0 / glen)
+            let f0 = sdf_eval(graph, root, p0)
+            let step = gota.math.clampf(f0, -0.45 * cell_h, 0.45 * cell_h)
+            p0.sub(n.scale(step))
+        } else {
+            p0
+        }
+    }
+    let cap_n = if touches_pad {
+        let nx_c: f32 = if cx == 0u32 { -1.0 } else if cx + 1u32 == px { 1.0 } else { 0.0 }
+        let ny_c: f32 = if cy == 0u32 { -1.0 } else if cy + 1u32 == py { 1.0 } else { 0.0 }
+        let nz_c: f32 = if cz == 0u32 { -1.0 } else if cz + 1u32 == pz { 1.0 } else { 0.0 }
+        gota.math.vec3(nx_c, ny_c, nz_c).normalize_or(gota.math.ZERO)
+    } else {
+        gota.math.ZERO
+    }
     let vid = (net_pos.len() / 3u64).to_u32()
     net_pos.push(p.x)
     net_pos.push(p.y)
     net_pos.push(p.z)
+    net_cap_nrm.push(cap_n.x)
+    net_cap_nrm.push(cap_n.y)
+    net_cap_nrm.push(cap_n.z)
     vid
 }
 
@@ -724,6 +792,93 @@ priv fn sdf_compute_ao(
         }
     }
     gota.math.clampf(1.0 - occ, ao_floor, 1.0)
+}
+
+priv fn sdf_fix_quad_checkerboard(mut vals: Vec<f32>, i0: u64, i1: u64, i2: u64, i3: u64) -> bool {
+    let a = vals[i0]
+    let b = vals[i1]
+    let c = vals[i2]
+    let d = vals[i3]
+    let na = a < 0.0
+    let nb = b < 0.0
+    let nc = c < 0.0
+    let nd = d < 0.0
+    if !(na == nc && nb == nd && na != nb) {
+        return false
+    }
+    let sum = a + b + c + d
+    if sum >= 0.0 {
+        if na {
+            if gota.math.absf(a) <= gota.math.absf(c) {
+                vals[i0] = 1.0e-5f32
+            } else {
+                vals[i2] = 1.0e-5f32
+            }
+        } else {
+            if gota.math.absf(b) <= gota.math.absf(d) {
+                vals[i1] = 1.0e-5f32
+            } else {
+                vals[i3] = 1.0e-5f32
+            }
+        }
+    } else {
+        if !na {
+            if gota.math.absf(a) <= gota.math.absf(c) {
+                vals[i0] = -1.0e-5f32
+            } else {
+                vals[i2] = -1.0e-5f32
+            }
+        } else {
+            if gota.math.absf(b) <= gota.math.absf(d) {
+                vals[i1] = -1.0e-5f32
+            } else {
+                vals[i3] = -1.0e-5f32
+            }
+        }
+    }
+    true
+}
+
+priv fn sdf_resolve_checkerboard_faces(mut vals: Vec<f32>, px: u32, py: u32, pz: u32, py1: u64, pz1: u64) {
+    for _pass in 0u32..8u32 {
+        let fixed = false
+        for ix in 1u32..px {
+            for iy in 1u32..py {
+                for iz in 1u32..pz {
+                    if iy + 1u32 < py && iz + 1u32 < pz {
+                        let i0 = sdf_grid_index(ix, iy, iz, py1, pz1)
+                        let i1 = sdf_grid_index(ix, iy + 1u32, iz, py1, pz1)
+                        let i2 = sdf_grid_index(ix, iy + 1u32, iz + 1u32, py1, pz1)
+                        let i3 = sdf_grid_index(ix, iy, iz + 1u32, py1, pz1)
+                        if sdf_fix_quad_checkerboard(mut vals, i0, i1, i2, i3) {
+                            fixed = true
+                        }
+                    }
+                    if ix + 1u32 < px && iz + 1u32 < pz {
+                        let i0 = sdf_grid_index(ix, iy, iz, py1, pz1)
+                        let i1 = sdf_grid_index(ix + 1u32, iy, iz, py1, pz1)
+                        let i2 = sdf_grid_index(ix + 1u32, iy, iz + 1u32, py1, pz1)
+                        let i3 = sdf_grid_index(ix, iy, iz + 1u32, py1, pz1)
+                        if sdf_fix_quad_checkerboard(mut vals, i0, i1, i2, i3) {
+                            fixed = true
+                        }
+                    }
+                    if ix + 1u32 < px && iy + 1u32 < py {
+                        let i0 = sdf_grid_index(ix, iy, iz, py1, pz1)
+                        let i1 = sdf_grid_index(ix + 1u32, iy, iz, py1, pz1)
+                        let i2 = sdf_grid_index(ix + 1u32, iy + 1u32, iz, py1, pz1)
+                        let i3 = sdf_grid_index(ix, iy + 1u32, iz, py1, pz1)
+                        if sdf_fix_quad_checkerboard(mut vals, i0, i1, i2, i3) {
+                            fixed = true
+                        }
+                    }
+                }
+            }
+        }
+        if !fixed {
+            break
+        }
+    }
 }
 
 priv fn sdf_prim_indices_u32(prim: gota.gltf.PrimitiveData) -> Vec<u32> {
@@ -759,45 +914,74 @@ pub fn sdf_mesh_to_primitive(
     let nx = std.num.max(1u32, nx_f.to_u32())
     let ny = std.num.max(1u32, ny_f.to_u32())
     let nz = std.num.max(1u32, nz_f.to_u32())
-    let cell_total = nx.to_u64() * ny.to_u64() * nz.to_u64()
-    if cell_total > opts.max_voxels.to_u64() {
+    let max_v = opts.max_voxels.to_u64()
+    let nx64 = nx.to_u64()
+    let ny64 = ny.to_u64()
+    let nz64 = nz.to_u64()
+    if nx64 > max_v || ny64 > max_v / nx64 {
         fail WorldError.InvalidRange
     }
-    let nx1 = nx.to_u64() + 1u64
-    let ny1 = ny.to_u64() + 1u64
-    let nz1 = nz.to_u64() + 1u64
-    let node_total = nx1 * ny1 * nz1
-    if node_total > 64_000_000u64 {
+    let xy = nx64 * ny64
+    if nz64 > max_v / xy {
         fail WorldError.InvalidRange
     }
+    let px = nx + 2u32
+    let py = ny + 2u32
+    let pz = nz + 2u32
+    let px64 = px.to_u64()
+    let py64 = py.to_u64()
+    let pz64 = pz.to_u64()
+    let max_nodes: u64 = 64_000_000u64
+    let px1 = px64 + 1u64
+    let py1 = py64 + 1u64
+    let pz1 = pz64 + 1u64
+    if px1 > max_nodes || py1 > max_nodes / px1 {
+        fail WorldError.InvalidRange
+    }
+    let pxy1 = px1 * py1
+    if pz1 > max_nodes / pxy1 {
+        fail WorldError.InvalidRange
+    }
+    let node_total = pxy1 * pz1
+    let cell_total = px64 * py64 * pz64
     let dx = span_x / nx.to_f32()
     let dy = span_y / ny.to_f32()
     let dz = span_z / nz.to_f32()
+    let cell_h = gota.math.minf(dx, gota.math.minf(dy, dz))
+    let pad_val = gota.math.maxf(dx, gota.math.maxf(dy, dz))
     let vals = Vec.with_capacity<f32>(node_total)
-    for ix in 0u32..=nx {
-        let x = opts.bounds_min.x + ix.to_f32() * dx
-        for iy in 0u32..=ny {
-            let y = opts.bounds_min.y + iy.to_f32() * dy
-            for iz in 0u32..=nz {
-                let z = opts.bounds_min.z + iz.to_f32() * dz
-                vals.push(sdf_eval(graph, root, gota.math.vec3(x, y, z)))
+    for ix in 0u32..=px {
+        let on_x = ix == 0u32 || ix == px
+        let x = opts.bounds_min.x + (ix.to_f32() - 1.0f32) * dx
+        for iy in 0u32..=py {
+            let on_y = iy == 0u32 || iy == py
+            let y = opts.bounds_min.y + (iy.to_f32() - 1.0f32) * dy
+            for iz in 0u32..=pz {
+                if on_x || on_y || iz == 0u32 || iz == pz {
+                    vals.push(pad_val)
+                } else {
+                    let z = opts.bounds_min.z + (iz.to_f32() - 1.0f32) * dz
+                    vals.push(sdf_eval(graph, root, gota.math.vec3(x, y, z)))
+                }
             }
         }
     }
+    sdf_resolve_checkerboard_faces(mut vals, px, py, pz, py1, pz1)
     let cell_v = Vec.filled<i32>(cell_total, -1i32)
     let net_pos: Vec<f32> = []
-    for cx in 0u32..nx {
-        for cy in 0u32..ny {
-            for cz in 0u32..nz {
-                let ci = sdf_cell_index(cx, cy, cz, ny.to_u64(), nz.to_u64())
-                let base = sdf_grid_index(cx, cy, cz, ny1, nz1)
+    let net_cap_nrm: Vec<f32> = []
+    for cx in 0u32..px {
+        for cy in 0u32..py {
+            for cz in 0u32..pz {
+                let ci = sdf_cell_index(cx, cy, cz, py64, pz64)
+                let base = sdf_grid_index(cx, cy, cz, py1, pz1)
                 let has_neg: bool = false
                 let has_pos: bool = false
                 for c in 0u64..8u64 {
                     let ox = (c & 1u64).to_u32()
                     let oy = ((c >> 1u64) & 1u64).to_u32()
                     let oz = ((c >> 2u64) & 1u64).to_u32()
-                    let vv = vals[base + ox.to_u64() * ny1 * nz1 + oy.to_u64() * nz1 + oz.to_u64()]
+                    let vv = vals[base + ox.to_u64() * py1 * pz1 + oy.to_u64() * pz1 + oz.to_u64()]
                     if vv < 0.0 { has_neg = true } else { has_pos = true }
                 }
                 if has_neg && has_pos {
@@ -805,17 +989,22 @@ pub fn sdf_mesh_to_primitive(
                         graph,
                         root,
                         opts.bounds_min,
+                        opts.bounds_max,
                         dx,
                         dy,
                         dz,
                         cx,
                         cy,
                         cz,
-                        ny1,
-                        nz1,
+                        px,
+                        py,
+                        pz,
+                        py1,
+                        pz1,
                         vals.view_of(),
-                        opts.voxel_size,
+                        cell_h,
                         mut net_pos,
+                        mut net_cap_nrm,
                     )
                     cell_v[ci] = vid.to_i32()
                 }
@@ -827,67 +1016,59 @@ pub fn sdf_mesh_to_primitive(
         fail WorldError.InvalidRange
     }
     let tris: Vec<u32> = Vec.with_capacity<u32>(net_count * 6u64)
-    let ny_c = ny.to_u64()
-    let nz_c = nz.to_u64()
-    if ny >= 2u32 && nz >= 2u32 {
-        for ix in 0u32..nx {
-            for iy in 1u32..ny {
-                for iz in 1u32..nz {
-                    let fa = vals[sdf_grid_index(ix, iy, iz, ny1, nz1)]
-                    let fb = vals[sdf_grid_index(ix + 1u32, iy, iz, ny1, nz1)]
-                    if (fa < 0.0) == (fb < 0.0) { continue }
-                    let va = cell_v[sdf_cell_index(ix, iy - 1u32, iz - 1u32, ny_c, nz_c)]
-                    let vb = cell_v[sdf_cell_index(ix, iy, iz - 1u32, ny_c, nz_c)]
-                    let vc = cell_v[sdf_cell_index(ix, iy, iz, ny_c, nz_c)]
-                    let vd = cell_v[sdf_cell_index(ix, iy - 1u32, iz, ny_c, nz_c)]
-                    if va < 0i32 || vb < 0i32 || vc < 0i32 || vd < 0i32 { continue }
-                    if fa < 0.0 {
-                        sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vb.to_u32(), vc.to_u32(), vd.to_u32())
-                    } else {
-                        sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vd.to_u32(), vc.to_u32(), vb.to_u32())
-                    }
+    for ix in 0u32..px {
+        for iy in 1u32..py {
+            for iz in 1u32..pz {
+                let fa = vals[sdf_grid_index(ix, iy, iz, py1, pz1)]
+                let fb = vals[sdf_grid_index(ix + 1u32, iy, iz, py1, pz1)]
+                if (fa < 0.0) == (fb < 0.0) { continue }
+                let va = cell_v[sdf_cell_index(ix, iy - 1u32, iz - 1u32, py64, pz64)]
+                let vb = cell_v[sdf_cell_index(ix, iy, iz - 1u32, py64, pz64)]
+                let vc = cell_v[sdf_cell_index(ix, iy, iz, py64, pz64)]
+                let vd = cell_v[sdf_cell_index(ix, iy - 1u32, iz, py64, pz64)]
+                if va < 0i32 || vb < 0i32 || vc < 0i32 || vd < 0i32 { continue }
+                if fa < 0.0 {
+                    sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vb.to_u32(), vc.to_u32(), vd.to_u32())
+                } else {
+                    sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vd.to_u32(), vc.to_u32(), vb.to_u32())
                 }
             }
         }
     }
-    if nx >= 2u32 && nz >= 2u32 {
-        for iy in 0u32..ny {
-            for ix in 1u32..nx {
-                for iz in 1u32..nz {
-                    let fa = vals[sdf_grid_index(ix, iy, iz, ny1, nz1)]
-                    let fb = vals[sdf_grid_index(ix, iy + 1u32, iz, ny1, nz1)]
-                    if (fa < 0.0) == (fb < 0.0) { continue }
-                    let va = cell_v[sdf_cell_index(ix - 1u32, iy, iz - 1u32, ny_c, nz_c)]
-                    let vb = cell_v[sdf_cell_index(ix, iy, iz - 1u32, ny_c, nz_c)]
-                    let vc = cell_v[sdf_cell_index(ix, iy, iz, ny_c, nz_c)]
-                    let vd = cell_v[sdf_cell_index(ix - 1u32, iy, iz, ny_c, nz_c)]
-                    if va < 0i32 || vb < 0i32 || vc < 0i32 || vd < 0i32 { continue }
-                    if fa < 0.0 {
-                        sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vd.to_u32(), vc.to_u32(), vb.to_u32())
-                    } else {
-                        sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vb.to_u32(), vc.to_u32(), vd.to_u32())
-                    }
+    for iy in 0u32..py {
+        for ix in 1u32..px {
+            for iz in 1u32..pz {
+                let fa = vals[sdf_grid_index(ix, iy, iz, py1, pz1)]
+                let fb = vals[sdf_grid_index(ix, iy + 1u32, iz, py1, pz1)]
+                if (fa < 0.0) == (fb < 0.0) { continue }
+                let va = cell_v[sdf_cell_index(ix - 1u32, iy, iz - 1u32, py64, pz64)]
+                let vb = cell_v[sdf_cell_index(ix, iy, iz - 1u32, py64, pz64)]
+                let vc = cell_v[sdf_cell_index(ix, iy, iz, py64, pz64)]
+                let vd = cell_v[sdf_cell_index(ix - 1u32, iy, iz, py64, pz64)]
+                if va < 0i32 || vb < 0i32 || vc < 0i32 || vd < 0i32 { continue }
+                if fa < 0.0 {
+                    sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vd.to_u32(), vc.to_u32(), vb.to_u32())
+                } else {
+                    sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vb.to_u32(), vc.to_u32(), vd.to_u32())
                 }
             }
         }
     }
-    if nx >= 2u32 && ny >= 2u32 {
-        for iz in 0u32..nz {
-            for ix in 1u32..nx {
-                for iy in 1u32..ny {
-                    let fa = vals[sdf_grid_index(ix, iy, iz, ny1, nz1)]
-                    let fb = vals[sdf_grid_index(ix, iy, iz + 1u32, ny1, nz1)]
-                    if (fa < 0.0) == (fb < 0.0) { continue }
-                    let va = cell_v[sdf_cell_index(ix - 1u32, iy - 1u32, iz, ny_c, nz_c)]
-                    let vb = cell_v[sdf_cell_index(ix, iy - 1u32, iz, ny_c, nz_c)]
-                    let vc = cell_v[sdf_cell_index(ix, iy, iz, ny_c, nz_c)]
-                    let vd = cell_v[sdf_cell_index(ix - 1u32, iy, iz, ny_c, nz_c)]
-                    if va < 0i32 || vb < 0i32 || vc < 0i32 || vd < 0i32 { continue }
-                    if fa < 0.0 {
-                        sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vb.to_u32(), vc.to_u32(), vd.to_u32())
-                    } else {
-                        sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vd.to_u32(), vc.to_u32(), vb.to_u32())
-                    }
+    for iz in 0u32..pz {
+        for ix in 1u32..px {
+            for iy in 1u32..py {
+                let fa = vals[sdf_grid_index(ix, iy, iz, py1, pz1)]
+                let fb = vals[sdf_grid_index(ix, iy, iz + 1u32, py1, pz1)]
+                if (fa < 0.0) == (fb < 0.0) { continue }
+                let va = cell_v[sdf_cell_index(ix - 1u32, iy - 1u32, iz, py64, pz64)]
+                let vb = cell_v[sdf_cell_index(ix, iy - 1u32, iz, py64, pz64)]
+                let vc = cell_v[sdf_cell_index(ix, iy, iz, py64, pz64)]
+                let vd = cell_v[sdf_cell_index(ix - 1u32, iy, iz, py64, pz64)]
+                if va < 0i32 || vb < 0i32 || vc < 0i32 || vd < 0i32 { continue }
+                if fa < 0.0 {
+                    sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vb.to_u32(), vc.to_u32(), vd.to_u32())
+                } else {
+                    sdf_emit_quad(mut tris, net_pos.view_of(), va.to_u32(), vd.to_u32(), vc.to_u32(), vb.to_u32())
                 }
             }
         }
@@ -901,6 +1082,7 @@ pub fn sdf_mesh_to_primitive(
     }
     let remap = Vec.filled<i32>(net_count, -1i32)
     let compact_pos: Vec<f32> = Vec.with_capacity<f32>(net_pos.len())
+    let compact_cap: Vec<f32> = Vec.with_capacity<f32>(net_cap_nrm.len())
     for old in 0u64..net_count {
         if used[old] {
             remap[old] = (compact_pos.len() / 3u64).to_i32()
@@ -908,6 +1090,9 @@ pub fn sdf_mesh_to_primitive(
             compact_pos.push(net_pos[b])
             compact_pos.push(net_pos[b + 1u64])
             compact_pos.push(net_pos[b + 2u64])
+            compact_cap.push(net_cap_nrm[b])
+            compact_cap.push(net_cap_nrm[b + 1u64])
+            compact_cap.push(net_cap_nrm[b + 2u64])
         }
     }
     for i in 0u64..tris.len() {
@@ -918,33 +1103,19 @@ pub fn sdf_mesh_to_primitive(
     let net_ao = Vec.with_capacity<f32>(if opts.bake_vertex_ao { vcount } else { 0u64 })
     for vi in 0u64..vcount {
         let p = sdf_net_vertex(compact_pos.view_of(), vi.to_u32())
-        let g = sdf_gradient(graph, root, p, opts.voxel_size * 0.25)
-        let n = g.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+        let cap_n = sdf_net_vertex(compact_cap.view_of(), vi.to_u32())
+        let n = if cap_n.len_sq() > 1.0e-6 {
+            cap_n
+        } else {
+            let g = sdf_gradient(graph, root, p, cell_h * 0.25)
+            g.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
+        }
         net_normals.push(n.x)
         net_normals.push(n.y)
         net_normals.push(n.z)
         if opts.bake_vertex_ao {
-            let ao = sdf_compute_ao(graph, root, p, n, opts.voxel_size, opts.ao_floor)
+            let ao = sdf_compute_ao(graph, root, p, n, cell_h, opts.ao_floor)
             net_ao.push(ao)
-        }
-    }
-    let tri_count_fix = tris.len() / 3u64
-    for t in 0u64..tri_count_fix {
-        let i0 = tris[t * 3u64]
-        let i1 = tris[t * 3u64 + 1u64]
-        let i2 = tris[t * 3u64 + 2u64]
-        let p0 = sdf_net_vertex(compact_pos.view_of(), i0)
-        let p1 = sdf_net_vertex(compact_pos.view_of(), i1)
-        let p2 = sdf_net_vertex(compact_pos.view_of(), i2)
-        let geo = p1.sub(p0).cross(p2.sub(p0))
-        if geo.len() > 1.0e-12 {
-            let n0 = sdf_net_vertex(net_normals.view_of(), i0)
-            let n1 = sdf_net_vertex(net_normals.view_of(), i1)
-            let n2 = sdf_net_vertex(net_normals.view_of(), i2)
-            if geo.dot(n0.add(n1).add(n2)) < 0.0 {
-                tris[t * 3u64 + 1u64] = i2
-                tris[t * 3u64 + 2u64] = i1
-            }
         }
     }
     let prim = gota.gltf.PrimitiveData.new(opts.material_index)
@@ -1028,7 +1199,7 @@ pub fn sdf_mesh_to_primitive(
                 prim.positions[vi * 3u64 + 1u64],
                 prim.positions[vi * 3u64 + 2u64],
             )
-            let g = sdf_gradient(graph, root, p, opts.voxel_size * 0.25)
+            let g = sdf_gradient(graph, root, p, cell_h * 0.25)
             let n = g.normalize_or(gota.math.vec3(0.0, 1.0, 0.0))
             prim.normals[vi * 3u64] = n.x
             prim.normals[vi * 3u64 + 1u64] = n.y

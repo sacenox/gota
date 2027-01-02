@@ -122,24 +122,28 @@ pub fn bcn_mip_total_bytes(fmt: gota.gltf.BcnFormat, w: u64, h: u64) -> u64 {
 }
 
 pub fn fit_pow2_dim(w: u64, h: u64, cap: u64, max_pixels: u64, min_dim: u64) -> (u64, u64) {
-    let cap_pow = if is_pot(cap) { cap } else { 1u64 << std.f64.floor(std.f64.log2(cap.to_f64())).to_u64() }
-    let max_dim = std.num.max(w, h).to_f64()
+    let eff_min = std.num.max(min_dim, 4u64)
+    let safe_cap = std.num.clamp(cap, eff_min, 65536u64)
+    let safe_w = std.num.max(w, 1u64)
+    let safe_h = std.num.max(h, 1u64)
+    let cap_pow = if is_pot(safe_cap) { safe_cap } else { 1u64 << std.f64.floor(std.f64.log2(safe_cap.to_f64())).to_u64() }
+    let max_dim = std.num.max(safe_w, safe_h).to_f64()
     let scale = std.f64.min(1.0, cap_pow.to_f64() / max_dim)
-    let iw = std.f64.max(min_dim.to_f64(), w.to_f64() * scale)
-    let ih = std.f64.max(min_dim.to_f64(), h.to_f64() * scale)
+    let iw = std.f64.max(eff_min.to_f64(), safe_w.to_f64() * scale)
+    let ih = std.f64.max(eff_min.to_f64(), safe_h.to_f64() * scale)
     let pw = std.f64.round(std.f64.log2(iw)).to_u64()
     let ph = std.f64.round(std.f64.log2(ih)).to_u64()
-    let tw = std.num.min(cap_pow, std.num.max(min_dim, 1u64 << pw))
-    let th = std.num.min(cap_pow, std.num.max(min_dim, 1u64 << ph))
+    let tw = std.num.min(cap_pow, std.num.max(eff_min, 1u64 << pw))
+    let th = std.num.min(cap_pow, std.num.max(eff_min, 1u64 << ph))
     let mut_tw = tw
     let mut_th = th
-    while mut_tw * mut_th > max_pixels && (mut_tw > min_dim || mut_th > min_dim) {
-        if mut_tw >= mut_th && (mut_tw.to_f64() / iw >= mut_th.to_f64() / ih || mut_th <= min_dim) {
+    while mut_tw * mut_th > max_pixels && (mut_tw > eff_min || mut_th > eff_min) {
+        if mut_tw >= mut_th && (mut_tw.to_f64() / iw >= mut_th.to_f64() / ih || mut_th <= eff_min) {
             mut_tw /= 2u64
-            if mut_tw < min_dim { mut_tw = min_dim }
+            if mut_tw < eff_min { mut_tw = eff_min }
         } else {
             mut_th /= 2u64
-            if mut_th < min_dim { mut_th = min_dim }
+            if mut_th < eff_min { mut_th = eff_min }
         }
     }
     (mut_tw, mut_th)
@@ -306,9 +310,20 @@ priv fn tex_cap_for(cfg: TexOptConfig, kind_code: u32) -> u64 {
     cfg.max_base
 }
 
+priv fn tex_check_role_conflict(img_idx: u64, role: ImageRole) fails { ToolError } {
+    let is_srgb = role.base_opaque || role.base_mask || role.base_blend || role.emissive
+    let is_orm = role.mr || role.occlusion
+    if role.normal && (is_srgb || is_orm) {
+        fail ToolError { message: "Image ${img_idx} is shared across conflicting normal and color/ORM texture roles; split the image before optimizing." }
+    }
+    if is_srgb && is_orm {
+        fail ToolError { message: "Image ${img_idx} is shared across conflicting sRGB (baseColor/emissive) and linear (metallicRoughness/occlusion) roles; split the image before optimizing." }
+    }
+}
+
 priv fn tex_choose_target(cfg: TexOptConfig, role: ImageRole, w: u64, h: u64) -> TexTarget {
     let kind_code = tex_kind_of(role)
-    let cap = tex_cap_for(cfg, kind_code)
+    let cap = std.num.clamp(tex_cap_for(cfg, kind_code), 4u64, 65536u64)
     let (tw, th) = fit_pot(w, h, cap, cap * cap)
     let is_jpeg = cfg.format == .JpegPng && (kind_code == KIND_BASE || kind_code == KIND_EMISSIVE)
     TexTarget { tw, th, quality: cfg.quality, is_jpeg, kind_code }
@@ -379,6 +394,7 @@ pub fn optimize_glb(path: str, cfg: TexOptConfig) -> (u64, u64, u64, u64) needs 
         let h = image.height.to_u64()
         before_vram += mip_bytes(w, h)
         let role = roles.lookup(img_idx) ?? tex_role_empty()
+        tex_check_role_conflict(img_idx, role)?
         let tgt = tex_choose_target(cfg, role, w, h)
         let px = tex_resize(image.rgba.view_of(), image.width, image.height, tgt.tw.to_u32(), tgt.th.to_u32())
         if (role.base_mask || role.base_blend) && cfg.alpha_bleed > 0u32 {

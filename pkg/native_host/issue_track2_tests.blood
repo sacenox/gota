@@ -596,8 +596,9 @@ test "web gpu shell wires 2D post hook, world material command, and instanced ex
         assert src.contains("syncWorldMaterialUniforms(world3d")
         assert src.contains("syncWorldMaterialUniforms(worldInst3d")
         assert src.contains("const partMask = argCount >= 5 ? cmd[args + 4] >>> 0 : 0xffffffff;")
+        assert src.contains("drawInstancedAssetBands(assetId, baseAsset, partMask, flags, count, true, instanceExtVbo, 0);")
         assert src.contains("drawShadowParts(shadowInst, shadowMaskInst, asset, partMask, count")
-        assert src.contains("drawGlbParts(glbInst3d, asset, partMask, flags, count, false, true, instanceExtVbo")
+        assert src.contains("drawGlbParts(glbInst3d, asset, partMask, flags, count, false, extLayout, vbo")
 
         let shell_path = if std.sys.Fs.exists("web/shell.js")? { "web/shell.js" } else { "../../web/shell.js" }
         let shell_src = std.sys.Fs.read_text(shell_path)?

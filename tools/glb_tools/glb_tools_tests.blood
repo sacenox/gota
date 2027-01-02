@@ -1643,3 +1643,222 @@ test "normalize skinned GLB preserves posed result through similarity transform"
         assert std.f32.abs(new_pose[2u64] - expect_z) < 1.0e-3f32
     }
 }
+
+test "normalize folds non-joint Armature parent transforms flips non-indexed winding and keeps existing occlusion strength" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-normalize-armature-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let in_path = "$dir/arm.glb"
+        let out_path = "$dir/arm_out.glb"
+        let w = gota.gltf.GlbWriter.new()
+        let mat = w.add_material(gota.gltf.MaterialSpec { name: "skin" })?
+        let mesh = w.add_mesh("tri")
+        let prim = gota.gltf.PrimitiveData.new(mat.to_i32())
+        let pos: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        for i in 0u64..9u64 { prim.positions.push(pos[i]) }
+        for _ in 0u64..3u64 {
+            prim.joints.push(1u16)
+            prim.joints.push(0u16)
+            prim.joints.push(0u16)
+            prim.joints.push(0u16)
+            prim.weights.push(1.0f32)
+            prim.weights.push(0.0f32)
+            prim.weights.push(0.0f32)
+            prim.weights.push(0.0f32)
+        }
+        prim.indices_u16.push(0u16)
+        prim.indices_u16.push(1u16)
+        prim.indices_u16.push(2u16)
+        w.add_primitive(mesh, prim)?
+        let outer = w.add_node(gota.gltf.NodeSpec { name: "Outer", translation: [0.0f32, 2.0f32, 0.0f32] })?
+        let arm = w.add_node(gota.gltf.NodeSpec { name: "Armature", parent: outer.to_i32(), translation: [3.0f32, 0.0f32, 0.0f32], scale: [1.0f32, 2.0f32, 1.0f32] })?
+        let j0 = w.add_node(gota.gltf.NodeSpec { name: "root_joint", parent: arm.to_i32() })?
+        let j1 = w.add_node(gota.gltf.NodeSpec { name: "child_joint", parent: j0.to_i32(), translation: [0.0f32, 1.0f32, 0.0f32] })?
+        let ibms: [f32; 32] = [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, -1.0f32, 0.0f32, 1.0f32,
+        ]
+        let skin = w.add_skin("arm_skin", [j0, j1], ibms)?
+        let mesh_node = w.add_node(gota.gltf.NodeSpec { name: "tri_node", mesh: mesh.to_i32() })?
+        w.set_node_skin(mesh_node, skin)?
+        let glb_in = w.finish_glb()
+        write_readable_bytes(in_path, glb_in.view_of())?
+        let old_doc = gota.gltf.parse_glb(glb_in.view_of())?
+        let mut_old_mn: u64 = 0u64
+        for ni in 0u64..old_doc.nodes.len() {
+            if old_doc.nodes[ni].name == "tri_node" { mut_old_mn = ni }
+        }
+        let old_pose = pb_eval_skin_vertex(old_doc, mut_old_mn, 2u64)
+
+        let _ = run_normalize(NormalizeConfig {
+            input_path: in_path
+            output_path: out_path.clone()
+            target_axis: .Height
+            target_meters: 2.0f32
+            ground: .BottomCenter
+        })?
+        let new_doc = gota.gltf.parse_glb(std.sys.Fs.read(out_path)?.view_of())?
+        let mut_new_mn: u64 = 0u64
+        for ni in 0u64..new_doc.nodes.len() {
+            if new_doc.nodes[ni].name == "tri_node" { mut_new_mn = ni }
+        }
+        let new_pose = pb_eval_skin_vertex(new_doc, mut_new_mn, 2u64)
+        let expect_x = old_pose[0u64] * 2.0f32 - 1.0f32
+        let expect_y = old_pose[1u64] * 2.0f32
+        let expect_z = old_pose[2u64] * 2.0f32
+        assert std.f32.abs(new_pose[0u64] - expect_x) < 1.0e-3f32
+        assert std.f32.abs(new_pose[1u64] - expect_y) < 1.0e-3f32
+        assert std.f32.abs(new_pose[2u64] - expect_z) < 1.0e-3f32
+
+        let ni_in = "$dir/nonidx.glb"
+        let ni_out = "$dir/nonidx_out.glb"
+        let wn = gota.gltf.GlbWriter.new()
+        let base_png = gota.gltf.encode_rgba_png(8u32, 8u32, pb_gradient_rgba(8u32, 8u32, 2u32).view_of())
+        let occ_png = gota.gltf.encode_rgba_png(8u32, 8u32, pb_gradient_rgba(8u32, 8u32, 7u32).view_of())
+        let tb = wn.add_png_texture(base_png.view_of())?
+        let to = wn.add_png_texture(occ_png.view_of())?
+        let mocc = wn.add_material(gota.gltf.MaterialSpec {
+            name: "occ_keep"
+            base_color_texture: tb.to_i32()
+            occlusion_texture: to.to_i32()
+            occlusion_strength: 0.42f32
+        })?
+        let nm = wn.add_mesh("nonidx")
+        let np = gota.gltf.PrimitiveData.new(mocc.to_i32())
+        let npos: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        for i in 0u64..9u64 { np.positions.push(npos[i]) }
+        wn.add_primitive(nm, np)?
+        let _nn = wn.add_node(gota.gltf.NodeSpec { name: "Mirrored", mesh: nm.to_i32(), scale: [-1.0f32, 1.0f32, 1.0f32] })?
+        write_readable_bytes(ni_in, wn.finish_glb().view_of())?
+        let _ = run_normalize(NormalizeConfig {
+            input_path: ni_in
+            output_path: ni_out.clone()
+            derive_pbr: true
+            recompute_normals: false
+            compute_tangents: false
+        })?
+        let ndoc = gota.gltf.parse_glb(std.sys.Fs.read(ni_out)?.view_of())?
+        assert std.f32.abs(ndoc.materials[0u64].occlusion_strength - 0.42f32) < 1.0e-4f32
+        let out_p = ndoc.meshes[0u64].primitives[0u64]
+        let p0 = [out_p.positions[0u64], out_p.positions[1u64], out_p.positions[2u64]]
+        let p1 = [out_p.positions[3u64], out_p.positions[4u64], out_p.positions[5u64]]
+        let p2 = [out_p.positions[6u64], out_p.positions[7u64], out_p.positions[8u64]]
+        let e1 = [p1[0u64] - p0[0u64], p1[1u64] - p0[1u64], p1[2u64] - p0[2u64]]
+        let e2 = [p2[0u64] - p0[0u64], p2[1u64] - p0[1u64], p2[2u64] - p0[2u64]]
+        let cz = e1[0u64] * e2[1u64] - e1[1u64] * e2[0u64]
+        assert cz > 0.5f32
+    }
+}
+
+test "textures guards tiny caps and rejects conflicting shared roles and lod validates dists before writing" {
+    provide { std.sys.Host } {
+        let (w1, h1) = fit_max_tex(16u32, 16u32, 2u32)
+        assert w1 == 4u32 && h1 == 4u32
+        let (pw, ph) = fit_pot(16u64, 16u64, 0u64, 16u64)
+        assert pw == 4u64 && ph == 4u64
+
+        let tmp = std.r#test.TempDir.with_prefix("gota-2a-guards-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let conflict_glb = "$dir/conflict.glb"
+        let wc = gota.gltf.GlbWriter.new()
+        let shared_png = gota.gltf.encode_rgba_png(8u32, 8u32, pb_gradient_rgba(8u32, 8u32, 3u32).view_of())
+        let ts = wc.add_png_texture(shared_png.view_of())?
+        let mc = wc.add_material(gota.gltf.MaterialSpec {
+            name: "conflict"
+            base_color_texture: ts.to_i32()
+            normal_texture: ts.to_i32()
+        })?
+        let cm = wc.add_mesh("box")
+        wc.add_primitive(cm, pb_box_prim(mc.to_i32(), true))?
+        let _cn = wc.add_node(gota.gltf.NodeSpec { name: "Box", mesh: cm.to_i32() })?
+        write_readable_bytes(conflict_glb, wc.finish_glb().view_of())?
+        let conflict_failed = try {
+            let _ = optimize_glb(conflict_glb, default_tex_opt_config())?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert conflict_failed
+
+        let model_glb = "$dir/m.glb"
+        let wm = gota.gltf.GlbWriter.new()
+        let mm = wm.add_material(gota.gltf.MaterialSpec { name: "m" })?
+        let msh = wm.add_mesh("s")
+        wm.add_primitive(msh, pb_sphere_prim(mm.to_i32(), 6u32, 8u32))?
+        let _mn = wm.add_node(gota.gltf.NodeSpec { name: "S", mesh: msh.to_i32() })?
+        write_readable_bytes(model_glb, wm.finish_glb().view_of())?
+
+        let bad_dists = try {
+            let _ = run_lod(LodConfig {
+                input_path: model_glb.clone()
+                ratios: [0.5f32, 0.25f32]
+                out_prefix: "$dir/bad_d"
+                dists: [80.0f32, 40.0f32]
+            })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert bad_dists
+        assert !std.sys.Fs.exists("$dir/bad_d_lod1.glb")?
+
+        let spec_path = "$dir/assets.json"
+        std.sys.write_text(spec_path, "{\"namespace\":\"demo\",\"assets\":[{\"id\":1,\"const_name\":\"A\",\"name\":\"a\",\"path\":\"m.glb\"}],\"rigs\":[]}")?
+        let missing_asset = try {
+            let _ = run_lod(LodConfig {
+                input_path: model_glb.clone()
+                ratios: [0.5f32]
+                out_prefix: "$dir/orphan"
+                dists: [30.0f32]
+                manifest_spec: spec_path.clone()
+                asset_key: "nonexistent"
+            })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert missing_asset
+        assert !std.sys.Fs.exists("$dir/orphan_lod1.glb")?
+
+        let too_many_lods = try {
+            let _ = run_lod(LodConfig {
+                input_path: model_glb
+                ratios: [0.8f32, 0.6f32, 0.4f32, 0.25f32, 0.1f32]
+                out_prefix: "$dir/too_many"
+                dists: [10.0f32, 20.0f32, 30.0f32, 40.0f32, 50.0f32]
+                manifest_spec: spec_path
+                asset_key: "a"
+            })?
+            false
+        } catch {
+            ToolError { .. } => true
+            gota.gltf.GltfError.MalformedGlb { .. } => false
+            gota.gltf.GltfError.MalformedJson { .. } => false
+            gota.gltf.GltfError.UnsupportedFeature { .. } => false
+            _ => ?
+        }
+        assert too_many_lods
+        assert !std.sys.Fs.exists("$dir/too_many_lod1.glb")?
+    }
+}

@@ -596,15 +596,22 @@ function parseManifestLods(entry) {
   for (const item of entry.lods) {
     if (!item || typeof item !== 'object') continue;
     const rawDist = item.minDist !== undefined ? item.minDist : item.min_dist;
-    const minDist = Number(rawDist);
     const path = item.path;
-    if (!Number.isFinite(minDist) || minDist <= 0) continue;
+    if (typeof rawDist !== 'number' || !Number.isFinite(rawDist) || rawDist <= 0 || rawDist >= 1e30) continue;
     if (typeof path !== 'string' || path.length === 0) continue;
-    lods.push({ path, minDist });
+    lods.push({ path, minDist: rawDist });
   }
   lods.sort((a, b) => a.minDist - b.minDist);
   if (lods.length > MAX_ASSET_LODS) lods.length = MAX_ASSET_LODS;
   return lods;
+}
+
+function disposeGlAsset(gl, asset) {
+  const res = asset && asset.glResources;
+  if (!res) return;
+  for (let i = 0; i < res.vaos.length; i++) gl.deleteVertexArray(res.vaos[i]);
+  for (let i = 0; i < res.buffers.length; i++) gl.deleteBuffer(res.buffers[i]);
+  for (let i = 0; i < res.textures.length; i++) gl.deleteTexture(res.textures[i]);
 }
 
 function parseManifestData(raw) {
@@ -982,16 +989,34 @@ export async function bootGame(config) {
                 }
                 return asset;
               };
+              const paths = [entry.path, ...lods.map(lod => lod.path)];
               const lodTasks = lods.map((lod, lodIdx) => loadOne(lod.path, baseItemIndex + 1 + lodIdx));
-              const results = await Promise.all([
+              const settled = await Promise.allSettled([
                 loadOne(entry.path, baseItemIndex),
                 ...lodTasks,
               ]);
+              let firstErr = null;
+              for (let s = 0; s < settled.length; s++) {
+                if (settled[s].status === 'rejected') {
+                  const reason = settled[s].reason;
+                  const msg = reason instanceof Error ? reason.message : String(reason);
+                  firstErr = msg.startsWith(`${paths[s]}:`) ? msg : `${paths[s]}: ${msg}`;
+                  break;
+                }
+              }
+              if (firstErr !== null) {
+                for (let s = 0; s < settled.length; s++) {
+                  if (settled[s].status === 'fulfilled') disposeGlAsset(gl, settled[s].value);
+                }
+                failures.push(firstErr);
+                return;
+              }
               const loadedLods = [];
               for (let k = 0; k < lods.length; k++) {
-                if (results[k + 1]) loadedLods.push({ minDist: lods[k].minDist, asset: results[k + 1] });
+                const lodAsset = settled[k + 1].value;
+                if (lodAsset) loadedLods.push({ minDist: lods[k].minDist, asset: lodAsset });
               }
-              targetGpu.setAsset(entry.id, results[0]);
+              targetGpu.setAsset(entry.id, settled[0].value);
               targetGpu.setAssetLods(entry.id, loadedLods);
             } catch (err) {
               failures.push(`${entry.path}: ${err instanceof Error ? err.message : String(err)}`);

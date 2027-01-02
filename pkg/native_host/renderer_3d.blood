@@ -1373,6 +1373,26 @@ pub fn Renderer3D.load_glb_asset_file(
     r.set_asset(gl, asset_id, move asset)
 }
 
+priv struct StagedManifestEntry {
+    pub id: u32
+    pub base: GlbAssetGpu
+    pub lods: Vec<AssetLodGpu>
+}
+
+priv fn destroy_staged_manifest(gl: gota.gl.Gl, move staged: Vec<StagedManifestEntry>) needs { std.Unsafe, gota.gl.GlSys } {
+    let list = staged
+    while list.len() > 0u64 {
+        match (try list.pop()) {
+            .Ok(entry) => {
+                let b = entry.base
+                destroy_glb_asset(gl, mut b)
+                destroy_asset_lod_list(gl, move entry.lods)
+            }
+            .Err(_) => break
+        }
+    }
+}
+
 pub fn Renderer3D.load_manifest_dir_with(
     mut r: Renderer3D,
     gl: gota.gl.Gl,
@@ -1383,21 +1403,130 @@ pub fn Renderer3D.load_manifest_dir_with(
     let mpath = std.path.join(base_dir, manifest_rel)
     let raw = std.sys.Fs.read(mpath)?
     let specs = parse_asset_manifest(raw.view_of())?
-    let loaded: u32 = 0u32
+    let staged: Vec<StagedManifestEntry> = []
     for i in 0u64..specs.len() {
         let sp = specs[i]
         let ds = if sp.double_sided is .Off { default_ds } else { sp.double_sided }
         let full = std.path.join(base_dir, sp.path)
-        r.load_glb_asset_file(gl, sp.id, full, ds)?
+        let base_bytes = try {
+            std.sys.Fs.read(full)?
+        } catch {
+            std.sys.IoError { path, kind } => {
+                destroy_staged_manifest(gl, move staged)
+                fail std.sys.IoError { path, kind }
+            }
+        }
+        let base_asset = try {
+            upload_glb_bytes(gl, base_bytes.view_of(), r.fallbacks, r.instance_vbo, ds)?
+        } catch {
+            gota.gltf.GltfError.MalformedGlb { detail } => {
+                destroy_staged_manifest(gl, move staged)
+                fail gota.gltf.GltfError.MalformedGlb { detail }
+            }
+            gota.gltf.GltfError.MalformedJson { detail } => {
+                destroy_staged_manifest(gl, move staged)
+                fail gota.gltf.GltfError.MalformedJson { detail }
+            }
+            gota.gltf.GltfError.UnsupportedFeature { detail } => {
+                destroy_staged_manifest(gl, move staged)
+                fail gota.gltf.GltfError.UnsupportedFeature { detail }
+            }
+            HostError.MalformedPng { detail } => {
+                destroy_staged_manifest(gl, move staged)
+                fail HostError.MalformedPng { detail }
+            }
+            HostError.MalformedJpeg { detail } => {
+                destroy_staged_manifest(gl, move staged)
+                fail HostError.MalformedJpeg { detail }
+            }
+            HostError.InvalidTextureSlot { tex_id } => {
+                destroy_staged_manifest(gl, move staged)
+                fail HostError.InvalidTextureSlot { tex_id }
+            }
+            HostError.Gl { detail } => {
+                destroy_staged_manifest(gl, move staged)
+                fail HostError.Gl { detail }
+            }
+        }
         let lod_gpus: Vec<AssetLodGpu> = []
         for k in 0u64..sp.lods.len() {
             let lfull = std.path.join(base_dir, sp.lods[k].path)
-            let lbytes = std.sys.Fs.read(lfull)?
-            let lasset = upload_glb_bytes(gl, lbytes.view_of(), r.fallbacks, r.instance_vbo, ds)?
+            let lbytes = try {
+                std.sys.Fs.read(lfull)?
+            } catch {
+                std.sys.IoError { path, kind } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail std.sys.IoError { path, kind }
+                }
+            }
+            let lasset = try {
+                upload_glb_bytes(gl, lbytes.view_of(), r.fallbacks, r.instance_vbo, ds)?
+            } catch {
+                gota.gltf.GltfError.MalformedGlb { detail } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail gota.gltf.GltfError.MalformedGlb { detail }
+                }
+                gota.gltf.GltfError.MalformedJson { detail } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail gota.gltf.GltfError.MalformedJson { detail }
+                }
+                gota.gltf.GltfError.UnsupportedFeature { detail } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail gota.gltf.GltfError.UnsupportedFeature { detail }
+                }
+                HostError.MalformedPng { detail } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail HostError.MalformedPng { detail }
+                }
+                HostError.MalformedJpeg { detail } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail HostError.MalformedJpeg { detail }
+                }
+                HostError.InvalidTextureSlot { tex_id } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail HostError.InvalidTextureSlot { tex_id }
+                }
+                HostError.Gl { detail } => {
+                    destroy_asset_lod_list(gl, move lod_gpus)
+                    destroy_glb_asset(gl, mut base_asset)
+                    destroy_staged_manifest(gl, move staged)
+                    fail HostError.Gl { detail }
+                }
+            }
             lod_gpus.push(AssetLodGpu { min_dist: sp.lods[k].min_dist, asset: move lasset })
         }
-        r.set_asset_lods(gl, sp.id, move lod_gpus)
-        loaded += 1u32
+        staged.push(StagedManifestEntry { id: sp.id, base: move base_asset, lods: move lod_gpus })
+    }
+    let loaded = staged.len().to_u32()
+    let rev: Vec<StagedManifestEntry> = []
+    while staged.len() > 0u64 {
+        match (try staged.pop()) {
+            .Ok(entry) => rev.push(move entry)
+            .Err(_) => break
+        }
+    }
+    while rev.len() > 0u64 {
+        match (try rev.pop()) {
+            .Ok(entry) => {
+                r.set_asset(gl, entry.id, move entry.base)
+                r.set_asset_lods(gl, entry.id, move entry.lods)
+            }
+            .Err(_) => break
+        }
     }
     loaded
 }

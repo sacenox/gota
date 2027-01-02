@@ -1343,8 +1343,70 @@ priv fn qem_push_vertex_ring(mut st: MeshState, mut heap: Vec<EdgeCollapse>, u: 
     }
 }
 
+priv fn qem_vec_has_u32(v: [u32], x: u32) -> bool {
+    for i in 0u64..v.len() {
+        if v[i] == x {
+            return true
+        }
+    }
+    false
+}
+
+priv fn qem_passes_link_condition(st: MeshState, u: u32, v: u32) -> bool {
+    let nu: Vec<u32> = []
+    let shared: Vec<u32> = []
+    let list_u = st.inc[u.to_u64()]
+    for i in 0u64..list_u.len() {
+        let ti = list_u[i].to_u64()
+        if !st.tri_alive[ti] || !qem_corner_in_tri(st, ti, u) {
+            continue
+        }
+        let has_v = qem_corner_in_tri(st, ti, v)
+        let base = ti * 3u64
+        for k in 0u64..3u64 {
+            let w = st.corners[base + k].v
+            if w == u || w == v {
+                continue
+            }
+            if !qem_vec_has_u32(nu.view_of(), w) {
+                nu.push(w)
+            }
+            if has_v && !qem_vec_has_u32(shared.view_of(), w) {
+                shared.push(w)
+            }
+        }
+    }
+    if shared.len() == 0u64 {
+        return false
+    }
+    let list_v = st.inc[v.to_u64()]
+    for i in 0u64..list_v.len() {
+        let ti = list_v[i].to_u64()
+        if !st.tri_alive[ti] || !qem_corner_in_tri(st, ti, v) {
+            continue
+        }
+        if qem_corner_in_tri(st, ti, u) {
+            continue
+        }
+        let base = ti * 3u64
+        for k in 0u64..3u64 {
+            let w = st.corners[base + k].v
+            if w == u || w == v {
+                continue
+            }
+            if qem_vec_has_u32(nu.view_of(), w) && !qem_vec_has_u32(shared.view_of(), w) {
+                return false
+            }
+        }
+    }
+    true
+}
+
 priv fn qem_collapse(mut st: MeshState, u: u32, v: u32, opt: [f64; 3]) -> bool {
     if u == v || !st.alive_v[u.to_u64()] || !st.alive_v[v.to_u64()] {
+        return false
+    }
+    if !qem_passes_link_condition(st, u, v) {
         return false
     }
     if !qem_passes_flip(st, u, v, opt) {

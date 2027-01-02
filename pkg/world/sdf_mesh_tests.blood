@@ -15,9 +15,9 @@ priv fn sm_hash3(a: i64, b: i64, c: i64) -> u64 {
 priv fn sm_weld_positions(positions: [f32]) -> (Vec<u32>, u64) {
     let vcount = positions.len() / 3u64
     let raw_to_w = Vec.filled<u32>(vcount, 0u32)
-    let qx: Vec<i64> = []
-    let qy: Vec<i64> = []
-    let qz: Vec<i64> = []
+    let wx: Vec<f32> = []
+    let wy: Vec<f32> = []
+    let wz: Vec<f32> = []
     if vcount == 0u64 {
         return (raw_to_w, 0u64)
     }
@@ -29,9 +29,12 @@ priv fn sm_weld_positions(positions: [f32]) -> (Vec<u32>, u64) {
     let mask = cap - 1u64
     for i in 0u64..vcount {
         let b = i * 3u64
-        let cx = std.f32.round(positions[b] * 10000.0f32).to_i64()
-        let cy = std.f32.round(positions[b + 1u64] * 10000.0f32).to_i64()
-        let cz = std.f32.round(positions[b + 2u64] * 10000.0f32).to_i64()
+        let px = positions[b]
+        let py = positions[b + 1u64]
+        let pz = positions[b + 2u64]
+        let cx = std.f32.round(px * 10000.0f32).to_i64()
+        let cy = std.f32.round(py * 10000.0f32).to_i64()
+        let cz = std.f32.round(pz * 10000.0f32).to_i64()
         let slot0 = sm_hash3(cx, cy, cz) & mask
         let slot = slot0
         let found: i64 = -1i64
@@ -41,7 +44,7 @@ priv fn sm_weld_positions(positions: [f32]) -> (Vec<u32>, u64) {
                 break
             }
             let cid = eid.to_u64()
-            if qx[cid] == cx && qy[cid] == cy && qz[cid] == cz {
+            if wx[cid] == px && wy[cid] == py && wz[cid] == pz {
                 found = cid.to_i64()
                 break
             }
@@ -50,15 +53,15 @@ priv fn sm_weld_positions(positions: [f32]) -> (Vec<u32>, u64) {
         if found >= 0i64 {
             raw_to_w[i] = found.to_u32()
         } else {
-            let cid = qx.len()
-            qx.push(cx)
-            qy.push(cy)
-            qz.push(cz)
+            let cid = wx.len()
+            wx.push(px)
+            wy.push(py)
+            wz.push(pz)
             raw_to_w[i] = cid.to_u32()
             table[slot] = cid.to_i32()
         }
     }
-    (raw_to_w, qx.len())
+    (raw_to_w, wx.len())
 }
 
 priv fn sm_add_edge(
@@ -124,6 +127,75 @@ priv fn sm_euler(prim: gota.gltf.PrimitiveData) -> i64 {
         sm_add_edge(mut keys, mut used, mask, c, a, mut e_unique)
     }
     v_unique.to_i64() - e_unique + tri_count.to_i64()
+}
+
+priv fn sm_nonmanifold_edges(prim: gota.gltf.PrimitiveData) -> u64 {
+    let (raw_to_w, _v_unique) = sm_weld_positions(prim.positions.view_of())
+    let idx = sm_indices(prim)
+    let tri_count = idx.len() / 3u64
+    assert tri_count > 0u64
+    let cap: u64 = 16u64
+    while cap < tri_count * 8u64 {
+        cap <<= 1u64
+    }
+    let keys = Vec.filled<u64>(cap, 0u64)
+    let used = Vec.filled<bool>(cap, false)
+    let counts = Vec.filled<u32>(cap, 0u32)
+    let mask = cap - 1u64
+    for t in 0u64..tri_count {
+        let vs: [u64; 3] = [
+            raw_to_w[idx[t * 3u64].to_u64()].to_u64(),
+            raw_to_w[idx[t * 3u64 + 1u64].to_u64()].to_u64(),
+            raw_to_w[idx[t * 3u64 + 2u64].to_u64()].to_u64(),
+        ]
+        assert vs[0u64] != vs[1u64] && vs[1u64] != vs[2u64] && vs[0u64] != vs[2u64]
+        for e in 0u64..3u64 {
+            let a = vs[e]
+            let b = vs[(e + 1u64) % 3u64]
+            let lo = std.num.min(a, b)
+            let hi = std.num.max(a, b)
+            let key = (lo << 32u64) | hi
+            let slot = sm_mix64(key) & mask
+            while true {
+                if !used[slot] {
+                    used[slot] = true
+                    keys[slot] = key
+                    counts[slot] = 1u32
+                    break
+                }
+                if keys[slot] == key {
+                    counts[slot] += 1u32
+                    break
+                }
+                slot = (slot + 1u64) & mask
+            }
+        }
+    }
+    let bad1: u64 = 0u64
+    let bad3: u64 = 0u64
+    let bad4: u64 = 0u64
+    let edges_checked: u64 = 0u64
+    for i in 0u64..cap {
+        if used[i] {
+            if counts[i] == 1u32 {
+                bad1 += 1u64
+            } else if counts[i] == 3u32 {
+                bad3 += 1u64
+            } else if counts[i] > 3u32 {
+                bad4 += 1u64
+            }
+            edges_checked += 1u64
+        }
+    }
+    assert edges_checked > 0u64
+    assert bad1 == 0u64
+    assert bad3 == 0u64
+    assert bad4 == 0u64
+    bad1 + bad3 + bad4
+}
+
+priv fn sm_assert_closed_2_manifold(prim: gota.gltf.PrimitiveData) {
+    assert sm_nonmanifold_edges(prim) == 0u64
 }
 
 priv fn sm_prim_finite(prim: gota.gltf.PrimitiveData) -> bool {
@@ -315,6 +387,7 @@ test "sdf surface nets sphere is watertight on exact isosurface with outward win
         assert gn.dot(avg) > 0.5
     }
     assert sm_euler(prim) == 2i64
+    sm_assert_closed_2_manifold(prim)
 }
 
 test "sdf surface nets genus one sea arch remains closed with dark tunnel ao and glb round trip" {
@@ -359,10 +432,13 @@ test "sdf surface nets genus one sea arch remains closed with dark tunnel ao and
         assert gota.math.absf(n.len() - 1.0) < 1.0e-3
     }
     assert min_ao < max_ao - 0.1
-    assert sm_euler(prim) == 0i64
     let opts_full = opts
     opts_full.simplify_ratio = 1.0
     let full = sdf_mesh_to_primitive(g, root, opts_full)?
+    sm_assert_closed_2_manifold(full)
+    assert sm_euler(full) == 0i64
+    assert sm_euler(prim) == 0i64
+    sm_assert_closed_2_manifold(prim)
     let full_tris = sm_indices(full).len() / 3u64
     let simp_tris = tris.len() / 3u64
     assert full_tris > 1000u64
@@ -413,6 +489,8 @@ test "sdf qem simplify reduces triangles while preserving ao uv and topology" {
     assert sm_prim_finite(simp)
     assert sm_euler(full) == 0i64
     assert sm_euler(simp) == 0i64
+    sm_assert_closed_2_manifold(full)
+    sm_assert_closed_2_manifold(simp)
     let sv = simp.positions.len() / 3u64
     assert simp.colors.len() == sv * 4u64
     assert simp.uvs.len() == sv * 2u64
@@ -488,4 +566,80 @@ test "sdf mesh rejects bad bounds voxel budgets empty isosurface and nonfinite i
         .Err(e) => assert e == WorldError.NonFiniteInput
         .Ok(_) => assert false
     }
+}
+
+test "sdf covers capped cone degenerate capsule k<=0 cyclic handles boundary cap and zero-grad snap" {
+    let b = SdfBuilder.new()
+    let cone = b.capped_cone(gota.math.vec3(0.0, 0.0, 0.0), gota.math.vec3(0.0, 2.0, 0.0), 1.0, 0.5)
+    let deg_cone = b.capped_cone(gota.math.vec3(1.0, 0.0, 0.0), gota.math.vec3(1.0, 0.0, 0.0), 0.4, 0.8)
+    let deg_cap = b.capsule(gota.math.vec3(2.0, 0.0, 0.0), gota.math.vec3(2.0, 0.0, 0.0), 0.5)
+    let s1 = b.sphere(gota.math.vec3(-1.0, 0.0, 0.0), 1.0)
+    let s2 = b.sphere(gota.math.vec3(1.0, 0.0, 0.0), 1.0)
+    let su0 = b.smooth_union(s1, s2, 0.0)
+    let g = SdfBuilder.into_graph(move b)
+    assert gota.math.absf(sdf_eval(g, cone, gota.math.vec3(0.0, 1.0, 0.0)) + 0.75) < 1.0e-4
+    assert gota.math.absf(sdf_eval(g, cone, gota.math.vec3(0.0, -1.0, 0.0))) < 1.0e-4
+    assert gota.math.absf(sdf_eval(g, cone, gota.math.vec3(0.0, 2.5, 0.0))) < 1.0e-4
+    assert gota.math.absf(sdf_eval(g, deg_cone, gota.math.vec3(1.0, 0.0, 0.0)) + 0.8) < 1.0e-5
+    assert gota.math.absf(sdf_eval(g, deg_cap, gota.math.vec3(2.5, 0.0, 0.0))) < 1.0e-5
+    assert gota.math.absf(sdf_eval(g, su0, gota.math.ZERO)) < 1.0e-5
+    assert world_finite(sdf_eval(g, 999u32, gota.math.ZERO))
+
+    let b_neg = SdfBuilder.new()
+    let ns1 = b_neg.sphere(gota.math.ZERO, 1.0)
+    let ns2 = b_neg.sphere(gota.math.vec3(1.0, 0.0, 0.0), 1.0)
+    let neg_k = b_neg.smooth_union(ns1, ns2, -0.5)
+    let g_neg = SdfBuilder.into_graph(move b_neg)
+    let base = SdfMeshOptions {
+        bounds_min: gota.math.vec3(-2.0, -2.0, -2.0)
+        bounds_max: gota.math.vec3(2.0, 2.0, 2.0)
+        voxel_size: 0.5
+    }
+    match try sdf_mesh_to_primitive(g_neg, neg_k, base) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+
+    let cyc_nodes: Vec<SdfNode> = [
+        SdfNode.Union { a: 1u32, b: 1u32 },
+        SdfNode.Union { a: 0u32, b: 0u32 },
+    ]
+    let g_cyc = SdfGraph { nodes: move cyc_nodes }
+    assert world_finite(sdf_eval(g_cyc, 0u32, gota.math.ZERO))
+    match try sdf_mesh_to_primitive(g_cyc, 0u32, base) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+
+    let b_clip = SdfBuilder.new()
+    let big_s = b_clip.sphere(gota.math.ZERO, 1.5)
+    let g_clip = SdfBuilder.into_graph(move b_clip)
+    let clip_opts = SdfMeshOptions {
+        bounds_min: gota.math.vec3(-1.0, -1.0, -1.0)
+        bounds_max: gota.math.vec3(1.0, 1.0, 1.0)
+        voxel_size: 0.25
+    }
+    let clipped = sdf_mesh_to_primitive(g_clip, big_s, clip_opts)?
+    assert sm_prim_finite(clipped)
+    assert sm_euler(clipped) == 2i64
+    sm_assert_closed_2_manifold(clipped)
+
+    let b_sym = SdfBuilder.new()
+    let l_s = b_sym.sphere(gota.math.vec3(-0.75, 0.0, 0.0), 0.78)
+    let r_s = b_sym.sphere(gota.math.vec3(0.75, 0.0, 0.0), 0.78)
+    let sym_root = b_sym.union(l_s, r_s)
+    let g_sym = SdfBuilder.into_graph(move b_sym)
+    let sym_opts = SdfMeshOptions {
+        bounds_min: gota.math.vec3(-2.0, -1.2, -1.2)
+        bounds_max: gota.math.vec3(2.0, 1.2, 1.2)
+        voxel_size: 0.2
+    }
+    let sym_prim = sdf_mesh_to_primitive(g_sym, sym_root, sym_opts)?
+    let sym_v = sym_prim.positions.len() / 3u64
+    let sum_y: f32 = 0.0
+    for vi in 0u64..sym_v {
+        sum_y += sym_prim.positions[vi * 3u64 + 1u64]
+    }
+    assert gota.math.absf(sum_y / sym_v.to_f32()) < 1.0e-3
+    sm_assert_closed_2_manifold(sym_prim)
 }

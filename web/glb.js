@@ -231,6 +231,7 @@ const KTX2_HEADER_BYTES = 80;
 const KTX2_LEVEL_ENTRY_BYTES = 24;
 const KTX2_MAX_DIM = 16384;
 const KTX2_MAX_LEVEL_BYTES = 67108864;
+const BCN_MAX_RGBA_BYTES = 268435456;
 
 const KTX2_FORMATS = Object.freeze({
   131: Object.freeze({ vkFormat: 131, name: 'BC1_UNORM', kind: 1, srgb: false, blockBytes: 8 }),
@@ -406,14 +407,44 @@ export function parseKtx2(input) {
   };
 }
 
-export async function inflateZlib(input) {
+export async function inflateZlib(input, maxBytes = KTX2_MAX_LEVEL_BYTES) {
   const bytes = asByteView(input);
   if (typeof DecompressionStream !== 'function') {
-    throw new Error('DecompressionStream is unavailable.');
+    throw new Error('KTX2 inflate failed: DecompressionStream is unavailable.');
   }
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
-  const buffer = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buffer);
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0
+    ? Math.min(Math.floor(maxBytes), KTX2_MAX_LEVEL_BYTES)
+    : KTX2_MAX_LEVEL_BYTES;
+  let reader = null;
+  try {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+    reader = stream.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`inflated payload exceeds ${limit} byte cap.`);
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      out.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+    return out;
+  } catch (err) {
+    if (reader) await reader.cancel().catch(() => {});
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith('KTX2 inflate failed:')) throw err;
+    throw new Error(`KTX2 inflate failed: ${msg}`);
+  }
 }
 
 export async function decodeKtx2(input) {
@@ -423,7 +454,7 @@ export async function decodeKtx2(input) {
     const mip = parsed.mips[i];
     let data = mip.data;
     if (parsed.supercompressionScheme === 3) {
-      data = await inflateZlib(mip.data);
+      data = await inflateZlib(mip.data, mip.uncompressedByteLength);
       if (data.byteLength !== mip.uncompressedByteLength) {
         throw new Error('KTX2 inflated length mismatch.');
       }
@@ -567,11 +598,13 @@ export function decodeBcnLevelRgba(format, width, height, blocks) {
   if (!kind || !blockBytes) return new Uint8Array(0);
   if (!Number.isInteger(width) || !Number.isInteger(height)) return new Uint8Array(0);
   if (width <= 0 || height <= 0 || width > KTX2_MAX_DIM || height > KTX2_MAX_DIM) return new Uint8Array(0);
+  const rgbaBytes = width * height * 4;
+  if (!Number.isSafeInteger(rgbaBytes) || rgbaBytes <= 0 || rgbaBytes > BCN_MAX_RGBA_BYTES) return new Uint8Array(0);
   const need = bcnLevelByteSize(format, width, height);
   if (need === 0) return new Uint8Array(0);
   const src = asByteView(blocks);
   if (src.byteLength < need) return new Uint8Array(0);
-  const out = new Uint8Array(width * height * 4);
+  const out = new Uint8Array(rgbaBytes);
   const blocksX = Math.floor((width + 3) / 4);
   const blocksY = Math.floor((height + 3) / 4);
   const pix = new Uint8Array(64);
@@ -1062,7 +1095,7 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
         localMax: bounds.localMax,
         localCenter: bounds.localCenter,
         hasTangent,
-        skinned: isSkinnedNode && prim.attributes.JOINTS_0 !== undefined,
+        skinned: isSkinnedNode && prim.attributes.JOINTS_0 !== undefined && prim.attributes.WEIGHTS_0 !== undefined,
         material,
       });
     }

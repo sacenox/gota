@@ -4768,14 +4768,20 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     resetAssetDrawCaches();
   }
 
+  function disposeLodEntry(entry) {
+    if (entry && entry.asset && entry.asset.glResources) destroyGlResources(entry.asset.glResources);
+  }
+
   function setAssetLods(assetId, lodEntries) {
-    if (assetId < 0 || assetId >= MAX_ASSETS) return;
+    if (assetId < 0 || assetId >= MAX_ASSETS) {
+      if (Array.isArray(lodEntries)) {
+        for (let i = 0; i < lodEntries.length; i++) disposeLodEntry(lodEntries[i]);
+      }
+      return;
+    }
     const prev = assetLods[assetId];
     if (prev) {
-      for (let i = 0; i < prev.length; i++) {
-        const entry = prev[i];
-        if (entry && entry.asset && entry.asset.glResources) destroyGlResources(entry.asset.glResources);
-      }
+      for (let i = 0; i < prev.length; i++) disposeLodEntry(prev[i]);
     }
     const next = [];
     if (Array.isArray(lodEntries)) {
@@ -4783,14 +4789,19 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         const entry = lodEntries[i];
         if (!entry || typeof entry !== 'object') continue;
         const rawDist = entry.minDist !== undefined ? entry.minDist : entry.min_dist;
-        const minDist = Number(rawDist);
         const asset = entry.asset ?? null;
-        if (!asset || !Number.isFinite(minDist) || minDist <= 0) continue;
-        next.push({ minDist, asset });
+        if (!asset || typeof rawDist !== 'number' || !Number.isFinite(rawDist) || rawDist <= 0 || rawDist >= 1e30) {
+          disposeLodEntry(entry);
+          continue;
+        }
+        next.push({ minDist: rawDist, asset });
       }
     }
     next.sort((a, b) => a.minDist - b.minDist);
-    if (next.length > MAX_ASSET_LODS) next.length = MAX_ASSET_LODS;
+    if (next.length > MAX_ASSET_LODS) {
+      for (let i = MAX_ASSET_LODS; i < next.length; i++) disposeLodEntry(next[i]);
+      next.length = MAX_ASSET_LODS;
+    }
     assetLods[assetId] = next.length > 0 ? next : null;
     resetAssetDrawCaches();
   }
@@ -4822,37 +4833,30 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     return chosen;
   }
 
-  function buildLodTiers(base, lods) {
-    const tiers = [];
-    if (!base || !Array.isArray(lods) || lods.length === 0) return tiers;
-    tiers.push({ asset: base, cullMin: 0, cullMax: lods[0].minDist });
-    for (let k = 1; k < lods.length; k++) {
-      const prev = lods[k - 1];
-      const cur = lods[k];
-      if (prev && prev.asset) {
-        tiers.push({ asset: prev.asset, cullMin: prev.minDist, cullMax: cur.minDist });
+  function drawInstancedAssetBands(assetId, baseAsset, partMask, flags, count, extLayout, vbo, maxDist) {
+    const lods = assetId >= 0 && assetId < MAX_ASSETS ? assetLods[assetId] : null;
+    const lodCount = lods ? lods.length : 0;
+    if (lodCount === 0) {
+      if (inShadowPass) {
+        drawShadowParts(shadowInst, shadowMaskInst, baseAsset, partMask, count, null, null, 1.0, false, 0, extLayout, vbo, 0, maxDist);
+      } else {
+        drawGlbParts(glbInst3d, baseAsset, partMask, flags, count, false, extLayout, vbo, 0, maxDist);
+      }
+      return;
+    }
+    for (let tierIdx = 0; tierIdx <= lodCount; tierIdx++) {
+      const bandMin = tierIdx === 0 ? 0 : lods[tierIdx - 1].minDist;
+      const rawMax = tierIdx === lodCount ? 0 : lods[tierIdx].minDist;
+      if (maxDist > 0 && bandMin >= maxDist) continue;
+      const bandMax = maxDist > 0 && (rawMax <= 0 || rawMax > maxDist) ? maxDist : rawMax;
+      const asset = tierIdx === 0 ? baseAsset : lods[tierIdx - 1].asset;
+      if (!asset) continue;
+      if (inShadowPass) {
+        drawShadowParts(shadowInst, shadowMaskInst, asset, partMask, count, null, null, 1.0, false, 0, extLayout, vbo, bandMin, bandMax);
+      } else {
+        drawGlbParts(glbInst3d, asset, partMask, flags, count, false, extLayout, vbo, bandMin, bandMax);
       }
     }
-    const last = lods[lods.length - 1];
-    if (last && last.asset) {
-      tiers.push({ asset: last.asset, cullMin: last.minDist, cullMax: 0 });
-    }
-    return tiers;
-  }
-
-  function clampLodTiers(tiers, maxDist) {
-    const active = [];
-    for (let i = 0; i < tiers.length; i++) {
-      const tier = tiers[i];
-      if (!tier.asset) continue;
-      if (maxDist > 0 && tier.cullMin >= maxDist) continue;
-      active.push({ asset: tier.asset, cullMin: tier.cullMin, cullMax: tier.cullMax });
-    }
-    if (active.length > 0 && maxDist > 0) {
-      const last = active[active.length - 1];
-      if (last.cullMax <= 0 || last.cullMax > maxDist) last.cullMax = maxDist;
-    }
-    return active;
   }
 
   function getAssetCount() {
@@ -5967,27 +5971,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             gl.bufferData(gl.ARRAY_BUFFER, instanceCapFloats * 4, gl.DYNAMIC_DRAW);
           }
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(off, off + needed));
-          const lods = assetId < MAX_ASSETS ? assetLods[assetId] : null;
-          const tiers = lods && lods.length > 0
-            ? buildLodTiers(baseAsset, lods)
-            : [{ asset: baseAsset, cullMin: 0, cullMax: 0 }];
-          if (inShadowPass) {
-            for (let t = 0; t < tiers.length; t++) {
-              const tier = tiers[t];
-              if (!tier.asset) continue;
-              drawShadowParts(shadowInst, shadowMaskInst, tier.asset, 0xffffffff, count, null, null, 1.0, false, 0, false, null, tier.cullMin, tier.cullMax);
-            }
-          } else {
+          if (!inShadowPass) {
             used3dPass = true;
             ensureEnvCubemap();
             setProg(glbInst3d.prog);
             syncLitUniforms(glbInst3d);
-            for (let t = 0; t < tiers.length; t++) {
-              const tier = tiers[t];
-              if (!tier.asset) continue;
-              drawGlbParts(glbInst3d, tier.asset, 0xffffffff, flags, count, false, false, null, tier.cullMin, tier.cullMax);
-            }
           }
+          drawInstancedAssetBands(assetId, baseAsset, 0xffffffff, flags, count, false, null, 0);
         }
       } else if (op === CMD_DRAW_ASSET_INSTANCED_EXT && argCount >= 4) {
         const assetId = cmd[args];
@@ -6004,29 +5994,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             gl.bufferData(gl.ARRAY_BUFFER, instanceExtCapFloats * 4, gl.DYNAMIC_DRAW);
           }
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(off, off + needed));
-          const lods = assetId < MAX_ASSETS ? assetLods[assetId] : null;
-          const tiers = lods && lods.length > 0
-            ? buildLodTiers(baseAsset, lods)
-            : [{ asset: baseAsset, cullMin: 0, cullMax: 0 }];
-          if (inShadowPass) {
-            for (let t = 0; t < tiers.length; t++) {
-              const tier = tiers[t];
-              const asset = tier.asset;
-              if (!asset) continue;
-              drawShadowParts(shadowInst, shadowMaskInst, asset, partMask, count, null, null, 1.0, false, 0, true, instanceExtVbo, tier.cullMin, tier.cullMax);
-            }
-          } else {
+          if (!inShadowPass) {
             used3dPass = true;
             ensureEnvCubemap();
             setProg(glbInst3d.prog);
             syncLitUniforms(glbInst3d);
-            for (let t = 0; t < tiers.length; t++) {
-              const tier = tiers[t];
-              const asset = tier.asset;
-              if (!asset) continue;
-              drawGlbParts(glbInst3d, asset, partMask, flags, count, false, true, instanceExtVbo, tier.cullMin, tier.cullMax);
-            }
           }
+          drawInstancedAssetBands(assetId, baseAsset, partMask, flags, count, true, instanceExtVbo, 0);
         }
       } else if (op === CMD_DRAW_CACHED_INSTANCES && argCount >= 6) {
         const slot = cmd[args];
@@ -6069,30 +6043,12 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
             }
           } else {
             const baseAsset = assetId >= 0 && assetId < MAX_ASSETS ? assets[assetId] : null;
-            const lods = assetId >= 0 && assetId < MAX_ASSETS ? assetLods[assetId] : null;
-            if (baseAsset && lods && lods.length > 0) {
-              const tiers = clampLodTiers(buildLodTiers(baseAsset, lods), maxDist);
-              if (inShadowPass) {
-                for (let t = 0; t < tiers.length; t++) {
-                  const tier = tiers[t];
-                  drawShadowParts(shadowInst, shadowMaskInst, tier.asset, partMask, count, null, null, 1.0, false, 0, true, entry.vbo, tier.cullMin, tier.cullMax);
-                }
-              } else {
+            if (baseAsset) {
+              if (!inShadowPass) {
                 setProg(glbInst3d.prog);
                 syncLitUniforms(glbInst3d);
-                for (let t = 0; t < tiers.length; t++) {
-                  const tier = tiers[t];
-                  drawGlbParts(glbInst3d, tier.asset, partMask, flags, count, false, true, entry.vbo, tier.cullMin, tier.cullMax);
-                }
               }
-            } else if (baseAsset) {
-              if (inShadowPass) {
-                drawShadowParts(shadowInst, shadowMaskInst, baseAsset, partMask, count, null, null, 1.0, false, 0, true, entry.vbo, 0, maxDist);
-              } else {
-                setProg(glbInst3d.prog);
-                syncLitUniforms(glbInst3d);
-                drawGlbParts(glbInst3d, baseAsset, partMask, flags, count, false, true, entry.vbo, 0, maxDist);
-              }
+              drawInstancedAssetBands(assetId, baseAsset, partMask, flags, count, true, entry.vbo, maxDist);
             }
           }
         }

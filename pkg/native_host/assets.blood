@@ -353,9 +353,18 @@ pub fn upload_glb_bytes(
     let owned_texs: Vec<u32> = []
     for ii in 0u64..doc.images.len() {
         if doc.images[ii].bytes.len() > 0u64 {
-            let tid = upload_glb_image(gl, doc.images[ii].bytes.view_of(), srgb_img[ii], max_aniso, mask_cutoff_img[ii])?
-            tex_ids[ii] = tid
-            owned_texs.push(tid)
+            match (try upload_glb_image(gl, doc.images[ii].bytes.view_of(), srgb_img[ii], max_aniso, mask_cutoff_img[ii])) {
+                .Ok(tid) => {
+                    tex_ids[ii] = tid
+                    owned_texs.push(tid)
+                }
+                .Err(e) => {
+                    for oi in 0u64..owned_texs.len() {
+                        gl.delete_texture(owned_texs[oi])
+                    }
+                    fail e
+                }
+            }
         }
     }
 

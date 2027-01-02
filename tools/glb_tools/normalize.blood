@@ -230,6 +230,32 @@ priv fn nrm_indices_u32(data: gota.gltf.PrimitiveData) -> Vec<u32> {
     out
 }
 
+priv fn nrm_swap_f32_elem(mut buf: Vec<f32>, v1: u64, v2: u64, stride: u64) {
+    let b1 = v1 * stride
+    let b2 = v2 * stride
+    if b1 + stride > buf.len() || b2 + stride > buf.len() {
+        return
+    }
+    for k in 0u64..stride {
+        let tmp = buf[b1 + k]
+        buf[b1 + k] = buf[b2 + k]
+        buf[b2 + k] = tmp
+    }
+}
+
+priv fn nrm_swap_u16_elem(mut buf: Vec<u16>, v1: u64, v2: u64, stride: u64) {
+    let b1 = v1 * stride
+    let b2 = v2 * stride
+    if b1 + stride > buf.len() || b2 + stride > buf.len() {
+        return
+    }
+    for k in 0u64..stride {
+        let tmp = buf[b1 + k]
+        buf[b1 + k] = buf[b2 + k]
+        buf[b2 + k] = tmp
+    }
+}
+
 priv fn nrm_flip_winding(mut data: gota.gltf.PrimitiveData) {
     if data.indices_u32.len() > 0u64 {
         let i: u64 = 0u64
@@ -245,6 +271,22 @@ priv fn nrm_flip_winding(mut data: gota.gltf.PrimitiveData) {
             let tmp = data.indices_u16[i + 1u64]
             data.indices_u16[i + 1u64] = data.indices_u16[i + 2u64]
             data.indices_u16[i + 2u64] = tmp
+            i += 3u64
+        }
+    } else {
+        let vcount = data.positions.len() / 3u64
+        let cstride = if data.color_components > 0u32 { data.color_components.to_u64() } else { 4u64 }
+        let i: u64 = 0u64
+        while i + 2u64 < vcount {
+            let v1 = i + 1u64
+            let v2 = i + 2u64
+            nrm_swap_f32_elem(mut data.positions, v1, v2, 3u64)
+            nrm_swap_f32_elem(mut data.normals, v1, v2, 3u64)
+            nrm_swap_f32_elem(mut data.tangents, v1, v2, 4u64)
+            nrm_swap_f32_elem(mut data.uvs, v1, v2, 2u64)
+            nrm_swap_f32_elem(mut data.colors, v1, v2, cstride)
+            nrm_swap_u16_elem(mut data.joints, v1, v2, 4u64)
+            nrm_swap_f32_elem(mut data.weights, v1, v2, 4u64)
             i += 3u64
         }
     }
@@ -434,17 +476,20 @@ priv fn nrm_decode_image(img: gota.gltf.ImageData) -> RgbaImage fails { gota.glt
 }
 
 pub fn fit_max_tex(w: u32, h: u32, max_tex: u32) -> (u32, u32) {
-    if max_tex == 0u32 || (w <= max_tex && h <= max_tex) {
+    if max_tex == 0u32 {
         return (w, h)
     }
-    let cap = if max_tex < 4u32 { max_tex } else { (max_tex / 4u32) * 4u32 }
-    let max_dim = std.num.max(w, h).to_f64()
+    let safe_max = std.num.max(max_tex, 4u32)
+    if w <= safe_max && h <= safe_max {
+        return (w, h)
+    }
+    let cap = (safe_max / 4u32) * 4u32
+    let max_dim = std.num.max(std.num.max(w, h), 1u32).to_f64()
     let scale = cap.to_f64() / max_dim
     let rw = std.f64.round(w.to_f64() * scale / 4.0).to_u64() * 4u64
     let rh = std.f64.round(h.to_f64() * scale / 4.0).to_u64() * 4u64
-    let min_d = if cap < 4u32 { 1u64 } else { 4u64 }
-    let dw = std.num.clamp(rw, min_d, cap.to_u64()).to_u32()
-    let dh = std.num.clamp(rh, min_d, cap.to_u64()).to_u32()
+    let dw = std.num.clamp(rw, 4u64, cap.to_u64()).to_u32()
+    let dh = std.num.clamp(rh, 4u64, cap.to_u64()).to_u32()
     (dw, dh)
 }
 
@@ -668,10 +713,10 @@ priv fn nrm_apply_textures(mut doc: gota.gltf.GlbDocument, cfg: NormalizeConfig,
                 if doc.materials[mi].occlusion_image < 0 {
                     doc.materials[mi].occlusion_image = new_img.to_i32()
                     doc.materials[mi].occlusion_texture = new_tex.to_i32()
+                    doc.materials[mi].occlusion_strength = 1.0f32
                 }
                 doc.materials[mi].metallic_factor = 1.0f32
                 doc.materials[mi].roughness_factor = 1.0f32
-                doc.materials[mi].occlusion_strength = 1.0f32
                 derived_orm += 1u32
             }
         }
@@ -859,8 +904,15 @@ pub fn run_normalize(cfg: NormalizeConfig) -> NormalizeStats needs { std.sys.Fs 
                 if j < ncount {
                     reachable[j] = true
                     let cur = parent_of[j]
-                    if cur >= 0 {
-                        reachable[cur.to_u64()] = true
+                    let guard: u64 = 0u64
+                    while cur >= 0 && cur.to_u64() < ncount && guard < ncount {
+                        let cu = cur.to_u64()
+                        if reachable[cu] {
+                            break
+                        }
+                        reachable[cu] = true
+                        cur = parent_of[cu]
+                        guard += 1u64
                     }
                 }
             }
@@ -1035,7 +1087,25 @@ pub fn run_normalize(cfg: NormalizeConfig) -> NormalizeStats needs { std.sys.Fs 
         let sc: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
         if has_skins && is_joint[ni] {
             if is_root_joint[ni] {
-                let new_local = gota.gltf.mul_mat4(similarity, node.local_matrix)
+                let chain = node.local_matrix
+                let cur = parent_of[ni]
+                let guard: u64 = 0u64
+                let has_joint_ancestor = false
+                while cur >= 0 && cur.to_u64() < ncount && guard < ncount {
+                    let cu = cur.to_u64()
+                    if is_joint[cu] {
+                        has_joint_ancestor = true
+                        break
+                    }
+                    chain = gota.gltf.mul_mat4(doc.nodes[cu].local_matrix, chain)
+                    cur = parent_of[cu]
+                    guard += 1u64
+                }
+                let new_local = if has_joint_ancestor {
+                    chain
+                } else {
+                    gota.gltf.mul_mat4(similarity, chain)
+                }
                 let (t2, r2, s2) = nrm_decompose(new_local)
                 tr = t2
                 rot = r2
