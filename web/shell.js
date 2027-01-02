@@ -1,5 +1,5 @@
 import { createGpuShell } from './gpu.js';
-import { loadGlb } from './glb.js';
+import { loadGlb, loadGrig } from './glb.js';
 import { createAudioShell } from './audio.js';
 import { createNetShell } from './net.js';
 
@@ -163,7 +163,7 @@ function mapEventAscii(e) {
   if (code.length === 6 && code.startsWith('Digit')) {
     const digit = code.charCodeAt(5);
     if (digit >= 48 && digit <= 57) {
-      return e.shiftKey ? SHIFTED_DIGITS.charCodeAt(digit - 48) : digit;
+      return e.shiftKey ? SHIFTED_DIGITS.charCodeAt((digit - 48 + 9) % 10) : digit;
     }
   }
   return 0;
@@ -556,19 +556,52 @@ async function resolveShaders(plan, tracker) {
   return out;
 }
 
+function collectManifestRigs(assets, rawRigs) {
+  const rigs = [];
+  const seenPaths = new Set();
+  const seenIds = new Set();
+  const addRig = (id, path) => {
+    if (typeof path !== 'string' || path.length === 0) return;
+    if (!Number.isInteger(id) || id < 0) return;
+    if (seenPaths.has(path)) return;
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate rig id ${id} in manifest.json.`);
+    }
+    seenIds.add(id);
+    seenPaths.add(path);
+    rigs.push({ id, path });
+  };
+  if (Array.isArray(rawRigs)) {
+    for (const entry of rawRigs) {
+      if (entry && typeof entry === 'object') {
+        addRig(Number(entry.id), entry.path);
+      }
+    }
+  }
+  if (Array.isArray(assets)) {
+    for (const entry of assets) {
+      if (entry && typeof entry === 'object' && typeof entry.rig === 'string' && entry.rig.length > 0) {
+        addRig(Number(entry.id), entry.rig);
+      }
+    }
+  }
+  return rigs;
+}
+
 function parseManifestData(raw) {
   if (Array.isArray(raw)) {
-    return { assets: raw, shaders: null };
+    return { assets: raw, rigs: collectManifestRigs(raw, null), shaders: null };
   }
   if (raw && typeof raw === 'object') {
     const assets = Array.isArray(raw.assets) ? raw.assets : [];
+    const rigs = collectManifestRigs(assets, raw.rigs);
     let shaders = null;
     if (Array.isArray(raw.shaders)) {
       shaders = raw.shaders;
     } else if (raw.shaders && typeof raw.shaders === 'object') {
       shaders = raw.shaders;
     }
-    return { assets, shaders };
+    return { assets, rigs, shaders };
   }
   throw new Error('Invalid manifest.json format.');
 }
@@ -597,6 +630,7 @@ export async function bootGame(config) {
     wantsPointerLock = null,
     net = null,
     onInit = null,
+    onRig = null,
     onProgress = null,
     assetOptions = null,
     onFrame = null,
@@ -806,8 +840,9 @@ export async function bootGame(config) {
     const audio = createAudioShell(audioCues, audioOpts);
     let gpu = createGpuShell(gl, canvas, audio, resolvedShaders, { mode2d });
     let contextLost = false;
+    let rigsLoadedCount = 0;
 
-    async function loadAllAssets(targetGpu, cachedManifest, trackProgress) {
+    async function loadAllAssets(targetGpu, cachedManifest, trackProgress, loadRigs) {
       const tasks = [];
       if (fontUrl) {
         if (trackProgress) tracker.beginStage('font', 1, fontUrl);
@@ -832,9 +867,10 @@ export async function bootGame(config) {
 
       const activeManifest = manifestUrl ? (cachedManifest || await fetchManifest(manifestUrl)) : null;
       const manifestAssets = activeManifest ? activeManifest.assets : [];
-      const totalAssetItems = textureEntries.length + manifestAssets.length;
+      const manifestRigs = loadRigs && activeManifest && Array.isArray(activeManifest.rigs) ? activeManifest.rigs : [];
+      const totalAssetItems = textureEntries.length + manifestAssets.length + manifestRigs.length;
       if (trackProgress && (manifestUrl || textureEntries.length > 0)) {
-        const firstLabel = textureEntries[0]?.url || manifestAssets[0]?.path || manifestUrl || 'assets';
+        const firstLabel = textureEntries[0]?.url || manifestAssets[0]?.path || manifestRigs[0]?.path || manifestUrl || 'assets';
         tracker.beginStage('assets', totalAssetItems, firstLabel);
       }
 
@@ -926,6 +962,40 @@ export async function bootGame(config) {
         })());
       }
 
+      if (manifestRigs.length > 0) {
+        const rigBaseIdx = textureEntries.length + manifestAssets.length;
+        tasks.push((async () => {
+          const failures = [];
+          const loadedRigs = new Array(manifestRigs.length);
+          await Promise.all(manifestRigs.map(async (entry, idx) => {
+            const itemIndex = rigBaseIdx + idx;
+            try {
+              const rigResp = await fetch(entry.path);
+              if (!rigResp.ok) throw new Error(`HTTP ${rigResp.status}`);
+              const buf = await readResponseBytes(rigResp, trackProgress && tracker.active ? (loaded, total) => {
+                tracker.updateItem('assets', itemIndex, loaded, total, false, entry.path);
+              } : null);
+              const bytes = await loadGrig(entry.path, { buffer: buf });
+              loadedRigs[idx] = { id: entry.id, path: entry.path, bytes };
+              if (trackProgress) {
+                tracker.updateItem('assets', itemIndex, buf.byteLength, buf.byteLength, true, entry.path);
+              }
+            } catch (err) {
+              failures.push(`${entry.path}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }));
+          if (failures.length > 0) {
+            throw new Error(`Failed to load ${failures.length} rig(s): ${failures[0]}`);
+          }
+          rigsLoadedCount = loadedRigs.length;
+          if (typeof onRig === 'function') {
+            for (let i = 0; i < loadedRigs.length; i++) {
+              onRig(loadedRigs[i]);
+            }
+          }
+        })());
+      }
+
       if (trackProgress && preloadAudio) {
         tasks.push(audio.preload().then(() => {
           if (!tracker.active) {
@@ -939,7 +1009,7 @@ export async function bootGame(config) {
       await Promise.all(tasks);
     }
 
-    await loadAllAssets(gpu, manifestData, true);
+    await loadAllAssets(gpu, manifestData, true, true);
 
     canvas.addEventListener('webglcontextlost', e => {
       e.preventDefault();
@@ -950,11 +1020,12 @@ export async function bootGame(config) {
     canvas.addEventListener('webglcontextrestored', async () => {
       try {
         gpu = createGpuShell(gl, canvas, audio, resolvedShaders, { mode2d });
-        await loadAllAssets(gpu, null, false);
+        await loadAllAssets(gpu, null, false, false);
         fnResetGpu?.(statePtr);
         if (window[globalName]) {
           window[globalName].assetsLoaded = gpu.getAssetCount();
           window[globalName].texturesLoaded = gpu.getTextureCount();
+          window[globalName].rigsLoaded = rigsLoadedCount;
         }
         contextLost = false;
         clearProblem();
@@ -1073,7 +1144,7 @@ export async function bootGame(config) {
       requestPointerLock();
     }
 
-    const heldCharCodes = new Set();
+    const heldCharByCode = new Map();
 
     window.addEventListener('keydown', e => {
       audio.unlock();
@@ -1102,8 +1173,12 @@ export async function bootGame(config) {
       if (code) {
         if (PREVENT_KEYS.has(e.key)) e.preventDefault();
         fnInputKey?.(statePtr, code, keyMods(e), 1, e.repeat ? 1 : 0);
-        if (!e.repeat) {
-          heldCharCodes.add(code);
+        if (!e.repeat && code >= 32 && code <= 126) {
+          const prev = heldCharByCode.get(e.code);
+          if (prev !== undefined && prev !== code) {
+            fnInputChar?.(statePtr, prev, 0);
+          }
+          heldCharByCode.set(e.code, code);
           fnInputChar?.(statePtr, code, 1);
         }
       }
@@ -1115,22 +1190,28 @@ export async function bootGame(config) {
       if (scanBit) {
         fnInputScancode?.(statePtr, scanBit, 0);
       }
+      const heldChar = heldCharByCode.get(e.code);
+      if (heldChar !== undefined) {
+        heldCharByCode.delete(e.code);
+        fnInputChar?.(statePtr, heldChar, 0);
+      }
       const code = mapEventAscii(e);
       if (code) {
-        heldCharCodes.delete(code);
         fnInputKey?.(statePtr, code, keyMods(e), 0, 0);
-        fnInputChar?.(statePtr, code, 0);
+        if (code >= 32 && code <= 126 && code !== heldChar) {
+          fnInputChar?.(statePtr, code, 0);
+        }
       }
       syncPointerLockWants();
     });
 
     window.addEventListener('blur', () => {
       fnInputScancode?.(statePtr, 0xffffffff, 0);
-      for (const code of heldCharCodes) {
+      for (const code of heldCharByCode.values()) {
         fnInputKey?.(statePtr, code, 0, 0, 0);
         fnInputChar?.(statePtr, code, 0);
       }
-      heldCharCodes.clear();
+      heldCharByCode.clear();
       releaseHeldPointers();
       lockRequestPending = false;
       previousWantsPointerLock = false;
@@ -1265,6 +1346,7 @@ export async function bootGame(config) {
       ready: true,
       assetsLoaded: gpu.getAssetCount(),
       texturesLoaded: gpu.getTextureCount(),
+      rigsLoaded: rigsLoadedCount,
       qa,
       audioStats: () => audio.stats(),
       key(code, mods = 0, down = 1, repeat = 0) {

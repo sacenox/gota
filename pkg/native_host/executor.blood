@@ -475,10 +475,11 @@ pub fn Renderer2D.upload_texture_pixels(
         }
         gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_R8.to_i32(), width.to_i32(), height.to_i32(), 0, gota.gl.GL_RED, gota.gl.GL_UNSIGNED_BYTE, .Some(r8_buf.view_of()))
         let filt = if opts.nearest { gota.gl.GL_NEAREST } else { gota.gl.GL_LINEAR }
+        let wrap = if opts.clamp { gota.gl.GL_CLAMP_TO_EDGE } else { gota.gl.GL_REPEAT }
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, filt)
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, filt)
-        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_CLAMP_TO_EDGE)
-        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_CLAMP_TO_EDGE)
+        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, wrap)
+        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, wrap)
         return
     }
 

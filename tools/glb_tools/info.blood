@@ -145,7 +145,13 @@ pub fn format_glb_info(
         out.push("  bounds: none\n")
     }
 
-    let clips = gota.rig.list_clips(bytes)?
+    let json_len = if bytes.len >= 20u64 { read_u32_le(bytes, 12u64).to_u64() } else { 0u64 }
+    let has_bin = bytes.len >= 28u64 && json_len <= bytes.len - 20u64 && (20u64 + json_len + 8u64) <= bytes.len
+    let clips: Vec<gota.rig.ClipInfo> = if has_bin {
+        gota.rig.list_clips(bytes)?
+    } else {
+        []
+    }
     out.push("  animations: ${clips.len()}\n")
     for ci in 0u64..clips.len() {
         let clip = clips[ci]

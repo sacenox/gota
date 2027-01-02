@@ -576,16 +576,32 @@ pub fn run_shader_validate_cli(args: [str]) -> str needs { std.sys.Fs, std.Unsaf
     if cli.show_help {
         return shader_validate_cli_usage("gota-shader-validate")
     }
+    let hooks = try {
+        ShaderHooks.load_dir(cli.dir)?
+    } catch {
+        std.sys.IoError { path, kind } => fail HostUtilError { message: "shader hook IO '$path': $kind" }
+        std.Malformed { .. } => fail HostUtilError { message: "shader hook file in '${cli.dir}' holds invalid UTF-8" }
+    }
+    let saved = gota.gl.GlContext.save_current()
+    defer gota.gl.SavedGlContext.restore(move saved)
+    let ctx = try {
+        gota.gl.GlContext.create(.Headless, 16u32, 16u32, false)?
+    } catch {
+        e => fail HostUtilError { message: "shader hook validation failed for '${cli.dir}': ${format_gl_error(e)}" }
+    }
+    defer ctx.destroy()
     if cli.check_3d {
-        match load_and_validate_shader_hooks_3d(cli.dir) {
-            .Ok(_) => {}
-            .Err(message) => fail HostUtilError { message }
+        try {
+            validate_shader_hooks_3d_current_ctx(ctx.gl, hooks)?
+        } catch {
+            e => fail HostUtilError { message: "shader hook validation failed for '${cli.dir}': ${format_gl_error(e)}" }
         }
     }
     if cli.check_2d {
-        match load_and_validate_shader_hooks_2d(cli.dir) {
-            .Ok(_) => {}
-            .Err(message) => fail HostUtilError { message }
+        try {
+            validate_shader_hooks_2d_current_ctx(ctx.gl, hooks)?
+        } catch {
+            e => fail HostUtilError { message: "shader hook validation failed for '${cli.dir}': ${format_gl_error(e)}" }
         }
     }
     "shader hooks valid in '${cli.dir}'"

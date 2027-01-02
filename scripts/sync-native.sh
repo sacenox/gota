@@ -239,6 +239,7 @@ EOF
   emit_pure_dep "gota.input" "input"
   emit_pure_dep "gota.ui" "ui"
   emit_pure_dep "gota.net" "net"
+  emit_pure_dep "gota.rig" "rig"
   cat <<'EOF'
     ]
 }

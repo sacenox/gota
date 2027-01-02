@@ -168,6 +168,21 @@ test "Renderer3D upload_texture_png honors TextureOptions.clamp on repeat and cl
         ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
         let clamp_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
         assert clamp_px[center + 2u64].to_i32() > clamp_px[center].to_i32() + 40i32
+
+        let r2d = Renderer2D.create(ctx.gl, w_px, h_px)?
+        defer r2d.destroy(ctx.gl)
+        let r8_px: [u8; 4] = [255u8, 255u8, 0u8, 0u8]
+        r2d.upload_texture_pixels(ctx.gl, 1u32, 2u32, 2u32, 1u8, r8_px, TextureOptions {
+            format: .MaskR8
+            nearest: true
+            clamp: false
+        })?
+        r2d.upload_texture_pixels(ctx.gl, 2u32, 2u32, 2u32, 1u8, r8_px, TextureOptions {
+            format: .SdfR8
+            nearest: true
+            clamp: true
+        })?
+        ctx.gl.check_error("track2_r2d_r8_wrap")?
     }
 }
 
@@ -184,20 +199,21 @@ test "Renderer3D world3d post_pbr hook and CMD_WORLD_MATERIAL expose material an
         }
         let hook = "
 vec3 evalPostPbr(int shadingId, vec3 lit, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec3 albedo, float ao, float metallic, float roughness, float shadow, float time, float isSkinned) {
-  vec3 probe = uKeyColor + uSkyAmbientColor + uGroundAmbientColor + uKeyDirView +
-    vec3(uEnvSpecStrength, uCustomParams[0].x, uSunScreenPos.x) +
-    uEnvZenith + uEnvHorizon + uEnvNadir +
-    vec3(uInvViewProj[0][0], uCamForward.z, textureLod(uEnvMap, N, 0.0).r);
+  vec3 envSample = textureLod(uEnvMap, vec3(0.0, 1.0, 0.0), 0.0).rgb;
+  bool envOk = envSample.b > 0.05 && envSample.b > envSample.r &&
+    uKeyColor.r > 1.4 && uSkyAmbientColor.b > 0.07 && uGroundAmbientColor.r > 0.03 &&
+    uEnvZenith.b > 0.10 && uEnvHorizon.r > 0.12 && uEnvNadir.r > 0.004 &&
+    abs(uCamForward.z + 1.0) < 0.05 && abs(uInvViewProj[0][0]) > 0.01 &&
+    length(uKeyDirView) > 0.5 && uSunScreenPos.x > -10.0;
   if (shadingId == 0 && isSkinned < 0.01 && ao > 0.99 && ao < 1.01 &&
       uMaterialId == 0 && uMaterialFlags == 0 &&
       abs(roughness - 0.34) < 0.01 && abs(metallic) < 0.01 &&
-      uCustomParams[0].x > 0.49 && uEnvSpecStrength > 0.99 &&
-      probe.x > -1000.0) {
+      uCustomParams[0].x > 0.49 && uEnvSpecStrength > 0.99 && envOk) {
     return vec3(0.0, 0.0, 2.0);
   }
   if (shadingId == 0 && isSkinned < 0.01 && ao > 0.99 && ao < 1.01 &&
       uMaterialId == 7 && uMaterialFlags == 3 &&
-      abs(roughness - 0.8) < 0.01 && abs(metallic - 0.5) < 0.01) {
+      abs(roughness - 0.8) < 0.01 && abs(metallic - 0.5) < 0.01 && envOk) {
     return vec3(2.0, 0.0, 0.0);
   }
   return vec3(0.0, 2.0, 0.0);
@@ -230,6 +246,15 @@ vec3 evalPostPbr(int shadingId, vec3 lit, vec3 worldPos, vec3 localPos, vec3 N, 
         )
         w0.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
         w0.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, sun, 0.2f32, 0.0f32, 1.0f32)
+        w0.emit_skybox(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            gota.math.vec3(0.25f32, 0.35f32, 0.65f32),
+            gota.math.vec3(0.75f32, 0.65f32, 0.55f32),
+            gota.math.vec3(0.22f32, 0.20f32, 0.18f32),
+            sun,
+            gota.math.vec3(1.0f32, 0.9f32, 0.7f32),
+            0.4f32,
+        )
         w0.emit_environment(
             mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
             gota.math.vec3(1.1f32, 1.0f32, 0.9f32),
@@ -257,6 +282,15 @@ vec3 evalPostPbr(int shadingId, vec3 lit, vec3 worldPos, vec3 localPos, vec3 N, 
         let w1 = gota.render.CmdWriter.new()
         w1.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
         w1.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, sun, 0.2f32, 0.0f32, 1.0f32)
+        w1.emit_skybox(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            gota.math.vec3(0.25f32, 0.35f32, 0.65f32),
+            gota.math.vec3(0.75f32, 0.65f32, 0.55f32),
+            gota.math.vec3(0.22f32, 0.20f32, 0.18f32),
+            sun,
+            gota.math.vec3(1.0f32, 0.9f32, 0.7f32),
+            0.4f32,
+        )
         w1.emit_environment(
             mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
             gota.math.vec3(1.1f32, 1.0f32, 0.9f32),
@@ -556,6 +590,7 @@ test "web gpu shell wires 2D post hook, world material command, and instanced ex
         assert src.contains("uniform vec4 uPostGrade;")
         assert src.contains("uniform vec4 uPostAnalog;")
         assert src.contains("finalCol = evalPostProcess(finalCol, vUv, uTime, uResolution);")
+        assert src.contains("function getPost2dPass()")
         assert src.contains("buildPost2dFs(shaders.postProcessFs)")
         assert src.contains("CMD_WORLD_MATERIAL = 40")
         assert src.contains("syncWorldMaterialUniforms(world3d")
@@ -563,5 +598,13 @@ test "web gpu shell wires 2D post hook, world material command, and instanced ex
         assert src.contains("const partMask = argCount >= 5 ? cmd[args + 4] >>> 0 : 0xffffffff;")
         assert src.contains("drawShadowParts(shadowInst, shadowMaskInst, asset, partMask, count")
         assert src.contains("drawGlbParts(glbInst3d, asset, partMask, flags, count, false, true, instanceExtVbo")
+
+        let shell_path = if std.sys.Fs.exists("web/shell.js")? { "web/shell.js" } else { "../../web/shell.js" }
+        let shell_src = std.sys.Fs.read_text(shell_path)?
+        assert shell_src.contains("import { loadGlb, loadGrig } from './glb.js';")
+        assert shell_src.contains("onRig = null")
+        assert shell_src.contains("(digit - 48 + 9) % 10")
+        assert shell_src.contains("const heldCharByCode = new Map();")
+        assert shell_src.contains("code >= 32 && code <= 126")
     }
 }

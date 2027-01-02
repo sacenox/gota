@@ -811,5 +811,26 @@ test "glb_tools info reports GLB contents, warnings, and GRIG clip details" {
         assert rig_report.contains("clips: 1")
         assert rig_report.contains("name=\"walk\" duration=0.75s keys=2 morphs=0")
         assert run_info(grig_path)? == 0u8
+
+        let json_only_str = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"name\":\"Marker\"}]}"
+        let jb = std.bytes.of_str(json_only_str)
+        let jpad = (4u64 - (jb.len() % 4u64)) % 4u64
+        let jlen = jb.len() + jpad
+        let total = 12u64 + 8u64 + jlen
+        let jo = std.bytes.Bytes.with_capacity(total)
+        jo.push_u32_le(0x46546c67u32)
+        jo.push_u32_le(2u32)
+        jo.push_u32_le(total.to_u32())
+        jo.push_u32_le(jlen.to_u32())
+        jo.push_u32_le(0x4e4f534au32)
+        jo.push_bytes(jb)
+        for _ in 0u64..jpad { jo.push_byte(32u8) }
+        let json_only_bytes = std.bytes.Bytes.into_vec(move jo)
+        let json_only_path = "$dir/json_only.glb"
+        std.sys.Fs.write(json_only_path, json_only_bytes)?
+        let jo_report = format_glb_info(json_only_path, json_only_bytes.view_of())?
+        assert jo_report.contains("nodes: 1")
+        assert jo_report.contains("animations: 0")
+        assert jo_report.contains("warnings: 0")
     }
 }

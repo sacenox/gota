@@ -446,6 +446,12 @@ pub struct ManifestRigSpec {
     pub path: str
 }
 
+pub struct LoadedManifestRig {
+    pub id: u32
+    pub path: str
+    pub rig: gota.rig.LoadedRig
+}
+
 pub struct AssetManifest {
     pub assets: Vec<ManifestAssetSpec>
     pub rigs: Vec<ManifestRigSpec>
@@ -474,9 +480,19 @@ priv fn manifest_parse_id(el: std.json.Cursor) -> Option<u32> fails { std.json.B
     }
 }
 
+priv fn push_manifest_rig_unique(mut out: Vec<ManifestRigSpec>, id: u32, move path: str) {
+    for i in 0u64..out.len() {
+        if out[i].id == id && out[i].path == path {
+            return
+        }
+    }
+    out.push(ManifestRigSpec { id, path: move path })
+}
+
 priv fn parse_manifest_rig_array(
     arr: std.json.Cursor,
     mut out: Vec<ManifestRigSpec>,
+    mut skipped: u32,
 ) -> () fails { std.json.Bad } {
     let cur = arr
     while true {
@@ -485,7 +501,9 @@ priv fn parse_manifest_rig_array(
                 let id_opt = manifest_parse_id(el)?
                 let path = el.str_or("path", "")?
                 if id_opt is .Some(id) && path.len() > 0u64 {
-                    out.push(ManifestRigSpec { id: id, path: move path })
+                    push_manifest_rig_unique(mut out, id, move path)
+                } else {
+                    skipped += 1u32
                 }
             }
             .None => break
@@ -526,7 +544,7 @@ priv fn parse_manifest_asset_array(
                         rig_path: rig_path.clone()
                     })
                     if rig_path.len() > 0u64 {
-                        out_rigs.push(ManifestRigSpec { id: id, path: move rig_path })
+                        push_manifest_rig_unique(mut out_rigs, id, move rig_path)
                     }
                 } else {
                     skipped += 1u32
@@ -550,7 +568,7 @@ pub fn parse_asset_manifest_full(json_bytes: [u8]) -> AssetManifest fails { Host
         } else if root_kind == .Object {
             let rig_root = std.json.Cursor.new(json_bytes)
             if rig_root.opt_field("rigs")? is .Some(rig_arr) {
-                parse_manifest_rig_array(rig_arr, mut rigs)?
+                parse_manifest_rig_array(rig_arr, mut rigs, mut skipped)?
             }
             if root.opt_field("assets")? is .Some(asset_arr) {
                 parse_manifest_asset_array(asset_arr, mut assets, mut rigs, mut skipped)?
@@ -616,11 +634,34 @@ pub fn summarize_manifest_load(
 pub fn load_manifest_rigs(
     base_dir: str,
     manifest: AssetManifest,
-) -> Vec<gota.rig.LoadedRig> needs { std.sys.Fs } fails { HostUtilError } {
-    let out: Vec<gota.rig.LoadedRig> = []
+) -> Vec<LoadedManifestRig> needs { std.sys.Fs } fails { HostUtilError } {
+    let out: Vec<LoadedManifestRig> = []
+    let seen_ids: Vec<u32> = []
+    let seen_paths: Vec<str> = []
     for i in 0u64..manifest.rigs.len() {
+        let id = manifest.rigs[i].id
         let rel = manifest.rigs[i].path
         if rel.len() == 0u64 { continue }
+        let id_dup = for j in 0u64..seen_ids.len() {
+            if seen_ids[j] == id {
+                break true
+            }
+        } else {
+            false
+        }
+        if id_dup {
+            fail HostUtilError { message: "duplicate rig id $id in manifest" }
+        }
+        let path_dup = for j in 0u64..seen_paths.len() {
+            if seen_paths[j] == rel {
+                break true
+            }
+        } else {
+            false
+        }
+        if path_dup {
+            continue
+        }
         let full = if base_dir.len() > 0u64 { std.path.join(base_dir, rel) } else { rel.clone() }
         let bytes = try {
             std.sys.Fs.read(full)?
@@ -632,7 +673,13 @@ pub fn load_manifest_rigs(
         } catch {
             gota.rig.RigError { message } => fail HostUtilError { message: "rig '$rel': $message" }
         }
-        out.push(move rig)
+        seen_ids.push(id)
+        seen_paths.push(rel.clone())
+        out.push(LoadedManifestRig {
+            id
+            path: rel.clone()
+            rig: move rig
+        })
     }
     out
 }

@@ -4,12 +4,15 @@ test "parse_asset_manifest_full supports rigs arrays and per-asset rig paths" {
     let raw = "{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/hero.grig\"},{\"id\":1,\"path\":\"assets/rock.glb\"},{\"path\":\"assets/bad.glb\"}],\"rigs\":[{\"id\":2,\"path\":\"assets/npc.grig\"},{\"id\":3,\"path\":\"\"}]}"
     let manifest = parse_asset_manifest_full(std.bytes.of_str(raw))?
     assert manifest.assets.len() == 2u64
-    assert manifest.skipped == 1u32
+    assert manifest.skipped == 2u32
     assert manifest.assets[0u64].id == 0u32 && manifest.assets[0u64].rig_path == "assets/hero.grig"
     assert manifest.assets[1u64].id == 1u32 && manifest.assets[1u64].rig_path.len() == 0u64
     assert manifest.rigs.len() == 2u64
     assert manifest.rigs[0u64].id == 2u32 && manifest.rigs[0u64].path == "assets/npc.grig"
     assert manifest.rigs[1u64].id == 0u32 && manifest.rigs[1u64].path == "assets/hero.grig"
+
+    let dedup_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/hero.grig\"}],\"rigs\":[{\"id\":0,\"path\":\"assets/hero.grig\"}]}"))?
+    assert dedup_manifest.rigs.len() == 1u64
 
     let legacy = parse_asset_manifest(std.bytes.of_str("[{\"id\":4,\"path\":\"assets/legacy.glb\"}]"))?
     assert legacy.len() == 1u64
@@ -78,11 +81,20 @@ test "load_manifest_rigs loads .grig files and reports IO and payload errors" {
         let grig = gota.rig.encode_rig_bin(skel, empty_clips.view_of(), empty_names.view_of())
         std.sys.Fs.write(std.path.join(dir, "assets/hero.grig"), grig)?
 
-        let ok_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/hero.grig\"}]}"))?
+        let ok_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/hero.grig\"},{\"id\":5,\"path\":\"assets/guard.glb\",\"rig\":\"assets/hero.grig\"}]}"))?
         let loaded = load_manifest_rigs(dir, ok_manifest)?
         assert loaded.len() == 1u64
-        assert loaded[0u64].skeleton.joint_count == 1u64
-        assert loaded[0u64].clip_count() == 0u64
+        assert loaded[0u64].id == 0u32
+        assert loaded[0u64].path == "assets/hero.grig"
+        assert loaded[0u64].rig.skeleton.joint_count == 1u64
+        assert loaded[0u64].rig.clip_count() == 0u64
+
+        let dup_id_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/other.grig\"}],\"rigs\":[{\"id\":0,\"path\":\"assets/hero.grig\"}]}"))?
+        let dup_id_failed = match (try load_manifest_rigs(dir, dup_id_manifest)) {
+            .Err(HostUtilError { message }) => message.contains("duplicate rig id 0")
+            .Ok(_) => false
+        }
+        assert dup_id_failed
 
         let missing_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[],\"rigs\":[{\"id\":1,\"path\":\"assets/missing.grig\"}]}"))?
         let missing_failed = match (try load_manifest_rigs(dir, missing_manifest)) {
@@ -128,5 +140,45 @@ test "parse_shader_validate_cli and run_shader_validate_cli validate shader dire
         }
         let message = run_shader_validate_cli(["--dir", dir.clone(), "--all"])?
         assert message.contains("shader hooks valid")
+    }
+}
+
+test "Renderer3D load_manifest_dir_host wraps IO and GLB errors into HostUtilError" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, 32u32, 32u32, false)?
+        defer ctx.destroy()
+        let r3d = Renderer3D.create(ctx.gl, 32u32, 32u32)?
+        defer r3d.destroy(ctx.gl)
+
+        let tmp = std.r#test.TempDir.with_prefix("gota_manifest_host_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let missing_io = match (try r3d.load_manifest_dir_host(ctx.gl, dir, "missing.json")) {
+            .Err(HostUtilError { message }) => message.contains("manifest IO")
+            .Ok(_) => false
+        }
+        assert missing_io
+
+        std.sys.Fs.write(std.path.join(dir, "bad.glb"), [0u8, 1u8, 2u8, 3u8])?
+        std.sys.write_text(std.path.join(dir, "manifest.json"), "[{\"id\":0,\"path\":\"bad.glb\"}]")?
+        let bad_glb = match (try r3d.load_manifest_dir_host(ctx.gl, dir, "manifest.json")) {
+            .Err(HostUtilError { message }) => message.contains("malformed GLB")
+            .Ok(_) => false
+        }
+        assert bad_glb
+
+        let gw = gota.gltf.GlbWriter.new()
+        let mesh = gw.add_mesh("tri")
+        let prim = gota.gltf.PrimitiveData.new(-1)
+        let pos: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+        for i in 0u64..9u64 { prim.positions.push(pos[i]) }
+        gw.add_primitive(mesh, prim)?
+        let _ = gw.add_node(gota.gltf.NodeSpec { name: "tri", mesh: mesh.to_i32() })?
+        std.sys.Fs.write(std.path.join(dir, "ok.glb"), gw.finish_glb_checked()?)?
+        std.sys.write_text(std.path.join(dir, "ok_manifest.json"), "[{\"id\":1,\"path\":\"ok.glb\"}]")?
+        let count = r3d.load_manifest_dir_host(ctx.gl, dir, "ok_manifest.json")?
+        assert count == 1u32
     }
 }

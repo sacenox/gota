@@ -57,17 +57,43 @@ pub fn map_keysym_to_mask(keycode: u32) -> u32 {
     else if keycode == gota.window.KEY_ESCAPE { gota.input.KEY_ESC }
     else if keycode == gota.window.KEY_RETURN { gota.input.KEY_ENTER }
     else if keycode == 0x006du32 || keycode == 0x004du32 { gota.input.KEY_M }
-    else if keycode == 0x0031u32 { gota.input.KEY_1 }
-    else if keycode == 0x0032u32 { gota.input.KEY_2 }
-    else if keycode == 0x0033u32 { gota.input.KEY_3 }
-    else if keycode == 0x0034u32 { gota.input.KEY_4 }
-    else if keycode == 0x0035u32 { gota.input.KEY_5 }
-    else if keycode == 0x0036u32 { gota.input.KEY_6 }
-    else if keycode == 0x0037u32 { gota.input.KEY_7 }
-    else if keycode == 0x0038u32 { gota.input.KEY_8 }
-    else if keycode == 0x0039u32 { gota.input.KEY_9 }
-    else if keycode == 0x0030u32 { gota.input.KEY_0 }
+    else if keycode == 0x0031u32 || keycode == 0x0021u32 { gota.input.KEY_1 }
+    else if keycode == 0x0032u32 || keycode == 0x0040u32 { gota.input.KEY_2 }
+    else if keycode == 0x0033u32 || keycode == 0x0023u32 { gota.input.KEY_3 }
+    else if keycode == 0x0034u32 || keycode == 0x0024u32 { gota.input.KEY_4 }
+    else if keycode == 0x0035u32 || keycode == 0x0025u32 { gota.input.KEY_5 }
+    else if keycode == 0x0036u32 || keycode == 0x005eu32 { gota.input.KEY_6 }
+    else if keycode == 0x0037u32 || keycode == 0x0026u32 { gota.input.KEY_7 }
+    else if keycode == 0x0038u32 || keycode == 0x002au32 { gota.input.KEY_8 }
+    else if keycode == 0x0039u32 || keycode == 0x0028u32 { gota.input.KEY_9 }
+    else if keycode == 0x0030u32 || keycode == 0x0029u32 { gota.input.KEY_0 }
     else { 0u32 }
+}
+
+priv fn unshift_ascii_us(ch: u8) -> u8 {
+    if ch >= 65u8 && ch <= 90u8 { ch + 32u8 }
+    else if ch == 41u8 { 48u8 }
+    else if ch == 33u8 { 49u8 }
+    else if ch == 64u8 { 50u8 }
+    else if ch == 35u8 { 51u8 }
+    else if ch == 36u8 { 52u8 }
+    else if ch == 37u8 { 53u8 }
+    else if ch == 94u8 { 54u8 }
+    else if ch == 38u8 { 55u8 }
+    else if ch == 42u8 { 56u8 }
+    else if ch == 40u8 { 57u8 }
+    else if ch == 126u8 { 96u8 }
+    else if ch == 95u8 { 45u8 }
+    else if ch == 43u8 { 61u8 }
+    else if ch == 123u8 { 91u8 }
+    else if ch == 125u8 { 93u8 }
+    else if ch == 124u8 { 92u8 }
+    else if ch == 58u8 { 59u8 }
+    else if ch == 34u8 { 39u8 }
+    else if ch == 60u8 { 44u8 }
+    else if ch == 62u8 { 46u8 }
+    else if ch == 63u8 { 47u8 }
+    else { ch }
 }
 
 pub fn keysym_to_ascii(keycode: u32, mods: u32) -> u8 {
@@ -121,11 +147,16 @@ pub fn InputBridge.apply_events(mut b: InputBridge, events: [gota.window.Event])
                 if mask != 0u32 {
                     b.input.on_scancode(mask, false)
                 }
-                let ch = keysym_to_ascii(keycode, mods)
+                let clean_mods = mods & ~(gota.window.MOD_CTRL | gota.window.MOD_ALT | gota.window.MOD_SUPER)
+                let ch = keysym_to_ascii(keycode, clean_mods)
                 if ch != 0u8 {
                     b.input.on_ascii_key(ch.to_u32(), false)
+                    let unshifted = unshift_ascii_us(ch)
+                    if unshifted != ch {
+                        b.input.on_ascii_key(unshifted.to_u32(), false)
+                    }
                 }
-                let alt = keysym_to_ascii(keycode, mods ^ gota.window.MOD_SHIFT)
+                let alt = keysym_to_ascii(keycode, clean_mods ^ gota.window.MOD_SHIFT)
                 if alt != 0u8 && alt != ch {
                     b.input.on_ascii_key(alt.to_u32(), false)
                 }

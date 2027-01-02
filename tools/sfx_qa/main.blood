@@ -778,7 +778,12 @@ priv fn resolve_cue_id(el: std.json.Cursor, next_id: u64) -> (u32, u64) fails { 
             }
             (v.to_u32(), v + 1u64)
         }
-        .None => (next_id.to_u32(), next_id + 1u64)
+        .None => {
+            if next_id > std.u32.MAX.to_u64() {
+                fail SfxError { message: "Cue manifest id ${next_id} exceeds u32 range." }
+            }
+            (next_id.to_u32(), next_id + 1u64)
+        }
     }
 }
 

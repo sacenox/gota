@@ -207,7 +207,7 @@ Package {
     caps: [.Env, .Fs, .Net, .Scheduler, .Stdio]
     ffi: Ffi {}
     deps: [
-        Dep { name: "$PROJ_NAME", caps: [] }
+        Dep { name: "$PROJ_NAME", caps: [], allow_ffi: true }
         Dep { name: "gota.window", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.gl", caps: [.Env], allow_ffi: true }
         Dep { name: "gota.audio_out", caps: [.Fs, .Scheduler], allow_ffi: true }

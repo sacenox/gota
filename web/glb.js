@@ -334,6 +334,7 @@ function computePositionBounds(posInfo) {
 }
 
 const GRIG_MAGIC = 0x47495247;
+const GRIG_VERSION = 1;
 
 export async function loadGrig(url, options = false) {
   let buffer = typeof options === 'object' && options !== null && options.buffer instanceof ArrayBuffer
@@ -346,9 +347,11 @@ export async function loadGrig(url, options = false) {
   }
   if (!(buffer instanceof ArrayBuffer)) throw new Error(`${url} holds invalid rig bytes.`);
   const bytes = new Uint8Array(buffer);
-  if (bytes.byteLength < 4) throw new Error(`${url} holds invalid GRIG header.`);
-  const magic = (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-  if (magic !== GRIG_MAGIC) throw new Error(`${url} holds invalid GRIG magic.`);
+  if (bytes.byteLength < 16) throw new Error(`${url} holds invalid GRIG header.`);
+  const view = new DataView(buffer);
+  if (view.getUint32(0, true) !== GRIG_MAGIC) throw new Error(`${url} holds invalid GRIG magic.`);
+  const version = view.getUint32(4, true);
+  if (version !== GRIG_VERSION) throw new Error(`${url} uses unsupported GRIG version ${version}.`);
   return bytes;
 }
 

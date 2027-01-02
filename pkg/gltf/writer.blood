@@ -1022,13 +1022,6 @@ priv fn has_non_unit_scale(s: [f32; 3]) -> bool {
 }
 
 pub fn GlbWriter.finish_glb_checked(w: GlbWriter) -> Vec<u8> fails { GltfError } {
-    for i in 0u64..w.meshes.len() {
-        if w.meshes[i].primitives.len() == 0u64 {
-            let name = w.meshes[i].name
-            let label = if name.len() > 0u64 { name } else { "<unnamed>" }
-            fail GltfError.MalformedGlb { detail: "mesh '${label}' has 0 primitives" }
-        }
-    }
     for i in 0u64..w.nodes.len() {
         let node = w.nodes[i]
         if node.mesh >= 0 && node.mesh.to_u64() < w.meshes.len() {
@@ -1038,6 +1031,13 @@ pub fn GlbWriter.finish_glb_checked(w: GlbWriter) -> Vec<u8> fails { GltfError }
                 let label = if name.len() > 0u64 { name } else { "<unnamed>" }
                 fail GltfError.MalformedGlb { detail: "node '${label}' references mesh ${mesh_idx} with 0 primitives" }
             }
+        }
+    }
+    for i in 0u64..w.meshes.len() {
+        if w.meshes[i].primitives.len() == 0u64 {
+            let name = w.meshes[i].name
+            let label = if name.len() > 0u64 { name } else { "<unnamed>" }
+            fail GltfError.MalformedGlb { detail: "mesh '${label}' has 0 primitives" }
         }
     }
     finish_glb_impl(w)

@@ -449,7 +449,7 @@ test "strict IMA-ADPCM loop helper accepts aligned frames and rejects unaligned 
     assert stereo_rejected
     let bad_stereo_len = Vec.filled<f32>(505u64 * 2u64 + 1u64, 0.1f32)
     let odd_rejected = match (try encode_wav_ima_adpcm_loop_exact(48000u32, bad_stereo_len.view_of(), true)) {
-        .Err(WavError { .. }) => true
+        .Err(WavError { message }) => message.contains("even")
         _ => false
     }
     assert odd_rejected

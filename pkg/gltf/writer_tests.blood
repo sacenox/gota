@@ -697,7 +697,7 @@ test "GlbWriter empty mesh guard rejects zero-primitive meshes and nodes" {
     assert ignored
     let _node = w2.add_node(NodeSpec { name: "empty_node", mesh: mesh.to_i32() })?
     let checked_node = match (try w2.finish_glb_checked()) {
-        .Err(GltfError.MalformedGlb { detail }) => detail.contains("0 primitives")
+        .Err(GltfError.MalformedGlb { detail }) => detail.contains("empty_node") && detail.contains("0 primitives")
         _ => false
     }
     assert checked_node

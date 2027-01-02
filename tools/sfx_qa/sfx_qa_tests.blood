@@ -354,6 +354,14 @@ test "cue manifest parser preserves sparse null holes and explicit id jumps" {
     assert sparse_map.len() == 2u64
     assert sparse_map[0u64].id == 1u32
     assert sparse_map[1u64].id == 3u32 && sparse_map[1u64].looped && sparse_map[1u64].loop_explicit
+
+    let overflow = try {
+        let _ = parse_cue_manifest_text("{\"cues\":[{\"id\":4294967295,\"path\":\"a.wav\"},{\"path\":\"b.wav\"}]}")?
+        false
+    } catch {
+        SfxError { message } => message.contains("u32 range")
+    }
+    assert overflow
 }
 
 test "mixed loop and one-shot selection honors explicit cue flags and loop prefixes" {

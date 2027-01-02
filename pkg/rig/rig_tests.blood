@@ -931,3 +931,45 @@ test "decimate_clip preserves multi-key rotational Loop clips without dropping c
         assert p0.joints[0u64].z.dist(p1.joints[0u64].z) < 0.005f32
     }
 }
+
+priv fn make_raw_glb_for_rig_test(json_str: str) -> Vec<u8> {
+    let jb = std.bytes.of_str(json_str)
+    let jpad = (4u64 - (jb.len() % 4u64)) % 4u64
+    let jlen = jb.len() + jpad
+    let total = 12u64 + 8u64 + jlen + 8u64 + 4u64
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x46546c67u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(total.to_u32())
+    out.push_u32_le(jlen.to_u32())
+    out.push_u32_le(0x4e4f534au32)
+    out.push_bytes(jb)
+    for _ in 0u64..jpad { out.push_byte(32u8) }
+    out.push_u32_le(4u32)
+    out.push_u32_le(0x004e4942u32)
+    out.push_u32_le(0u32)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "Skeleton read_glb distinguishes missing skins from malformed JSON" {
+    let no_skins = make_raw_glb_for_rig_test("{\"asset\":{\"version\":\"2.0\"}}")
+    let no_skins_ok = match (try Skeleton.read_glb(no_skins.view_of(), 0u64)) {
+        .Err(RigError { message }) => message.contains("GLB misses skin 0")
+        .Ok(_) => false
+    }
+    assert no_skins_ok
+
+    let glb_bytes = make_multi_clip_glb()
+    let oob_ok = match (try Skeleton.read_glb(glb_bytes, 4u64)) {
+        .Err(RigError { message }) => message.contains("GLB misses skin 4")
+        .Ok(_) => false
+    }
+    assert oob_ok
+
+    let bad_json = make_raw_glb_for_rig_test("{bad json")
+    let bad_json_ok = match (try Skeleton.read_glb(bad_json.view_of(), 0u64)) {
+        .Err(RigError { message }) => message.contains("malformed skeleton data")
+        .Ok(_) => false
+    }
+    assert bad_json_ok
+}

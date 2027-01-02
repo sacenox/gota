@@ -1302,6 +1302,27 @@ pub fn Renderer3D.load_manifest_dir(
     r.load_manifest_dir_with(gl, base_dir, manifest_rel, .Off)?
 }
 
+pub fn Renderer3D.load_manifest_dir_host(
+    mut r: Renderer3D,
+    gl: gota.gl.Gl,
+    base_dir: str,
+    manifest_rel: str,
+    default_ds: DoubleSidedMode = .Off,
+) -> u32 needs { std.Unsafe, std.sys.Fs, gota.gl.GlSys } fails { HostUtilError } {
+    try {
+        r.load_manifest_dir_with(gl, base_dir, manifest_rel, default_ds)?
+    } catch {
+        std.sys.IoError { path, kind } => fail wrap_manifest_error(.Io { path, kind: "$kind" })
+        gota.gltf.GltfError.MalformedGlb { detail } => fail wrap_manifest_error(.Gltf { err: .MalformedGlb { detail } })
+        gota.gltf.GltfError.MalformedJson { detail } => fail wrap_manifest_error(.Gltf { err: .MalformedJson { detail } })
+        gota.gltf.GltfError.UnsupportedFeature { detail } => fail wrap_manifest_error(.Gltf { err: .UnsupportedFeature { detail } })
+        HostError.MalformedPng { detail } => fail wrap_manifest_error(.Host { err: .MalformedPng { detail } })
+        HostError.MalformedJpeg { detail } => fail wrap_manifest_error(.Host { err: .MalformedJpeg { detail } })
+        HostError.InvalidTextureSlot { tex_id } => fail wrap_manifest_error(.Host { err: .InvalidTextureSlot { tex_id } })
+        HostError.Gl { detail } => fail wrap_manifest_error(.Host { err: .Gl { detail } })
+    }
+}
+
 pub fn Renderer3D.upload_texture_png(
     mut r: Renderer3D,
     gl: gota.gl.Gl,

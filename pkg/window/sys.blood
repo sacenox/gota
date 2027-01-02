@@ -212,8 +212,6 @@ pub shareable extern service WindowSys {
     @indirect fn xkb_state_update_mask(fp: u64, state: u64, dep: u32, lat: u32, locked: u32, dep_grp: u32, lat_grp: u32, locked_grp: u32) -> u32
     @indirect fn xkb_state_key_get_one_sym(fp: u64, state: u64, keycode: u32) -> u32
     @indirect fn xkb_state_mod_name_is_active(fp: u64, state: u64, name: std.ffi.CStr, mod_type: u32) -> i32
-    @indirect fn xkb_keymap_key_get_syms_by_level(fp: u64, keymap: u64, keycode: u32, layout: u32, level: u32, mut syms_out: u64) -> i32
-    @indirect fn xkb_state_key_get_layout(fp: u64, state: u64, keycode: u32) -> u32
 
     @indirect fn win_register_class_ex_w(fp: u64, wc: WndClassExW) -> u16
     @indirect fn win_unregister_class_w(fp: u64, class_name: u64, hinstance: u64) -> i32

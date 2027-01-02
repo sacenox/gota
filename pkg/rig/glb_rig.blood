@@ -413,7 +413,23 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
     let glb = Glb.open(bytes)?
     try {
         let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
-        let skin = doc.field("skins")?.index(skin_index)?
+        let skins = match doc.opt_field("skins")? {
+            .Some(s) => s
+            .None => fail RigError { message: "GLB misses skin $skin_index." }
+        }
+        let skin_opt: Option<std.json.Cursor> = .None
+        let si: u64 = 0u64
+        while skins.next_elem()? is .Some(el) {
+            if si == skin_index {
+                skin_opt = .Some(el)
+                break
+            }
+            si += 1u64
+        }
+        let skin = match skin_opt {
+            .Some(s) => s
+            .None => fail RigError { message: "GLB misses skin $skin_index." }
+        }
         let unbind = glb.accessor(doc, skin.field("inverseBindMatrices")?.as_u64()?)?
         if unbind.kind != COMP_F32 {
             fail RigError { message: "Skin $skin_index inverseBindMatrices must use F32 components." }

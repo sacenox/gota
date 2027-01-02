@@ -3233,24 +3233,30 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   gl.uniform1i(sprite2d.uTex, 0);
   gl.uniform1i(sprite2d.uNormalTex, 1);
 
-  const post2dProg = linkProgram(gl, FULLSCREEN_VS, buildPost2dFs(shaders.postProcessFs), 'post2d');
-  const post2dPass = {
-    prog: post2dProg,
-    uSceneTex: gl.getUniformLocation(post2dProg, 'uSceneTex'),
-    uBloomTex: gl.getUniformLocation(post2dProg, 'uBloomTex'),
-    uInvRes: gl.getUniformLocation(post2dProg, 'uInvRes'),
-    uResolution: gl.getUniformLocation(post2dProg, 'uResolution'),
-    uTime: gl.getUniformLocation(post2dProg, 'uTime'),
-    uExposure: gl.getUniformLocation(post2dProg, 'uExposure'),
-    uVignette: gl.getUniformLocation(post2dProg, 'uVignette'),
-    uPostParams: gl.getUniformLocation(post2dProg, 'uPostParams'),
-    uPostGrade: gl.getUniformLocation(post2dProg, 'uPostGrade'),
-    uPostAnalog: gl.getUniformLocation(post2dProg, 'uPostAnalog'),
-    uCustomParams: gl.getUniformLocation(post2dProg, 'uCustomParams[0]'),
-  };
-  gl.useProgram(post2dPass.prog);
-  gl.uniform1i(post2dPass.uSceneTex, 0);
-  gl.uniform1i(post2dPass.uBloomTex, 1);
+  let post2dPass = null;
+  function getPost2dPass() {
+    if (post2dPass) return post2dPass;
+    const post2dProg = linkProgram(gl, FULLSCREEN_VS, buildPost2dFs(shaders.postProcessFs), 'post2d');
+    post2dPass = {
+      prog: post2dProg,
+      uSceneTex: gl.getUniformLocation(post2dProg, 'uSceneTex'),
+      uBloomTex: gl.getUniformLocation(post2dProg, 'uBloomTex'),
+      uInvRes: gl.getUniformLocation(post2dProg, 'uInvRes'),
+      uResolution: gl.getUniformLocation(post2dProg, 'uResolution'),
+      uTime: gl.getUniformLocation(post2dProg, 'uTime'),
+      uExposure: gl.getUniformLocation(post2dProg, 'uExposure'),
+      uVignette: gl.getUniformLocation(post2dProg, 'uVignette'),
+      uPostParams: gl.getUniformLocation(post2dProg, 'uPostParams'),
+      uPostGrade: gl.getUniformLocation(post2dProg, 'uPostGrade'),
+      uPostAnalog: gl.getUniformLocation(post2dProg, 'uPostAnalog'),
+      uCustomParams: gl.getUniformLocation(post2dProg, 'uCustomParams[0]'),
+    };
+    gl.useProgram(post2dPass.prog);
+    gl.uniform1i(post2dPass.uSceneTex, 0);
+    gl.uniform1i(post2dPass.uBloomTex, 1);
+    gl.useProgram(null);
+    return post2dPass;
+  }
   gl.useProgram(null);
 
   const emptyVao = gl.createVertexArray();
@@ -4806,7 +4812,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    setProg(post2dPass.prog);
+    const activePost2d = getPost2dPass();
+    setProg(activePost2d.prog);
     setTexUnit(0, sceneColorTex);
     setTexUnit(1, bloomTex);
     const rw = Math.max(1, canvas.width);
@@ -4816,22 +4823,22 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     const postExp = exposure > 0.001 ? exposure : 1.0;
     const effExposure = fromCommand ? postExp * camExposure : 1.0;
     const bloomStr = fromCommand ? bloomStrength : 0.0;
-    gl.uniform2f(post2dPass.uInvRes, 1.0 / rw, 1.0 / rh);
-    if (post2dPass.uResolution) gl.uniform2f(post2dPass.uResolution, rw, rh);
-    if (post2dPass.uTime) gl.uniform1f(post2dPass.uTime, timeSec);
-    if (post2dPass.uExposure) gl.uniform1f(post2dPass.uExposure, effExposure);
-    if (post2dPass.uVignette) gl.uniform1f(post2dPass.uVignette, vigStr);
-    gl.uniform4f(post2dPass.uPostParams, threshold, bloomStr, vigStr, effExposure);
-    if (post2dPass.uPostGrade) gl.uniform4fv(post2dPass.uPostGrade, postGrade);
-    if (post2dPass.uPostAnalog) {
+    gl.uniform2f(activePost2d.uInvRes, 1.0 / rw, 1.0 / rh);
+    if (activePost2d.uResolution) gl.uniform2f(activePost2d.uResolution, rw, rh);
+    if (activePost2d.uTime) gl.uniform1f(activePost2d.uTime, timeSec);
+    if (activePost2d.uExposure) gl.uniform1f(activePost2d.uExposure, effExposure);
+    if (activePost2d.uVignette) gl.uniform1f(activePost2d.uVignette, vigStr);
+    gl.uniform4f(activePost2d.uPostParams, threshold, bloomStr, vigStr, effExposure);
+    if (activePost2d.uPostGrade) gl.uniform4fv(activePost2d.uPostGrade, postGrade);
+    if (activePost2d.uPostAnalog) {
       if (fromCommand) {
         postAnalog[3] = timeSec;
-        gl.uniform4fv(post2dPass.uPostAnalog, postAnalog);
+        gl.uniform4fv(activePost2d.uPostAnalog, postAnalog);
       } else {
-        gl.uniform4f(post2dPass.uPostAnalog, post2dParams[1], post2dParams[2], postAnalog[2], timeSec);
+        gl.uniform4f(activePost2d.uPostAnalog, post2dParams[1], post2dParams[2], postAnalog[2], timeSec);
       }
     }
-    if (post2dPass.uCustomParams) gl.uniform4fv(post2dPass.uCustomParams, customParams);
+    if (activePost2d.uCustomParams) gl.uniform4fv(activePost2d.uCustomParams, customParams);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     setTexUnit(1, null);
   }

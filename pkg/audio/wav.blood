@@ -305,8 +305,13 @@ pub fn encode_wav_ima_adpcm_loop_exact(
     stereo_samples: [f32],
     stereo: bool,
 ) -> Vec<u8> fails { WavError } {
+    if stereo_samples.len % 2u64 != 0u64 {
+        fail WavError {
+            message: "IMA-ADPCM stereo input length ${stereo_samples.len} samples must be even (interleaved L/R pairs)"
+        }
+    }
     let frames = stereo_samples.len / 2u64
-    if stereo_samples.len % 2u64 != 0u64 || frames == 0u64 || !validate_ima_adpcm_loop_frames(frames) {
+    if frames == 0u64 || !validate_ima_adpcm_loop_frames(frames) {
         fail WavError {
             message: "IMA-ADPCM loop length ${frames} frames must be a positive multiple of ${IMA_ADPCM_BLOCK_FRAMES}; use encode_wav_ima_adpcm_loop to align and resample"
         }
