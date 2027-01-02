@@ -390,8 +390,8 @@ test "list_clips, read_clip_auto, read_clip_by_index, and read_clip fallback aut
 }
 
 test "looping pose evaluation and blending wrap smoothly across seam including negative phase and shortest-path quat slerp" {
-    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 16]
-    let rest = [STILL_KEY; 16]
+    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 32]
+    let rest = [STILL_KEY; 32]
     let node_to_joint = [NO_PARENT; 128]
     node_to_joint[0] = 0
     let skel = Skeleton { joints, rest, joint_count: 1u64, node_to_joint }
@@ -522,7 +522,7 @@ test "malformed and truncated GRIG payloads return RigError without trapping" {
     assert_grig_err(zero_joints.view_of())
 
     let too_many_joints = valid.clone()
-    too_many_joints[8u64] = 17u8
+    too_many_joints[8u64] = 33u8
     assert_grig_err(too_many_joints.view_of())
 
     let bad_parent = valid.clone()
@@ -626,4 +626,209 @@ test "flat @repr(C) load_rig_bin_into and eval_flat_clip_loop/blend_flat_clips_l
         assert blend_joints[j].origin.dist(ref_blend.joints[j].origin) < 1.0e-5f32
         assert blend_joints[j].y.dist(ref_blend.joints[j].y) < 1.0e-5f32
     }
+}
+
+
+priv fn make_cache_pose(joint_count: u64, root_x: f32) -> RigPose {
+    let pose = EMPTY_RIG_POSE
+    pose.joint_count = joint_count
+    for j in 0u64..joint_count {
+        pose.joints[j].origin = gota.math.vec3(root_x + j.to_f32() * 0.1f32, 0.0f32, 0.0f32)
+    }
+    pose
+}
+
+test "24-joint skeletons round-trip GRIG, evaluate FK, and pack 16/32-joint skin palettes" {
+    let joints = [EMPTY_SKIN_JOINT; 32]
+    let rest = [STILL_KEY; 32]
+    let node_to_joint = [NO_PARENT; 128]
+    for j in 0u64..24u64 {
+        let parent = if j == 0u64 { NO_PARENT } else { j - 1u64 }
+        joints[j] = SkinJoint { parent, unbind: gota.math.IDENTITY_AFFINE }
+        rest[j] = STILL_KEY
+        node_to_joint[j] = j
+    }
+    let skel = Skeleton { joints, rest, joint_count: 24u64, node_to_joint }
+    let keys = Vec.with_capacity<TrsKey>(48u64)
+    for k in 0u64..2u64 {
+        for j in 0u64..24u64 {
+            let off = if j == 0u64 { gota.math.vec3(0.0f32 + k.to_f32() * 2.0f32, 0.0f32, 0.0f32) } else { gota.math.ZERO }
+            keys.push(TrsKey { turn: gota.math.NO_TURN, offset: off, scale: gota.math.ONE })
+        }
+    }
+    let clip = AnimClip {
+        keys: move keys
+        morphs: []
+        joint_count: 24u64
+        key_count: 2u64
+        morph_count: 0u64
+        duration: 1.0f32
+    }
+    let bin = encode_rig_bin(skel, [clip], ["gesture"])
+    let loaded = load_rig_bin(bin.view_of())?
+    assert loaded.skeleton.joint_count == 24u64
+    assert loaded.clip_count() == 1u64
+    assert loaded.clips[0u64].joint_count == 24u64
+    assert loaded.clips[0u64].keys.len() == 48u64
+    let pose = loaded.skeleton.eval_pose(loaded.clips[0u64], 0.5f32, gota.math.ZERO, 1.0f32)
+    assert pose.joint_count == 24u64
+    assert gota.math.absf(pose.joints[0u64].origin.x - 1.0f32) < 0.001f32
+    assert gota.math.absf(pose.joints[23u64].origin.x - 1.0f32) < 0.001f32
+
+    let legacy_mats = pose.to_mat4s()
+    assert gota.math.absf(legacy_mats[0u64].m[12] - 1.0f32) < 0.001f32
+    assert gota.math.absf(legacy_mats[15u64].m[12] - 1.0f32) < 0.001f32
+    let wide_mats = pose.to_mat4s_32()
+    assert gota.math.absf(wide_mats[23u64].m[12] - 1.0f32) < 0.001f32
+
+    let out32 = [gota.math.IDENTITY_MAT4; 32]
+    let n32 = write_skin_matrices(pose, mut out32)
+    assert n32 == 24u64
+    assert gota.math.absf(out32[23u64].m[12] - 1.0f32) < 0.001f32
+    let out16 = [gota.math.IDENTITY_MAT4; 16]
+    let n16 = pose.write_skin_matrices(mut out16)
+    assert n16 == 16u64
+    assert gota.math.absf(out16[15u64].m[12] - 1.0f32) < 0.001f32
+
+    let pal32 = [0.0f32; 512]
+    assert write_skin_matrices_f32(pose, mut pal32, 0u64, 32u64)
+    assert gota.math.absf(pal32[23u64 * 16u64 + 12u64] - 1.0f32) < 0.001f32
+    assert gota.math.absf(pal32[30u64 * 16u64 + 0u64] - 1.0f32) < 0.001f32
+    assert gota.math.absf(pal32[30u64 * 16u64 + 12u64]) < 0.001f32
+    let pal16 = [0.0f32; 256]
+    assert !write_skin_matrices_f32(pose, mut pal16, 0u64, 16u64)
+
+    let parents = [-1i32; 32]
+    for j in 1u64..24u64 { parents[j] = j.to_i32() - 1 }
+    let heads = [gota.math.ZERO; 32]
+    let poses = [joint_pose_rest(); 32]
+    poses[0u64].tx = 1.5f32
+    let fk = eval_rig_fk(parents, heads, poses, 24u32)
+    assert gota.math.absf(fk[0u64].m[12] - 1.5f32) < 0.001f32
+    assert gota.math.absf(fk[23u64].m[12] - 1.5f32) < 0.001f32
+}
+
+test "PoseCache reuses cached matrices across actors and passes with frame invalidation" {
+    let header = pose_cache_header(4u32, 32u32)
+    let palette = [0.0f32; 2048u64]
+    let stamps = [0u32; 4]
+    let pose_a = make_cache_pose(24u64, 2.0f32)
+    let pose_b = make_cache_pose(24u64, 5.0f32)
+
+    assert !pose_cache_get(header, palette, stamps, 0u32)
+    let frame1 = pose_cache_begin(header)
+    assert frame1.frame == 1u32
+    assert !pose_cache_get(frame1, palette, stamps, 0u32)
+    assert pose_cache_store(frame1, mut palette, mut stamps, 0u32, pose_a)
+    assert pose_cache_store(frame1, mut palette, mut stamps, 1u32, pose_b)
+    assert pose_cache_get(frame1, palette, stamps, 0u32)
+    assert pose_cache_get(frame1, palette, stamps, 1u32)
+    assert !pose_cache_get(frame1, palette, stamps, 2u32)
+    assert !pose_cache_get(frame1, palette, stamps, 9u32)
+
+    let out_a = [gota.math.IDENTITY_MAT4; 32]
+    let na = pose_cache_read_matrices(frame1, palette, stamps, 0u32, mut out_a)
+    assert na == 32u64
+    assert gota.math.absf(out_a[0u64].m[12] - 2.0f32) < 0.001f32
+    assert gota.math.absf(out_a[23u64].m[12] - 4.3f32) < 0.001f32
+    let out_b = [gota.math.IDENTITY_MAT4; 32]
+    let nb = pose_cache_read_matrices(frame1, palette, stamps, 1u32, mut out_b)
+    assert nb == 32u64
+    assert gota.math.absf(out_b[0u64].m[12] - 5.0f32) < 0.001f32
+    let span_a = pose_cache_get_slice(frame1, palette, stamps, 0u32)
+    assert span_a.len == 512u64
+    assert gota.math.absf(span_a[12u64] - 2.0f32) < 0.001f32
+    let span_miss = pose_cache_get_slice(frame1, palette, stamps, 2u32)
+    assert span_miss.len == 0u64
+
+    let frame2 = pose_cache_begin(frame1)
+    assert frame2.frame == 2u32
+    assert !pose_cache_get(frame2, palette, stamps, 0u32)
+    assert !pose_cache_get(frame2, palette, stamps, 1u32)
+    assert pose_cache_store(frame2, mut palette, mut stamps, 0u32, pose_b)
+    assert pose_cache_get(frame2, palette, stamps, 0u32)
+    assert !pose_cache_get(frame2, palette, stamps, 1u32)
+    let out_new = [gota.math.IDENTITY_MAT4; 32]
+    assert pose_cache_read_matrices(frame2, palette, stamps, 0u32, mut out_new) == 32u64
+    assert gota.math.absf(out_new[0u64].m[12] - 5.0f32) < 0.001f32
+
+    let explicit = pose_cache_begin_at(header, 77u32)
+    assert explicit.frame == 77u32
+    assert !pose_cache_get(explicit, palette, stamps, 0u32)
+    assert pose_cache_begin(pose_cache_reset(frame2)).frame == 1u32
+
+    let pal16 = [0.0f32; 512u64]
+    let stamps16 = [0u32; 2]
+    let header16 = pose_cache_begin(EMPTY_POSE_CACHE_HEADER)
+    let pose_small = make_cache_pose(4u64, 2.0f32)
+    assert pose_cache_store(header16, mut pal16, mut stamps16, 0u32, pose_small)
+    assert pose_cache_get(header16, pal16, stamps16, 0u32)
+    let span16 = pose_cache_get_slice(header16, pal16, stamps16, 0u32)
+    assert span16.len == 256u64
+    assert gota.math.absf(span16[12u64] - 2.0f32) < 0.001f32
+    assert pose_cache_stride_floats(header16, pal16, stamps16) == 256u64
+    assert pose_cache_joint_capacity(header16, pal16, stamps16) == 16u64
+    assert pose_cache_store(header16, mut pal16, mut stamps16, 1u32, pose_small)
+
+    let tiny_palette = [0.0f32; 16]
+    let tiny_stamps = [0u32; 2]
+    let tiny_hdr = pose_cache_begin(pose_cache_header(2u32, 32u32))
+    assert !pose_cache_store(tiny_hdr, mut tiny_palette, mut tiny_stamps, 0u32, pose_a)
+    assert !pose_cache_get(tiny_hdr, tiny_palette, tiny_stamps, 0u32)
+    assert !pose_cache_store(frame1, mut palette, mut stamps, 7u32, pose_a)
+}
+
+priv fn make_many_joint_glb(joint_count: u64) -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    let ibm = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+    for _ in 0u64..joint_count {
+        for v in ibm { push_f32_le(mut bin, v) }
+    }
+    let ibm_bytes = joint_count * 64u64
+    push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 1.0f32)
+    push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 1.0f32)
+    push_f32_le(mut bin, 0.0f32)
+    push_f32_le(mut bin, 0.0f32)
+
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":["
+    for j in 0u64..joint_count {
+        if j > 0u64 { json.push(",") }
+        if j + 1u64 < joint_count {
+            json.push("{\"name\":\"J${j}\",\"children\":[${j + 1u64}]}")
+        } else {
+            json.push("{\"name\":\"J${j}\"}")
+        }
+    }
+    json.push("],\"skins\":[{\"joints\":[")
+    for j in 0u64..joint_count {
+        if j > 0u64 { json.push(",") }
+        json.push("${j}")
+    }
+    json.push("],\"inverseBindMatrices\":0}],\"animations\":[{\"name\":\"sway\",\"samplers\":[{\"input\":1,\"output\":2}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":${ibm_bytes}},{\"buffer\":0,\"byteOffset\":${ibm_bytes},\"byteLength\":8},{\"buffer\":0,\"byteOffset\":${ibm_bytes + 8u64},\"byteLength\":24}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":${joint_count},\"type\":\"MAT4\"},{\"bufferView\":1,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":2,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"}],\"buffers\":[{\"byteLength\":${ibm_bytes + 32u64}}]}")
+    pack_glb(json, std.bytes.Bytes.into_vec(move bin))
+}
+
+test "glb skeleton reads 24 joints and animates the full chain" {
+    let glb_bytes = make_many_joint_glb(24u64)
+    let skel = Skeleton.read_glb(glb_bytes.view_of(), 0u64)?
+    assert skel.joint_count == 24u64
+    assert skel.joints[0u64].parent == NO_PARENT
+    assert skel.joints[23u64].parent == 22u64
+    let infos = list_clips(glb_bytes.view_of())?
+    assert infos.len() == 1u64
+    let clip = skel.read_clip_by_index_opts(glb_bytes.view_of(), 0i32, 60.0f32, 0.0f32)?
+    assert clip.key_count == 61u64
+    let pose = skel.eval_pose(clip, 0.5f32, gota.math.ZERO, 1.0f32)
+    assert pose.joint_count == 24u64
+    assert gota.math.absf(pose.joints[0u64].origin.x - 0.5f32) < 0.001f32
+    assert gota.math.absf(pose.joints[23u64].origin.x - 0.5f32) < 0.001f32
 }

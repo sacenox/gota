@@ -7,6 +7,8 @@ pub struct RigBakeConfig {
     pub namespace_name: str
     pub const_name: str
     pub skin_index: u64 = 0u64
+    pub fps: f32 = 30.0f32
+    pub key_tol: f32 = 0.0f32
 }
 
 pub struct RigBakeResult {
@@ -168,7 +170,7 @@ pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fa
     let names: Vec<str> = []
     let total_keys: u64 = 0u64
     for i in 0u64..infos.len() {
-        let clip = skel.read_clip_by_index(bytes.view_of(), i.to_i32())?
+        let clip = skel.read_clip_by_index_opts(bytes.view_of(), i.to_i32(), cfg.fps, cfg.key_tol)?
         total_keys += clip.key_count * skel.joint_count
         clips.push(move clip)
         names.push(infos[i].name.clone())
@@ -193,4 +195,64 @@ pub fn run_rig_bake(cfg: RigBakeConfig) -> RigBakeResult needs { std.sys.Fs } fa
         bin_bytes
         clips: move infos
     }
+}
+
+priv fn rig_parse_f32(raw: str) -> f32 fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(raw))
+    c.as_f64()?.to_f32()
+}
+
+priv fn run_rig(args: [str]) -> RigBakeResult needs { std.sys.Fs } fails { std.sys.IoError, gota.rig.RigError, std.json.Bad, std.Malformed, std.Overflow, ToolError } {
+    let input_path = ""
+    let out_bin = ""
+    let out_blood = ""
+    let ns_name = ""
+    let const_name = ""
+    let skin_index: u64 = 0u64
+    let fps: f32 = gota.rig.RIG_DEFAULT_FPS
+    let key_tol: f32 = 0.0f32
+    let i: u64 = if args.len > 0u64 && args[0u64] == "rig" { 1u64 } else { 0u64 }
+    while i < args.len {
+        let a = args[i]
+        if a == "--out-bin" && i + 1u64 < args.len {
+            out_bin = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--out-blood" && i + 1u64 < args.len {
+            out_blood = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--namespace" && i + 1u64 < args.len {
+            ns_name = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--const" && i + 1u64 < args.len {
+            const_name = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--skin" && i + 1u64 < args.len {
+            skin_index = std.num.parse_u64(args[i + 1u64])?
+            i += 2u64
+        } else if a == "--fps" && i + 1u64 < args.len {
+            fps = rig_parse_f32(args[i + 1u64])?
+            i += 2u64
+        } else if a == "--key-tol" && i + 1u64 < args.len {
+            key_tol = rig_parse_f32(args[i + 1u64])?
+            i += 2u64
+        } else if input_path.len() == 0u64 {
+            input_path = a.clone()
+            i += 1u64
+        } else {
+            fail ToolError { message: "Unknown or duplicate rig argument '$a'." }
+        }
+    }
+    if input_path.len() == 0u64 || (out_bin.len() == 0u64 && out_blood.len() == 0u64) {
+        fail ToolError { message: "Usage: glb_tools rig <input.glb> --out-bin <out.grig> [--out-blood <out.blood>] [--namespace <ns>] [--const <NAME>] [--skin <N>] [--fps <HZ>] [--key-tol <EPS>]" }
+    }
+    run_rig_bake(RigBakeConfig {
+        input_path: move input_path
+        out_bin: move out_bin
+        out_blood: move out_blood
+        namespace_name: move ns_name
+        const_name: move const_name
+        skin_index
+        fps
+        key_tol
+    })?
 }

@@ -21,10 +21,14 @@ priv const COMP_U16: u64 = 5123
 priv const COMP_U32: u64 = 5125
 priv const COMP_F32: u64 = 5126
 
-pub const MAX_SKIN_JOINTS: u64 = 16
+pub const MAX_SKIN_JOINTS: u64 = 32
 pub const MAX_MORPH_TARGETS: u64 = 4
 pub const NO_PARENT: u64 = 255
 priv const MAX_NODES: u64 = 128
+pub const RIG_DEFAULT_FPS: f32 = 30.0f32
+pub const RIG_MIN_BAKE_FPS: f32 = 10.0f32
+pub const RIG_MAX_BAKE_FPS: f32 = 240.0f32
+pub const RIG_MAX_BAKED_KEYS: u64 = 1024
 
 @derive(Copy)
 pub struct Glb {
@@ -71,15 +75,15 @@ pub const STILL_KEY: TrsKey = TrsKey {
 @repr(C)
 @derive(Copy)
 pub struct Skeleton {
-    pub joints: [SkinJoint; 16]
-    pub rest: [TrsKey; 16]
+    pub joints: [SkinJoint; 32]
+    pub rest: [TrsKey; 32]
     pub joint_count: u64
     pub node_to_joint: [u64; 128]
 }
 
 pub const EMPTY_SKELETON: Skeleton = Skeleton {
-    joints: [EMPTY_SKIN_JOINT; 16]
-    rest: [STILL_KEY; 16]
+    joints: [EMPTY_SKIN_JOINT; 32]
+    rest: [STILL_KEY; 32]
     joint_count: 0u64
     node_to_joint: [NO_PARENT; 128]
 }
@@ -114,14 +118,14 @@ pub struct AnimClip {
 @repr(C)
 @derive(Copy)
 pub struct RigPose {
-    pub joints: [gota.math.Affine; 16]
+    pub joints: [gota.math.Affine; 32]
     pub joint_count: u64
     pub morphs: [f32; 4]
     pub morph_count: u64
 }
 
 pub const EMPTY_RIG_POSE: RigPose = RigPose {
-    joints: [gota.math.IDENTITY_AFFINE; 16]
+    joints: [gota.math.IDENTITY_AFFINE; 32]
     joint_count: 0u64
     morphs: [0.0f32; 4]
     morph_count: 0u64
@@ -425,8 +429,8 @@ pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigEr
         }
         node_to_joint[nid] = j
     }
-    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 16]
-    let rest = [STILL_KEY; 16]
+    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 32]
+    let rest = [STILL_KEY; 32]
     for j in 0u64..jcount {
         joints[j].unbind = gota.math.Affine {
             x: gota.math.vec3(unbind.real(bytes, j, 0), unbind.real(bytes, j, 1), unbind.real(bytes, j, 2))
@@ -507,20 +511,32 @@ priv fn inspect_animation(
     AnimMeta { duration: max_time, channel_count, max_keys, morph_node, morph_count }
 }
 
-priv fn auto_key_count(duration: f32, max_sampler_keys: u64) -> u64 {
+pub fn clamp_bake_fps(fps: f32) -> f32 {
+    if fps - fps != 0.0f32 || fps <= 0.0f32 {
+        return RIG_DEFAULT_FPS
+    }
+    gota.math.clampf(fps, RIG_MIN_BAKE_FPS, RIG_MAX_BAKE_FPS)
+}
+
+pub fn auto_key_count_at_fps(duration: f32, max_sampler_keys: u64, fps: f32) -> u64 {
+    let rate = clamp_bake_fps(fps)
     let from_dur = if duration > 0.0f32 && duration < 1000.0f32 {
-        std.f32.ceil(duration * 30.0f32).to_u64() + 1u64
+        std.f32.ceil(duration * rate).to_u64() + 1u64
     } else {
         2u64
     }
     let want = std.num.max(from_dur, max_sampler_keys)
     if want < 2u64 {
         2u64
-    } else if want > 1024u64 {
-        1024u64
+    } else if want > RIG_MAX_BAKED_KEYS {
+        RIG_MAX_BAKED_KEYS
     } else {
         want
     }
+}
+
+priv fn auto_key_count(duration: f32, max_sampler_keys: u64) -> u64 {
+    auto_key_count_at_fps(duration, max_sampler_keys, RIG_DEFAULT_FPS)
 }
 
 pub fn list_clips(glb_bytes: [u8]) -> Vec<ClipInfo> fails { RigError } {
@@ -672,7 +688,40 @@ pub fn Skeleton.read_clip(
     skel.read_clip_from(glb, doc, bytes, clip_name, key_count, duration, morph_node_name, morph_count)?
 }
 
+pub fn Skeleton.read_clip_opts(
+    skel: Skeleton,
+    bytes: [u8],
+    clip_name: str,
+    fps: f32,
+    key_tol: f32,
+    morph_node_name: str,
+    morph_count: u64,
+) -> AnimClip fails { RigError, std.json.Bad } {
+    let glb = Glb.open(bytes)?
+    let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
+    let morph_node = find_node_index(doc, morph_node_name)?
+    let animations = doc.field("animations")?
+    while animations.next_elem()? is .Some(animation) {
+        if animation.str_or("name", "")? != clip_name { continue }
+        let meta = inspect_animation(glb, doc, bytes, animation)?
+        let kcount = auto_key_count_at_fps(meta.duration, meta.max_keys, fps)
+        let sampled = sample_animation(skel, glb, doc, bytes, animation, kcount, meta.duration, morph_node, morph_count)?
+        return decimate_clip(sampled, key_tol)
+    }
+    fail RigError { message: "GLB holds no animation clip named $clip_name." }
+}
+
 pub fn Skeleton.read_clip_auto(skel: Skeleton, glb_bytes: [u8], name: str) -> AnimClip fails { RigError } {
+    skel.read_clip_auto_opts(glb_bytes, name, RIG_DEFAULT_FPS, 0.0f32)?
+}
+
+pub fn Skeleton.read_clip_auto_opts(
+    skel: Skeleton,
+    glb_bytes: [u8],
+    name: str,
+    fps: f32,
+    key_tol: f32,
+) -> AnimClip fails { RigError } {
     let glb = Glb.open(glb_bytes)?
     let doc = std.json.Cursor.new(glb_bytes[glb.json_start..glb.json_end])
     try {
@@ -683,8 +732,9 @@ pub fn Skeleton.read_clip_auto(skel: Skeleton, glb_bytes: [u8], name: str) -> An
         while animations.next_elem()? is .Some(animation) {
             if animation.str_or("name", "")? != name { continue }
             let meta = inspect_animation(glb, doc, glb_bytes, animation)?
-            let kcount = auto_key_count(meta.duration, meta.max_keys)
-            return sample_animation(skel, glb, doc, glb_bytes, animation, kcount, meta.duration, meta.morph_node, meta.morph_count)?
+            let kcount = auto_key_count_at_fps(meta.duration, meta.max_keys, fps)
+            let sampled = sample_animation(skel, glb, doc, glb_bytes, animation, kcount, meta.duration, meta.morph_node, meta.morph_count)?
+            return decimate_clip(sampled, key_tol)
         }
         fail RigError { message: "GLB holds no animation clip named $name." }
     } catch {
@@ -694,6 +744,16 @@ pub fn Skeleton.read_clip_auto(skel: Skeleton, glb_bytes: [u8], name: str) -> An
 }
 
 pub fn Skeleton.read_clip_by_index(skel: Skeleton, glb_bytes: [u8], index: i32) -> AnimClip fails { RigError } {
+    skel.read_clip_by_index_opts(glb_bytes, index, RIG_DEFAULT_FPS, 0.0f32)?
+}
+
+pub fn Skeleton.read_clip_by_index_opts(
+    skel: Skeleton,
+    glb_bytes: [u8],
+    index: i32,
+    fps: f32,
+    key_tol: f32,
+) -> AnimClip fails { RigError } {
     if index < 0 {
         fail RigError { message: "Animation clip index $index cannot be negative." }
     }
@@ -709,8 +769,9 @@ pub fn Skeleton.read_clip_by_index(skel: Skeleton, glb_bytes: [u8], index: i32) 
         while animations.next_elem()? is .Some(animation) {
             if cur == want {
                 let meta = inspect_animation(glb, doc, glb_bytes, animation)?
-                let kcount = auto_key_count(meta.duration, meta.max_keys)
-                return sample_animation(skel, glb, doc, glb_bytes, animation, kcount, meta.duration, meta.morph_node, meta.morph_count)?
+                let kcount = auto_key_count_at_fps(meta.duration, meta.max_keys, fps)
+                let sampled = sample_animation(skel, glb, doc, glb_bytes, animation, kcount, meta.duration, meta.morph_node, meta.morph_count)?
+                return decimate_clip(sampled, key_tol)
             }
             cur += 1u64
         }
@@ -755,6 +816,135 @@ priv fn sample_key_pair(keys: [TrsKey], joint_count: u64, m: Moment, j: u64) -> 
         offset: a.offset.lerp(b.offset, m.blend)
         scale: a.scale.lerp(b.scale, m.blend)
     }
+}
+
+priv fn trs_key_error(a: TrsKey, b: TrsKey) -> f32 {
+    let e = gota.math.absf(a.offset.x - b.offset.x)
+    e = gota.math.maxf(e, gota.math.absf(a.offset.y - b.offset.y))
+    e = gota.math.maxf(e, gota.math.absf(a.offset.z - b.offset.z))
+    e = gota.math.maxf(e, gota.math.absf(a.scale.x - b.scale.x))
+    e = gota.math.maxf(e, gota.math.absf(a.scale.y - b.scale.y))
+    e = gota.math.maxf(e, gota.math.absf(a.scale.z - b.scale.z))
+    let dot = a.turn.x * b.turn.x + a.turn.y * b.turn.y + a.turn.z * b.turn.z + a.turn.w * b.turn.w
+    let sign = if dot < 0.0f32 { -1.0f32 } else { 1.0f32 }
+    e = gota.math.maxf(e, gota.math.absf(a.turn.x - b.turn.x * sign))
+    e = gota.math.maxf(e, gota.math.absf(a.turn.y - b.turn.y * sign))
+    e = gota.math.maxf(e, gota.math.absf(a.turn.z - b.turn.z * sign))
+    e = gota.math.maxf(e, gota.math.absf(a.turn.w - b.turn.w * sign))
+    e
+}
+
+priv fn resample_clip_uniform(clip: AnimClip, out_keys: u64) -> AnimClip {
+    let kc = if out_keys < 2u64 {
+        2u64
+    } else if out_keys > clip.key_count {
+        clip.key_count
+    } else {
+        out_keys
+    }
+    let jcount = clip.joint_count
+    let keys = Vec.with_capacity<TrsKey>(kc * jcount)
+    for k in 0u64..kc {
+        if k == 0u64 {
+            for j in 0u64..jcount { keys.push(clip.keys[j]) }
+        } else if k + 1u64 == kc {
+            let base = (clip.key_count - 1u64) * jcount
+            for j in 0u64..jcount { keys.push(clip.keys[base + j]) }
+        } else {
+            let phase = k.to_f32() / (kc - 1u64).to_f32()
+            let m = resolve_sample(clip.key_count, phase, .Clamp)
+            for j in 0u64..jcount { keys.push(sample_key_pair(clip.keys, jcount, m, j)) }
+        }
+    }
+    let mcount = clip.morph_count
+    let morphs = if mcount > 0u64 && clip.morphs.len() >= clip.key_count * mcount {
+        let out_m = Vec.with_capacity<f32>(kc * mcount)
+        for k in 0u64..kc {
+            if k == 0u64 {
+                for mi in 0u64..mcount { out_m.push(clip.morphs[mi]) }
+            } else if k + 1u64 == kc {
+                let base = (clip.key_count - 1u64) * mcount
+                for mi in 0u64..mcount { out_m.push(clip.morphs[base + mi]) }
+            } else {
+                let phase = k.to_f32() / (kc - 1u64).to_f32()
+                let m = resolve_sample(clip.key_count, phase, .Clamp)
+                for mi in 0u64..mcount {
+                    let a = clip.morphs[m.before * mcount + mi]
+                    let b = clip.morphs[m.after * mcount + mi]
+                    out_m.push(a + (b - a) * m.blend)
+                }
+            }
+        }
+        move out_m
+    } else {
+        let none: Vec<f32> = []
+        move none
+    }
+    AnimClip {
+        keys: move keys
+        morphs: move morphs
+        joint_count: jcount
+        key_count: kc
+        morph_count: mcount
+        duration: clip.duration
+    }
+}
+
+priv fn max_clip_error(orig: AnimClip, cand: AnimClip) -> f32 {
+    let jcount = std.num.min(orig.joint_count, cand.joint_count)
+    let probes = if orig.key_count > 1u64 { (orig.key_count - 1u64) * 2u64 + 1u64 } else { 2u64 }
+    let worst: f32 = 0.0f32
+    let mcount = std.num.min(orig.morph_count, cand.morph_count)
+    let both_morphs = mcount > 0u64
+        && orig.morphs.len() >= orig.key_count * orig.morph_count
+        && cand.morphs.len() >= cand.key_count * cand.morph_count
+    for pi in 0u64..probes {
+        let phase = pi.to_f32() / (probes - 1u64).to_f32()
+        let mo = resolve_sample(orig.key_count, phase, .Clamp)
+        let mc = resolve_sample(cand.key_count, phase, .Clamp)
+        for j in 0u64..jcount {
+            let a = sample_key_pair(orig.keys, orig.joint_count, mo, j)
+            let b = sample_key_pair(cand.keys, cand.joint_count, mc, j)
+            worst = gota.math.maxf(worst, trs_key_error(a, b))
+        }
+        if both_morphs {
+            for mi in 0u64..mcount {
+                let oa = orig.morphs[mo.before * orig.morph_count + mi]
+                let ob = orig.morphs[mo.after * orig.morph_count + mi]
+                let ov = oa + (ob - oa) * mo.blend
+                let ca = cand.morphs[mc.before * cand.morph_count + mi]
+                let cb = cand.morphs[mc.after * cand.morph_count + mi]
+                let cv = ca + (cb - ca) * mc.blend
+                worst = gota.math.maxf(worst, gota.math.absf(ov - cv))
+            }
+        }
+        if worst > 1.0e12f32 { return worst }
+    }
+    worst
+}
+
+pub fn decimate_clip(move clip: AnimClip, key_tol: f32) -> AnimClip {
+    if !(key_tol > 0.0f32) || key_tol - key_tol != 0.0f32 || clip.key_count <= 2u64 {
+        return clip
+    }
+    let limit = key_tol * 0.95f32
+    let lo: u64 = 2u64
+    let hi: u64 = clip.key_count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let cand = resample_clip_uniform(clip, mid)
+        if max_clip_error(clip, cand) <= limit {
+            hi = mid
+        } else {
+            lo = mid + 1u64
+        }
+    }
+    let best = resample_clip_uniform(clip, lo)
+    while lo < clip.key_count && max_clip_error(clip, best) > limit {
+        lo += 1u64
+        best = resample_clip_uniform(clip, lo)
+    }
+    best
 }
 
 pub fn Skeleton.eval_pose_slices_wrap(
@@ -885,7 +1075,7 @@ pub fn Skeleton.eval_pose_into_loop(
 }
 
 pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
-    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let skin = [gota.math.IDENTITY_AFFINE; 32]
     let out_morphs = [0.0f32; 4]
     skel.eval_pose_into(clip, phase, place, scale, mut skin, mut out_morphs)
     RigPose {
@@ -897,7 +1087,7 @@ pub fn Skeleton.eval_pose(skel: Skeleton, clip: AnimClip, phase: f32, place: got
 }
 
 pub fn Skeleton.eval_pose_loop(skel: Skeleton, clip: AnimClip, phase: f32, place: gota.math.Vec3, scale: f32) -> RigPose {
-    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let skin = [gota.math.IDENTITY_AFFINE; 32]
     let out_morphs = [0.0f32; 4]
     skel.eval_pose_into_loop(clip, phase, place, scale, mut skin, mut out_morphs)
     RigPose {
@@ -942,7 +1132,7 @@ pub fn Skeleton.blend_pose_slices_wrap(
     let ma = resolve_sample(from_key_count, from_phase, from_wrap)
     let mb = resolve_sample(to_key_count, to_phase, to_wrap)
 
-    let world = [gota.math.IDENTITY_AFFINE; 16]
+    let world = [gota.math.IDENTITY_AFFINE; 32]
     let jcount = std.num.min(skel.joint_count, out_joints.len)
     for j in 0u64..jcount {
         let ka = sample_key_pair(from_keys, skel.joint_count, ma, j)
@@ -1049,7 +1239,7 @@ pub fn Skeleton.blend_pose(
     weight: f32,
     scale: f32,
 ) -> RigPose {
-    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let skin = [gota.math.IDENTITY_AFFINE; 32]
     let out_morphs = [0.0f32; 4]
     let mcount = std.num.min(from.morph_count, to.morph_count)
     skel.blend_pose_slices_wrap(
@@ -1076,7 +1266,7 @@ pub fn Skeleton.blend_pose_loop(
     weight: f32,
     scale: f32,
 ) -> RigPose {
-    let skin = [gota.math.IDENTITY_AFFINE; 16]
+    let skin = [gota.math.IDENTITY_AFFINE; 32]
     let out_morphs = [0.0f32; 4]
     let mcount = std.num.min(from.morph_count, to.morph_count)
     skel.blend_pose_slices_wrap(
@@ -1094,7 +1284,17 @@ pub fn Skeleton.blend_pose_loop(
 
 pub fn RigPose.to_mat4s(pose: RigPose) -> [gota.math.Mat4; 16] {
     let out = [gota.math.IDENTITY_MAT4; 16]
-    for j in 0u64..pose.joint_count {
+    let n = std.num.min(pose.joint_count, 16u64)
+    for j in 0u64..n {
+        out[j] = pose.joints[j].to_mat4()
+    }
+    out
+}
+
+pub fn RigPose.to_mat4s_32(pose: RigPose) -> [gota.math.Mat4; 32] {
+    let out = [gota.math.IDENTITY_MAT4; 32]
+    let n = std.num.min(pose.joint_count, MAX_SKIN_JOINTS)
+    for j in 0u64..n {
         out[j] = pose.joints[j].to_mat4()
     }
     out

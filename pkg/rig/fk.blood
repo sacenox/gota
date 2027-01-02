@@ -1,6 +1,6 @@
 namespace gota.rig
 
-pub const MAX_FK_JOINTS: u32 = 16
+pub const MAX_FK_JOINTS: u32 = 32
 
 @repr(C)
 @derive(Copy)
@@ -18,14 +18,15 @@ pub fn joint_pose_rest() -> JointPose {
 }
 
 pub fn eval_rig_fk(
-    parents: [i32; 16],
-    rest_heads: [gota.math.Vec3; 16],
-    poses: [JointPose; 16],
+    parents: [i32],
+    rest_heads: [gota.math.Vec3],
+    poses: [JointPose],
     count: u32,
-) -> [gota.math.Mat4; 16] {
-    let world = [gota.math.IDENTITY_MAT4; 16]
-    let skin = [gota.math.IDENTITY_MAT4; 16]
+) -> [gota.math.Mat4; 32] {
+    let world = [gota.math.IDENTITY_MAT4; 32]
+    let skin = [gota.math.IDENTITY_MAT4; 32]
     let n = if count > MAX_FK_JOINTS { MAX_FK_JOINTS } else { count }
+    n = std.num.min(n.to_u64(), std.num.min(parents.len, std.num.min(rest_heads.len, poses.len))).to_u32()
     for i in 0u64..n.to_u64() {
         let p = parents[i]
         let rh = rest_heads[i]

@@ -117,3 +117,106 @@ test "glb_tools rig bakes .grig binary and .blood module with clip constants and
         assert !custom_txt.contains("//")
     }
 }
+
+test "rig bake honors fps, key_tol decimation, and CLI flag parsing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-rig-dec-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let glb_path = "$dir/kiln_dec.glb"
+        std.sys.Fs.write(glb_path, make_baked_rig_glb())?
+
+        let bin30 = "$dir/base30.grig"
+        let res30 = run_rig_bake(RigBakeConfig {
+            input_path: glb_path.clone()
+            out_bin: bin30.clone()
+            out_blood: ""
+            namespace_name: "base"
+            const_name: ""
+        })?
+        assert res30.clips.len() == 2u64
+        let bytes30 = std.sys.Fs.read(bin30)?
+        let rig30 = gota.rig.load_rig_bin(bytes30.view_of())?
+        assert rig30.clips[0u64].key_count == 46u64
+        assert rig30.clips[1u64].key_count == 25u64
+
+        let bin60 = "$dir/base60.grig"
+        let res60 = run_rig_bake(RigBakeConfig {
+            input_path: glb_path.clone()
+            out_bin: bin60.clone()
+            out_blood: ""
+            namespace_name: "base"
+            const_name: ""
+            fps: 60.0f32
+            key_tol: 0.0f32
+        })?
+        assert res60.clips.len() == 2u64
+        let bytes60 = std.sys.Fs.read(bin60)?
+        let rig60 = gota.rig.load_rig_bin(bytes60.view_of())?
+        assert rig60.clips[0u64].key_count == 91u64
+        assert rig60.clips[1u64].key_count == 49u64
+        assert rig60.clips[0u64].key_count == rig30.clips[0u64].key_count * 2u64 - 1u64
+        assert rig60.clips[1u64].key_count == rig30.clips[1u64].key_count * 2u64 - 1u64
+        let p30 = rig30.skeleton.eval_pose(rig30.clips[1u64], 0.37f32, gota.math.ZERO, 1.0f32)
+        let p60 = rig60.skeleton.eval_pose(rig60.clips[1u64], 0.37f32, gota.math.ZERO, 1.0f32)
+        assert gota.math.absf(p30.joints[0u64].origin.x - p60.joints[0u64].origin.x) < 0.0001f32
+        assert gota.math.absf(p30.joints[1u64].origin.y - p60.joints[1u64].origin.y) < 0.0001f32
+
+        let bin_dec = "$dir/dec.grig"
+        let blood_dec = "$dir/dec_rig.blood"
+        let res_dec = run_rig_bake(RigBakeConfig {
+            input_path: glb_path.clone()
+            out_bin: bin_dec.clone()
+            out_blood: blood_dec.clone()
+            namespace_name: "dec"
+            const_name: "DEC_RIG"
+            fps: 30.0f32
+            key_tol: 0.001f32
+        })?
+        assert res_dec.bin_bytes < res30.bin_bytes
+        let bytes_dec = std.sys.Fs.read(bin_dec)?
+        let rig_dec = gota.rig.load_rig_bin(bytes_dec.view_of())?
+        assert rig_dec.clips[0u64].key_count == 2u64
+        assert rig_dec.clips[1u64].key_count == 2u64
+        assert gota.math.absf(rig_dec.clips[0u64].duration - 1.5f32) < 0.0001f32
+        assert gota.math.absf(rig_dec.clips[1u64].duration - 0.8f32) < 0.0001f32
+        let phases = [0.0f32, 0.15f32, 0.5f32, 0.83f32, 1.0f32]
+        for pi in 0u64..phases.len {
+            let ph = phases[pi]
+            let orig_a = rig30.skeleton.eval_pose(rig30.clips[0u64], ph, gota.math.ZERO, 1.0f32)
+            let dec_a = rig_dec.skeleton.eval_pose(rig_dec.clips[0u64], ph, gota.math.ZERO, 1.0f32)
+            assert gota.math.absf(orig_a.joints[0u64].origin.y - dec_a.joints[0u64].origin.y) < 0.001f32
+            let orig_b = rig30.skeleton.eval_pose(rig30.clips[1u64], ph, gota.math.ZERO, 1.0f32)
+            let dec_b = rig_dec.skeleton.eval_pose(rig_dec.clips[1u64], ph, gota.math.ZERO, 1.0f32)
+            assert gota.math.absf(orig_b.joints[0u64].origin.x - dec_b.joints[0u64].origin.x) < 0.001f32
+            assert gota.math.absf(orig_b.joints[1u64].origin.y - dec_b.joints[1u64].origin.y) < 0.001f32
+        }
+        let blood_txt = std.sys.Fs.read_text(blood_dec)?
+        assert blood_txt.contains("pub const DEC_RIG_KEY_COUNT: u64 = 8\n")
+        assert !blood_txt.contains("//")
+
+        let cli_bin = "$dir/cli.grig"
+        let cli_args = [
+            "rig",
+            glb_path.clone(),
+            "--out-bin",
+            cli_bin.clone(),
+            "--fps",
+            "60",
+            "--key-tol",
+            "0.001",
+        ]
+        let cli_res = run_rig(cli_args)?
+        assert cli_res.clips.len() == 2u64
+        let cli_bytes = std.sys.Fs.read(cli_bin)?
+        let rig_cli = gota.rig.load_rig_bin(cli_bytes.view_of())?
+        assert rig_cli.clips[0u64].key_count == 2u64
+        assert rig_cli.clips[1u64].key_count == 2u64
+
+        assert gota.rig.auto_key_count_at_fps(1.0f32, 2u64, 1.0f32) == 11u64
+        assert gota.rig.auto_key_count_at_fps(1.0f32, 2u64, 9999.0f32) == 241u64
+        assert gota.rig.auto_key_count_at_fps(1.0f32, 2u64, 60.0f32) == 61u64
+    }
+}

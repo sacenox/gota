@@ -1,0 +1,286 @@
+namespace gota.rig
+
+pub const POSE_CACHE_LEGACY_STRIDE: u64 = 16u64 * 16u64
+pub const POSE_CACHE_STRIDE: u64 = MAX_SKIN_JOINTS * 16u64
+
+pub fn write_skin_matrices(pose: RigPose, mut out: [gota.math.Mat4]) -> u64 {
+    let n = std.num.min(std.num.min(pose.joint_count, out.len), MAX_SKIN_JOINTS)
+    for j in 0u64..n {
+        out[j] = pose.joints[j].to_mat4()
+    }
+    n
+}
+
+pub fn RigPose.write_skin_matrices(pose: RigPose, mut out: [gota.math.Mat4]) -> u64 {
+    write_skin_matrices(pose, mut out)
+}
+
+pub fn write_skin_matrices_f32(
+    pose: RigPose,
+    mut out: [f32],
+    offset_floats: u64,
+    joint_capacity: u64,
+) -> bool {
+    let cap = if joint_capacity == 0u64 || joint_capacity > MAX_SKIN_JOINTS {
+        MAX_SKIN_JOINTS
+    } else {
+        joint_capacity
+    }
+    if pose.joint_count > cap {
+        return false
+    }
+    let need = cap * 16u64
+    if offset_floats > out.len || need > out.len - offset_floats {
+        return false
+    }
+    for b in 0u64..cap {
+        let mat = if b < pose.joint_count { pose.joints[b].to_mat4() } else { gota.math.IDENTITY_MAT4 }
+        let at = offset_floats + b * 16u64
+        for i in 0u64..16u64 {
+            out[at + i] = mat.m[i]
+        }
+    }
+    true
+}
+
+@repr(C)
+@derive(Copy)
+pub struct PoseCacheHeader {
+    pub frame: u32
+    pub slot_capacity: u32
+    pub joint_capacity: u32
+    pub stride_floats: u32
+}
+
+pub const EMPTY_POSE_CACHE_HEADER: PoseCacheHeader = PoseCacheHeader {
+    frame: 0u32
+    slot_capacity: 0u32
+    joint_capacity: 0u32
+    stride_floats: 0u32
+}
+
+pub fn pose_cache_header(slot_capacity: u32, joint_capacity: u32) -> PoseCacheHeader {
+    let jc = if joint_capacity == 0u32 || joint_capacity > MAX_SKIN_JOINTS.to_u32() {
+        MAX_SKIN_JOINTS.to_u32()
+    } else {
+        joint_capacity
+    }
+    PoseCacheHeader {
+        frame: 0u32
+        slot_capacity
+        joint_capacity: jc
+        stride_floats: jc * 16u32
+    }
+}
+
+pub fn pose_cache_begin(hdr: PoseCacheHeader) -> PoseCacheHeader {
+    let out = hdr
+    let next = if out.frame == 0xFFFFFFFFu32 { 1u32 } else { out.frame + 1u32 }
+    out.frame = if next == 0u32 { 1u32 } else { next }
+    out
+}
+
+pub fn PoseCacheHeader.begin(hdr: PoseCacheHeader) -> PoseCacheHeader {
+    pose_cache_begin(hdr)
+}
+
+pub fn pose_cache_begin_at(hdr: PoseCacheHeader, frame: u32) -> PoseCacheHeader {
+    let out = hdr
+    out.frame = if frame == 0xFFFFFFFFu32 { 1u32 } else { frame }
+    out
+}
+
+pub fn pose_cache_reset(hdr: PoseCacheHeader) -> PoseCacheHeader {
+    let out = hdr
+    out.frame = 0u32
+    out
+}
+
+priv fn pose_cache_stride(hdr: PoseCacheHeader, palette: [f32], stamps: [u32]) -> u64 {
+    if hdr.stride_floats > 0u32 {
+        return hdr.stride_floats.to_u64()
+    }
+    if stamps.len == 0u64 {
+        return 0u64
+    }
+    palette.len / stamps.len
+}
+
+priv fn pose_cache_joint_cap(hdr: PoseCacheHeader, stride: u64) -> u64 {
+    if hdr.joint_capacity > 0u32 {
+        std.num.min(hdr.joint_capacity.to_u64(), MAX_SKIN_JOINTS)
+    } else {
+        std.num.min(stride / 16u64, MAX_SKIN_JOINTS)
+    }
+}
+
+pub fn pose_cache_stride_floats(hdr: PoseCacheHeader, palette: [f32], stamps: [u32]) -> u64 {
+    pose_cache_stride(hdr, palette, stamps)
+}
+
+pub fn pose_cache_joint_capacity(hdr: PoseCacheHeader, palette: [f32], stamps: [u32]) -> u64 {
+    pose_cache_joint_cap(hdr, pose_cache_stride(hdr, palette, stamps))
+}
+
+pub fn pose_cache_get(
+    hdr: PoseCacheHeader,
+    palette: [f32],
+    stamps: [u32],
+    slot: u32,
+) -> bool {
+    if hdr.frame == 0u32 || stamps.len == 0u64 {
+        return false
+    }
+    let su = slot.to_u64()
+    if su >= stamps.len {
+        return false
+    }
+    if hdr.slot_capacity > 0u32 && su >= hdr.slot_capacity.to_u64() {
+        return false
+    }
+    if stamps[su] != hdr.frame {
+        return false
+    }
+    let stride = pose_cache_stride(hdr, palette, stamps)
+    let cap = pose_cache_joint_cap(hdr, stride)
+    if cap == 0u64 || stride < cap * 16u64 {
+        return false
+    }
+    if stride > palette.len {
+        return false
+    }
+    if su > palette.len / stride {
+        return false
+    }
+    let base = su * stride
+    if base > palette.len || stride > palette.len - base {
+        return false
+    }
+    true
+}
+
+pub fn pose_cache_store_matrices(
+    hdr: PoseCacheHeader,
+    mut palette: [f32],
+    mut stamps: [u32],
+    slot: u32,
+    bones: [gota.math.Mat4],
+    bone_count: u32,
+) -> bool {
+    if hdr.frame == 0u32 {
+        return false
+    }
+    let su = slot.to_u64()
+    if su >= stamps.len {
+        return false
+    }
+    if hdr.slot_capacity > 0u32 && su >= hdr.slot_capacity.to_u64() {
+        return false
+    }
+    let stride = pose_cache_stride(hdr, palette, stamps)
+    let cap = pose_cache_joint_cap(hdr, stride)
+    if cap == 0u64 || stride < cap * 16u64 {
+        return false
+    }
+    if bone_count.to_u64() > cap || bone_count.to_u64() > bones.len {
+        return false
+    }
+    if stride > palette.len || su > palette.len / stride {
+        return false
+    }
+    let base = su * stride
+    if base > palette.len || stride > palette.len - base {
+        return false
+    }
+    for b in 0u64..cap {
+        let mat = if b < bone_count.to_u64() { bones[b] } else { gota.math.IDENTITY_MAT4 }
+        let at = base + b * 16u64
+        for i in 0u64..16u64 {
+            palette[at + i] = mat.m[i]
+        }
+    }
+    stamps[su] = hdr.frame
+    true
+}
+
+pub fn pose_cache_store(
+    hdr: PoseCacheHeader,
+    mut palette: [f32],
+    mut stamps: [u32],
+    slot: u32,
+    pose: RigPose,
+) -> bool {
+    let mats = [gota.math.IDENTITY_MAT4; 32]
+    let n = write_skin_matrices(pose, mut mats)
+    pose_cache_store_matrices(hdr, mut palette, mut stamps, slot, mats, n.to_u32())
+}
+
+pub fn pose_cache_store_affines(
+    hdr: PoseCacheHeader,
+    mut palette: [f32],
+    mut stamps: [u32],
+    slot: u32,
+    joints: [gota.math.Affine],
+    joint_count: u64,
+) -> bool {
+    let mats = [gota.math.IDENTITY_MAT4; 32]
+    let n = std.num.min(std.num.min(joint_count, joints.len), MAX_SKIN_JOINTS)
+    for j in 0u64..n {
+        mats[j] = joints[j].to_mat4()
+    }
+    pose_cache_store_matrices(hdr, mut palette, mut stamps, slot, mats, n.to_u32())
+}
+
+pub fn pose_cache_slice(palette: [f32], slot: u32, stride_floats: u32) -> [f32] {
+    let stride = stride_floats.to_u64()
+    if stride == 0u64 || stride > palette.len {
+        return palette[0u64..0u64]
+    }
+    let su = slot.to_u64()
+    if su > palette.len / stride {
+        return palette[0u64..0u64]
+    }
+    let base = su * stride
+    if base > palette.len || stride > palette.len - base {
+        return palette[0u64..0u64]
+    }
+    palette[base..(base + stride)]
+}
+
+pub fn pose_cache_get_slice(
+    hdr: PoseCacheHeader,
+    palette: [f32],
+    stamps: [u32],
+    slot: u32,
+) -> [f32] {
+    if !pose_cache_get(hdr, palette, stamps, slot) {
+        return palette[0u64..0u64]
+    }
+    let stride = pose_cache_stride(hdr, palette, stamps)
+    pose_cache_slice(palette, slot, stride.to_u32())
+}
+
+pub fn pose_cache_read_matrices(
+    hdr: PoseCacheHeader,
+    palette: [f32],
+    stamps: [u32],
+    slot: u32,
+    mut out: [gota.math.Mat4],
+) -> u64 {
+    if !pose_cache_get(hdr, palette, stamps, slot) {
+        return 0u64
+    }
+    let stride = pose_cache_stride(hdr, palette, stamps)
+    let cap = pose_cache_joint_cap(hdr, stride)
+    let n = std.num.min(cap, out.len)
+    let base = slot.to_u64() * stride
+    for j in 0u64..n {
+        let mat = gota.math.IDENTITY_MAT4
+        let at = base + j * 16u64
+        for i in 0u64..16u64 {
+            mat.m[i] = palette[at + i]
+        }
+        out[j] = mat
+    }
+    n
+}
