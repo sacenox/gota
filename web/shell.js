@@ -588,6 +588,25 @@ function collectManifestRigs(assets, rawRigs) {
   return rigs;
 }
 
+const MAX_ASSET_LODS = 4;
+
+function parseManifestLods(entry) {
+  if (!entry || !Array.isArray(entry.lods)) return [];
+  const lods = [];
+  for (const item of entry.lods) {
+    if (!item || typeof item !== 'object') continue;
+    const rawDist = item.minDist !== undefined ? item.minDist : item.min_dist;
+    const minDist = Number(rawDist);
+    const path = item.path;
+    if (!Number.isFinite(minDist) || minDist <= 0) continue;
+    if (typeof path !== 'string' || path.length === 0) continue;
+    lods.push({ path, minDist });
+  }
+  lods.sort((a, b) => a.minDist - b.minDist);
+  if (lods.length > MAX_ASSET_LODS) lods.length = MAX_ASSET_LODS;
+  return lods;
+}
+
 function parseManifestData(raw) {
   if (Array.isArray(raw)) {
     return { assets: raw, rigs: collectManifestRigs(raw, null), shaders: null };
@@ -868,7 +887,14 @@ export async function bootGame(config) {
       const activeManifest = manifestUrl ? (cachedManifest || await fetchManifest(manifestUrl)) : null;
       const manifestAssets = activeManifest ? activeManifest.assets : [];
       const manifestRigs = loadRigs && activeManifest && Array.isArray(activeManifest.rigs) ? activeManifest.rigs : [];
-      const totalAssetItems = textureEntries.length + manifestAssets.length + manifestRigs.length;
+      const manifestAssetLods = manifestAssets.map(entry => parseManifestLods(entry));
+      const assetItemOffsets = new Array(manifestAssets.length);
+      let manifestAssetItems = 0;
+      for (let i = 0; i < manifestAssets.length; i++) {
+        assetItemOffsets[i] = manifestAssetItems;
+        manifestAssetItems += 1 + manifestAssetLods[i].length;
+      }
+      const totalAssetItems = textureEntries.length + manifestAssetItems + manifestRigs.length;
       if (trackProgress && (manifestUrl || textureEntries.length > 0)) {
         const firstLabel = textureEntries[0]?.url || manifestAssets[0]?.path || manifestRigs[0]?.path || manifestUrl || 'assets';
         tracker.beginStage('assets', totalAssetItems, firstLabel);
@@ -927,31 +953,46 @@ export async function bootGame(config) {
         tasks.push((async () => {
           const failures = [];
           await Promise.all(manifestAssets.map(async (entry, idx) => {
-            const itemIndex = assetBaseIdx + idx;
+            const baseItemIndex = assetBaseIdx + assetItemOffsets[idx];
+            const lods = manifestAssetLods[idx];
+            const activeTrack = trackProgress && tracker.active;
             try {
               const rawOpts = typeof assetOptions === 'function'
                 ? assetOptions(entry)
                 : { doubleSided: entry.doubleSided ?? false };
-              const loadOpts = typeof rawOpts === 'object' && rawOpts !== null
+              const sharedOpts = typeof rawOpts === 'object' && rawOpts !== null
                 ? { ...rawOpts }
                 : { doubleSided: rawOpts };
-              const assetResp = await fetch(entry.path);
-              if (!assetResp.ok) throw new Error(`HTTP ${assetResp.status}`);
-              const buf = await readResponseBytes(assetResp, trackProgress && tracker.active ? (loaded, total) => {
-                tracker.updateItem('assets', itemIndex, loaded, total, false, entry.path);
-              } : null);
-              loadOpts.buffer = buf;
-              const asset = await loadGlb(
-                gl,
-                entry.path,
-                targetGpu.fallbacks,
-                targetGpu.instanceVbo,
-                loadOpts,
-              );
-              targetGpu.setAsset(entry.id, asset);
-              if (trackProgress) {
-                tracker.updateItem('assets', itemIndex, buf.byteLength, buf.byteLength, true, entry.path);
+              const loadOne = async (path, itemIndex) => {
+                const resp = await fetch(path);
+                if (!resp.ok) throw new Error(`${path}: HTTP ${resp.status}`);
+                const buf = await readResponseBytes(resp, activeTrack ? (loaded, total) => {
+                  tracker.updateItem('assets', itemIndex, loaded, total, false, path);
+                } : null);
+                const opts = { ...sharedOpts, buffer: buf };
+                const asset = await loadGlb(
+                  gl,
+                  path,
+                  targetGpu.fallbacks,
+                  targetGpu.instanceVbo,
+                  opts,
+                );
+                if (trackProgress) {
+                  tracker.updateItem('assets', itemIndex, buf.byteLength, buf.byteLength, true, path);
+                }
+                return asset;
+              };
+              const lodTasks = lods.map((lod, lodIdx) => loadOne(lod.path, baseItemIndex + 1 + lodIdx));
+              const results = await Promise.all([
+                loadOne(entry.path, baseItemIndex),
+                ...lodTasks,
+              ]);
+              const loadedLods = [];
+              for (let k = 0; k < lods.length; k++) {
+                if (results[k + 1]) loadedLods.push({ minDist: lods[k].minDist, asset: results[k + 1] });
               }
+              targetGpu.setAsset(entry.id, results[0]);
+              targetGpu.setAssetLods(entry.id, loadedLods);
             } catch (err) {
               failures.push(`${entry.path}: ${err instanceof Error ? err.message : String(err)}`);
             }
@@ -963,7 +1004,7 @@ export async function bootGame(config) {
       }
 
       if (manifestRigs.length > 0) {
-        const rigBaseIdx = textureEntries.length + manifestAssets.length;
+        const rigBaseIdx = textureEntries.length + manifestAssetItems;
         tasks.push((async () => {
           const failures = [];
           const loadedRigs = new Array(manifestRigs.length);
