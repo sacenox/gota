@@ -6,6 +6,8 @@ pub const DEFAULT_MASTER_GAIN: f32 = 0.72
 pub const MAX_VOICES: u64 = 32
 pub const MAX_LOOPS: u64 = 8
 pub const MAX_CUES: u64 = 128
+pub const DEFAULT_LOWPASS_HZ: f32 = 20000.0
+pub const MIN_LOWPASS_HZ: f32 = 20.0
 
 @derive(Show)
 pub enum AudioError {
@@ -73,11 +75,12 @@ pub struct LoopTarget {
     pub gain: f32
     pub pitch: f32
     pub pan: f32
+    pub cutoff_hz: f32 = DEFAULT_LOWPASS_HZ
 }
 
 pub enum AudioCmd {
     LoadClip { cue_id: u32, clip: AudioClip }
-    Play { cue_id: u32, gain: f32, pitch: f32, pan: f32 }
+    Play { cue_id: u32, gain: f32, pitch: f32, pan: f32, cutoff_hz: f32 = DEFAULT_LOWPASS_HZ }
     SetLoops { loops: Vec<LoopTarget> }
     SetMuted { muted: bool }
     SetMasterGain { gain: f32 }

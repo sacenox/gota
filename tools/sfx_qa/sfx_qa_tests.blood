@@ -238,3 +238,89 @@ test "click detection flags isolated spikes and splice steps without false posit
     assert !step_qa.passed
     assert step_qa.click_count == 1u64
 }
+
+test "LUFS and true-peak report reference tone loudness and intersample peak" {
+    let frames: u64 = 48000u64
+    let mono = Vec.with_capacity<f32>(frames)
+    let stereo = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let ph = 6.283185307179586 * 1000.0 * i.to_f64() / 48000.0
+        let s = (std.f64.sin(ph) * 0.1).to_f32()
+        mono.push(s)
+        stereo.push(s)
+        stereo.push(s)
+    }
+    let mono_lufs = integrated_lufs_lite(mono.view_of(), frames, 1u64, 48000u32)
+    let stereo_lufs = integrated_lufs_lite(stereo.view_of(), frames, 2u64, 48000u32)
+    assert mono_lufs < -21.0f32 && mono_lufs > -26.0f32
+    assert stereo_lufs > mono_lufs + 2.5f32 && stereo_lufs < mono_lufs + 3.5f32
+    let tp = true_peak_4x(mono.view_of(), frames, 1u64)
+    assert tp > 0.095f32 && tp < 0.15f32
+    let qa = analyze_qa(AudioBuf { sample_rate: 48000u32, channels: 2u32, samples: move stereo }, -0.2f32)
+    assert qa.passed
+    assert qa.true_peak >= qa.peak * 0.99f32
+    assert qa.true_peak_dbfs < -15.0f32 && qa.true_peak_dbfs > -25.0f32
+    assert qa.lufs_integrated < -15.0f32 && qa.lufs_integrated > -23.0f32
+}
+
+test "cue manifest parser validates ids, paths, loops, and object maps" {
+    let text = "{\"cues\":[{\"id\":1,\"name\":\"wind\",\"path\":\"wind.wav\"},{\"id\":2,\"file\":\"river.wav\",\"loop\":true}]}"
+    let specs = parse_cue_manifest_text(text)?
+    assert specs.len() == 2u64
+    assert specs[0u64].id == 1u32 && specs[0u64].name == "wind" && specs[0u64].path == "wind.wav"
+    assert specs[1u64].id == 2u32 && specs[1u64].path == "river.wav" && specs[1u64].looped
+
+    let map_text = "{\"cues\":{\"wind\":\"wind.wav\",\"river\":{\"url\":\"river.wav\",\"loop\":true}}}"
+    let mapped = parse_cue_manifest_text(map_text)?
+    assert mapped.len() == 2u64
+    assert mapped[0u64].id == 1u32 && mapped[0u64].name == "wind" && mapped[0u64].path == "wind.wav"
+    assert mapped[1u64].id == 2u32 && mapped[1u64].name == "river" && mapped[1u64].looped
+
+    let bad_id = try {
+        let _ = parse_cue_manifest_text("{\"cues\":[{\"id\":2,\"path\":\"a.wav\"}]}")?
+        false
+    } catch {
+        SfxError { .. } => true
+    }
+    assert bad_id
+    let bad_json = try {
+        let _ = parse_cue_manifest_text("{\"cues\":[")?
+        false
+    } catch {
+        SfxError { .. } => true
+    }
+    assert bad_json
+}
+
+test "directory scan finds nested wav files and permission check distinguishes 0644" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota_sfx_")?
+        let dir = tmp.keep()
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let sub = std.path.join(dir, "nested")
+        std.sys.Fs.make_dir_all(sub)?
+        let wav_path = std.path.join(sub, "ping.wav")
+        let wav = encode_wav_i16(synth_click(44100))?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(wav_path), .Truncate, 0o644u32)?
+        let wr = try { std.sys.Fs.write_all(fd, wav.view_of())? }
+        let cl = try { std.sys.Fs.close(move fd)? }
+        wr?
+        cl?
+        let (ok, perm) = file_mode_0644(wav_path)?
+        assert ok || perm == 0u32
+        let note_path = std.path.join(dir, "note.txt")
+        let note = std.bytes.Bytes.with_capacity(4u64)
+        note.push_str("note")
+        std.sys.Fs.write(note_path, std.bytes.Bytes.into_vec(move note))?
+        let found: Vec<str> = []
+        collect_wav_files(dir, mut found)?
+        assert found.len() == 1u64
+        assert found[0u64] == wav_path
+        let strict_path = std.path.join(dir, "strict.wav")
+        std.sys.Fs.write(strict_path, encode_wav_i16(synth_click(44100))?)?
+        let (_ok2, perm2) = file_mode_0644(strict_path)?
+        if perm2 != 0u32 {
+            assert perm2 == 0o600u32 || perm2 == 0o644u32
+        }
+    }
+}

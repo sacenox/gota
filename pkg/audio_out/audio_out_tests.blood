@@ -291,3 +291,91 @@ test "load_audio_file preserves native rate and mixer resamples non-48kHz clips 
     m_48k.render_f32(mut drain2.slice_mut(0u64, 200u64))
     assert m_48k.active_voice_count() == 0u32
 }
+
+test "mixer steals full voice pool with click-free crossfade fade" {
+    let clip_a = AudioClip { sample_rate: 48000u32, samples: Vec.filled<f32>(4096u64, 0.5f32) }
+    let clip_b = AudioClip { sample_rate: 48000u32, samples: Vec.filled<f32>(4096u64, -0.5f32) }
+    let m = Mixer.new(48000u32, 1.0f32)
+    m.load_clip(1u32, move clip_a)
+    m.load_clip(2u32, move clip_b)
+    for _ in 0u64..32u64 {
+        m.play(1u32, 0.01f32, 1.0f32, 0.0f32)
+    }
+    assert m.active_voice_count() == 32u32
+    let pre = Vec.filled<f32>(64u64, 0.0f32)
+    m.render_f32(mut pre.slice_mut(0u64, 64u64))
+    let before = pre[63u64]
+    m.play(2u32, 1.0f32, 1.0f32, 0.0f32)
+    assert m.active_voice_count() == 32u32
+    let out = Vec.filled<f32>(1024u64, 0.0f32)
+    m.render_f32(mut out.slice_mut(0u64, 1024u64))
+    let max_step: f32 = std.f32.abs(out[0u64] - before)
+    let max_delta: f32 = 0.0f32
+    for i in 1u64..1024u64 {
+        let d = std.f32.abs(out[i] - out[i - 1u64])
+        if d > max_delta { max_delta = d }
+    }
+    assert max_step < 0.05f32
+    assert max_delta < 0.05f32
+    assert out[1023u64] < -0.1f32
+}
+
+test "mixer lowpass cutoff bypasses at default and attenuates highs when lowered" {
+    let frames: u64 = 4096u64
+    let stereo = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let t = i.to_f64() / 48000.0
+        let s = (std.f64.sin(6.283185307179586 * 12000.0 * t) * 0.4).to_f32()
+        stereo.push(s)
+        stereo.push(s)
+    }
+    let clip_def = AudioClip { sample_rate: 48000u32, samples: stereo.clone() }
+    let clip_20000 = AudioClip { sample_rate: 48000u32, samples: stereo.clone() }
+    let clip_low = AudioClip { sample_rate: 48000u32, samples: stereo.clone() }
+    let m_def = Mixer.new(48000u32, 1.0f32)
+    m_def.load_clip(1u32, move clip_def)
+    m_def.play(1u32, 1.0f32, 1.0f32, 0.0f32)
+    let out_def = Vec.filled<f32>(2048u64, 0.0f32)
+    m_def.render_f32(mut out_def.slice_mut(0u64, 2048u64))
+
+    let m_20k = Mixer.new(48000u32, 1.0f32)
+    m_20k.load_clip(1u32, move clip_20000)
+    m_20k.play(1u32, 1.0f32, 1.0f32, 0.0f32, 20000.0f32)
+    let out_20k = Vec.filled<f32>(2048u64, 0.0f32)
+    m_20k.render_f32(mut out_20k.slice_mut(0u64, 2048u64))
+    for i in 0u64..2048u64 {
+        assert out_def[i] == out_20k[i]
+    }
+
+    let m_low = Mixer.new(48000u32, 1.0f32)
+    m_low.load_clip(1u32, move clip_low)
+    m_low.play(1u32, 1.0f32, 1.0f32, 0.0f32, 400.0f32)
+    let out_low = Vec.filled<f32>(2048u64, 0.0f32)
+    m_low.render_f32(mut out_low.slice_mut(0u64, 2048u64))
+    let e_def: f64 = 0.0
+    let e_low: f64 = 0.0
+    for i in 0u64..2048u64 {
+        e_def += (out_def[i] * out_def[i]).to_f64()
+        e_low += (out_low[i] * out_low[i]).to_f64()
+    }
+    assert e_low < e_def * 0.25
+
+    let m_loop = Mixer.new(48000u32, 1.0f32)
+    m_loop.load_clip(2u32, AudioClip { sample_rate: 48000u32, samples: stereo.clone() })
+    let targets: [LoopTarget; 1] = [LoopTarget {
+        cue_id: 2u32, gain: 0.5f32, pitch: 1.0f32, pan: 0.0f32, cutoff_hz: 800.0f32
+    }]
+    m_loop.set_loops(targets)
+    assert m_loop.active_loop_count() == 1u32
+    assert m_loop.loop_cutoff(2u32) == 800.0f32
+    let same: [LoopTarget; 1] = [LoopTarget {
+        cue_id: 2u32, gain: 0.5f32, pitch: 1.0f32, pan: 0.0f32, cutoff_hz: 800.0f32
+    }]
+    m_loop.set_loops(same)
+    assert m_loop.loop_cutoff(2u32) == 800.0f32
+    assert m_loop.set_loop_cutoff(2u32, 20000.0f32)
+    assert m_loop.loop_cutoff(2u32) == 20000.0f32
+    let cut_buf = Vec.filled<f32>(256u64, 0.0f32)
+    m_loop.render_f32(mut cut_buf.slice_mut(0u64, 256u64))
+    assert m_loop.active_loop_count() == 1u32
+}

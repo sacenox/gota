@@ -1,4 +1,8 @@
 const DEFAULT_MASTER_GAIN = 0.72;
+const MAX_ONESHOT_VOICES = 32;
+const DEFAULT_CUTOFF_HZ = 20000;
+const MIN_CUTOFF_HZ = 20;
+const STEAL_FADE_SEC = 0.006;
 
 const IMA_INDEX_TABLE = new Int8Array([
   -1, -1, -1, -1, 2, 4, 6, 8,
@@ -216,6 +220,20 @@ export function createAudioShell(cueFiles = [], options = {}) {
   const failedCues = new Set();
   const lastPlayed = new Float64Array(cues.length);
   const activeLoops = new Map();
+  const activeVoices = new Set();
+
+  function normalizeCutoff(hz) {
+    const n = typeof hz === 'number' && Number.isFinite(hz) ? hz : DEFAULT_CUTOFF_HZ;
+    return Math.max(MIN_CUTOFF_HZ, Math.min(DEFAULT_CUTOFF_HZ, n));
+  }
+
+  function needsFilter(hz) {
+    return hz < DEFAULT_CUTOFF_HZ - 0.5;
+  }
+
+  function valueChanged(a, b) {
+    return Math.abs(a - b) > 0.0001;
+  }
 
   function ensureContext() {
     if (ctx) return ctx;
@@ -331,6 +349,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
     try {
       voice.src.disconnect();
       voice.gain.disconnect();
+      voice.filter?.disconnect();
       voice.panner?.disconnect();
     } catch {}
     activeLoops.delete(id);
@@ -339,6 +358,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
   function fadeOutLoop(id, voice) {
     if (!voice || voice.stopping) return;
     voice.stopping = true;
+    voice.gainTarget = 0;
     if (ctx) {
       voice.gain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.025);
     }
@@ -360,7 +380,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
     }
   }
 
-  function play(id, vol = 0.8, pitch = 1.0, pan = 0.0) {
+  function play(id, vol = 0.8, pitch = 1.0, pan = 0.0, cutoff = DEFAULT_CUTOFF_HZ) {
     if (muted || !unlocked || !ctx || !masterGain) return;
     const idx = Math.round(id);
     if (idx <= 0 || idx >= buffers.length) return;
@@ -373,50 +393,142 @@ export function createAudioShell(cueFiles = [], options = {}) {
       if (now - lastPlayed[idx] < debounceMs) return;
       lastPlayed[idx] = now;
     }
+    const cutoffVal = normalizeCutoff(cutoff);
+    let victim = null;
+    if (activeVoices.size >= MAX_ONESHOT_VOICES) {
+      for (const voice of activeVoices) {
+        if (!victim) {
+          victim = voice;
+          continue;
+        }
+        if (voice.gainVal < victim.gainVal - 0.000001 ||
+            (Math.abs(voice.gainVal - victim.gainVal) <= 0.000001 && voice.startedAt < victim.startedAt)) {
+          victim = voice;
+        }
+      }
+    }
+    if (victim) {
+      activeVoices.delete(victim);
+      victim.stopping = true;
+      const now = ctx.currentTime;
+      try {
+        victim.gain.gain.cancelScheduledValues(now);
+        victim.gain.gain.setValueAtTime(victim.gain.gain.value, now);
+        victim.gain.gain.linearRampToValueAtTime(0.0, now + STEAL_FADE_SEC);
+      } catch {}
+      setTimeout(() => {
+        try {
+          victim.src.stop();
+        } catch {}
+        try {
+          victim.src.disconnect();
+          victim.gain.disconnect();
+          victim.filter?.disconnect();
+          victim.panner?.disconnect();
+        } catch {}
+      }, Math.ceil(STEAL_FADE_SEC * 1000) + 8);
+    }
     try {
+      const now = ctx.currentTime;
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const rateVal = typeof pitch === 'number' && Number.isFinite(pitch) ? pitch : 1.0;
       src.playbackRate.value = Math.max(0.5, Math.min(2.0, rateVal));
 
       const gain = ctx.createGain();
-      gain.gain.value = gainVal;
+      if (victim) {
+        gain.gain.setValueAtTime(0.0, now);
+        gain.gain.linearRampToValueAtTime(gainVal, now + STEAL_FADE_SEC);
+      } else {
+        gain.gain.value = gainVal;
+      }
 
+      let filter = null;
       src.connect(gain);
+      let tail = gain;
+      if (needsFilter(cutoffVal)) {
+        filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = cutoffVal;
+        filter.Q.value = 0.5;
+        gain.connect(filter);
+        tail = filter;
+      }
+      let panner = null;
       if (ctx.createStereoPanner) {
-        const panner = ctx.createStereoPanner();
+        panner = ctx.createStereoPanner();
         const panVal = typeof pan === 'number' && Number.isFinite(pan) ? pan : 0.0;
         panner.pan.value = Math.max(-1.0, Math.min(1.0, panVal));
-        gain.connect(panner);
+        tail.connect(panner);
         panner.connect(masterGain);
       } else {
-        gain.connect(masterGain);
+        tail.connect(masterGain);
       }
+      const voice = { src, gain, filter, panner, gainVal, cutoff: cutoffVal, startedAt: now, stopping: false };
+      activeVoices.add(voice);
+      src.onended = () => {
+        activeVoices.delete(voice);
+        try {
+          src.disconnect();
+          gain.disconnect();
+          filter?.disconnect();
+          panner?.disconnect();
+        } catch {}
+      };
       src.start();
       playedCount++;
     } catch {}
   }
 
-  function playEvents(float32Array, count, offset = 0) {
+  function playEvents(float32Array, count, offset = 0, stride = 4) {
     if (!float32Array || count <= 0) return;
-    const limit = Math.min(count, Math.floor((float32Array.length - offset) / 4));
+    const width = stride >= 5 ? stride : 4;
+    const limit = Math.min(count, Math.floor((float32Array.length - offset) / width));
     for (let k = 0; k < limit; k++) {
-      const s = offset + k * 4;
-      play(float32Array[s], float32Array[s + 1], float32Array[s + 2], float32Array[s + 3]);
+      const s = offset + k * width;
+      const cutoff = width >= 5 ? float32Array[s + 4] : DEFAULT_CUTOFF_HZ;
+      play(float32Array[s], float32Array[s + 1], float32Array[s + 2], float32Array[s + 3], cutoff);
     }
   }
 
-  function updateLoops(float32Array, count, offset = 0) {
+  function applyLoopCutoff(voice, cutoffVal, now) {
+    if (needsFilter(cutoffVal)) {
+      if (!voice.filter) {
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = cutoffVal;
+        filter.Q.value = 0.5;
+        try { voice.gain.disconnect(); } catch {}
+        voice.gain.connect(filter);
+        if (voice.panner) filter.connect(voice.panner);
+        else filter.connect(masterGain);
+        voice.filter = filter;
+      } else {
+        voice.filter.frequency.setTargetAtTime(cutoffVal, now, 0.025);
+      }
+    } else if (voice.filter) {
+      const filter = voice.filter;
+      try { voice.gain.disconnect(); } catch {}
+      if (voice.panner) voice.gain.connect(voice.panner);
+      else voice.gain.connect(masterGain);
+      try { filter.disconnect(); } catch {}
+      voice.filter = null;
+    }
+  }
+
+  function updateLoops(float32Array, count, offset = 0, stride = 4) {
     const seen = new Set();
     if (!muted && unlocked && ctx && masterGain && float32Array && count > 0) {
-      const limit = Math.min(count, Math.floor((float32Array.length - offset) / 4));
+      const width = stride >= 5 ? stride : 4;
+      const limit = Math.min(count, Math.floor((float32Array.length - offset) / width));
       const now = ctx.currentTime;
       for (let k = 0; k < limit; k++) {
-        const s = offset + k * 4;
+        const s = offset + k * width;
         const idx = Math.round(float32Array[s]);
         const rawGain = float32Array[s + 1];
         const rawPitch = float32Array[s + 2];
         const rawPan = float32Array[s + 3];
+        const rawCutoff = width >= 5 ? float32Array[s + 4] : DEFAULT_CUTOFF_HZ;
         if (idx <= 0 || idx >= buffers.length) continue;
         const buf = buffers[idx];
         if (!buf) continue;
@@ -424,6 +536,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
         if (gainVal <= 0.001) continue;
         const rateVal = Math.max(0.25, Math.min(4.0, Number.isFinite(rawPitch) ? rawPitch : 1.0));
         const panVal = Math.max(-1.0, Math.min(1.0, Number.isFinite(rawPan) ? rawPan : 0.0));
+        const cutoffVal = normalizeCutoff(rawCutoff);
         seen.add(idx);
 
         let voice = activeLoops.get(idx);
@@ -438,18 +551,36 @@ export function createAudioShell(cueFiles = [], options = {}) {
             gain.gain.setValueAtTime(0.0001, now);
             gain.gain.setTargetAtTime(gainVal, now, 0.025);
 
-            let panner = null;
+            let filter = null;
             src.connect(gain);
+            let tail = gain;
+            if (needsFilter(cutoffVal)) {
+              filter = ctx.createBiquadFilter();
+              filter.type = 'lowpass';
+              filter.frequency.value = cutoffVal;
+              filter.Q.value = 0.5;
+              gain.connect(filter);
+              tail = filter;
+            }
+            let panner = null;
             if (ctx.createStereoPanner) {
               panner = ctx.createStereoPanner();
               panner.pan.value = panVal;
-              gain.connect(panner);
+              tail.connect(panner);
               panner.connect(masterGain);
             } else {
-              gain.connect(masterGain);
+              tail.connect(masterGain);
             }
             src.start();
-            voice = { src, gain, panner, stopping: false, stopTimer: null };
+            voice = {
+              src, gain, panner, filter,
+              gainTarget: gainVal,
+              pitchTarget: rateVal,
+              panTarget: panVal,
+              cutoffTarget: cutoffVal,
+              stopping: false,
+              stopTimer: null,
+            };
             activeLoops.set(idx, voice);
           } catch {}
         } else {
@@ -460,10 +591,21 @@ export function createAudioShell(cueFiles = [], options = {}) {
               voice.stopTimer = null;
             }
           }
-          voice.gain.gain.setTargetAtTime(gainVal, now, 0.025);
-          voice.src.playbackRate.setTargetAtTime(rateVal, now, 0.025);
-          if (voice.panner) {
+          if (valueChanged(voice.gainTarget, gainVal)) {
+            voice.gainTarget = gainVal;
+            voice.gain.gain.setTargetAtTime(gainVal, now, 0.025);
+          }
+          if (valueChanged(voice.pitchTarget, rateVal)) {
+            voice.pitchTarget = rateVal;
+            voice.src.playbackRate.setTargetAtTime(rateVal, now, 0.025);
+          }
+          if (voice.panner && valueChanged(voice.panTarget, panVal)) {
+            voice.panTarget = panVal;
             voice.panner.pan.setTargetAtTime(panVal, now, 0.025);
+          }
+          if (valueChanged(voice.cutoffTarget, cutoffVal)) {
+            voice.cutoffTarget = cutoffVal;
+            applyLoopCutoff(voice, cutoffVal, now);
           }
         }
       }
@@ -490,6 +632,7 @@ export function createAudioShell(cueFiles = [], options = {}) {
       totalCues,
       playedCount,
       activeLoops: activeLoops.size,
+      activeVoices: activeVoices.size,
       muted,
       failedCues: getFailedCues(),
     };

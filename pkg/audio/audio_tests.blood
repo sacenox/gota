@@ -269,3 +269,129 @@ test "encode_wav_ima_adpcm_mono preserves duration, sample accuracy, and matches
     }
     assert err_sum / frames.to_f64() < 0.025
 }
+
+test "spatialize_3d_filtered attenuates distance, rear, and occlusion cutoff" {
+    let listener = gota.math.vec3(0.0, 1.6, 0.0)
+    let right = gota.math.vec3(1.0, 0.0, 0.0)
+    let fwd = gota.math.vec3(0.0, 0.0, -1.0)
+    let near = spatialize_3d_filtered(
+        gota.math.vec3(0.0, 1.6, -2.0), listener, right, fwd, 2.0, 20.0, 0.85, 0.0,
+    )
+    let mid = spatialize_3d_filtered(
+        gota.math.vec3(0.0, 1.6, -8.0), listener, right, fwd, 2.0, 20.0, 0.85, 0.0,
+    )
+    let far = spatialize_3d_filtered(
+        gota.math.vec3(0.0, 1.6, -18.0), listener, right, fwd, 2.0, 20.0, 0.85, 0.0,
+    )
+    let rear = spatialize_3d_filtered(
+        gota.math.vec3(0.0, 1.6, 8.0), listener, right, fwd, 2.0, 20.0, 0.85, 0.0,
+    )
+    let occluded = spatialize_3d_filtered(
+        gota.math.vec3(0.0, 1.6, -8.0), listener, right, fwd, 2.0, 20.0, 0.85, 1.0,
+    )
+    assert near.cutoff_hz > 19000.0
+    assert mid.cutoff_hz < near.cutoff_hz && mid.cutoff_hz > far.cutoff_hz
+    assert far.cutoff_hz >= 400.0
+    assert rear.cutoff_hz < mid.cutoff_hz
+    assert occluded.cutoff_hz < mid.cutoff_hz
+    assert occluded.gain < mid.gain
+    assert mid.reverb_send > near.reverb_send
+    let plain = spatialize_3d(
+        gota.math.vec3(0.0, 1.6, -2.0), listener, right, fwd, 2.0, 20.0, 0.85,
+    )
+    assert plain.cutoff_hz == near.cutoff_hz
+    assert plain.gain == near.gain
+}
+
+test "loop bank cutoff getters and revision track only real changes" {
+    let bank = EMPTY_LOOP_BANK
+    assert bank.revision() == 0u64
+    assert bank.set_cue(10, 0.5, 1.0, 0.0, 3200.0, 0.25)
+    assert bank.voice_count() == 1u32
+    assert bank.cue_id_at(0) == 10u32
+    assert bank.cutoff_at(0) == 3200.0
+    assert bank.reverb_send_at(0) == 0.25
+    let rev1 = bank.revision()
+    assert rev1 > 0u64
+    assert bank.set_cue(10, 0.5, 1.0, 0.0, 3200.0, 0.25)
+    assert bank.revision() == rev1
+    assert bank.set_cue(10, 0.5, 1.0, 0.0, 4500.0, 0.25)
+    assert bank.revision() > rev1
+    assert bank.cutoff_at(0) == 4500.0
+    assert bank.is_dirty(rev1)
+    let rev2 = bank.revision()
+    assert !bank.is_dirty(rev2)
+    assert bank.set_slot(1, 11, 0.4, 0.8, 0.3, 6000.0, 0.1)
+    assert bank.cue_id_at(1) == 11u32
+    assert bank.gain_at(1) == 0.4f32
+    assert bank.pitch_at(1) == 0.8f32
+    assert bank.pan_at(1) == 0.3f32
+    let rev3 = bank.revision()
+    bank.stop_cue(11)
+    assert bank.revision() > rev3
+    bank.stop_cue(11)
+    assert bank.revision() == rev3 + 1u64
+    let out = [0.0f32; 16]
+    assert bank.write_out(mut out) == 1u32
+    assert out[0] == 10.0
+    let q = EMPTY_SOUND_QUEUE
+    q.configure(3, 0.0, 0.0, 0.0)
+    assert q.push(3, 0.7, 1.0, -0.1, 2400.0, 0.3)
+    let ev = q.event(0)
+    assert ev.cutoff_hz == 2400.0
+    assert ev.reverb_send == 0.3
+}
+
+test "block-aligned IMA-ADPCM loop encoder writes exact blocks and fact frames" {
+    assert align_ima_adpcm_loop_frames(0u64) == 0u64
+    assert align_ima_adpcm_loop_frames(1u64) == 505u64
+    assert align_ima_adpcm_loop_frames(505u64) == 505u64
+    assert align_ima_adpcm_loop_frames(506u64) == 1010u64
+    assert align_ima_adpcm_loop_frames(1000u64) == 1010u64
+    assert validate_ima_adpcm_loop_frames(505u64)
+    assert validate_ima_adpcm_loop_frames(1010u64)
+    assert !validate_ima_adpcm_loop_frames(1000u64)
+    assert !validate_ima_adpcm_loop_frames(0u64)
+
+    let frames: u64 = 1000u64
+    let mono = Vec.with_capacity<f32>(frames)
+    let stereo = Vec.with_capacity<f32>(frames * 2u64)
+    for i in 0u64..frames {
+        let ph = i.to_f64() * 0.05
+        let s = (std.f64.sin(ph) * 0.55).to_f32()
+        mono.push(s)
+        stereo.push(s)
+        stereo.push((std.f64.cos(ph * 0.7) * 0.4).to_f32())
+    }
+    let wav_mono = encode_wav_ima_adpcm_mono_loop(48000u32, mono.view_of())
+    let aligned: u64 = 1010u64
+    assert wav_mono.len() == 60u64 + 2u64 * 256u64
+    let fact_m = wav_mono[48u64].to_u32()
+        | (wav_mono[49u64].to_u32() << 8)
+        | (wav_mono[50u64].to_u32() << 16)
+        | (wav_mono[51u64].to_u32() << 24)
+    let data_m = wav_mono[56u64].to_u32()
+        | (wav_mono[57u64].to_u32() << 8)
+        | (wav_mono[58u64].to_u32() << 16)
+        | (wav_mono[59u64].to_u32() << 24)
+    assert fact_m == aligned.to_u32()
+    assert data_m == 512u32
+    let (rate, decoded) = decode_ima_mono_for_test(wav_mono.view_of())
+    assert rate == 48000u32
+    assert decoded.len() == aligned
+    let tail_energy: f64 = 0.0
+    for i in 800u64..aligned {
+        tail_energy += (decoded[i] * decoded[i]).to_f64()
+    }
+    assert tail_energy / 210.0 > 0.02
+
+    let wav_stereo = encode_wav_ima_adpcm_loop(48000u32, stereo.view_of(), true)
+    assert wav_stereo.len() == 60u64 + 2u64 * 512u64
+    let fact_s = wav_stereo[48u64].to_u32()
+        | (wav_stereo[49u64].to_u32() << 8)
+        | (wav_stereo[50u64].to_u32() << 16)
+        | (wav_stereo[51u64].to_u32() << 24)
+    assert fact_s == aligned.to_u32()
+    let exact = encode_wav_ima_adpcm_mono_loop(48000u32, decoded.view_of())
+    assert exact.len() == wav_mono.len()
+}

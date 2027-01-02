@@ -1,6 +1,7 @@
 namespace gota.audio_out
 
 priv const HALF_PI: f64 = 1.5707963267948966
+priv const STEAL_FADE_FRAMES: u32 = 256u32
 
 @derive(Copy)
 priv struct OneShotVoice {
@@ -10,6 +11,11 @@ priv struct OneShotVoice {
     pub gain: f32
     pub pitch: f32
     pub pan: f32
+    pub cutoff_hz: f32
+    pub lp_l: f32
+    pub lp_r: f32
+    pub fade_in_left: u32
+    pub order: u64
 }
 
 priv const EMPTY_VOICE: OneShotVoice = OneShotVoice {
@@ -19,6 +25,42 @@ priv const EMPTY_VOICE: OneShotVoice = OneShotVoice {
     gain: 0.0f32
     pitch: 1.0f32
     pan: 0.0f32
+    cutoff_hz: DEFAULT_LOWPASS_HZ
+    lp_l: 0.0f32
+    lp_r: 0.0f32
+    fade_in_left: 0u32
+    order: 0u64
+}
+
+@derive(Copy)
+priv struct FadeVoice {
+    pub active: bool
+    pub cue_id: u32
+    pub pos: f64
+    pub gain: f32
+    pub pitch: f32
+    pub pan: f32
+    pub cutoff_hz: f32
+    pub lp_l: f32
+    pub lp_r: f32
+    pub remaining: u32
+    pub total: u32
+    pub start_scale: f32
+}
+
+priv const EMPTY_FADE: FadeVoice = FadeVoice {
+    active: false
+    cue_id: 0u32
+    pos: 0.0
+    gain: 0.0f32
+    pitch: 1.0f32
+    pan: 0.0f32
+    cutoff_hz: DEFAULT_LOWPASS_HZ
+    lp_l: 0.0f32
+    lp_r: 0.0f32
+    remaining: 0u32
+    total: 0u32
+    start_scale: 1.0f32
 }
 
 @derive(Copy)
@@ -30,6 +72,9 @@ priv struct LoopVoice {
     pub target_gain: f32
     pub pitch: f32
     pub pan: f32
+    pub cutoff_hz: f32
+    pub lp_l: f32
+    pub lp_r: f32
     pub stopping: bool
 }
 
@@ -41,6 +86,9 @@ priv const EMPTY_LOOP: LoopVoice = LoopVoice {
     target_gain: 0.0f32
     pitch: 1.0f32
     pan: 0.0f32
+    cutoff_hz: DEFAULT_LOWPASS_HZ
+    lp_l: 0.0f32
+    lp_r: 0.0f32
     stopping: false
 }
 
@@ -51,8 +99,9 @@ pub struct Mixer {
     pub muted: bool
     priv clips: Vec<Option<AudioClip>>
     priv voices: [OneShotVoice; 32]
+    priv fades: [FadeVoice; 32]
     priv loops: [LoopVoice; 8]
-    priv next_steal: u64
+    priv next_order: u64
     pub frames_rendered: u64
 }
 
@@ -70,10 +119,28 @@ pub fn Mixer.new(sample_rate: u32, master_gain: f32) -> Mixer {
         muted: false
         clips: move clips
         voices: [EMPTY_VOICE; 32]
+        fades: [EMPTY_FADE; 32]
         loops: [EMPTY_LOOP; 8]
-        next_steal: 0u64
+        next_order: 0u64
         frames_rendered: 0u64
     }
+}
+
+pub fn lowpass_alpha(cutoff_hz: f32, sample_rate: u32) -> f32 {
+    if cutoff_hz != cutoff_hz || cutoff_hz <= 0.0f32 { return 1.0f32 }
+    if cutoff_hz >= DEFAULT_LOWPASS_HZ { return 1.0f32 }
+    let sr = if sample_rate == 0u32 { DEFAULT_SAMPLE_RATE } else { sample_rate }
+    let fc = std.f32.clamp(cutoff_hz, MIN_LOWPASS_HZ, DEFAULT_LOWPASS_HZ)
+    let w = 6.283185307179586f64 * fc.to_f64() / sr.to_f64()
+    let a = 1.0f64 - std.f64.exp(-w)
+    std.f32.clamp(a.to_f32(), 0.0f32, 1.0f32)
+}
+
+priv fn norm_cutoff(cutoff_hz: f32) -> f32 {
+    if cutoff_hz != cutoff_hz || std.f32.abs(cutoff_hz) >= 1.0e30f32 {
+        return DEFAULT_LOWPASS_HZ
+    }
+    std.f32.clamp(cutoff_hz, MIN_LOWPASS_HZ, DEFAULT_LOWPASS_HZ)
 }
 
 pub fn Mixer.load_clip(mut m: Mixer, cue_id: u32, move clip: AudioClip) {
@@ -112,7 +179,14 @@ pub fn Mixer.set_muted(mut m: Mixer, muted: bool) {
     }
 }
 
-pub fn Mixer.play(mut m: Mixer, cue_id: u32, gain: f32, pitch: f32, pan: f32) {
+pub fn Mixer.play(
+    mut m: Mixer,
+    cue_id: u32,
+    gain: f32,
+    pitch: f32,
+    pan: f32,
+    cutoff_hz: f32 = DEFAULT_LOWPASS_HZ,
+) {
     if m.muted {
         return
     }
@@ -127,6 +201,7 @@ pub fn Mixer.play(mut m: Mixer, cue_id: u32, gain: f32, pitch: f32, pan: f32) {
     if g <= 0.0005f32 {
         return
     }
+    let cut = norm_cutoff(cutoff_hz)
     let slot = MAX_VOICES
     for i in 0u64..MAX_VOICES {
         if !m.voices[i].active {
@@ -134,10 +209,44 @@ pub fn Mixer.play(mut m: Mixer, cue_id: u32, gain: f32, pitch: f32, pan: f32) {
             break
         }
     }
-    if slot >= MAX_VOICES {
-        slot = m.next_steal % MAX_VOICES
-        m.next_steal += 1u64
+    let stolen = slot >= MAX_VOICES
+    if stolen {
+        let victim: u64 = 0u64
+        let best_gain = 1.0e30f32
+        let best_order = u64.MAX
+        for i in 0u64..MAX_VOICES {
+            if !m.voices[i].active { continue }
+            let vg = m.voices[i].gain
+            let vo = m.voices[i].order
+            if vg < best_gain - 0.000001f32 || (std.f32.abs(vg - best_gain) <= 0.000001f32 && vo < best_order) {
+                best_gain = vg
+                best_order = vo
+                victim = i
+            }
+        }
+        slot = victim
+        let old = m.voices[slot]
+        let old_scale = if old.fade_in_left > 0u32 {
+            (STEAL_FADE_FRAMES - old.fade_in_left).to_f32() / STEAL_FADE_FRAMES.to_f32()
+        } else {
+            1.0f32
+        }
+        m.fades[slot] = FadeVoice {
+            active: old.active
+            cue_id: old.cue_id
+            pos: old.pos
+            gain: old.gain
+            pitch: old.pitch
+            pan: old.pan
+            cutoff_hz: old.cutoff_hz
+            lp_l: old.lp_l
+            lp_r: old.lp_r
+            remaining: STEAL_FADE_FRAMES
+            total: STEAL_FADE_FRAMES
+            start_scale: old_scale
+        }
     }
+    let fade_in = if stolen { STEAL_FADE_FRAMES } else { 0u32 }
     m.voices[slot] = OneShotVoice {
         active: true
         cue_id
@@ -145,15 +254,54 @@ pub fn Mixer.play(mut m: Mixer, cue_id: u32, gain: f32, pitch: f32, pan: f32) {
         gain: g
         pitch: std.f32.clamp(pitch, 0.25f32, 4.0f32)
         pan: std.f32.clamp(pan, -1.0f32, 1.0f32)
+        cutoff_hz: cut
+        lp_l: 0.0f32
+        lp_r: 0.0f32
+        fade_in_left: fade_in
+        order: m.next_order
     }
+    m.next_order += 1u64
+}
+
+pub fn Mixer.set_loop_cutoff(mut m: Mixer, cue_id: u32, cutoff_hz: f32) -> bool {
+    let cut = norm_cutoff(cutoff_hz)
+    for i in 0u64..MAX_LOOPS {
+        if m.loops[i].active && m.loops[i].cue_id == cue_id {
+            if m.loops[i].cutoff_hz != cut {
+                m.loops[i].cutoff_hz = cut
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn Mixer.loop_cutoff(m: Mixer, cue_id: u32) -> f32 {
+    for i in 0u64..MAX_LOOPS {
+        if m.loops[i].active && m.loops[i].cue_id == cue_id {
+            return m.loops[i].cutoff_hz
+        }
+    }
+    DEFAULT_LOWPASS_HZ
+}
+
+pub fn Mixer.loop_target_gain(m: Mixer, cue_id: u32) -> f32 {
+    for i in 0u64..MAX_LOOPS {
+        if m.loops[i].active && m.loops[i].cue_id == cue_id {
+            return m.loops[i].target_gain
+        }
+    }
+    0.0f32
 }
 
 pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
     if m.muted {
         for i in 0u64..MAX_LOOPS {
             if m.loops[i].active {
-                m.loops[i].target_gain = 0.0f32
-                m.loops[i].stopping = true
+                if !m.loops[i].stopping || m.loops[i].target_gain != 0.0f32 {
+                    m.loops[i].target_gain = 0.0f32
+                    m.loops[i].stopping = true
+                }
             }
         }
         return
@@ -170,6 +318,9 @@ pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
         if gain <= 0.001f32 {
             continue
         }
+        let p = std.f32.clamp(lt.pitch, 0.25f32, 4.0f32)
+        let pn = std.f32.clamp(lt.pan, -1.0f32, 1.0f32)
+        let cut = norm_cutoff(lt.cutoff_hz)
         let found = MAX_LOOPS
         for i in 0u64..MAX_LOOPS {
             if m.loops[i].active && m.loops[i].cue_id == lt.cue_id {
@@ -178,10 +329,11 @@ pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
             }
         }
         if found < MAX_LOOPS {
-            m.loops[found].target_gain = gain
-            m.loops[found].pitch = std.f32.clamp(lt.pitch, 0.25f32, 4.0f32)
-            m.loops[found].pan = std.f32.clamp(lt.pan, -1.0f32, 1.0f32)
-            m.loops[found].stopping = false
+            if m.loops[found].target_gain != gain { m.loops[found].target_gain = gain }
+            if m.loops[found].pitch != p { m.loops[found].pitch = p }
+            if m.loops[found].pan != pn { m.loops[found].pan = pn }
+            if m.loops[found].cutoff_hz != cut { m.loops[found].cutoff_hz = cut }
+            if m.loops[found].stopping { m.loops[found].stopping = false }
             seen[found] = true
         } else {
             for i in 0u64..MAX_LOOPS {
@@ -192,8 +344,11 @@ pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
                         pos: 0.0
                         cur_gain: 0.0f32
                         target_gain: gain
-                        pitch: std.f32.clamp(lt.pitch, 0.25f32, 4.0f32)
-                        pan: std.f32.clamp(lt.pan, -1.0f32, 1.0f32)
+                        pitch: p
+                        pan: pn
+                        cutoff_hz: cut
+                        lp_l: 0.0f32
+                        lp_r: 0.0f32
                         stopping: false
                     }
                     seen[i] = true
@@ -205,8 +360,10 @@ pub fn Mixer.set_loops(mut m: Mixer, targets: [LoopTarget]) {
 
     for i in 0u64..MAX_LOOPS {
         if m.loops[i].active && !seen[i] {
-            m.loops[i].target_gain = 0.0f32
-            m.loops[i].stopping = true
+            if !m.loops[i].stopping || m.loops[i].target_gain != 0.0f32 {
+                m.loops[i].target_gain = 0.0f32
+                m.loops[i].stopping = true
+            }
         }
     }
 }
@@ -217,8 +374,8 @@ pub fn Mixer.apply_cmd(mut m: Mixer, move cmd: AudioCmd) -> bool {
             m.load_clip(cue_id, move clip)
             true
         }
-        .Play { cue_id, gain, pitch, pan } => {
-            m.play(cue_id, gain, pitch, pan)
+        .Play { cue_id, gain, pitch, pan, cutoff_hz } => {
+            m.play(cue_id, gain, pitch, pan, cutoff_hz)
             true
         }
         .SetLoops { loops } => {
@@ -293,6 +450,66 @@ priv fn sample_clip_linear(samples: [f32], pos: f64, wrap: bool) -> (f32, f32) {
     (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
 }
 
+priv fn render_voice_into(
+    samples: [f32],
+    clip_frames: u64,
+    mut pos: f64,
+    step: f64,
+    cutoff_hz: f32,
+    sample_rate: u32,
+    mut lp_l: f32,
+    mut lp_r: f32,
+    gain_l: f32,
+    gain_r: f32,
+    frames: u64,
+    mut out_stereo: [f32],
+    fade_mode: u8,
+    fade_left: u32,
+    fade_total: u32,
+    fade_start: f32,
+) -> (f64, f32, f32, u32, bool) {
+    let clip_limit = clip_frames.to_f64()
+    let use_filter = cutoff_hz < DEFAULT_LOWPASS_HZ - 0.5f32
+    let alpha = if use_filter { lowpass_alpha(cutoff_hz, sample_rate) } else { 1.0f32 }
+    let left = fade_left
+    let alive = true
+    for f in 0u64..frames {
+        if pos >= clip_limit {
+            alive = false
+            break
+        }
+        let (sl, sr) = sample_clip_linear(samples, pos, false)
+        if use_filter {
+            lp_l = lp_l + (sl - lp_l) * alpha
+            lp_r = lp_r + (sr - lp_r) * alpha
+            sl = lp_l
+            sr = lp_r
+        }
+        let fac = 1.0f32
+        if fade_mode == 1u8 {
+            if fade_total > 0u32 {
+                let done = (fade_total - left).to_f32() / fade_total.to_f32()
+                fac = std.f32.clamp(done, 0.0f32, 1.0f32)
+                if left > 0u32 { left -= 1u32 }
+            }
+        } else if fade_mode == 2u8 {
+            if fade_total > 0u32 {
+                fac = std.f32.clamp((left.to_f32() / fade_total.to_f32()) * fade_start, 0.0f32, 1.0f32)
+                if left > 0u32 { left -= 1u32 }
+            } else {
+                fac = 0.0f32
+            }
+            if left == 0u32 && fac <= 0.001f32 {
+                break
+            }
+        }
+        out_stereo[f * 2u64] += sl * gain_l * fac
+        out_stereo[f * 2u64 + 1u64] += sr * gain_r * fac
+        pos += step
+    }
+    (pos, lp_l, lp_r, left, alive)
+}
+
 pub fn Mixer.render_f32(mut m: Mixer, mut out_stereo: [f32]) {
     let frames = out_stereo.len / 2u64
     if frames == 0u64 {
@@ -326,19 +543,32 @@ pub fn Mixer.render_f32(mut m: Mixer, mut out_stereo: [f32]) {
                             1.0
                         }
                         let step = v.pitch.to_f64() * rate_scale
-                        let pos = v.pos
-                        let clip_limit = clip_frames.to_f64()
-                        for f in 0u64..frames {
-                            if pos >= clip_limit {
-                                m.voices[vi].active = false
-                                break
-                            }
-                            let (sl, sr) = sample_clip_linear(clip.samples.view_of(), pos, false)
-                            out_stereo[f * 2u64] += sl * gain_l
-                            out_stereo[f * 2u64 + 1u64] += sr * gain_r
-                            pos += step
+                        let mode: u8 = if v.fade_in_left > 0u32 { 1u8 } else { 0u8 }
+                        let (npos, nl, nr, nleft, alive) = render_voice_into(
+                            clip.samples.view_of(),
+                            clip_frames,
+                            mut v.pos,
+                            step,
+                            v.cutoff_hz,
+                            m.sample_rate,
+                            mut v.lp_l,
+                            mut v.lp_r,
+                            gain_l,
+                            gain_r,
+                            frames,
+                            mut out_stereo,
+                            mode,
+                            v.fade_in_left,
+                            STEAL_FADE_FRAMES,
+                            1.0f32,
+                        )
+                        m.voices[vi].pos = npos
+                        m.voices[vi].lp_l = nl
+                        m.voices[vi].lp_r = nr
+                        m.voices[vi].fade_in_left = nleft
+                        if !alive {
+                            m.voices[vi].active = false
                         }
-                        m.voices[vi].pos = pos
                     }
                     .None => {
                         m.voices[vi].active = false
@@ -347,6 +577,67 @@ pub fn Mixer.render_f32(mut m: Mixer, mut out_stereo: [f32]) {
             }
             .None => {
                 m.voices[vi].active = false
+            }
+        }
+    }
+
+    for fi in 0u64..MAX_VOICES {
+        if !m.fades[fi].active {
+            continue
+        }
+        let gv = m.fades[fi]
+        let cue_idx = gv.cue_id.to_u64()
+        match m.clips.get_view(cue_idx) {
+            .Some(opt_clip) => {
+                match opt_clip {
+                    .Some(clip) => {
+                        let clip_frames = clip.samples.len() / 2u64
+                        if clip_frames == 0u64 {
+                            m.fades[fi].active = false
+                            continue
+                        }
+                        let (gl, gr) = pan_gains(gv.pan)
+                        let gain_l = gv.gain * gl * 1.4142135f32
+                        let gain_r = gv.gain * gr * 1.4142135f32
+                        let rate_scale = if clip.sample_rate > 0u32 && m.sample_rate > 0u32 {
+                            clip.sample_rate.to_f64() / m.sample_rate.to_f64()
+                        } else {
+                            1.0
+                        }
+                        let step = gv.pitch.to_f64() * rate_scale
+                        let (npos, nl, nr, nleft, alive) = render_voice_into(
+                            clip.samples.view_of(),
+                            clip_frames,
+                            mut gv.pos,
+                            step,
+                            gv.cutoff_hz,
+                            m.sample_rate,
+                            mut gv.lp_l,
+                            mut gv.lp_r,
+                            gain_l,
+                            gain_r,
+                            frames,
+                            mut out_stereo,
+                            2u8,
+                            gv.remaining,
+                            gv.total,
+                            gv.start_scale,
+                        )
+                        m.fades[fi].pos = npos
+                        m.fades[fi].lp_l = nl
+                        m.fades[fi].lp_r = nr
+                        m.fades[fi].remaining = nleft
+                        if !alive || nleft == 0u32 {
+                            m.fades[fi].active = false
+                        }
+                    }
+                    .None => {
+                        m.fades[fi].active = false
+                    }
+                }
+            }
+            .None => {
+                m.fades[fi].active = false
             }
         }
     }
@@ -380,6 +671,10 @@ pub fn Mixer.render_f32(mut m: Mixer, mut out_stereo: [f32]) {
                         let cur_g = lv.cur_gain
                         let tgt_g = lv.target_gain
                         let clip_limit = clip_frames.to_f64()
+                        let use_filter = lv.cutoff_hz < DEFAULT_LOWPASS_HZ - 0.5f32
+                        let alpha = if use_filter { lowpass_alpha(lv.cutoff_hz, m.sample_rate) } else { 1.0f32 }
+                        let lp_l = lv.lp_l
+                        let lp_r = lv.lp_r
                         for f in 0u64..frames {
                             if cur_g < tgt_g {
                                 cur_g = std.f32.min(tgt_g, cur_g + loop_ramp)
@@ -387,6 +682,12 @@ pub fn Mixer.render_f32(mut m: Mixer, mut out_stereo: [f32]) {
                                 cur_g = std.f32.max(tgt_g, cur_g - loop_ramp)
                             }
                             let (sl, sr) = sample_clip_linear(clip.samples.view_of(), pos, true)
+                            if use_filter {
+                                lp_l = lp_l + (sl - lp_l) * alpha
+                                lp_r = lp_r + (sr - lp_r) * alpha
+                                sl = lp_l
+                                sr = lp_r
+                            }
                             out_stereo[f * 2u64] += sl * cur_g * pan_l
                             out_stereo[f * 2u64 + 1u64] += sr * cur_g * pan_r
                             pos += step
@@ -396,6 +697,8 @@ pub fn Mixer.render_f32(mut m: Mixer, mut out_stereo: [f32]) {
                         }
                         m.loops[li].pos = pos
                         m.loops[li].cur_gain = cur_g
+                        m.loops[li].lp_l = lp_l
+                        m.loops[li].lp_r = lp_r
                         if lv.stopping && cur_g <= 0.0005f32 {
                             m.loops[li].active = false
                         }
