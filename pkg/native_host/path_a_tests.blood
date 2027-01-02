@@ -1295,3 +1295,394 @@ test "path_a disabled features allocate zero extra Path A framebuffers or resour
     }
 }
 
+test "path_a shadowed spot at non-zero index maps flag-order tile 0 and evaluates spot shadow" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, PA_W, PA_H, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = pa_target(ctx.gl, PA_W, PA_H)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, PA_W, PA_H)?
+        defer r3d.destroy(ctx.gl)
+
+        let white_glb = pa_build_mat_glb(gota.gltf.MaterialSpec {
+            name: "receiver"
+            base_color_factor: [0.85f32, 0.85f32, 0.85f32, 1.0f32]
+            metallic_factor: 0.0f32
+            roughness_factor: 0.75f32
+            double_sided: true
+        }, 0u32)?
+        let occ_glb = pa_build_mat_glb(gota.gltf.MaterialSpec {
+            name: "occluder"
+            base_color_factor: [0.2f32, 0.2f32, 0.2f32, 1.0f32]
+            metallic_factor: 0.0f32
+            roughness_factor: 0.8f32
+            double_sided: true
+        }, 2u32)?
+        let a1 = upload_glb_bytes(ctx.gl, white_glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, a1)
+        let a2 = upload_glb_bytes(ctx.gl, occ_glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 2u32, a2)
+
+        let eye = gota.math.vec3(0.0f32, 0.0f32, 4.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_ortho(-1.2f32, 1.2f32, -1.2f32, 1.2f32, 0.1f32, 20.0f32),
+            gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let unshadowed_spot0 = gota.render.SpotLight {
+            pos: gota.math.vec3(12.0f32, 12.0f32, 12.0f32)
+            range: 2.0f32
+            dir: gota.math.vec3(0.0f32, -1.0f32, 0.0f32)
+            intensity: 1.0f32
+            r: 0.2f32
+            g: 0.2f32
+            b: 0.2f32
+            inner_cos: 0.95f32
+            outer_cos: 0.75f32
+            vol_density: 0.0f32
+            vol_anisotropy: 0.0f32
+            flags: gota.render.SPOT_FLAG_NONE
+        }
+        let shadowed_spot1 = gota.render.SpotLight {
+            pos: gota.math.vec3(0.0f32, 0.0f32, 3.0f32)
+            range: 10.0f32
+            dir: gota.math.vec3(0.0f32, 0.0f32, -1.0f32)
+            intensity: 10.0f32
+            r: 1.0f32
+            g: 1.0f32
+            b: 1.0f32
+            inner_cos: 0.95f32
+            outer_cos: 0.75f32
+            vol_density: 0.0f32
+            vol_anisotropy: 0.0f32
+            flags: gota.render.SPOT_CAST_SHADOW
+        }
+
+        let cmd0 = Vec.filled<u32>(PA_CMD_CAP, 0u32)
+        let data0 = Vec.filled<f32>(PA_DATA_CAP, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+        let w0 = gota.render.CmdWriter.new()
+        w0.emit_clear(mut cmd0.slice_mut(0u64, PA_CMD_CAP), mut data0.slice_mut(0u64, PA_DATA_CAP), 0.01f32, 0.01f32, 0.02f32, 1.0f32)
+        w0.emit_camera(mut cmd0.slice_mut(0u64, PA_CMD_CAP), mut data0.slice_mut(0u64, PA_DATA_CAP), vp, eye, 0.0f32, gota.math.vec3(0.0f32, 0.0f32, 1.0f32), 0.05f32, 0.0f32, 1.0f32)
+        w0.emit_environment(
+            mut cmd0.slice_mut(0u64, PA_CMD_CAP), mut data0.slice_mut(0u64, PA_DATA_CAP),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            gota.math.vec3(0.04f32, 0.04f32, 0.05f32),
+            gota.math.vec3(0.02f32, 0.02f32, 0.02f32),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            0.0f32,
+        )
+        let spots_unsh: [gota.render.SpotLight; 2] = [unshadowed_spot0, gota.render.SpotLight {
+            pos: shadowed_spot1.pos
+            range: shadowed_spot1.range
+            dir: shadowed_spot1.dir
+            intensity: shadowed_spot1.intensity
+            r: shadowed_spot1.r
+            g: shadowed_spot1.g
+            b: shadowed_spot1.b
+            inner_cos: shadowed_spot1.inner_cos
+            outer_cos: shadowed_spot1.outer_cos
+            vol_density: 0.0f32
+            vol_anisotropy: 0.0f32
+            flags: gota.render.SPOT_FLAG_NONE
+        }]
+        w0.emit_spot_lights(mut cmd0.slice_mut(0u64, PA_CMD_CAP), mut data0.slice_mut(0u64, PA_DATA_CAP), spots_unsh, 2u32)
+        w0.emit_draw_asset(mut cmd0.slice_mut(0u64, PA_CMD_CAP), mut data0.slice_mut(0u64, PA_DATA_CAP), 1u32, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w0.emit_post_process(mut cmd0.slice_mut(0u64, PA_CMD_CAP), mut data0.slice_mut(0u64, PA_DATA_CAP), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        let unshadowed_px = pa_execute(mut r3d, ctx.gl, out_fbo, cmd0.view_of(), data0.view_of(), idx.view_of(), w0)
+
+        let cmd1 = Vec.filled<u32>(PA_CMD_CAP, 0u32)
+        let data1 = Vec.filled<f32>(PA_DATA_CAP, 0.0f32)
+        let w1 = gota.render.CmdWriter.new()
+        let spot_vp = gota.render.make_spot_light_vp(shadowed_spot1, 0.25f32)
+        w1.emit_spot_shadow_pass(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), 0u32, spot_vp, 0.0025f32)
+        w1.emit_draw_asset(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), 2u32, 0xFFFFFFFFu32, 0u32, gota.math.mat4_translation(0.0f32, 0.0f32, 1.0f32), 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w1.emit_clear(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), 0.01f32, 0.01f32, 0.02f32, 1.0f32)
+        w1.emit_camera(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), vp, eye, 0.0f32, gota.math.vec3(0.0f32, 0.0f32, 1.0f32), 0.05f32, 0.0f32, 1.0f32)
+        w1.emit_environment(
+            mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            gota.math.vec3(0.04f32, 0.04f32, 0.05f32),
+            gota.math.vec3(0.02f32, 0.02f32, 0.02f32),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            0.0f32,
+        )
+        let spots_sh: [gota.render.SpotLight; 2] = [unshadowed_spot0, shadowed_spot1]
+        w1.emit_spot_lights(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), spots_sh, 2u32)
+        w1.emit_draw_asset(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), 1u32, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        w1.emit_post_process(mut cmd1.slice_mut(0u64, PA_CMD_CAP), mut data1.slice_mut(0u64, PA_DATA_CAP), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        let shadowed_px = pa_execute(mut r3d, ctx.gl, out_fbo, cmd1.view_of(), data1.view_of(), idx.view_of(), w1)
+        ctx.gl.check_error("path_a_spot_idx1_tile0")?
+        assert r3d.spot_shadow_idx[0u64] == 1
+        assert r3d.spot_shadow_idx[1u64] == -1
+        let c_unsh = pa_pixel(unshadowed_px.view_of(), PA_W, 64u32, 64u32)
+        let c_sh = pa_pixel(shadowed_px.view_of(), PA_W, 64u32, 64u32)
+        assert c_unsh[0] > c_sh[0] + 30
+        assert ctx.gl.get_error() == gota.gl.GL_NO_ERROR
+    }
+}
+
+test "path_a MSAA resolves cleanly before decals and SSR" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, PA_W, PA_H, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = pa_target(ctx.gl, PA_W, PA_H)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, PA_W, PA_H)?
+        defer r3d.destroy(ctx.gl)
+
+        r3d.upload_texture_png(ctx.gl, 9u32, pa_solid_png(16u32, 16u32, 255u8, 255u8, 255u8, 255u8).view_of(), TextureOptions {
+            srgb: true
+            premultiply_alpha: false
+            fix_alpha_edges: false
+            clamp: true
+        })?
+        let floor_glb = pa_build_mat_glb(gota.gltf.MaterialSpec {
+            name: "floor"
+            base_color_factor: [0.15f32, 0.15f32, 0.18f32, 1.0f32]
+            metallic_factor: 0.0f32
+            roughness_factor: 0.9f32
+            double_sided: true
+        }, 1u32)?
+        let wall_glb = pa_build_mat_glb(gota.gltf.MaterialSpec {
+            name: "emitter"
+            base_color_factor: [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+            metallic_factor: 0.0f32
+            roughness_factor: 0.5f32
+            double_sided: true
+            emissive_factor: [6.0f32, 0.15f32, 0.1f32]
+            emissive_strength: 1.0f32
+        }, 0u32)?
+        let a1 = upload_glb_bytes(ctx.gl, floor_glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, a1)
+        let a2 = upload_glb_bytes(ctx.gl, wall_glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 2u32, a2)
+
+        let eye = gota.math.vec3(0.0f32, 1.5f32, 2.5f32)
+        let target = gota.math.vec3(0.0f32, 0.25f32, 0.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(1.0f32, 1.0f32, 0.1f32, 40.0f32),
+            gota.math.mat4_look_at(eye, target, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let idx = Vec.filled<u32>(64u64, 0u32)
+
+        let cmd_dry = Vec.filled<u32>(PA_CMD_CAP, 0u32)
+        let data_dry = Vec.filled<f32>(PA_DATA_CAP, 0.0f32)
+        let wd = gota.render.CmdWriter.new()
+        wd.emit_msaa(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), 4u32)
+        wd.emit_clear(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), 0.01f32, 0.01f32, 0.03f32, 1.0f32)
+        wd.emit_camera(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), vp, eye, 0.0f32, gota.math.vec3(0.2f32, 0.7f32, 0.6f32), 0.15f32, 0.0f32, 1.0f32)
+        wd.emit_environment(
+            mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP),
+            gota.math.vec3(0.4f32, 0.4f32, 0.45f32),
+            gota.math.vec3(0.25f32, 0.28f32, 0.34f32),
+            gota.math.vec3(0.1f32, 0.1f32, 0.12f32),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            1.0f32,
+        )
+        wd.emit_ssr(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), 0.85f32, 0.45f32, 35.0f32, 0.25f32, 0.12f32, 24.0f32, 0.0f32)
+        wd.emit_draw_asset(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), 1u32, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        wd.emit_draw_asset(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), 2u32, 0xFFFFFFFFu32, 0u32, gota.math.mat4_mul(gota.math.mat4_translation(0.0f32, 0.7f32, -1.4f32), gota.math.mat4_scale(2.0f32, 0.9f32, 1.0f32)), 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        let d_dry = gota.render.DecalBox.from_trs(gota.math.vec3(0.0f32, 0.0f32, 0.0f32), 0.0f32, 0.0f32, 0.0f32, gota.math.vec3(1.6f32, 0.4f32, 1.6f32), 9u32, gota.render.DECAL_FLAG_MULTIPLY)
+        let d_dry_arr: [gota.render.DecalBox; 1] = [d_dry]
+        wd.emit_draw_decals(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), d_dry_arr, 1u32)
+        wd.emit_post_process(mut cmd_dry.slice_mut(0u64, PA_CMD_CAP), mut data_dry.slice_mut(0u64, PA_DATA_CAP), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        let px_dry = pa_execute(mut r3d, ctx.gl, out_fbo, cmd_dry.view_of(), data_dry.view_of(), idx.view_of(), wd)
+        ctx.gl.check_error("path_a_msaa_decal_dry")?
+
+        let cmd_wet = Vec.filled<u32>(PA_CMD_CAP, 0u32)
+        let data_wet = Vec.filled<f32>(PA_DATA_CAP, 0.0f32)
+        let ww = gota.render.CmdWriter.new()
+        ww.emit_msaa(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), 4u32)
+        ww.emit_clear(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), 0.01f32, 0.01f32, 0.03f32, 1.0f32)
+        ww.emit_camera(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), vp, eye, 0.0f32, gota.math.vec3(0.2f32, 0.7f32, 0.6f32), 0.15f32, 0.0f32, 1.0f32)
+        ww.emit_environment(
+            mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP),
+            gota.math.vec3(0.4f32, 0.4f32, 0.45f32),
+            gota.math.vec3(0.25f32, 0.28f32, 0.34f32),
+            gota.math.vec3(0.1f32, 0.1f32, 0.12f32),
+            gota.math.vec3(0.0f32, 0.0f32, 0.0f32),
+            1.0f32,
+        )
+        ww.emit_ssr(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), 0.85f32, 0.45f32, 35.0f32, 0.25f32, 0.12f32, 24.0f32, 0.0f32)
+        ww.emit_draw_asset(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), 1u32, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        ww.emit_draw_asset(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), 2u32, 0xFFFFFFFFu32, 0u32, gota.math.mat4_mul(gota.math.mat4_translation(0.0f32, 0.7f32, -1.4f32), gota.math.mat4_scale(2.0f32, 0.9f32, 1.0f32)), 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        let d_wet = gota.render.DecalBox.from_trs(gota.math.vec3(0.0f32, 0.0f32, 0.0f32), 0.0f32, 0.0f32, 0.0f32, gota.math.vec3(1.6f32, 0.4f32, 1.6f32), 9u32, gota.render.DECAL_FLAG_MULTIPLY | gota.render.DECAL_FLAG_WRITE_WETNESS)
+        d_wet.roughness = 0.05f32
+        let d_wet_arr: [gota.render.DecalBox; 1] = [d_wet]
+        ww.emit_draw_decals(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), d_wet_arr, 1u32)
+        ww.emit_post_process(mut cmd_wet.slice_mut(0u64, PA_CMD_CAP), mut data_wet.slice_mut(0u64, PA_DATA_CAP), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        let px_wet = pa_execute(mut r3d, ctx.gl, out_fbo, cmd_wet.view_of(), data_wet.view_of(), idx.view_of(), ww)
+        ctx.gl.check_error("path_a_msaa_decal_wet")?
+        let gain: u32 = 0u32
+        for i in 0u64..(PA_W.to_u64() * PA_H.to_u64()) {
+            let o = i * 4u64
+            if px_wet[o].to_i32() > px_dry[o].to_i32() + 2 {
+                gain += 1u32
+            }
+        }
+        assert gain > 10u32
+        assert ctx.gl.get_error() == gota.gl.GL_NO_ERROR
+    }
+}
+
+test "path_a resize and destroy release all Path A resources cleanly with GL_NO_ERROR" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, PA_W, PA_H, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = pa_target(ctx.gl, PA_W, PA_H)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, PA_W, PA_H)?
+        r3d.upload_texture_png(ctx.gl, 1u32, pa_solid_png(16u32, 16u32, 220u8, 60u8, 40u8, 255u8).view_of(), TextureOptions {
+            srgb: true
+            premultiply_alpha: false
+            fix_alpha_edges: false
+            clamp: false
+            mipmaps: true
+        })?
+        let quad_glb = pa_build_mat_glb(gota.gltf.MaterialSpec {
+            name: "quad"
+            base_color_factor: [0.8f32, 0.8f32, 0.8f32, 1.0f32]
+            metallic_factor: 0.0f32
+            roughness_factor: 0.4f32
+            double_sided: true
+        }, 0u32)?
+        let a1 = upload_glb_bytes(ctx.gl, quad_glb.view_of(), r3d.fallbacks, r3d.instance_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, a1)
+
+        let eye = gota.math.vec3(0.0f32, 0.0f32, 3.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(1.0f32, 1.0f32, 0.1f32, 20.0f32),
+            gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let spot = gota.render.SpotLight {
+            pos: gota.math.vec3(0.0f32, 0.0f32, 3.0f32)
+            range: 10.0f32
+            dir: gota.math.vec3(0.0f32, 0.0f32, -1.0f32)
+            intensity: 4.0f32
+            r: 1.0f32
+            g: 1.0f32
+            b: 1.0f32
+            inner_cos: 0.95f32
+            outer_cos: 0.75f32
+            vol_density: 0.2f32
+            vol_anisotropy: 0.4f32
+            flags: gota.render.SPOT_CAST_SHADOW | gota.render.SPOT_VOLUMETRIC
+        }
+        let spots: [gota.render.SpotLight; 1] = [spot]
+        let tcfg = gota.render.TerrainSplatConfig {
+            albedo_tex_ids: [1u32, 1u32, 1u32, 1u32]
+            normal_tex_ids: [0u32, 0u32, 0u32, 0u32]
+            uv_scales: [2.0f32, 2.0f32, 2.0f32, 2.0f32]
+            roughness: [0.6f32, 0.7f32, 0.8f32, 0.9f32]
+            normal_scales: [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+            triplanar_ny_start: 0.78f32
+            triplanar_ny_full: 0.55f32
+            triplanar_sharpness: 4.0f32
+            height_blend_contrast: 0.25f32
+        }
+        let cmd = Vec.filled<u32>(PA_CMD_CAP, 0u32)
+        let data = Vec.filled<f32>(PA_DATA_CAP, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+        let wc = gota.render.CmdWriter.new()
+        wc.emit_spot_shadow_pass(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 0u32, gota.render.make_spot_light_vp(spot, 0.25f32), 0.002f32)
+        wc.emit_draw_asset(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 1u32, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        wc.emit_clear(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 0.01f32, 0.01f32, 0.02f32, 1.0f32)
+        wc.emit_camera(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), vp, eye, 0.0f32, gota.math.vec3(0.0f32, 0.5f32, 0.8f32), 0.2f32, 0.0f32, 1.0f32)
+        wc.emit_terrain_splat(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), tcfg)
+        wc.emit_spot_lights(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), spots, 1u32)
+        wc.emit_contact_shadows(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 0.5f32, 0.3f32, 0.08f32, 30.0f32)
+        wc.emit_ssr(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 0.6f32, 0.5f32, 20.0f32, 0.2f32, 0.12f32, 16.0f32, 0.0f32)
+        wc.emit_motion_blur(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 0.5f32, 16.0f32, 0.15f32, false)
+        wc.emit_draw_asset(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 1u32, 0xFFFFFFFFu32, 0u32, gota.math.IDENTITY_MAT4, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR)
+        let dbox = gota.render.DecalBox.from_trs(gota.math.ZERO, 0.0f32, 1.5707963f32, 0.0f32, gota.math.vec3(2.0f32, 0.4f32, 2.0f32), 1u32, gota.render.DECAL_FLAG_MULTIPLY)
+        let dboxes: [gota.render.DecalBox; 1] = [dbox]
+        wc.emit_draw_decals(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), dboxes, 1u32)
+        wc.emit_post_process(mut cmd.slice_mut(0u64, PA_CMD_CAP), mut data.slice_mut(0u64, PA_DATA_CAP), 2.0f32, 0.0f32, 0.0f32, 1.0f32)
+        let _ = pa_execute(mut r3d, ctx.gl, out_fbo, cmd.view_of(), data.view_of(), idx.view_of(), wc)
+        ctx.gl.check_error("path_a_pre_resize")?
+        assert r3d.scene_color_only_fbo != 0u32
+        assert r3d.scene_hdr_b_fbo != 0u32
+        assert r3d.spot_atlas_fbo != 0u32
+        assert r3d.terrain_albedo_array != 0u32
+        assert r3d.decal_vao != 0u32
+        assert r3d.has_prev_world_cam
+
+        r3d.resize(ctx.gl, 64u32, 64u32)
+        ctx.gl.check_error("path_a_resize")?
+        assert r3d.scene_color_only_fbo == 0u32
+        assert r3d.scene_hdr_b_fbo == 0u32 && r3d.scene_hdr_b_tex == 0u32
+        assert r3d.spot_atlas_fbo == 0u32 && r3d.spot_atlas_tex == 0u32
+        assert r3d.terrain_albedo_array == 0u32 && r3d.terrain_normal_array == 0u32 && r3d.terrain_bake_fbo == 0u32
+        assert r3d.decal_vao == 0u32 && r3d.decal_inst_vbo == 0u32
+        assert !r3d.has_prev_world_cam
+
+        r3d.destroy(ctx.gl)
+        assert ctx.gl.get_error() == gota.gl.GL_NO_ERROR
+    }
+}
+
+test "path_a GL reflection confirms active uniform budgets and GLSL 330 core translation" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, 64u32, 32u32, false)?
+        defer ctx.destroy()
+        let hooks = default_shader_hooks()
+        let world_fs = build_world3d_fs(hooks.world_custom_fs)
+        let glb_fs = build_glb3d_fs(hooks.glb_pre_sample_fs, hooks.glb_custom_fs, hooks.post_pbr_hook)
+        let post_fs = build_post3d_fs(hooks.post_process_fs)
+
+        let p_world = ctx.gl.link_program(WORLD3D_VS, world_fs)?
+        let p_glb = ctx.gl.link_program(GLB3D_VS, glb_fs)?
+        let p_post = ctx.gl.link_program(FULLSCREEN_VS, post_fs)?
+        let p_decal = ctx.gl.link_program(DECAL_VS, DECAL_FS)?
+        let p_ssr = ctx.gl.link_program(FULLSCREEN_VS, SSR_FS)?
+        let p_vol = ctx.gl.link_program(FULLSCREEN_VS, VOLUMETRIC_CONE_FS)?
+        let p_cs = ctx.gl.link_program(FULLSCREEN_VS, CONTACT_SHADOW_FS)?
+        let p_tb = ctx.gl.link_program(FULLSCREEN_VS, TERRAIN_BAKE_FS)?
+        defer {
+            ctx.gl.delete_program(p_world)
+            ctx.gl.delete_program(p_glb)
+            ctx.gl.delete_program(p_post)
+            ctx.gl.delete_program(p_decal)
+            ctx.gl.delete_program(p_ssr)
+            ctx.gl.delete_program(p_vol)
+            ctx.gl.delete_program(p_cs)
+            ctx.gl.delete_program(p_tb)
+        }
+        let u_world = ctx.gl.get_program_iv(p_world, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_glb = ctx.gl.get_program_iv(p_glb, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_post = ctx.gl.get_program_iv(p_post, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_decal = ctx.gl.get_program_iv(p_decal, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_ssr = ctx.gl.get_program_iv(p_ssr, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_vol = ctx.gl.get_program_iv(p_vol, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_cs = ctx.gl.get_program_iv(p_cs, gota.gl.GL_ACTIVE_UNIFORMS)
+        let u_tb = ctx.gl.get_program_iv(p_tb, gota.gl.GL_ACTIVE_UNIFORMS)
+        assert u_world > 20 && u_world <= 128
+        assert u_glb > 25 && u_glb <= 128
+        assert u_post > 10 && u_post <= 64
+        assert u_decal > 12 && u_decal <= 64
+        assert u_ssr > 6 && u_ssr <= 32
+        assert u_vol > 8 && u_vol <= 32
+        assert u_cs > 4 && u_cs <= 32
+        assert u_tb >= 2 && u_tb <= 16
+        assert ctx.gl.get_error() == gota.gl.GL_NO_ERROR
+
+        let tr_decal_vs = gota.gl.translate_glsl_es300_to_330_core(DECAL_VS)
+        let tr_decal_fs = gota.gl.translate_glsl_es300_to_330_core(DECAL_FS)
+        let tr_glb_fs = gota.gl.translate_glsl_es300_to_330_core(glb_fs)
+        let tr_world_fs = gota.gl.translate_glsl_es300_to_330_core(world_fs)
+        assert tr_decal_vs.starts_with("#version 330 core\n") && tr_decal_vs.contains("flat out vec4 vInv0;")
+        assert tr_decal_fs.starts_with("#version 330 core\n") && tr_decal_fs.contains("uShadowMapFar")
+        assert tr_glb_fs.starts_with("#version 330 core\n") && !tr_glb_fs.contains("precision highp samplerCube;")
+        assert tr_world_fs.starts_with("#version 330 core\n") && !tr_world_fs.contains("precision highp samplerCube;")
+    }
+}
+

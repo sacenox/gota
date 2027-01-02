@@ -512,6 +512,7 @@ pub const WORLD3D_FS_HEAD: str = "#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp samplerCube;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
 in vec3 vNormal;
@@ -796,10 +797,14 @@ void main() {
     if (w1 > 0.004) { colSum += lc1 * w1; normSum += ln1 * w1; roughSum += uTerrainRoughness.y * w1; wSum += w1; }
     if (w2 > 0.004) { colSum += lc2 * w2; normSum += ln2 * w2; roughSum += uTerrainRoughness.z * w2; wSum += w2; }
     if (w3 > 0.004) { colSum += lc3 * w3; normSum += ln3 * w3; roughSum += uTerrainRoughness.w * w3; wSum += w3; }
-    if (wSum > 1e-4) {
+    if (wSum > 1e-5) {
       albedo = colSum / wSum;
-      N = length(normSum) > 1e-5 ? normalize(normSum) : N;
+      N = length(normSum) > 1e-5 ? normalize(normSum) : geoN;
       terrainRough = clamp(roughSum / wSum, 0.08, 1.0);
+    } else {
+      albedo = lc0;
+      N = length(ln0) > 1e-5 ? normalize(ln0) : geoN;
+      terrainRough = clamp(uTerrainRoughness.x, 0.08, 1.0);
     }
   }
   if (shadingId == 1) {
@@ -835,6 +840,12 @@ void main() {
   float ndvCc = max(dot(geoN, V), 0.0);
   float ccGvDenom = ndvCc * (1.0 - ccK) + ccK;
 
+  float sss = uMatClearcoatSss.z;
+  if ((uMaterialFlags & (MAT_FLAG_FOLIAGE | MAT_FLAG_TRANSLUCENT)) != 0) {
+    sss = max(sss, uLightingQuality.x);
+  }
+  float sssDist = clamp(uLightingQuality.y, 0.0, 1.0);
+
   vec3 keyCol = uKeyColor * 1.115;
   float fcKey = 0.0;
   vec3 ccKey = evalClearcoatDirect(keyDir, keyCol * shadow, geoN, V, clearcoat, ccA2, ccK, ccGvDenom, fcKey);
@@ -842,7 +853,7 @@ void main() {
   vec3 bounceDir = normalize(vec3(0.55, 0.38, 0.62));
   vec3 bounceCol = uSkyAmbientColor * 2.9;
   total += shadeGgx(bounceDir, bounceCol * mix(0.45, 1.0, shadow), N, V, diffBase, f0, a2, k, gvDenom);
-  total += evalSpotLightsPathA(vWorldPos, N, geoN, V, diffBase, f0, a2, k, gvDenom, clearcoat, ccA2, ccK, ccGvDenom);
+  total += evalSpotLightsPathA(vWorldPos, N, geoN, V, diffBase, f0, albedo, a2, k, gvDenom, clearcoat, ccA2, ccK, ccGvDenom, sss, sssDist);
 
   for (int i = 0; i < 32; i++) {
     if (i >= uLightCount) break;
@@ -861,12 +872,8 @@ void main() {
     }
   }
   total += evalDynamicLights(vWorldPos, N, V, albedo, roughness, metallic);
-  float sss = uMatClearcoatSss.z;
-  if ((uMaterialFlags & (MAT_FLAG_FOLIAGE | MAT_FLAG_TRANSLUCENT)) != 0) {
-    sss = max(sss, uLightingQuality.x);
-  }
   if (sss > 0.001) {
-    total += evalBacklitSss(sss, albedo, N, V, keyDir, keyCol, shadow);
+    total += evalBacklitSss(sss, sssDist, albedo, N, V, keyDir, keyCol, shadow);
   }
 
   vec3 hemi = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
@@ -1211,6 +1218,7 @@ pub const GLB3D_FS_HEAD: str = "#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp samplerCube;
 in vec3 vWorldPos;
 in vec3 vLocalPos;
 in vec3 vNormal;
@@ -1530,10 +1538,14 @@ void main() {
     if (w1 > 0.004) { colSum += lc1 * w1; normSum += ln1 * w1; roughSum += uTerrainRoughness.y * w1; wSum += w1; }
     if (w2 > 0.004) { colSum += lc2 * w2; normSum += ln2 * w2; roughSum += uTerrainRoughness.z * w2; wSum += w2; }
     if (w3 > 0.004) { colSum += lc3 * w3; normSum += ln3 * w3; roughSum += uTerrainRoughness.w * w3; wSum += w3; }
-    if (wSum > 1e-4) {
+    if (wSum > 1e-5) {
       albedo = colSum / wSum;
-      N = length(normSum) > 1e-5 ? normalize(normSum) : N;
+      N = length(normSum) > 1e-5 ? normalize(normSum) : geoN;
       roughness = clamp(roughSum / wSum, 0.08, 1.0);
+    } else {
+      albedo = lc0;
+      N = length(ln0) > 1e-5 ? normalize(ln0) : geoN;
+      roughness = clamp(uTerrainRoughness.x, 0.08, 1.0);
     }
   }
 
@@ -1600,6 +1612,12 @@ void main() {
   float ambStrength = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
   float shadow = sampleShadowPcf(vShadowPos, vWorldPos, geoN, keyDir);
 
+  float sss = uMatClearcoatSss.z;
+  if ((uMaterialFlags & (MAT_FLAG_FOLIAGE | MAT_FLAG_TRANSLUCENT)) != 0) {
+    sss = max(sss, uLightingQuality.x);
+  }
+  float sssDist = clamp(uLightingQuality.y, 0.0, 1.0);
+
   vec3 keyCol = uKeyColor;
   float fcKey = 0.0;
   vec3 ccKey = evalClearcoatDirect(keyDir, keyCol * shadow, geoN, V, clearcoat, ccA2, ccK, ccGvDenom, fcKey);
@@ -1607,7 +1625,7 @@ void main() {
   vec3 bounceDir = normalize(vec3(0.58, 0.46, 0.62));
   vec3 bounceCol = uSkyAmbientColor * 2.5;
   total += shadeGgx(bounceDir, bounceCol * mix(0.42, 1.0, shadow), N, V, diffBase, f0, a2, k, gvDenom);
-  total += evalSpotLightsPathA(vWorldPos, N, geoN, V, diffBase, f0, a2, k, gvDenom, clearcoat, ccA2, ccK, ccGvDenom);
+  total += evalSpotLightsPathA(vWorldPos, N, geoN, V, diffBase, f0, albedo, a2, k, gvDenom, clearcoat, ccA2, ccK, ccGvDenom, sss, sssDist);
 
   for (int i = 0; i < 32; i++) {
     if (i >= uLightCount) break;
@@ -1626,12 +1644,8 @@ void main() {
     }
   }
   total += evalDynamicLights(vWorldPos, N, V, albedo, roughness, metallic);
-  float sss = uMatClearcoatSss.z;
-  if ((uMaterialFlags & (MAT_FLAG_FOLIAGE | MAT_FLAG_TRANSLUCENT)) != 0) {
-    sss = max(sss, uLightingQuality.x);
-  }
   if (sss > 0.001) {
-    total += evalBacklitSss(sss, albedo, N, V, keyDir, keyCol, shadow);
+    total += evalBacklitSss(sss, sssDist, albedo, N, V, keyDir, keyCol, shadow);
   }
 
   vec3 hemiAmb = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
@@ -1719,13 +1733,12 @@ vec3 evalClearcoatDirect(vec3 L, vec3 radiance, vec3 Nc, vec3 V, float clearcoat
   return radiance * (dVis * fc * ndl);
 }
 
-vec3 evalBacklitSss(float sss, vec3 albedo, vec3 N, vec3 V, vec3 keyDir, vec3 keyCol, float shadow) {
-  float dist = clamp(uLightingQuality.y, 0.0, 1.0);
-  vec3 hSss = normalize(keyDir + N * dist);
+vec3 evalBacklitSss(float sss, float dist, vec3 albedo, vec3 N, vec3 V, vec3 L, vec3 lightCol, float shadow) {
+  vec3 hSss = normalize(L + N * dist);
   float backGlow = pow(clamp(dot(V, -hSss), 0.0, 1.0), 4.0);
-  float wrapDiff = max(0.0, (dot(N, keyDir) + 0.45) / 1.45);
+  float wrapDiff = max(0.0, (dot(N, L) + 0.45) / 1.45);
   vec3 sssTint = mix(albedo, albedo * vec3(1.18, 1.08, 0.72), 0.35);
-  return sssTint * keyCol * ((backGlow * 1.35 + wrapDiff * 0.28) * sss * mix(0.28, 1.0, shadow));
+  return sssTint * lightCol * ((backGlow * 1.35 + wrapDiff * 0.28) * sss * mix(0.28, 1.0, shadow));
 }
 
 float spotShadowBiasAt(int tile) {
@@ -1759,7 +1772,7 @@ float sampleSpotShadowPcf(int tile, vec3 worldPos, vec3 N, vec3 L) {
   return lit / 9.0;
 }
 
-vec3 evalSpotLightsPathA(vec3 worldPos, vec3 N, vec3 geoN, vec3 V, vec3 diffBase, vec3 f0, float a2, float k, float gvDenom, float clearcoat, float ccA2, float ccK, float ccGvDenom) {
+vec3 evalSpotLightsPathA(vec3 worldPos, vec3 N, vec3 geoN, vec3 V, vec3 diffBase, vec3 f0, vec3 albedo, float a2, float k, float gvDenom, float clearcoat, float ccA2, float ccK, float ccGvDenom, float sss, float sssDist) {
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     if (i >= uSpotLightCount) break;
@@ -1784,10 +1797,13 @@ vec3 evalSpotLightsPathA(vec3 worldPos, vec3 N, vec3 geoN, vec3 V, vec3 diffBase
     else if (int(floor(uSpotShadowIdx.y + 0.5)) == i) spotShadow = sampleSpotShadowPcf(1, worldPos, geoN, L);
     else if (int(floor(uSpotShadowIdx.z + 0.5)) == i) spotShadow = sampleSpotShadowPcf(2, worldPos, geoN, L);
     else if (int(floor(uSpotShadowIdx.w + 0.5)) == i) spotShadow = sampleSpotShadowPcf(3, worldPos, geoN, L);
-    vec3 radiance = spCol.rgb * (cone * atten * spotShadow);
+    vec3 radiance = spCol.rgb * (cone * atten);
     float fcSpot = 0.0;
-    vec3 ccSpot = evalClearcoatDirect(L, radiance, geoN, V, clearcoat, ccA2, ccK, ccGvDenom, fcSpot);
-    acc += shadeGgx(L, radiance, N, V, diffBase, f0, a2, k, gvDenom) * (1.0 - fcSpot) + ccSpot;
+    vec3 ccSpot = evalClearcoatDirect(L, radiance * spotShadow, geoN, V, clearcoat, ccA2, ccK, ccGvDenom, fcSpot);
+    acc += shadeGgx(L, radiance * spotShadow, N, V, diffBase, f0, a2, k, gvDenom) * (1.0 - fcSpot) + ccSpot;
+    if (sss > 0.001) {
+      acc += evalBacklitSss(sss, sssDist, albedo, N, V, L, radiance, spotShadow);
+    }
   }
   return acc;
 }
@@ -1995,18 +2011,18 @@ void main() {
       float vis = 1.0;
       if (shTile >= 0) {
         vec4 sp = uSpotShadowVp[shTile] * vec4(P, 1.0);
-        if (sp.w <= 1e-4) {
-          vis = 0.0;
-        } else {
+        if (sp.w > 1e-4) {
           vec3 proj = (sp.xyz / sp.w) * 0.5 + 0.5;
-          vec2 tileOrig = vec2(float(shTile & 1), float(shTile >> 1)) * 0.5;
-          vec2 texel = vec2(1.0 / 1024.0);
-          vec2 uvMin = tileOrig + texel * 1.5;
-          vec2 uvMax = tileOrig + vec2(0.5) - texel * 1.5;
-          vec2 suv = clamp(tileOrig + proj.xy * 0.5, uvMin, uvMax);
-          float dS = texture(uSpotShadowAtlas, suv).r;
-          float bias = spotShadowBiasAt(shTile) * 1.5;
-          vis = (proj.z - bias <= dS) ? 1.0 : 0.0;
+          if (proj.x > 0.0 && proj.x < 1.0 && proj.y > 0.0 && proj.y < 1.0 && proj.z > 0.0 && proj.z < 1.0) {
+            vec2 tileOrig = vec2(float(shTile & 1), float(shTile >> 1)) * 0.5;
+            vec2 texel = vec2(1.0 / 1024.0);
+            vec2 uvMin = tileOrig + texel * 1.5;
+            vec2 uvMax = tileOrig + vec2(0.5) - texel * 1.5;
+            vec2 suv = clamp(tileOrig + proj.xy * 0.5, uvMin, uvMax);
+            float dS = texture(uSpotShadowAtlas, suv).r;
+            float bias = spotShadowBiasAt(shTile);
+            vis = (proj.z - bias <= dS) ? 1.0 : 0.0;
+          }
         }
       }
       float cosScat = dot(Lprop, -rayDir);
@@ -2274,13 +2290,13 @@ layout(location = 8) in vec4 iInvModel3;
 layout(location = 9) in vec4 iColor;
 layout(location = 10) in vec4 iParams;
 uniform mat4 uWorldViewProj;
-out vec3 vModelUp;
-out vec4 vColor;
-out vec4 vParams;
-out vec4 vInv0;
-out vec4 vInv1;
-out vec4 vInv2;
-out vec4 vInv3;
+flat out vec3 vModelUp;
+flat out vec4 vColor;
+flat out vec4 vParams;
+flat out vec4 vInv0;
+flat out vec4 vInv1;
+flat out vec4 vInv2;
+flat out vec4 vInv3;
 void main() {
   mat4 model = mat4(iModel0, iModel1, iModel2, iModel3);
   vec4 wp = model * vec4(aPos, 1.0);
@@ -2300,19 +2316,22 @@ pub const DECAL_FS: str = "#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-in vec3 vModelUp;
-in vec4 vColor;
-in vec4 vParams;
-in vec4 vInv0;
-in vec4 vInv1;
-in vec4 vInv2;
-in vec4 vInv3;
+flat in vec3 vModelUp;
+flat in vec4 vColor;
+flat in vec4 vParams;
+flat in vec4 vInv0;
+flat in vec4 vInv1;
+flat in vec4 vInv2;
+flat in vec4 vInv3;
 uniform sampler2D uDepthTex;
 uniform sampler2D uDecalTex;
 uniform sampler2D uShadowMap;
+uniform sampler2D uShadowMapFar;
 uniform mat4 uWorldInvViewProj;
 uniform mat4 uLightViewProj;
+uniform mat4 uFarLightViewProj;
 uniform vec4 uShadowParams;
+uniform vec4 uShadowCascade;
 uniform vec4 uKeyDirAmbient;
 uniform vec3 uKeyColor;
 uniform vec3 uSkyAmbientColor;
@@ -2325,6 +2344,8 @@ uniform float uDecalTexPremul;
 uniform float uDecalTexSrgb;
 uniform float uDecalPassMode;
 out vec4 fragColor;
+
+const float INV_PI = 0.31830988618;
 
 vec3 reconstructWorld(vec2 uv, float depth) {
   vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -2366,23 +2387,56 @@ vec3 applyFog(vec3 color, vec3 worldPos) {
   return mix(color, fogCol, fogFactor);
 }
 
-float sampleDecalShadow(vec4 shadowPos, vec3 N, vec3 L) {
-  if (uShadowParams.y <= 0.001) return 1.0;
+float sampleCascadePcf(sampler2D smap, vec4 shadowPos, float ndl, float baseBias, out float coverage) {
   vec3 proj = shadowPos.xyz / max(shadowPos.w, 1e-5);
   proj = proj * 0.5 + 0.5;
-  if (proj.x <= 0.0 || proj.x >= 1.0 || proj.y <= 0.0 || proj.y >= 1.0 || proj.z <= 0.0 || proj.z >= 0.999) return 1.0;
-  float ndl = max(dot(N, L), 0.0);
+  float edgeX = smoothstep(0.0, 0.06, proj.x) * (1.0 - smoothstep(0.94, 1.0, proj.x));
+  float edgeY = smoothstep(0.0, 0.06, proj.y) * (1.0 - smoothstep(0.94, 1.0, proj.y));
+  coverage = (proj.z > 0.999 || proj.z < 0.0) ? 0.0 : (edgeX * edgeY);
+  if (coverage <= 0.001) return 1.0;
   float slope = clamp(sqrt(max(1.0 - ndl * ndl, 0.0)) / max(ndl, 0.08), 0.0, 6.0);
-  float bias = max(uShadowParams.x * (0.45 + slope * 0.65), uShadowParams.x * 0.36);
+  float bias = max(baseBias * (0.45 + slope * 0.65), baseBias * 0.36);
   vec2 texel = vec2(1.0 / 2048.0);
   float lit = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
-      float d = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel * 1.2).r;
-      lit += (proj.z - bias <= d) ? 1.0 : 0.0;
+      float depth = texture(smap, proj.xy + vec2(float(x), float(y)) * texel * 1.20).r;
+      lit += (proj.z - bias <= depth) ? 1.0 : 0.0;
     }
   }
   return lit / 9.0;
+}
+
+float sampleShadowPcf(vec4 shadowPos, vec3 worldPos, vec3 N, vec3 L) {
+  if (uShadowParams.y <= 0.001) return 1.0;
+  float ndl = max(dot(N, L), 0.0);
+  float ndlFade = smoothstep(0.01, 0.08, ndl);
+  if (ndlFade <= 0.001) return 1.0 - uShadowParams.y;
+  float covNear = 0.0;
+  float litNear = 1.0;
+  if (uShadowCascade.z <= 0.5) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+    if (covNear <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+    return mix(1.0 - uShadowParams.y, mix(1.0, litNear, uShadowParams.y * covNear), ndlFade);
+  }
+  float camDist = length(uCamPosTime.xyz - worldPos);
+  float splitDist = max(uShadowCascade.x, 1.0);
+  float blendW = max(uShadowCascade.y, 0.001);
+  float blendT = smoothstep(splitDist - blendW, splitDist, camDist);
+  if (blendT < 0.999) {
+    litNear = sampleCascadePcf(uShadowMap, shadowPos, ndl, uShadowParams.x, covNear);
+  }
+  float useFar = max(blendT, 1.0 - covNear);
+  float covFar = 0.0;
+  float litFar = 1.0;
+  if (useFar > 0.001) {
+    vec4 farPos = uFarLightViewProj * vec4(worldPos, 1.0);
+    litFar = sampleCascadePcf(uShadowMapFar, farPos, ndl, uShadowParams.x * 1.15, covFar);
+  }
+  float cov = mix(covNear, covFar, useFar);
+  float lit = mix(litNear, litFar, useFar);
+  if (cov <= 0.001) return mix(1.0 - uShadowParams.y, 1.0, ndlFade);
+  return mix(1.0 - uShadowParams.y, mix(1.0, lit, uShadowParams.y * cov), ndlFade);
 }
 
 void main() {
@@ -2413,10 +2467,11 @@ void main() {
   vec3 ddx = abs(dR - d) < abs(d - dL) ? (pR - worldPos) : (worldPos - pL);
   vec3 ddy = abs(dU - d) < abs(d - dD) ? (pU - worldPos) : (worldPos - pD);
   vec3 nCross = cross(ddx, ddy);
-  vec3 N = length(nCross) > 1e-6 ? normalize(nCross) : vec3(0.0, 1.0, 0.0);
+  vec3 decalUp = length(vModelUp) > 1e-5 ? normalize(vModelUp) : vec3(0.0, 1.0, 0.0);
+  vec3 N = length(nCross) > 1e-6 ? normalize(nCross) : decalUp;
   vec3 V = normalize(uCamPosTime.xyz - worldPos);
   if (dot(N, V) < 0.0) N = -N;
-  vec3 decalUp = normalize(vModelUp);
+  float roughness = clamp(vParams.y, 0.04, 1.0);
   float normalFade = clamp(vParams.z, 0.0, 1.0);
   float angleFade = smoothstep(normalFade * 0.5, max(normalFade, 0.05), dot(N, decalUp));
   float yFade = 1.0 - smoothstep(0.35, 0.5, abs(lp.y));
@@ -2429,7 +2484,7 @@ void main() {
   int dflags = int(floor(vParams.w + 0.5));
   if (uDecalPassMode > 0.5) {
     if ((dflags & 4) == 0) discard;
-    fragColor = vec4(0.0, 0.0, 0.0, clamp(1.0 - vParams.y, 0.0, 1.0) * alpha);
+    fragColor = vec4(0.0, 0.0, 0.0, clamp(1.0 - roughness, 0.0, 1.0) * alpha);
     return;
   }
   vec3 texRgb = uDecalTexSrgb > 0.5 ? tex.rgb : pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
@@ -2445,10 +2500,11 @@ void main() {
   vec3 keyDir = length(uKeyDirAmbient.xyz) > 0.001
     ? normalize(uKeyDirAmbient.xyz)
     : normalize(vec3(-0.48, 0.78, -0.38));
+  float ndl = max(dot(N, keyDir), 0.0);
   float amb = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
-  float shadow = sampleDecalShadow(uLightViewProj * vec4(worldPos, 1.0), N, keyDir);
+  float shadow = sampleShadowPcf(uLightViewProj * vec4(worldPos, 1.0), worldPos, N, keyDir);
   vec3 hemi = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
-  vec3 lit = albedo * (uKeyColor * max(dot(N, keyDir), 0.0) * shadow + hemi * (amb * 6.0));
+  vec3 lit = albedo * (uKeyColor * (ndl * shadow * INV_PI) + hemi * (amb * 6.4));
   fragColor = vec4(applyFog(max(lit, vec3(0.0)), worldPos), alpha);
 }
 "

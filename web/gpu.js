@@ -112,6 +112,12 @@ const IDENTITY_MAT4 = new Float32Array([
   0, 0, 1, 0,
   0, 0, 0, 1,
 ]);
+const DEFAULT_SKY_EXT_A = new Float32Array([0.52, 0, 0, 0]);
+const DEFAULT_SKY_EXT_B = new Float32Array([1, 0, 1, 0]);
+const DEFAULT_LIGHTING_QUALITY = new Float32Array([0.0, 0.35, 0.0, 1.0]);
+const DEFAULT_CONTACT_PARAMS = new Float32Array([0.0, 0.32, 0.08, 45.0]);
+const DEFAULT_MOTION_BLUR_PARAMS = new Float32Array([0.0, 20.0, 0.15, 0.0]);
+const DEFAULT_SPOT_SHADOW_BIAS = new Float32Array([0.0018, 0.0018, 0.0018, 0.0018]);
 
 const SHADOW_STATIC_VS = `#version 300 es
 precision highp float;
@@ -554,7 +560,6 @@ uniform vec4 uTerrainUvInvScales;
 uniform vec4 uTerrainRoughness;
 uniform vec4 uTerrainNormalScales;
 uniform vec4 uTerrainTriParams;
-uniform float uTerrainHeightContrast;
 `;
 
 const PATH_A_FS_FUNCS = `
@@ -642,27 +647,6 @@ float sampleSpotShadowPcf(int tile, vec3 worldPos, vec3 N, vec3 L) {
   return lit / 9.0;
 }
 
-float terrainInvScaleAt(int i) {
-  if (i == 0) return uTerrainUvInvScales.x;
-  if (i == 1) return uTerrainUvInvScales.y;
-  if (i == 2) return uTerrainUvInvScales.z;
-  return uTerrainUvInvScales.w;
-}
-
-float terrainRoughnessAt(int i) {
-  if (i == 0) return uTerrainRoughness.x;
-  if (i == 1) return uTerrainRoughness.y;
-  if (i == 2) return uTerrainRoughness.z;
-  return uTerrainRoughness.w;
-}
-
-float terrainNormalScaleAt(int i) {
-  if (i == 0) return uTerrainNormalScales.x;
-  if (i == 1) return uTerrainNormalScales.y;
-  if (i == 2) return uTerrainNormalScales.z;
-  return uTerrainNormalScales.w;
-}
-
 vec3 decodeTerrainNormal(vec3 rawN, float scale) {
   vec2 nxy = (rawN.xy * 2.0 - 1.0) * scale;
   float nz = rawN.z > 0.001 ? (rawN.z * 2.0 - 1.0) : sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
@@ -707,46 +691,43 @@ void evalTerrainSplat(vec3 wp, vec3 geoN, vec4 weights, out vec3 outAlbedo, out 
   vec3 triW = pow(abs(geoN), vec3(max(uTerrainTriParams.z, 1.0)));
   float triSum = triW.x + triW.y + triW.z;
   triW = triSum > 1e-5 ? triW / triSum : vec3(0.0, 1.0, 0.0);
-  float ws[4];
-  ws[0] = max(weights.r, 0.0);
-  ws[1] = max(weights.g, 0.0);
-  ws[2] = max(weights.b, 0.0);
-  ws[3] = max(weights.a, 0.0);
-  if (ws[0] + ws[1] + ws[2] + ws[3] <= 1e-4) ws[0] = 1.0;
-  vec3 cols[4];
-  vec3 norms[4];
-  float heights[4];
-  for (int i = 0; i < 4; i++) {
-    cols[i] = vec3(0.0);
-    norms[i] = vec3(0.0, 1.0, 0.0);
-    heights[i] = 0.5;
-    if (ws[i] > 0.004) {
-      sampleTerrainLayer(i, wp, geoN, terrainInvScaleAt(i), terrainNormalScaleAt(i), triT, triW, cols[i], norms[i], heights[i]);
-    }
+  float hc = max(uTerrainTriParams.w - 1.0, 0.0);
+  vec4 wts = clamp(weights, 0.0, 1.0);
+  vec3 lc0; vec3 ln0; float lh0;
+  vec3 lc1; vec3 ln1; float lh1;
+  vec3 lc2; vec3 ln2; float lh2;
+  vec3 lc3; vec3 ln3; float lh3;
+  sampleTerrainLayer(0, wp, geoN, uTerrainUvInvScales.x, uTerrainNormalScales.x, triT, triW, lc0, ln0, lh0);
+  sampleTerrainLayer(1, wp, geoN, uTerrainUvInvScales.y, uTerrainNormalScales.y, triT, triW, lc1, ln1, lh1);
+  sampleTerrainLayer(2, wp, geoN, uTerrainUvInvScales.z, uTerrainNormalScales.z, triT, triW, lc2, ln2, lh2);
+  sampleTerrainLayer(3, wp, geoN, uTerrainUvInvScales.w, uTerrainNormalScales.w, triT, triW, lc3, ln3, lh3);
+  float w0 = wts.x;
+  float w1 = wts.y;
+  float w2 = wts.z;
+  float w3 = wts.w;
+  if (hc > 0.001) {
+    w0 = max(w0 + (lh0 - 0.5) * hc, 0.0);
+    w1 = max(w1 + (lh1 - 0.5) * hc, 0.0);
+    w2 = max(w2 + (lh2 - 0.5) * hc, 0.0);
+    w3 = max(w3 + (lh3 - 0.5) * hc, 0.0);
   }
-  float hc = max(uTerrainHeightContrast, 0.0);
-  float useWs[4];
-  float useSum = 0.0;
-  for (int i = 0; i < 4; i++) {
-    float wi = ws[i];
-    if (hc > 0.001) wi = max(wi + (heights[i] - 0.5) * hc, 0.0);
-    if (ws[i] <= 0.004) wi = 0.0;
-    useWs[i] = wi;
-    useSum += wi;
-  }
-  vec3 albedoSum = vec3(0.0);
+  vec3 colSum = vec3(0.0);
   vec3 normSum = vec3(0.0);
   float roughSum = 0.0;
-  for (int i = 0; i < 4; i++) {
-    float w = useWs[i];
-    if (w <= 0.0) continue;
-    albedoSum += cols[i] * w;
-    normSum += norms[i] * w;
-    roughSum += terrainRoughnessAt(i) * w;
+  float useSum = 0.0;
+  if (w0 > 0.004) { colSum += lc0 * w0; normSum += ln0 * w0; roughSum += uTerrainRoughness.x * w0; useSum += w0; }
+  if (w1 > 0.004) { colSum += lc1 * w1; normSum += ln1 * w1; roughSum += uTerrainRoughness.y * w1; useSum += w1; }
+  if (w2 > 0.004) { colSum += lc2 * w2; normSum += ln2 * w2; roughSum += uTerrainRoughness.z * w2; useSum += w2; }
+  if (w3 > 0.004) { colSum += lc3 * w3; normSum += ln3 * w3; roughSum += uTerrainRoughness.w * w3; useSum += w3; }
+  if (useSum > 1e-5) {
+    outAlbedo = colSum / useSum;
+    outNormal = length(normSum) > 1e-5 ? normalize(normSum) : geoN;
+    outRoughness = clamp(roughSum / useSum, 0.08, 1.0);
+  } else {
+    outAlbedo = lc0;
+    outNormal = length(ln0) > 1e-5 ? normalize(ln0) : geoN;
+    outRoughness = clamp(uTerrainRoughness.x, 0.08, 1.0);
   }
-  outAlbedo = albedoSum / max(useSum, 1e-5);
-  outNormal = length(normSum) > 1e-5 ? normalize(normSum) : geoN;
-  outRoughness = clamp(roughSum / max(useSum, 1e-5), 0.08, 1.0);
 }
 
 vec3 evalSpotLights(vec3 worldPos, vec3 N, vec3 geoN, vec3 V, vec3 diffBase, vec3 f0, vec3 albedo, float a2, float k, float gvDenom, float clearcoat, float ccA2, float ccK, float ccGvDenom, float sss, float sssDist) {
@@ -791,6 +772,7 @@ function buildWorldFs(customHook, postPbrHook) {
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp samplerCube;
 
 in vec3 vWorldPos;
 in vec3 vLocalPos;
@@ -843,7 +825,6 @@ out vec4 fragColor;
 
 precision highp sampler2DArray;
 ${PATH_A_FS_UNIFORMS}
-uniform float uAlphaToCoverage;
 
 const int MAT_FLAG_MATTE = 1;
 const int MAT_FLAG_FOLIAGE = 2;
@@ -1049,11 +1030,6 @@ void main() {
     alpha *= tex.a;
     if (alpha < 0.01) discard;
   }
-  if (shadingId == 1) {
-    fragColor = vec4(applyFog(max(albedo + vEmissive, vec3(0.0)), vWorldPos), alpha);
-    return;
-  }
-
   float roughness = clamp(uWorldRoughness, 0.02, 1.0);
   if (uTerrainTriParams.w > 0.5 && (uMaterialFlags & MAT_FLAG_TERRAIN_SPLAT) != 0) {
     vec3 tAlb = albedo;
@@ -1064,6 +1040,11 @@ void main() {
     N = tN;
     roughness = tRough;
   }
+  if (shadingId == 1) {
+    fragColor = vec4(applyFog(max(albedo + vEmissive, vec3(0.0)), vWorldPos), alpha);
+    return;
+  }
+
   roughness = applySpecularAa(roughness, specAaKernelA2(N, uLightingQuality.w));
   vec3 keyDir = length(uKeyDirAmbient.xyz) > 0.001
     ? normalize(uKeyDirAmbient.xyz)
@@ -1141,7 +1122,7 @@ void main() {
   lit = evalPostPbr(shadingId, lit, vWorldPos, vLocalPos, N, V, albedo, 1.0, metallic, roughness, shadow, uCamPosTime.w, 0.0);
   lit = applyFog(max(lit, vec3(0.0)), vWorldPos);
   float outAlpha = alpha;
-  if (uSsrMaskParams.x > 0.5 && uAlphaToCoverage < 0.5) {
+  if (uSsrMaskParams.x > 0.5 && uSoftSprite < 0.5 && alpha >= 0.999) {
     float baseGloss = smoothstep(uSsrMaskParams.y, 0.05, roughness);
     float ccGloss = clearcoat * smoothstep(uSsrMaskParams.y, 0.04, ccRough);
     outAlpha = clamp(max(baseGloss, ccGloss), 0.0, 1.0);
@@ -1504,6 +1485,7 @@ function buildGlbFs(preSampleHook, customHook, postPbrHook) {
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp samplerCube;
 
 in vec3 vWorldPos;
 in vec3 vLocalPos;
@@ -1802,15 +1784,8 @@ void main() {
   float ao = mix(1.0, occSample, clamp(uOcclusionStrength, 0.0, 1.0));
   float metallic = clamp(uMatPbr.x * orm.b, 0.0, 1.0);
   float roughness = clamp(uMatPbr.y * orm.g, 0.08, 1.0);
-
-  vec3 matEmissive = texture(uEmissiveMap, vUv).rgb * uEmissiveFactor;
-  vec3 totalEmissive = matEmissive + vEmissive + albedo * vEmBoost;
-
-  if (uNormalInfo.x > 0.5 && uNormalInfo.y > 0.001) {
-    vec4 T = gl_FrontFacing ? vTangent : vec4(-vTangent.xyz, vTangent.w);
-    N = perturbNormal(N, T, vWorldPos, vUv, uNormalInfo.y);
-  }
-  if (uTerrainTriParams.w > 0.5 && (uMaterialFlags & MAT_FLAG_TERRAIN_SPLAT) != 0) {
+  bool terrainOn = uTerrainTriParams.w > 0.5 && (uMaterialFlags & MAT_FLAG_TERRAIN_SPLAT) != 0;
+  if (terrainOn) {
     vec3 tAlb = albedo;
     vec3 tN = N;
     float tRough = roughness;
@@ -1818,6 +1793,14 @@ void main() {
     albedo = tAlb;
     N = tN;
     roughness = tRough;
+  }
+
+  vec3 matEmissive = texture(uEmissiveMap, vUv).rgb * uEmissiveFactor;
+  vec3 totalEmissive = matEmissive + vEmissive + albedo * vEmBoost;
+
+  if (!terrainOn && uNormalInfo.x > 0.5 && uNormalInfo.y > 0.001) {
+    vec4 T = gl_FrontFacing ? vTangent : vec4(-vTangent.xyz, vTangent.w);
+    N = perturbNormal(N, T, vWorldPos, vUv, uNormalInfo.y);
   }
   roughness = applySpecularAa(roughness, specAaKernelA2(N, uLightingQuality.w));
   vec3 V = normalize(uCamPosTime.xyz - vWorldPos);
@@ -1933,7 +1916,7 @@ void main() {
   lit = evalPostPbr(shadingId, lit, vWorldPos, vLocalPos, N, V, albedo, ao, metallic, roughness, shadow, time, vIsSkinned);
   lit = applyFog(max(lit, vec3(0.0)), vWorldPos);
   float outAlpha = alpha;
-  if (uSsrMaskParams.x > 0.5 && uAlphaToCoverage < 0.5) {
+  if (uSsrMaskParams.x > 0.5 && uAlphaToCoverage < 0.5 && alpha >= 0.999) {
     float baseGloss = smoothstep(uSsrMaskParams.y, 0.05, roughness);
     float ccGloss = clearcoat * smoothstep(uSsrMaskParams.y, 0.04, ccRough);
     outAlpha = clamp(max(baseGloss, ccGloss), 0.0, 1.0);
@@ -2118,8 +2101,9 @@ void main() {
   vec2 uv = vUv;
   float d = texture(uDepthTex, uv).r;
   vec3 worldPos = reconstructWorld(uv, d);
-  vec3 rayDir = normalize(worldPos - uCamPos);
-  float tMax = (d >= 0.9995) ? 500.0 : length(worldPos - uCamPos);
+  vec3 toWorld = worldPos - uCamPos;
+  vec3 rayDir = length(toWorld) > 1e-4 ? normalize(toWorld) : vec3(0.0, 0.0, -1.0);
+  float tMax = (d >= 0.9995) ? 500.0 : length(toWorld);
   float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   vec3 scatter = vec3(0.0);
   for (int s = 0; s < 8; s++) {
@@ -2248,6 +2232,7 @@ const SSR_FS = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp samplerCube;
 in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform sampler2D uDepthTex;
@@ -2362,8 +2347,10 @@ void main() {
       float tm = 0.5 * (tLo + tHi);
       vec3 sp = worldPos + N * (0.025 + 0.002 * camDist) + R * tm;
       vec4 proj = uWorldViewProj * vec4(sp, 1.0);
-      vec2 suv = proj.w > 1e-4 ? (proj.xy / proj.w) * 0.5 + 0.5 : hitUv;
-      float sd = (proj.w > 1e-4) ? textureLod(uDepthTex, suv, 0.0).r : 1.0;
+      if (proj.w <= 1e-4) break;
+      vec2 suv = (proj.xy / proj.w) * 0.5 + 0.5;
+      if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) break;
+      float sd = textureLod(uDepthTex, suv, 0.0).r;
       float delta = -1.0;
       if (sd < 0.9995) {
         vec3 hitPos = reconstructWorld(suv, sd);
@@ -4075,7 +4062,6 @@ function queryLitUniforms(gl, prog) {
     uTerrainRoughness: gl.getUniformLocation(prog, 'uTerrainRoughness'),
     uTerrainNormalScales: gl.getUniformLocation(prog, 'uTerrainNormalScales'),
     uTerrainTriParams: gl.getUniformLocation(prog, 'uTerrainTriParams'),
-    uTerrainHeightContrast: gl.getUniformLocation(prog, 'uTerrainHeightContrast'),
     uSpotPosRange: gl.getUniformLocation(prog, 'uSpotPosRange'),
     uSpotDirInner: gl.getUniformLocation(prog, 'uSpotDirInner'),
     uSpotColOuter: gl.getUniformLocation(prog, 'uSpotColOuter'),
@@ -4552,7 +4538,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let terrainNormalArray = null;
   let terrainBakeFbo = null;
   let terrainSize = 0;
-  let terrainCacheKey = '';
+  let terrainBaked = false;
+  let terrainBakedAlbedoPacked = -1;
+  let terrainBakedNormalPacked = -1;
+  const terrainBakedVersions = new Int32Array(8);
   let terrainAlbedoPacked = 0;
   let terrainNormalPacked = 0;
   let terrainArraysActive = false;
@@ -4650,7 +4639,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     const h = Math.max(1, Math.min(reqH, maxRbSize));
     const wantedSamples = clampMsaa(msaaSamples);
     msaaSamples = wantedSamples;
-    if (rtWidth === w && rtHeight === h && rtSamples === wantedSamples && sceneFbo && fboReady) return;
+    if (rtWidth === w && rtHeight === h && rtSamples === wantedSamples && sceneFbo && sceneColorOnlyFbo && fboReady) return;
+    hasPrevWorldCam = false;
+    prevWorldCamVp.set(IDENTITY_MAT4);
     rtWidth = w;
     rtHeight = h;
     rtSamples = wantedSamples;
@@ -4756,7 +4747,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     terrainNormalArray = null;
     terrainBakeFbo = null;
     terrainSize = 0;
-    terrainCacheKey = '';
+    terrainBaked = false;
+    terrainBakedAlbedoPacked = -1;
+    terrainBakedNormalPacked = -1;
+    terrainBakedVersions.fill(-1);
     terrainArraysActive = false;
   }
 
@@ -4787,6 +4781,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     sceneHdrBFbo = null;
     sceneHdrBTex = null;
     sceneColorOnlyFbo = null;
+    hasPrevWorldCam = false;
+    prevWorldCamVp.set(IDENTITY_MAT4);
     releaseTerrainResources();
     releaseSpotShadowResources();
     releaseDecalResources();
@@ -4952,18 +4948,24 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       return;
     }
     let maxDim = 0;
-    let layerKey = `${terrainAlbedoPacked}:${terrainNormalPacked}`;
+    let same = terrainBaked
+      && terrainAlbedoArray !== null
+      && terrainNormalArray !== null
+      && terrainBakeFbo !== null
+      && terrainBakedAlbedoPacked === terrainAlbedoPacked
+      && terrainBakedNormalPacked === terrainNormalPacked;
     for (let i = 0; i < TERRAIN_ARRAY_LAYERS; i++) {
       const aId = terrainAlbedoIds[i];
       const nId = terrainNormalIds[i];
       const aSlot = aId > 0 && aId < MAX_TEXTURES ? textures[aId] : null;
       const nSlot = nId > 0 && nId < MAX_TEXTURES ? textures[nId] : null;
-      layerKey += `:${aId}.${aSlot ? aSlot.version || 0 : 0}:${nId}.${nSlot ? nSlot.version || 0 : 0}`;
+      const aVer = aSlot ? (aSlot.version || 0) : 0;
+      const nVer = nSlot ? (nSlot.version || 0) : 0;
+      if (terrainBakedVersions[i] !== aVer || terrainBakedVersions[4 + i] !== nVer) same = false;
       if (aSlot && aSlot.width > 0 && aSlot.height > 0) maxDim = Math.max(maxDim, aSlot.width, aSlot.height);
       if (nSlot && nSlot.width > 0 && nSlot.height > 0) maxDim = Math.max(maxDim, nSlot.width, nSlot.height);
     }
-    const key = layerKey;
-    if (terrainAlbedoArray && terrainNormalArray && terrainBakeFbo && terrainCacheKey === key) {
+    if (same) {
       bindTerrainArrays();
       return;
     }
@@ -4993,11 +4995,20 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       terrainAlbedoArray = makeArray();
       terrainNormalArray = makeArray();
       terrainSize = S;
-      terrainCacheKey = '';
+      terrainBaked = false;
     }
     if (!terrainBakeFbo) terrainBakeFbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, terrainBakeFbo);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, terrainAlbedoArray, 0, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      releaseTerrainResources();
+      bindPathAFallbacks();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      stTex0 = null;
+      return;
+    }
     const bake = getTerrainBakePass();
     setDepthTest(false);
     setDepthWrite(false);
@@ -5025,7 +5036,17 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, terrainNormalArray);
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-    terrainCacheKey = key;
+    terrainBaked = true;
+    terrainBakedAlbedoPacked = terrainAlbedoPacked;
+    terrainBakedNormalPacked = terrainNormalPacked;
+    for (let i = 0; i < TERRAIN_ARRAY_LAYERS; i++) {
+      const aId = terrainAlbedoIds[i];
+      const nId = terrainNormalIds[i];
+      const aSlot = aId > 0 && aId < MAX_TEXTURES ? textures[aId] : null;
+      const nSlot = nId > 0 && nId < MAX_TEXTURES ? textures[nId] : null;
+      terrainBakedVersions[i] = aSlot ? (aSlot.version || 0) : 0;
+      terrainBakedVersions[4 + i] = nSlot ? (nSlot.version || 0) : 0;
+    }
     bindTerrainArrays();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -5033,7 +5054,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   }
 
   function ensureSpotShadowAtlas() {
-    if (spotShadowAtlasFbo && spotShadowAtlasTex) return;
+    if (spotShadowAtlasFbo && spotShadowAtlasTex) return true;
     spotShadowAtlasTex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE12);
     gl.bindTexture(gl.TEXTURE_2D, spotShadowAtlasTex);
@@ -5048,7 +5069,16 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, spotShadowAtlasTex, 0);
     gl.drawBuffers([gl.NONE]);
     gl.readBuffer(gl.NONE);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      releaseSpotShadowResources();
+      gl.activeTexture(gl.TEXTURE12);
+      gl.bindTexture(gl.TEXTURE_2D, spotShadowFallbackTex);
+      gl.activeTexture(gl.TEXTURE0);
+      return false;
+    }
+    return true;
   }
 
   function updateSpotShadowIdxUniform() {
@@ -5067,7 +5097,6 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     if (pass.uTerrainRoughness !== null) gl.uniform4fv(pass.uTerrainRoughness, terrainRoughnessParams);
     if (pass.uTerrainNormalScales !== null) gl.uniform4fv(pass.uTerrainNormalScales, terrainNormalScales);
     if (pass.uTerrainTriParams !== null) gl.uniform4fv(pass.uTerrainTriParams, terrainTriParams);
-    if (pass.uTerrainHeightContrast !== null) gl.uniform1f(pass.uTerrainHeightContrast, terrainHeightContrast);
     if (pass.uSpotPosRange !== null) gl.uniform4fv(pass.uSpotPosRange, spotPosRange);
     if (pass.uSpotDirInner !== null) gl.uniform4fv(pass.uSpotDirInner, spotDirInner);
     if (pass.uSpotColOuter !== null) gl.uniform4fv(pass.uSpotColOuter, spotColOuter);
@@ -5329,6 +5358,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   let spotLightCount = 0;
   let spotVolumetricAny = false;
   const spotShadowVp = new Float32Array(MAX_SPOT_SHADOWS * 16);
+  const activeSpotShadowVp = new Float32Array(16);
+  const contactKeyDir = new Float32Array(3);
   const spotShadowBias = new Float32Array([0.0018, 0.0018, 0.0018, 0.0018]);
   const spotShadowActive = [false, false, false, false];
   const spotShadowSpotIndex = [-1, -1, -1, -1];
@@ -5339,7 +5370,6 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
   const terrainRoughnessParams = new Float32Array([0.55, 0.85, 0.88, 0.90]);
   const terrainNormalScales = new Float32Array([0.9, 0.9, 1.2, 0.7]);
   const terrainTriParams = new Float32Array([0.78, 0.55, 4.0, 0.0]);
-  let terrainHeightContrast = 0.0;
   let pathStateVersion = 0;
 
   const outlineParams = new Float32Array([0.0, 0.25, 0.0, 0.0]);
@@ -6113,11 +6143,23 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.bindFramebuffer(gl.FRAMEBUFFER, sceneColorOnlyFbo);
     gl.viewport(0, 0, rtWidth, rtHeight);
     setTexUnit(0, sceneDepthTex);
-    const kd = normalize3([camKeyDirAmbient[0], camKeyDirAmbient[1], camKeyDirAmbient[2]], [-0.48, 0.78, -0.38]);
+    const kx = camKeyDirAmbient[0];
+    const ky = camKeyDirAmbient[1];
+    const kz = camKeyDirAmbient[2];
+    const klen = Math.hypot(kx, ky, kz);
+    if (klen > 1e-6) {
+      contactKeyDir[0] = kx / klen;
+      contactKeyDir[1] = ky / klen;
+      contactKeyDir[2] = kz / klen;
+    } else {
+      contactKeyDir[0] = -0.48;
+      contactKeyDir[1] = 0.78;
+      contactKeyDir[2] = -0.38;
+    }
     gl.uniformMatrix4fv(pass.uWorldViewProj, false, worldCamViewProj);
     gl.uniformMatrix4fv(pass.uWorldInvViewProj, false, worldCamInvViewProj);
     gl.uniform3fv(pass.uCamPos, worldCamPos);
-    gl.uniform3f(pass.uKeyDir, kd[0], kd[1], kd[2]);
+    gl.uniform3fv(pass.uKeyDir, contactKeyDir);
     gl.uniform4fv(pass.uContactParams, contactParams);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
@@ -6245,7 +6287,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
         gl.bufferData(gl.ARRAY_BUFFER, decalInstCapFloats * 4, gl.DYNAMIC_DRAW);
       }
       const runOff = off + runStart * DECAL_STRIDE;
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(runOff, runOff + needed));
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, runOff, needed);
       const slot = texId >= 0 && texId < MAX_TEXTURES ? textures[texId] : null;
       const decalTex = slot && slot.glTex ? slot.glTex : fallbacks.whiteSrgb;
       setTexUnit(1, decalTex);
@@ -6949,8 +6991,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     terrainTriParams[0] = nyStart;
     terrainTriParams[1] = Math.min(nyFullRaw, nyStart - 0.01);
     terrainTriParams[2] = clampNum(data[off + 14], 4.0, 1.0, 16.0);
-    terrainTriParams[3] = 1.0;
-    terrainHeightContrast = clampNum(data[off + 15], 0.0, 0.0, 1.0);
+    const hc = clampNum(data[off + 15], 0.0, 0.0, 1.0);
+    terrainTriParams[3] = 1.0 + hc;
     pathStateVersion++;
   }
 
@@ -7002,7 +7044,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       spotVolParams[d + 1] = volAniso;
       spotVolParams[d + 2] = flags;
       spotVolParams[d + 3] = 0.0;
-      if ((flags & SPOT_VOLUMETRIC) !== 0) spotVolumetricAny = true;
+      if ((flags & SPOT_VOLUMETRIC) !== 0 && volDensity > 0.0001) spotVolumetricAny = true;
       if ((flags & SPOT_CAST_SHADOW) !== 0 && tile < MAX_SPOT_SHADOWS) {
         spotShadowSpotIndex[tile] = i;
         tile++;
@@ -7058,7 +7100,9 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
   function execute(cmd, written, data, idx) {
     frameCounter++;
-    if (rtWidth > 0 && (canvas.width !== rtWidth || canvas.height !== rtHeight)) {
+    const clampedW = Math.max(1, Math.min(canvas.width, maxRbSize));
+    const clampedH = Math.max(1, Math.min(canvas.height, maxRbSize));
+    if (rtWidth > 0 && (clampedW !== rtWidth || clampedH !== rtHeight)) {
       releasePathAResources();
     }
     inShadowPass = false;
@@ -7073,8 +7117,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     msaaSamples = 1;
     msaaDirty = false;
     skyExtMode = 0;
-    skyExtA.set([0.52, 0, 0, 0]);
-    skyExtB.set([1, 0, 1, 0]);
+    skyExtA.set(DEFAULT_SKY_EXT_A);
+    skyExtB.set(DEFAULT_SKY_EXT_B);
     skyUseTex = 0;
     skyTexId = 0;
     skyMist = 0.0;
@@ -7160,13 +7204,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     ssaoCapturedBeforeClear = false;
     hasWorldCam = false;
     tonemapMode = TONEMAP_ACES;
-    lightingQuality.set([0.0, 0.35, 0.0, 1.0]);
+    lightingQuality.set(DEFAULT_LIGHTING_QUALITY);
     ssrParams.fill(0);
     ssrMaskParams[0] = 0.0;
     ssrMaskParams[1] = 0.45;
     ssrMaskActive = false;
-    contactParams.set([0.0, 0.32, 0.08, 45.0]);
-    motionBlurParams.set([0.0, 20.0, 0.15, 0.0]);
+    contactParams.set(DEFAULT_CONTACT_PARAMS);
+    motionBlurParams.set(DEFAULT_MOTION_BLUR_PARAMS);
     motionBlurReset = false;
     spotLightCount = 0;
     spotVolumetricAny = false;
@@ -7174,14 +7218,13 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     spotDirInner.fill(0);
     spotColOuter.fill(0);
     spotVolParams.fill(0);
-    spotShadowBias.set([0.0018, 0.0018, 0.0018, 0.0018]);
+    spotShadowBias.set(DEFAULT_SPOT_SHADOW_BIAS);
     for (let t = 0; t < MAX_SPOT_SHADOWS; t++) {
       spotShadowActive[t] = false;
       spotShadowSpotIndex[t] = -1;
       spotShadowIdxUniform[t] = -1;
     }
     terrainTriParams[3] = 0.0;
-    terrainHeightContrast = 0.0;
     pathStateVersion++;
     bindPathAFallbacks();
 
@@ -7267,14 +7310,17 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       } else if (op === CMD_SPOT_SHADOW_PASS && argCount >= 2) {
         const slot = cmd[args];
         const off = cmd[args + 1];
-        if (slot >= 0 && slot < MAX_SPOT_SHADOWS && off + 20 <= data.length) {
-          ensureSpotShadowAtlas();
+        if (slot >= 0 && slot < MAX_SPOT_SHADOWS && off + 20 <= data.length && ensureSpotShadowAtlas()) {
           const vpOff = slot * 16;
-          for (let k = 0; k < 16; k++) spotShadowVp[vpOff + k] = data[off + k];
+          for (let k = 0; k < 16; k++) {
+            const v = data[off + k];
+            spotShadowVp[vpOff + k] = v;
+            activeSpotShadowVp[k] = v;
+          }
           spotShadowBias[slot] = Math.min(0.1, Math.max(0.0, Number.isFinite(data[off + 16]) ? data[off + 16] : 0.0018));
           spotShadowActive[slot] = true;
           pathStateVersion++;
-          activeShadowVp = spotShadowVp.subarray(vpOff, vpOff + 16);
+          activeShadowVp = activeSpotShadowVp;
           shadowVersion++;
           inShadowPass = true;
           const tileX = (slot & 1) * SPOT_SHADOW_TILE;
@@ -7396,8 +7442,8 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
           used3dPass = true;
           ensureCamInverse();
           skyExtMode = 0;
-          skyExtA.set([0.52, 0, 0, 0]);
-          skyExtB.set([1, 0, 1, 0]);
+          skyExtA.set(DEFAULT_SKY_EXT_A);
+          skyExtB.set(DEFAULT_SKY_EXT_B);
           skyUseTex = 0;
           skyTexId = 0;
           skyMist = data[off + 15];

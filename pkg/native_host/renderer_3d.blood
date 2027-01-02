@@ -251,8 +251,11 @@ priv struct DecalLocs {
     pub u_depth_tex: i32
     pub u_decal_tex: i32
     pub u_shadow_map: i32
+    pub u_shadow_map_far: i32
     pub u_light_view_proj: i32
+    pub u_far_light_view_proj: i32
     pub u_shadow_params: i32
+    pub u_shadow_cascade: i32
     pub u_key_dir_amb: i32
     pub u_key_color: i32
     pub u_sky_amb: i32
@@ -491,6 +494,9 @@ pub struct Renderer3D {
     priv terrain_normal_array: u32
     priv terrain_bake_fbo: u32
     priv terrain_bake_size: u32
+    priv terrain_fallback_albedo: u32
+    priv terrain_fallback_normal: u32
+    priv spot_shadow_fallback_tex: u32
     priv spot_count: i32
     priv spot_pos_range: [f32; 32]
     priv spot_dir_inner: [f32; 32]
@@ -718,9 +724,11 @@ priv fn query_decal_locs(gl: gota.gl.Gl, prog: u32) -> DecalLocs needs { std.Uns
     let dt = gl.get_uniform_location(prog, "uDepthTex")
     let dtex = gl.get_uniform_location(prog, "uDecalTex")
     let sm = gl.get_uniform_location(prog, "uShadowMap")
+    let sm_far = gl.get_uniform_location(prog, "uShadowMapFar")
     if dt >= 0 { gl.uniform1i(dt, 0) }
     if dtex >= 0 { gl.uniform1i(dtex, 1) }
     if sm >= 0 { gl.uniform1i(sm, 4) }
+    if sm_far >= 0 { gl.uniform1i(sm_far, 8) }
     DecalLocs {
         prog
         u_world_view_proj: gl.get_uniform_location(prog, "uWorldViewProj")
@@ -728,8 +736,11 @@ priv fn query_decal_locs(gl: gota.gl.Gl, prog: u32) -> DecalLocs needs { std.Uns
         u_depth_tex: dt
         u_decal_tex: dtex
         u_shadow_map: sm
+        u_shadow_map_far: sm_far
         u_light_view_proj: gl.get_uniform_location(prog, "uLightViewProj")
+        u_far_light_view_proj: gl.get_uniform_location(prog, "uFarLightViewProj")
         u_shadow_params: gl.get_uniform_location(prog, "uShadowParams")
+        u_shadow_cascade: gl.get_uniform_location(prog, "uShadowCascade")
         u_key_dir_amb: gl.get_uniform_location(prog, "uKeyDirAmbient")
         u_key_color: gl.get_uniform_location(prog, "uKeyColor")
         u_sky_amb: gl.get_uniform_location(prog, "uSkyAmbientColor")
@@ -965,6 +976,70 @@ priv fn create_shadow_dummy_tex(gl: gota.gl.Gl) -> u32 needs { std.Unsafe, gota.
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_CLAMP_TO_EDGE)
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_CLAMP_TO_EDGE)
     tex
+}
+
+priv fn create_terrain_fallback_array(gl: gota.gl.Gl, cr: u8, cg: u8, cb: u8, ca: u8) -> u32 needs { std.Unsafe, gota.gl.GlSys } {
+    let tex = gl.create_texture()
+    gl.active_texture(gota.gl.GL_TEXTURE0)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, tex)
+    gl.pixel_storei(gota.gl.GL_UNPACK_ALIGNMENT, 1)
+    let bytes: [u8; 16] = [
+        cr, cg, cb, ca,
+        cr, cg, cb, ca,
+        cr, cg, cb, ca,
+        cr, cg, cb, ca,
+    ]
+    gl.tex_image_3d(gota.gl.GL_TEXTURE_2D_ARRAY, 0, gota.gl.GL_RGBA8.to_i32(), 1, 1, 4, 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .Some(bytes))
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D_ARRAY, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_LINEAR)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D_ARRAY, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_LINEAR)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D_ARRAY, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_REPEAT)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D_ARRAY, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_REPEAT)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, 0u32)
+    tex
+}
+
+priv fn create_spot_shadow_fallback_tex(gl: gota.gl.Gl) -> u32 needs { std.Unsafe, gota.gl.GlSys } {
+    let tex = create_shadow_dummy_tex(gl)
+    let fbo = gl.create_framebuffer()
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, fbo)
+    gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_DEPTH_ATTACHMENT, gota.gl.GL_TEXTURE_2D, tex, 0)
+    let none_buf: [u32; 1] = [gota.gl.GL_NONE]
+    gl.draw_buffers(none_buf)
+    gl.read_buffer(gota.gl.GL_NONE)
+    gl.depth_mask(true)
+    gl.clear_depthf(1.0f32)
+    gl.clear(gota.gl.GL_DEPTH_BUFFER_BIT)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, 0u32)
+    gl.delete_framebuffer(fbo)
+    tex
+}
+
+priv fn any_spot_shadow_active(r: Renderer3D) -> bool {
+    r.spot_shadow_active[0u64] != 0u8
+        || r.spot_shadow_active[1u64] != 0u8
+        || r.spot_shadow_active[2u64] != 0u8
+        || r.spot_shadow_active[3u64] != 0u8
+}
+
+priv fn effective_spot_shadow_idx(r: Renderer3D, slot: u64) -> f32 {
+    if r.spot_shadow_active[slot] != 0u8 && r.spot_shadow_idx[slot] >= 0 {
+        r.spot_shadow_idx[slot].to_f32()
+    } else {
+        -1.0f32
+    }
+}
+
+priv fn bind_path_a_textures(r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe, gota.gl.GlSys } {
+    let t_alb = if r.terrain_enabled && r.terrain_albedo_array != 0u32 { r.terrain_albedo_array } else { r.terrain_fallback_albedo }
+    let t_nrm = if r.terrain_enabled && r.terrain_normal_array != 0u32 { r.terrain_normal_array } else { r.terrain_fallback_normal }
+    let s_tex = if any_spot_shadow_active(r) && r.spot_atlas_tex != 0u32 { r.spot_atlas_tex } else { r.spot_shadow_fallback_tex }
+    gl.active_texture(gota.gl.GL_TEXTURE10)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, t_alb)
+    gl.active_texture(gota.gl.GL_TEXTURE11)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, t_nrm)
+    gl.active_texture(gota.gl.GL_TEXTURE12)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, s_tex)
+    gl.active_texture(gota.gl.GL_TEXTURE0)
 }
 
 priv fn invert_mat4(m: [f32; 16]) -> [f32; 16] {
@@ -1326,6 +1401,16 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
     let (ssao_fbo_a, ssao_tex_a) = create_color_fbo(gl, sw, sh, false)
     let (ssao_fbo_b, ssao_tex_b) = create_color_fbo(gl, sw, sh, false)
     let fallbacks = create_fallback_textures(gl)
+    let terrain_fallback_albedo = create_terrain_fallback_array(gl, 255u8, 255u8, 255u8, 255u8)
+    let terrain_fallback_normal = create_terrain_fallback_array(gl, 128u8, 128u8, 255u8, 255u8)
+    let spot_shadow_fallback_tex = create_spot_shadow_fallback_tex(gl)
+    gl.active_texture(gota.gl.GL_TEXTURE10)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, terrain_fallback_albedo)
+    gl.active_texture(gota.gl.GL_TEXTURE11)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, terrain_fallback_normal)
+    gl.active_texture(gota.gl.GL_TEXTURE12)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, spot_shadow_fallback_tex)
+    gl.active_texture(gota.gl.GL_TEXTURE0)
 
     let assets: Vec<Option<GlbAssetGpu>> = Vec.with_capacity(MAX_ASSETS)
     let asset_lods: Vec<Vec<AssetLodGpu>> = Vec.with_capacity(MAX_ASSETS)
@@ -1511,6 +1596,9 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         terrain_normal_array: 0u32
         terrain_bake_fbo: 0u32
         terrain_bake_size: 0u32
+        terrain_fallback_albedo
+        terrain_fallback_normal
+        spot_shadow_fallback_tex
         spot_count: 0
         spot_pos_range: [0.0f32; 32]
         spot_dir_inner: [0.0f32; 32]
@@ -1584,6 +1672,8 @@ priv fn destroy_path_a_resources(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.
         r.decal_inst_vbo = 0u32
         r.decal_inst_cap_floats = 0u64
     }
+    r.has_prev_world_cam = false
+    r.prev_world_cam_vp = gota.gltf.identity_mat4()
 }
 
 pub fn Renderer3D.resize(mut r: Renderer3D, gl: gota.gl.Gl, width: u32, height: u32) needs { std.Unsafe, gota.gl.GlSys } {
@@ -1592,6 +1682,8 @@ pub fn Renderer3D.resize(mut r: Renderer3D, gl: gota.gl.Gl, width: u32, height: 
     if w == r.width && h == r.height { return }
     destroy_msaa_targets(mut r, gl)
     destroy_path_a_resources(mut r, gl)
+    r.has_prev_world_cam = false
+    r.prev_world_cam_vp = gota.gltf.identity_mat4()
     gl.delete_framebuffer(r.scene_fbo)
     gl.delete_texture(r.scene_color_tex)
     gl.delete_texture(r.scene_depth_tex)
@@ -2159,14 +2251,15 @@ priv fn sync_lit_uniforms(r: Renderer3D, gl: gota.gl.Gl, p: LitProgLocs) needs {
     if p.u_spot_shadow_idx >= 0 {
         gl.uniform4f(
             p.u_spot_shadow_idx,
-            r.spot_shadow_idx[0u64].to_f32(),
-            r.spot_shadow_idx[1u64].to_f32(),
-            r.spot_shadow_idx[2u64].to_f32(),
-            r.spot_shadow_idx[3u64].to_f32(),
+            effective_spot_shadow_idx(r, 0u64),
+            effective_spot_shadow_idx(r, 1u64),
+            effective_spot_shadow_idx(r, 2u64),
+            effective_spot_shadow_idx(r, 3u64),
         )
     }
     if p.u_spot_shadow_bias >= 0 { gl.uniform4fv(p.u_spot_shadow_bias, 1, r.spot_shadow_bias) }
     if p.u_spot_shadow_vp >= 0 { gl.uniform_matrix4fv(p.u_spot_shadow_vp, 4, false, r.spot_shadow_vp) }
+    bind_path_a_textures(r, gl)
 }
 
 priv fn sync_world_material_uniforms(r: Renderer3D, gl: gota.gl.Gl, p: LitProgLocs) needs { std.Unsafe, gota.gl.GlSys } {
@@ -2816,8 +2909,8 @@ priv fn ensure_ssr_target(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
     r.scene_hdr_b_tex = tex
 }
 
-priv fn ensure_spot_atlas(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe, gota.gl.GlSys } {
-    if r.spot_atlas_fbo != 0u32 { return }
+priv fn ensure_spot_atlas(mut r: Renderer3D, gl: gota.gl.Gl) -> bool needs { std.Unsafe, gota.gl.GlSys } {
+    if r.spot_atlas_fbo != 0u32 && r.spot_atlas_tex != 0u32 { return true }
     let fbo = gl.create_framebuffer()
     let tex = gl.create_texture()
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
@@ -2831,12 +2924,22 @@ priv fn ensure_spot_atlas(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
     let none_buf: [u32; 1] = [gota.gl.GL_NONE]
     gl.draw_buffers(none_buf)
     gl.read_buffer(gota.gl.GL_NONE)
+    let ok = gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) == gota.gl.GL_FRAMEBUFFER_COMPLETE
     gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, 0u32)
+    if !ok {
+        gl.delete_framebuffer(fbo)
+        gl.delete_texture(tex)
+        gl.active_texture(gota.gl.GL_TEXTURE12)
+        gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.spot_shadow_fallback_tex)
+        gl.active_texture(gota.gl.GL_TEXTURE0)
+        return false
+    }
     gl.active_texture(gota.gl.GL_TEXTURE12)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
     gl.active_texture(gota.gl.GL_TEXTURE0)
     r.spot_atlas_fbo = fbo
     r.spot_atlas_tex = tex
+    true
 }
 
 priv fn ensure_decal_resources(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe, gota.gl.GlSys } {
@@ -2974,7 +3077,30 @@ priv fn ensure_terrain_bake(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsaf
         r.terrain_bake_fbo = fbo
         r.terrain_bake_size = size
     }
+    let prev_depth = gl.get_integer(gota.gl.GL_DEPTH_TEST) != 0
+    let prev_depth_mask = gl.get_integer(gota.gl.GL_DEPTH_WRITEMASK) != 0
+    let prev_blend = gl.get_integer(gota.gl.GL_BLEND) != 0
+    let prev_cull = gl.get_integer(gota.gl.GL_CULL_FACE) != 0
+    let prev_vao = gl.get_integer(gota.gl.GL_VERTEX_ARRAY_BINDING).to_u32()
+    let prev_active_tex = gl.get_integer(gota.gl.GL_ACTIVE_TEXTURE).to_u32()
     gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, r.terrain_bake_fbo)
+    gl.framebuffer_texture_layer(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, r.terrain_albedo_array, 0, 0)
+    if gl.check_framebuffer_status(gota.gl.GL_FRAMEBUFFER) != gota.gl.GL_FRAMEBUFFER_COMPLETE {
+        gl.delete_texture(r.terrain_albedo_array)
+        gl.delete_texture(r.terrain_normal_array)
+        gl.delete_framebuffer(r.terrain_bake_fbo)
+        r.terrain_albedo_array = 0u32
+        r.terrain_normal_array = 0u32
+        r.terrain_bake_fbo = 0u32
+        r.terrain_bake_size = 0u32
+        r.terrain_baked = false
+        bind_path_a_textures(r, gl)
+        gl.bind_vertex_array(prev_vao)
+        gl.active_texture(prev_active_tex)
+        gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, if r.using_scene_fbo { scene_target_fbo(r) } else { r.target_fbo })
+        gl.viewport(0, 0, r.width.to_i32(), r.height.to_i32())
+        return
+    }
     gl.viewport(0, 0, size.to_i32(), size.to_i32())
     gl.disable(gota.gl.GL_DEPTH_TEST)
     gl.depth_mask(false)
@@ -3016,14 +3142,14 @@ priv fn ensure_terrain_bake(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsaf
     gl.active_texture(gota.gl.GL_TEXTURE11)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, r.terrain_normal_array)
     gl.generate_mipmap(gota.gl.GL_TEXTURE_2D_ARRAY)
-    gl.active_texture(gota.gl.GL_TEXTURE0)
-    gl.bind_vertex_array(0u32)
-    if r.using_scene_fbo {
-        gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, scene_target_fbo(r))
-        gl.viewport(0, 0, r.width.to_i32(), r.height.to_i32())
-    } else {
-        gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, 0u32)
-    }
+    gl.active_texture(prev_active_tex)
+    gl.bind_vertex_array(prev_vao)
+    if prev_depth { gl.enable(gota.gl.GL_DEPTH_TEST) } else { gl.disable(gota.gl.GL_DEPTH_TEST) }
+    gl.depth_mask(prev_depth_mask)
+    if prev_blend { gl.enable(gota.gl.GL_BLEND) } else { gl.disable(gota.gl.GL_BLEND) }
+    if prev_cull { gl.enable(gota.gl.GL_CULL_FACE) } else { gl.disable(gota.gl.GL_CULL_FACE) }
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, if r.using_scene_fbo { scene_target_fbo(r) } else { r.target_fbo })
+    gl.viewport(0, 0, r.width.to_i32(), r.height.to_i32())
     r.terrain_baked = true
     r.terrain_baked_albedo = r.terrain_albedo_packed
     r.terrain_baked_normal = r.terrain_normal_packed
@@ -3096,7 +3222,7 @@ priv fn run_volumetric_cones(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsa
     gl.active_texture(gota.gl.GL_TEXTURE0)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.scene_depth_tex)
     gl.active_texture(gota.gl.GL_TEXTURE12)
-    gl.bind_texture(gota.gl.GL_TEXTURE_2D, if r.spot_atlas_tex != 0u32 { r.spot_atlas_tex } else { 0u32 })
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, if any_spot_shadow_active(r) && r.spot_atlas_tex != 0u32 { r.spot_atlas_tex } else { r.spot_shadow_fallback_tex })
     gl.active_texture(gota.gl.GL_TEXTURE0)
     if r.volumetric_cone.u_depth_tex >= 0 { gl.uniform1i(r.volumetric_cone.u_depth_tex, 0) }
     if r.volumetric_cone.u_spot_shadow_atlas >= 0 { gl.uniform1i(r.volumetric_cone.u_spot_shadow_atlas, 12) }
@@ -3109,10 +3235,10 @@ priv fn run_volumetric_cones(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsa
     gl.uniform4fv(r.volumetric_cone.u_spot_vol_params, r.spot_count, r.spot_vol_params)
     gl.uniform4f(
         r.volumetric_cone.u_spot_shadow_idx,
-        r.spot_shadow_idx[0u64].to_f32(),
-        r.spot_shadow_idx[1u64].to_f32(),
-        r.spot_shadow_idx[2u64].to_f32(),
-        r.spot_shadow_idx[3u64].to_f32(),
+        effective_spot_shadow_idx(r, 0u64),
+        effective_spot_shadow_idx(r, 1u64),
+        effective_spot_shadow_idx(r, 2u64),
+        effective_spot_shadow_idx(r, 3u64),
     )
     gl.uniform4fv(r.volumetric_cone.u_spot_shadow_bias, 1, r.spot_shadow_bias)
     gl.uniform_matrix4fv(r.volumetric_cone.u_spot_shadow_vp, 4, false, r.spot_shadow_vp)
@@ -3169,6 +3295,13 @@ priv fn run_decals(mut r: Renderer3D, gl: gota.gl.Gl, data: [f32], off: u64, cou
     if r.in_shadow_pass || count == 0u64 || !r.using_scene_fbo { return }
     let needed = count * DECAL_INSTANCE_STRIDE_F32
     if off + needed > n_data { return }
+    let prev_depth = gl.get_integer(gota.gl.GL_DEPTH_TEST) != 0
+    let prev_depth_mask = gl.get_integer(gota.gl.GL_DEPTH_WRITEMASK) != 0
+    let prev_blend = gl.get_integer(gota.gl.GL_BLEND) != 0
+    let prev_cull = gl.get_integer(gota.gl.GL_CULL_FACE) != 0
+    let prev_cull_mode = gl.get_integer(gota.gl.GL_CULL_FACE_MODE).to_u32()
+    let prev_vao = gl.get_integer(gota.gl.GL_VERTEX_ARRAY_BINDING).to_u32()
+    let prev_active_tex = gl.get_integer(gota.gl.GL_ACTIVE_TEXTURE).to_u32()
     resolve_msaa_scene(mut r, gl)
     ensure_scene_color_only_fbo(mut r, gl)
     ensure_decal_resources(mut r, gl)
@@ -3190,13 +3323,26 @@ priv fn run_decals(mut r: Renderer3D, gl: gota.gl.Gl, data: [f32], off: u64, cou
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.scene_depth_tex)
     gl.active_texture(gota.gl.GL_TEXTURE4)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.shadow_tex)
+    gl.active_texture(gota.gl.GL_TEXTURE8)
+    let decal_far_tex = if r.shadow_cascade[2u64] > 0.5f32 && r.shadow_far_tex != 0u32 {
+        r.shadow_far_tex
+    } else {
+        r.shadow_far_dummy_tex
+    }
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, decal_far_tex)
+    gl.active_texture(gota.gl.GL_TEXTURE0)
     if r.decal.u_depth_tex >= 0 { gl.uniform1i(r.decal.u_depth_tex, 0) }
     if r.decal.u_decal_tex >= 0 { gl.uniform1i(r.decal.u_decal_tex, 1) }
     if r.decal.u_shadow_map >= 0 { gl.uniform1i(r.decal.u_shadow_map, 4) }
-    gl.uniform_matrix4fv(r.decal.u_world_view_proj, 1, false, r.cam_vp)
-    gl.uniform_matrix4fv(r.decal.u_world_inv_view_proj, 1, false, r.cam_inv_vp)
+    if r.decal.u_shadow_map_far >= 0 { gl.uniform1i(r.decal.u_shadow_map_far, 8) }
+    let decal_vp = if r.has_world_cam { r.world_cam_vp } else { r.cam_vp }
+    let decal_inv_vp = if r.has_world_cam { r.world_cam_inv_vp } else { r.cam_inv_vp }
+    gl.uniform_matrix4fv(r.decal.u_world_view_proj, 1, false, decal_vp)
+    gl.uniform_matrix4fv(r.decal.u_world_inv_view_proj, 1, false, decal_inv_vp)
     gl.uniform_matrix4fv(r.decal.u_light_view_proj, 1, false, r.light_vp)
+    if r.decal.u_far_light_view_proj >= 0 { gl.uniform_matrix4fv(r.decal.u_far_light_view_proj, 1, false, r.far_light_vp) }
     gl.uniform4fv(r.decal.u_shadow_params, 1, r.shadow_params)
+    if r.decal.u_shadow_cascade >= 0 { gl.uniform4fv(r.decal.u_shadow_cascade, 1, r.shadow_cascade) }
     gl.uniform4fv(r.decal.u_key_dir_amb, 1, r.cam_key_dir_amb)
     gl.uniform3fv(r.decal.u_key_color, 1, r.env_key_color)
     gl.uniform3fv(r.decal.u_sky_amb, 1, r.env_sky_amb)
@@ -3278,12 +3424,17 @@ priv fn run_decals(mut r: Renderer3D, gl: gota.gl.Gl, data: [f32], off: u64, cou
         run_start = run_end
     }
 
+    gl.active_texture(gota.gl.GL_TEXTURE1)
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, 0u32)
+    gl.active_texture(prev_active_tex)
     gl.color_mask(gota.gl.ColorMask { r: true, g: true, b: true, a: true })
     gl.blend_equation(gota.gl.GL_FUNC_ADD)
-    gl.disable(gota.gl.GL_BLEND)
-    gl.cull_face(gota.gl.GL_BACK)
-    gl.depth_mask(true)
-    gl.bind_vertex_array(0u32)
+    if prev_blend { gl.enable(gota.gl.GL_BLEND) } else { gl.disable(gota.gl.GL_BLEND) }
+    gl.cull_face(if prev_cull_mode != 0u32 { prev_cull_mode } else { gota.gl.GL_BACK })
+    if prev_cull { gl.enable(gota.gl.GL_CULL_FACE) } else { gl.disable(gota.gl.GL_CULL_FACE) }
+    if prev_depth { gl.enable(gota.gl.GL_DEPTH_TEST) } else { gl.disable(gota.gl.GL_DEPTH_TEST) }
+    gl.depth_mask(prev_depth_mask)
+    gl.bind_vertex_array(prev_vao)
     gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, scene_target_fbo(r))
     gl.viewport(0, 0, r.width.to_i32(), r.height.to_i32())
 }
@@ -3385,9 +3536,8 @@ priv fn run_post_3d(mut r: Renderer3D, gl: gota.gl.Gl, threshold: f32, bloom_str
     if r.post_3d.u_sun_screen_pos >= 0 { gl.uniform4fv(r.post_3d.u_sun_screen_pos, 1, r.sun_screen_pos) }
     if r.post_3d.u_custom_params >= 0 { gl.uniform4fv(r.post_3d.u_custom_params, 4, r.custom_params) }
     let mb_reset = r.motion_blur[3u64] > 0.5f32
-    let mb_prev_valid = r.has_prev_world_cam || mb_reset
     let mb_prev_vp = if mb_reset || !r.has_prev_world_cam { r.world_cam_vp } else { r.prev_world_cam_vp }
-    let mb_w = if r.has_world_cam && mb_prev_valid { 1.0f32 } else { 0.0f32 }
+    let mb_w = if r.has_world_cam && r.has_prev_world_cam && !mb_reset { 1.0f32 } else { 0.0f32 }
     if r.post_3d.u_world_inv_view_proj >= 0 { gl.uniform_matrix4fv(r.post_3d.u_world_inv_view_proj, 1, false, r.world_cam_inv_vp) }
     if r.post_3d.u_prev_view_proj >= 0 { gl.uniform_matrix4fv(r.post_3d.u_prev_view_proj, 1, false, mb_prev_vp) }
     if r.post_3d.u_motion_blur_params >= 0 {
@@ -3406,6 +3556,129 @@ priv fn run_post_3d(mut r: Renderer3D, gl: gota.gl.Gl, threshold: f32, bloom_str
     gl.active_texture(gota.gl.GL_TEXTURE1)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, 0u32)
     gl.active_texture(gota.gl.GL_TEXTURE0)
+}
+
+priv fn decode_lighting_quality(mut r: Renderer3D, data: [f32], n_data: u64, off: u64) {
+    if off + 4u64 > n_data { return }
+    r.lighting_quality = [
+        std.f32.min(2.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.0f32))),
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 1u64], 0.35f32))),
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 2u64], 0.0f32))),
+        std.f32.min(4.0f32, std.f32.max(0.0f32, finite_or(data[off + 3u64], 1.0f32))),
+    ]
+}
+
+priv fn decode_terrain_splat(mut r: Renderer3D, data: [f32], n_data: u64, albedo_packed: u32, normal_packed: u32, off: u64) {
+    if off + 16u64 > n_data { return }
+    r.terrain_enabled = true
+    r.terrain_albedo_packed = albedo_packed
+    r.terrain_normal_packed = normal_packed
+    for i in 0u64..4u64 {
+        let sc = std.f32.min(256.0f32, std.f32.max(0.001f32, finite_or(data[off + i], 4.0f32)))
+        r.terrain_uv_inv_scales[i] = 1.0f32 / sc
+        r.terrain_roughness[i] = std.f32.min(1.0f32, std.f32.max(0.08f32, finite_or(data[off + 4u64 + i], 0.85f32)))
+        r.terrain_normal_scales[i] = std.f32.min(4.0f32, std.f32.max(0.0f32, finite_or(data[off + 8u64 + i], 1.0f32)))
+    }
+    let ny_start = std.f32.min(1.0f32, std.f32.max(0.01f32, finite_or(data[off + 12u64], 0.78f32)))
+    let ny_full_raw = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 13u64], 0.55f32)))
+    let ny_full = std.f32.min(ny_full_raw, ny_start - 0.01f32)
+    let sharp = std.f32.min(16.0f32, std.f32.max(1.0f32, finite_or(data[off + 14u64], 4.0f32)))
+    let hc = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 15u64], 0.0f32)))
+    r.terrain_height_contrast = hc
+    r.terrain_tri_params = [ny_start, ny_full, sharp, 1.0f32 + hc]
+}
+
+priv fn decode_spot_lights(mut r: Renderer3D, data: [f32], n_data: u64, count: u64, off: u64) {
+    let cnt = std.num.min(MAX_SPOT_LIGHTS_3D, count)
+    if off + cnt * 16u64 > n_data { return }
+    r.spot_count = cnt.to_i32()
+    r.spot_shadow_idx = [-1, -1, -1, -1]
+    let tile: u64 = 0u64
+    for i in 0u64..cnt {
+        let s = off + i * 16u64
+        let d = i * 4u64
+        let px = finite_or(data[s], 0.0f32)
+        let py = finite_or(data[s + 1u64], 0.0f32)
+        let pz = finite_or(data[s + 2u64], 0.0f32)
+        let range = std.f32.min(1.0e5f32, std.f32.max(0.01f32, finite_or(data[s + 3u64], 12.0f32)))
+        let dx = finite_or(data[s + 4u64], 0.0f32)
+        let dy = finite_or(data[s + 5u64], -1.0f32)
+        let dz = finite_or(data[s + 6u64], 0.0f32)
+        let dl = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+        if dl > 0.000001f32 {
+            dx = dx / dl
+            dy = dy / dl
+            dz = dz / dl
+        } else {
+            dx = 0.0f32
+            dy = -1.0f32
+            dz = 0.0f32
+        }
+        let intensity = std.f32.min(1.0e5f32, std.f32.max(0.0f32, finite_or(data[s + 7u64], 0.0f32)))
+        let cr = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[s + 8u64], 1.0f32)))
+        let cg = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[s + 9u64], 1.0f32)))
+        let cb = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[s + 10u64], 1.0f32)))
+        let outer = std.f32.min(0.995f32, std.f32.max(0.05f32, finite_or(data[s + 12u64], 0.766f32)))
+        let inner = std.f32.min(0.9999f32, std.f32.max(outer, finite_or(data[s + 11u64], 0.9063f32)))
+        let vd = std.f32.min(4.0f32, std.f32.max(0.0f32, finite_or(data[s + 13u64], 0.18f32)))
+        let va = std.f32.min(0.85f32, std.f32.max(-0.85f32, finite_or(data[s + 14u64], 0.65f32)))
+        let fl = finite_or(data[s + 15u64], 0.0f32).to_i32() & 3
+        r.spot_pos_range[d] = px
+        r.spot_pos_range[d + 1u64] = py
+        r.spot_pos_range[d + 2u64] = pz
+        r.spot_pos_range[d + 3u64] = range
+        r.spot_dir_inner[d] = dx
+        r.spot_dir_inner[d + 1u64] = dy
+        r.spot_dir_inner[d + 2u64] = dz
+        r.spot_dir_inner[d + 3u64] = inner
+        r.spot_col_outer[d] = cr * intensity
+        r.spot_col_outer[d + 1u64] = cg * intensity
+        r.spot_col_outer[d + 2u64] = cb * intensity
+        r.spot_col_outer[d + 3u64] = outer
+        r.spot_vol_params[d] = vd
+        r.spot_vol_params[d + 1u64] = va
+        r.spot_vol_params[d + 2u64] = fl.to_f32()
+        r.spot_vol_params[d + 3u64] = 0.0f32
+        if (fl & gota.render.SPOT_CAST_SHADOW.to_i32()) != 0 && tile < 4u64 {
+            r.spot_shadow_idx[tile] = i.to_i32()
+            tile += 1u64
+        }
+    }
+}
+
+priv fn decode_contact_shadows(mut r: Renderer3D, data: [f32], n_data: u64, off: u64) {
+    if off + 4u64 > n_data { return }
+    r.contact_params = [
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.65f32))),
+        std.f32.min(4.0f32, std.f32.max(0.01f32, finite_or(data[off + 1u64], 0.32f32))),
+        std.f32.min(2.0f32, std.f32.max(0.001f32, finite_or(data[off + 2u64], 0.08f32))),
+        std.f32.min(1000.0f32, std.f32.max(1.0f32, finite_or(data[off + 3u64], 45.0f32))),
+    ]
+}
+
+priv fn decode_ssr(mut r: Renderer3D, data: [f32], n_data: u64, off: u64) {
+    if off + 8u64 > n_data { return }
+    r.ssr_params = [
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.85f32))),
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 1u64], 0.45f32))),
+        std.f32.min(1000.0f32, std.f32.max(0.1f32, finite_or(data[off + 2u64], 35.0f32))),
+        std.f32.min(4.0f32, std.f32.max(0.01f32, finite_or(data[off + 3u64], 0.25f32))),
+        std.f32.min(0.5f32, std.f32.max(0.02f32, finite_or(data[off + 4u64], 0.12f32))),
+        std.f32.min(48.0f32, std.f32.max(8.0f32, finite_or(data[off + 5u64], 24.0f32))),
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 6u64], 0.0f32))),
+        0.0f32,
+    ]
+    r.ssr_active = r.ssr_params[0u64] > 0.001f32
+}
+
+priv fn decode_motion_blur(mut r: Renderer3D, data: [f32], n_data: u64, off: u64) {
+    if off + 4u64 > n_data { return }
+    r.motion_blur = [
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.65f32))),
+        std.f32.min(128.0f32, std.f32.max(1.0f32, finite_or(data[off + 1u64], 20.0f32))),
+        std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 2u64], 0.15f32))),
+        if finite_or(data[off + 3u64], 0.0f32) > 0.5f32 { 1.0f32 } else { 0.0f32 },
+    ]
 }
 
 priv fn execute_3d_graphics(
@@ -3485,10 +3758,12 @@ priv fn execute_3d_graphics(
     r.sky_sun_dir = [0.0f32; 3]
     r.sky_sun_lin = [0.0f32; 3]
     update_cam_derived(mut r)
+    bind_path_a_textures(r, gl)
 
     let id4 = gota.gltf.identity_mat4()
     let n_cmd = std.num.min(cmd_len, cmd.len)
     let n_data = std.num.min(data_len, data.len)
+    let found_cam_pos = false
     let scan_ip: u64 = 0u64
     while scan_ip + 2u64 <= n_cmd {
         let s_op = cmd[scan_ip]
@@ -3496,15 +3771,30 @@ priv fn execute_3d_graphics(
         let s_base = scan_ip + 2u64
         scan_ip = s_base + s_args
         if scan_ip > n_cmd { break }
-        if s_op == gota.render.CMD_CAMERA && s_args >= 1u64 {
+        if s_op == gota.render.CMD_CAMERA && s_args >= 1u64 && !found_cam_pos {
             let s_off = cmd[s_base].to_u64()
             if s_off + 28u64 <= n_data {
                 for k in 0u64..4u64 {
                     r.cam_pos_time[k] = data[s_off + 16u64 + k]
                 }
-                break
+                found_cam_pos = true
             }
+        } else if s_op == gota.render.CMD_LIGHTING_QUALITY && s_args >= 1u64 {
+            decode_lighting_quality(mut r, data, n_data, cmd[s_base].to_u64())
+        } else if s_op == gota.render.CMD_TERRAIN_SPLAT && s_args >= 3u64 {
+            decode_terrain_splat(mut r, data, n_data, cmd[s_base], cmd[s_base + 1u64], cmd[s_base + 2u64].to_u64())
+        } else if s_op == gota.render.CMD_SPOT_LIGHTS && s_args >= 2u64 {
+            decode_spot_lights(mut r, data, n_data, cmd[s_base].to_u64(), cmd[s_base + 1u64].to_u64())
+        } else if s_op == gota.render.CMD_CONTACT_SHADOWS && s_args >= 1u64 {
+            decode_contact_shadows(mut r, data, n_data, cmd[s_base].to_u64())
+        } else if s_op == gota.render.CMD_SSR && s_args >= 1u64 {
+            decode_ssr(mut r, data, n_data, cmd[s_base].to_u64())
+        } else if s_op == gota.render.CMD_MOTION_BLUR && s_args >= 1u64 {
+            decode_motion_blur(mut r, data, n_data, cmd[s_base].to_u64())
         }
+    }
+    if r.terrain_enabled {
+        ensure_terrain_bake(mut r, gl)
     }
     let ip: u64 = 0u64
 
@@ -3616,19 +3906,7 @@ priv fn execute_3d_graphics(
                     r.shadow_far_dummy_tex
                 }
                 gl.bind_texture(gota.gl.GL_TEXTURE_2D, far_tex)
-                if r.terrain_albedo_array != 0u32 {
-                    gl.active_texture(gota.gl.GL_TEXTURE10)
-                    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, r.terrain_albedo_array)
-                }
-                if r.terrain_normal_array != 0u32 {
-                    gl.active_texture(gota.gl.GL_TEXTURE11)
-                    gl.bind_texture(gota.gl.GL_TEXTURE_2D_ARRAY, r.terrain_normal_array)
-                }
-                if r.spot_atlas_tex != 0u32 {
-                    gl.active_texture(gota.gl.GL_TEXTURE12)
-                    gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.spot_atlas_tex)
-                }
-                gl.active_texture(gota.gl.GL_TEXTURE0)
+                bind_path_a_textures(r, gl)
             } else if (cf & gota.render.CLEAR_DEPTH) != 0u32 && r.using_scene_fbo && r.ssao_params[0u64] > 0.001f32 && !r.ssao_captured_before_clear && r.has_world_cam {
                 run_ssao_pass(mut r, gl)
                 r.ssao_captured_before_clear = true
@@ -3938,95 +4216,18 @@ priv fn execute_3d_graphics(
                 r.world_material = [data[off], data[off + 1u64], data[off + 2u64], data[off + 3u64]]
             }
         } else if op == gota.render.CMD_LIGHTING_QUALITY && arg_count >= 1u64 {
-            let off = cmd[args].to_u64()
-            if off + 4u64 <= n_data {
-                r.lighting_quality = [
-                    std.f32.min(2.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.0f32))),
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 1u64], 0.35f32))),
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 2u64], 0.0f32))),
-                    std.f32.min(4.0f32, std.f32.max(0.0f32, finite_or(data[off + 3u64], 1.0f32))),
-                ]
-            }
+            decode_lighting_quality(mut r, data, n_data, cmd[args].to_u64())
         } else if op == gota.render.CMD_TERRAIN_SPLAT && arg_count >= 3u64 {
-            let albedo_packed = cmd[args]
-            let normal_packed = cmd[args + 1u64]
-            let off = cmd[args + 2u64].to_u64()
-            if off + 16u64 <= n_data {
-                r.terrain_enabled = true
-                r.terrain_albedo_packed = albedo_packed
-                r.terrain_normal_packed = normal_packed
-                for i in 0u64..4u64 {
-                    let sc = std.f32.min(256.0f32, std.f32.max(0.001f32, finite_or(data[off + i], 4.0f32)))
-                    r.terrain_uv_inv_scales[i] = 1.0f32 / sc
-                    r.terrain_roughness[i] = std.f32.min(1.0f32, std.f32.max(0.08f32, finite_or(data[off + 4u64 + i], 0.85f32)))
-                    r.terrain_normal_scales[i] = std.f32.min(4.0f32, std.f32.max(0.0f32, finite_or(data[off + 8u64 + i], 1.0f32)))
-                }
-                let ny_start = std.f32.min(1.0f32, std.f32.max(0.01f32, finite_or(data[off + 12u64], 0.78f32)))
-                let ny_full_raw = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 13u64], 0.55f32)))
-                let ny_full = std.f32.min(ny_full_raw, ny_start - 0.01f32)
-                let sharp = std.f32.min(16.0f32, std.f32.max(1.0f32, finite_or(data[off + 14u64], 4.0f32)))
-                let hc = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 15u64], 0.0f32)))
-                r.terrain_height_contrast = hc
-                r.terrain_tri_params = [ny_start, ny_full, sharp, 1.0f32 + hc]
+            decode_terrain_splat(mut r, data, n_data, cmd[args], cmd[args + 1u64], cmd[args + 2u64].to_u64())
+            if r.terrain_enabled {
                 ensure_terrain_bake(mut r, gl)
             }
         } else if op == gota.render.CMD_SPOT_LIGHTS && arg_count >= 2u64 {
-            let cnt = std.num.min(MAX_SPOT_LIGHTS_3D, cmd[args].to_u64())
-            let off = cmd[args + 1u64].to_u64()
-            if off + cnt * 16u64 <= n_data {
-                r.spot_count = cnt.to_i32()
-                for i in 0u64..cnt {
-                    let s = off + i * 16u64
-                    let d = i * 4u64
-                    let px = finite_or(data[s], 0.0f32)
-                    let py = finite_or(data[s + 1u64], 0.0f32)
-                    let pz = finite_or(data[s + 2u64], 0.0f32)
-                    let range = std.f32.min(1.0e5f32, std.f32.max(0.01f32, finite_or(data[s + 3u64], 12.0f32)))
-                    let dx = finite_or(data[s + 4u64], 0.0f32)
-                    let dy = finite_or(data[s + 5u64], -1.0f32)
-                    let dz = finite_or(data[s + 6u64], 0.0f32)
-                    let dl = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
-                    if dl > 0.000001f32 {
-                        dx = dx / dl
-                        dy = dy / dl
-                        dz = dz / dl
-                    } else {
-                        dx = 0.0f32
-                        dy = -1.0f32
-                        dz = 0.0f32
-                    }
-                    let intensity = std.f32.min(1.0e5f32, std.f32.max(0.0f32, finite_or(data[s + 7u64], 0.0f32)))
-                    let cr = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[s + 8u64], 1.0f32)))
-                    let cg = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[s + 9u64], 1.0f32)))
-                    let cb = std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[s + 10u64], 1.0f32)))
-                    let outer = std.f32.min(0.995f32, std.f32.max(0.05f32, finite_or(data[s + 12u64], 0.766f32)))
-                    let inner = std.f32.min(0.9999f32, std.f32.max(outer, finite_or(data[s + 11u64], 0.9063f32)))
-                    let vd = std.f32.min(4.0f32, std.f32.max(0.0f32, finite_or(data[s + 13u64], 0.18f32)))
-                    let va = std.f32.min(0.85f32, std.f32.max(-0.85f32, finite_or(data[s + 14u64], 0.65f32)))
-                    let fl = finite_or(data[s + 15u64], 0.0f32).to_i32() & 3
-                    r.spot_pos_range[d] = px
-                    r.spot_pos_range[d + 1u64] = py
-                    r.spot_pos_range[d + 2u64] = pz
-                    r.spot_pos_range[d + 3u64] = range
-                    r.spot_dir_inner[d] = dx
-                    r.spot_dir_inner[d + 1u64] = dy
-                    r.spot_dir_inner[d + 2u64] = dz
-                    r.spot_dir_inner[d + 3u64] = inner
-                    r.spot_col_outer[d] = cr * intensity
-                    r.spot_col_outer[d + 1u64] = cg * intensity
-                    r.spot_col_outer[d + 2u64] = cb * intensity
-                    r.spot_col_outer[d + 3u64] = outer
-                    r.spot_vol_params[d] = vd
-                    r.spot_vol_params[d + 1u64] = va
-                    r.spot_vol_params[d + 2u64] = fl.to_f32()
-                    r.spot_vol_params[d + 3u64] = 0.0f32
-                }
-            }
+            decode_spot_lights(mut r, data, n_data, cmd[args].to_u64(), cmd[args + 1u64].to_u64())
         } else if op == gota.render.CMD_SPOT_SHADOW_PASS && arg_count >= 2u64 {
             let slot = cmd[args]
             let off = cmd[args + 1u64].to_u64()
-            if slot < 4u32 && off + 20u64 <= n_data {
-                ensure_spot_atlas(mut r, gl)
+            if slot < 4u32 && off + 20u64 <= n_data && ensure_spot_atlas(mut r, gl) {
                 let base = slot.to_u64() * 16u64
                 for k in 0u64..16u64 {
                     r.spot_shadow_vp[base + k] = data[off + k]
@@ -4034,7 +4235,6 @@ priv fn execute_3d_graphics(
                 }
                 r.spot_shadow_bias[slot.to_u64()] = std.f32.min(0.1f32, std.f32.max(0.0f32, finite_or(data[off + 16u64], 0.0018f32)))
                 r.spot_shadow_active[slot.to_u64()] = 1u8
-                r.spot_shadow_idx[slot.to_u64()] = slot.to_i32()
                 r.in_shadow_pass = true
                 gl.disable(gota.gl.GL_SCISSOR_TEST)
                 gl.disable(gota.gl.GL_POLYGON_OFFSET_FILL)
@@ -4053,46 +4253,16 @@ priv fn execute_3d_graphics(
                 gl.enable(gota.gl.GL_POLYGON_OFFSET_FILL)
                 gl.polygon_offset(1.8f32, 2.0f32)
                 gl.clear(gota.gl.GL_DEPTH_BUFFER_BIT)
+                gl.active_texture(gota.gl.GL_TEXTURE12)
+                gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.spot_atlas_tex)
+                gl.active_texture(gota.gl.GL_TEXTURE0)
             }
         } else if op == gota.render.CMD_CONTACT_SHADOWS && arg_count >= 1u64 {
-            let off = cmd[args].to_u64()
-            if off + 4u64 <= n_data {
-                r.contact_params = [
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.65f32))),
-                    std.f32.min(4.0f32, std.f32.max(0.01f32, finite_or(data[off + 1u64], 0.32f32))),
-                    std.f32.min(2.0f32, std.f32.max(0.001f32, finite_or(data[off + 2u64], 0.08f32))),
-                    std.f32.min(1000.0f32, std.f32.max(1.0f32, finite_or(data[off + 3u64], 45.0f32))),
-                ]
-            }
+            decode_contact_shadows(mut r, data, n_data, cmd[args].to_u64())
         } else if op == gota.render.CMD_SSR && arg_count >= 1u64 {
-            let off = cmd[args].to_u64()
-            if off + 8u64 <= n_data {
-                r.ssr_params = [
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.85f32))),
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 1u64], 0.45f32))),
-                    std.f32.min(1000.0f32, std.f32.max(0.1f32, finite_or(data[off + 2u64], 35.0f32))),
-                    std.f32.min(4.0f32, std.f32.max(0.01f32, finite_or(data[off + 3u64], 0.25f32))),
-                    std.f32.min(0.5f32, std.f32.max(0.02f32, finite_or(data[off + 4u64], 0.12f32))),
-                    std.f32.min(48.0f32, std.f32.max(8.0f32, finite_or(data[off + 5u64], 24.0f32))),
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 6u64], 0.0f32))),
-                    0.0f32,
-                ]
-                r.ssr_active = r.ssr_params[0u64] > 0.001f32
-            }
+            decode_ssr(mut r, data, n_data, cmd[args].to_u64())
         } else if op == gota.render.CMD_MOTION_BLUR && arg_count >= 1u64 {
-            let off = cmd[args].to_u64()
-            if off + 4u64 <= n_data {
-                r.motion_blur = [
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off], 0.65f32))),
-                    std.f32.min(128.0f32, std.f32.max(1.0f32, finite_or(data[off + 1u64], 20.0f32))),
-                    std.f32.min(1.0f32, std.f32.max(0.0f32, finite_or(data[off + 2u64], 0.15f32))),
-                    if finite_or(data[off + 3u64], 0.0f32) > 0.5f32 { 1.0f32 } else { 0.0f32 },
-                ]
-                if r.motion_blur[3u64] > 0.5f32 && r.has_world_cam {
-                    r.prev_world_cam_vp = r.world_cam_vp
-                    r.has_prev_world_cam = true
-                }
-            }
+            decode_motion_blur(mut r, data, n_data, cmd[args].to_u64())
         } else if op == gota.render.CMD_DRAW_DECALS && arg_count >= 2u64 {
             let cnt = std.num.min(MAX_DECALS_3D, cmd[args].to_u64())
             let off = cmd[args + 1u64].to_u64()
@@ -4665,6 +4835,9 @@ pub fn Renderer3D.destroy(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
     gl.delete_framebuffer(r.ssao_fbo_b)
     gl.delete_texture(r.ssao_tex_b)
     destroy_fallback_textures(gl, r.fallbacks)
+    gl.delete_texture(r.terrain_fallback_albedo)
+    gl.delete_texture(r.terrain_fallback_normal)
+    gl.delete_texture(r.spot_shadow_fallback_tex)
     for i in 0u64..MAX_TEXTURES {
         if r.textures[i].gl_tex != 0u32 {
             gl.delete_texture(r.textures[i].gl_tex)

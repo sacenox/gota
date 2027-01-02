@@ -327,6 +327,11 @@ pub fn Gl.get_integer(gl: Gl, pname: u32) -> i32 needs { std.Unsafe, GlSys } {
     GlSys.gl_get_integerv(gl.get_integerv_fp, pname, mut out)
     out
 }
+pub fn Gl.get_program_iv(gl: Gl, prog: u32, pname: u32) -> i32 needs { std.Unsafe, GlSys } {
+    let out: i32 = 0
+    GlSys.gl_get_programiv(gl.get_programiv_fp, prog, pname, mut out)
+    out
+}
 pub fn Gl.get_float(gl: Gl, pname: u32) -> f32 needs { std.Unsafe, GlSys } {
     let out: f32 = 0.0f32
     GlSys.gl_get_floatv(gl.get_floatv_fp, pname, mut out)

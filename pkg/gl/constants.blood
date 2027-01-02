@@ -83,9 +83,13 @@ pub const GL_CW: u32 = 0x0900
 pub const GL_CCW: u32 = 0x0901
 
 pub const GL_CULL_FACE: u32 = 0x0B44
+pub const GL_CULL_FACE_MODE: u32 = 0x0B45
 pub const GL_DEPTH_TEST: u32 = 0x0B71
+pub const GL_DEPTH_WRITEMASK: u32 = 0x0B72
 pub const GL_STENCIL_TEST: u32 = 0x0B90
 pub const GL_BLEND: u32 = 0x0BE2
+pub const GL_ACTIVE_TEXTURE: u32 = 0x84E0
+pub const GL_VERTEX_ARRAY_BINDING: u32 = 0x85B5
 pub const GL_SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809E
 pub const GL_SCISSOR_TEST: u32 = 0x0C11
 pub const GL_POLYGON_OFFSET_FILL: u32 = 0x8037
@@ -191,6 +195,7 @@ pub const GL_VERTEX_SHADER: u32 = 0x8B31
 pub const GL_COMPILE_STATUS: u32 = 0x8B81
 pub const GL_LINK_STATUS: u32 = 0x8B82
 pub const GL_INFO_LOG_LENGTH: u32 = 0x8B84
+pub const GL_ACTIVE_UNIFORMS: u32 = 0x8B86
 
 pub const GL_FRAMEBUFFER: u32 = 0x8D40
 pub const GL_READ_FRAMEBUFFER: u32 = 0x8CA8
