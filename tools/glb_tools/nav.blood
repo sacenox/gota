@@ -12,6 +12,10 @@ pub struct NavBakeConfig {
     pub cell_size: f32
     pub cell_height: f32
     pub scale: f32
+    pub corridor_cost: f32
+    pub terrain_cost: f32
+    pub corridor_prefixes: str
+    pub exclude_prefixes: str
 }
 
 @derive(Copy)
@@ -20,6 +24,18 @@ pub struct NavBakeStats {
     pub vert_count: u64
     pub layer_count: u32
     pub byte_count: u64
+    pub island_count: u32
+}
+
+@derive(Copy)
+pub struct NavTriTag {
+    pub area_id: u8
+    pub cost_weight: f32
+    pub walkable: bool
+}
+
+pub fn nav_tri_tag_default() -> NavTriTag {
+    NavTriTag { area_id: gota.nav.NAV_AREA_DEFAULT, cost_weight: gota.nav.NAV_DEFAULT_COST, walkable: true }
 }
 
 pub fn default_nav_bake_config() -> NavBakeConfig {
@@ -35,6 +51,10 @@ pub fn default_nav_bake_config() -> NavBakeConfig {
         cell_size: 0.35f32
         cell_height: 0.15f32
         scale: 1.0f32
+        corridor_cost: 0.5f32
+        terrain_cost: 1.0f32
+        corridor_prefixes: "trail_,bridge_,path_,walkway_,road_"
+        exclude_prefixes: ""
     }
 }
 
@@ -45,6 +65,8 @@ priv struct SolidSpan {
     pub y_surf: f32
     pub walkable: bool
     pub normal: gota.math.Vec3
+    pub area_id: u8
+    pub cost_weight: f32
     pub next: i32
 }
 
@@ -58,6 +80,8 @@ priv struct OpenSpan {
     pub layer_id: u16
     pub active: bool
     pub nb: [i32; 4]
+    pub area_id: u8
+    pub cost_weight: f32
 }
 
 @derive(Copy)
@@ -73,6 +97,8 @@ priv struct NavRect {
     pub ref_y: f32
     pub ref_z: f32
     pub alive: bool
+    pub area_id: u8
+    pub cost_weight: f32
 }
 
 @derive(Copy)
@@ -135,6 +161,8 @@ priv fn insert_solid_span(
     y_surf: f32,
     walkable: bool,
     normal: gota.math.Vec3,
+    area_id: u8,
+    cost_weight: f32,
     merge_gap: f32,
 ) {
     let cur_ymin = y_min
@@ -142,6 +170,8 @@ priv fn insert_solid_span(
     let cur_ysurf = y_surf
     let cur_walk = walkable
     let cur_norm = normal
+    let cur_area = area_id
+    let cur_cost = cost_weight
 
     let prev: i32 = -1
     let cur = col_head[col_idx]
@@ -163,6 +193,8 @@ priv fn insert_solid_span(
             cur_ysurf = s.y_surf
             cur_walk = s.walkable
             cur_norm = s.normal
+            cur_area = s.area_id
+            cur_cost = s.cost_weight
         } else if cur_ymax > s.y_max + 1.0e-3f32 {
         } else {
             if s.y_max > cur_ymax { cur_ymax = s.y_max }
@@ -170,9 +202,18 @@ priv fn insert_solid_span(
                 cur_walk = true
                 cur_ysurf = s.y_surf
                 cur_norm = s.normal
+                cur_area = s.area_id
+                cur_cost = s.cost_weight
             } else if s.walkable && cur_walk && s.normal.y > cur_norm.y {
                 cur_ysurf = s.y_surf
                 cur_norm = s.normal
+                cur_area = s.area_id
+                cur_cost = s.cost_weight
+            } else if s.walkable && cur_walk && s.cost_weight < cur_cost && gota.math.absf(s.y_surf - cur_ysurf) <= 0.05f32 {
+                cur_ysurf = s.y_surf
+                cur_norm = s.normal
+                cur_area = s.area_id
+                cur_cost = s.cost_weight
             }
         }
         let next_i = s.next
@@ -191,6 +232,8 @@ priv fn insert_solid_span(
         y_surf: cur_ysurf
         walkable: cur_walk
         normal: cur_norm
+        area_id: cur_area
+        cost_weight: cur_cost
         next: cur
     })
     if prev < 0 {
@@ -207,6 +250,8 @@ priv fn opp_dir(d: u64) -> u64 {
 priv fn can_merge_open(a: OpenSpan, b: OpenSpan, cs: f32, ch: f32) -> bool {
     if !a.active || !b.active { return false }
     if a.layer_id != b.layer_id { return false }
+    if a.area_id != b.area_id { return false }
+    if gota.math.absf(a.cost_weight - b.cost_weight) > 1.0e-4f32 { return false }
     if a.normal.dot(b.normal) < 0.995f32 { return false }
     if gota.math.absf(a.normal.y) < 1.0e-4f32 { return false }
     let dx = (b.gx - a.gx).to_f32() * cs
@@ -381,10 +426,161 @@ priv fn weld_corner_vertex(
     idx.to_u32()
 }
 
+priv fn nav_sanitize_cost(v: f32, fallback: f32) -> f32 {
+    if v == v && v > 1.0e-4f32 && v < 1.0e6f32 {
+        v
+    } else {
+        fallback
+    }
+}
+
+priv fn i32_vec_contains(v: [i32], x: i32) -> bool {
+    for i in 0u64..v.len() {
+        if v[i] == x {
+            return true
+        }
+    }
+    false
+}
+
+priv fn restore_eroded_connectivity(mut open_spans: Vec<OpenSpan>) {
+    let open_count = open_spans.len()
+    if open_count == 0u64 { return }
+    let orig_label = Vec.filled<i32>(open_count, -1)
+    let bfsq = Vec.with_capacity<u32>(open_count)
+    let orig_count: i32 = 0i32
+    for i in 0u64..open_count {
+        if orig_label[i] >= 0 { continue }
+        bfsq.clear()
+        orig_label[i] = orig_count
+        bfsq.push(i.to_u32())
+        let qh: u64 = 0u64
+        while qh < bfsq.len() {
+            let cur = bfsq[qh].to_u64()
+            qh += 1u64
+            let s = open_spans[cur]
+            for d in 0u64..4u64 {
+                let nb = s.nb[d]
+                if nb < 0 { continue }
+                let nu = nb.to_u64()
+                if orig_label[nu] < 0 {
+                    orig_label[nu] = orig_count
+                    bfsq.push(nb.to_u32())
+                }
+            }
+        }
+        orig_count += 1i32
+    }
+    let done = false
+    while !done {
+        let act_label = Vec.filled<i32>(open_count, -1)
+        let ac: i32 = 0i32
+        for i in 0u64..open_count {
+            if !open_spans[i].active || act_label[i] >= 0 { continue }
+            bfsq.clear()
+            act_label[i] = ac
+            bfsq.push(i.to_u32())
+            let qh: u64 = 0u64
+            while qh < bfsq.len() {
+                let cur = bfsq[qh].to_u64()
+                qh += 1u64
+                let s = open_spans[cur]
+                for d in 0u64..4u64 {
+                    let nb = s.nb[d]
+                    if nb < 0 { continue }
+                    let nu = nb.to_u64()
+                    if open_spans[nu].active && act_label[nu] < 0 {
+                        act_label[nu] = ac
+                        bfsq.push(nb.to_u32())
+                    }
+                }
+            }
+            ac += 1i32
+        }
+        let orig_active = Vec.filled<i32>(orig_count.to_u64(), -1)
+        let split = for i in 0u64..open_count {
+            if !open_spans[i].active { continue }
+            let oi = orig_label[i].to_u64()
+            let ai = act_label[i]
+            if orig_active[oi] < 0 {
+                orig_active[oi] = ai
+            } else if orig_active[oi] != ai {
+                break true
+            }
+        } else {
+            false
+        }
+        if !split {
+            break
+        }
+        let parent = Vec.filled<i32>(open_count, -1)
+        let src_label = Vec.filled<i32>(open_count, -1)
+        bfsq.clear()
+        for i in 0u64..open_count {
+            if open_spans[i].active {
+                src_label[i] = act_label[i]
+                bfsq.push(i.to_u32())
+            }
+        }
+        let hit_a: i32 = -1
+        let hit_b: i32 = -1
+        let qh: u64 = 0u64
+        while qh < bfsq.len() && hit_a < 0 {
+            let cur = bfsq[qh].to_u64()
+            qh += 1u64
+            let cl = src_label[cur]
+            let s = open_spans[cur]
+            for d in 0u64..4u64 {
+                let nb = s.nb[d]
+                if nb < 0 { continue }
+                let nu = nb.to_u64()
+                if src_label[nu] < 0 {
+                    src_label[nu] = cl
+                    parent[nu] = cur.to_i32()
+                    bfsq.push(nb.to_u32())
+                } else if src_label[nu] != cl {
+                    hit_a = cur.to_i32()
+                    hit_b = nb
+                    break
+                }
+            }
+        }
+        if hit_a < 0 { break }
+        let x = hit_a
+        while x >= 0 {
+            let xu = x.to_u64()
+            open_spans[xu].active = true
+            x = parent[xu]
+        }
+        let y = hit_b
+        while y >= 0 {
+            let yu = y.to_u64()
+            open_spans[yu].active = true
+            y = parent[yu]
+        }
+    }
+}
+
 pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.nav.NavMesh {
+    let tag_cost = nav_sanitize_cost(cfg.terrain_cost, 1.0f32)
+    let tags = Vec.with_capacity<NavTriTag>(tris.len)
+    for _ in 0u64..tris.len {
+        let tag = nav_tri_tag_default()
+        tag.cost_weight = tag_cost
+        tags.push(tag)
+    }
+    bake_nav_from_tagged_tris(tris, tags.view_of(), cfg)
+}
+
+pub fn bake_nav_from_tagged_tris(
+    tris: [gota.physics.Tri],
+    tags: [NavTriTag],
+    cfg: NavBakeConfig,
+) -> gota.nav.NavMesh {
     if tris.len == 0u64 {
         return gota.nav.NavMesh.empty()
     }
+    let terrain_cost = nav_sanitize_cost(cfg.terrain_cost, 1.0f32)
     let cs = if cfg.cell_size > 0.02f32 { cfg.cell_size } else { 0.35f32 }
     let ch = if cfg.cell_height > 0.01f32 { cfg.cell_height } else { 0.15f32 }
     let agent_h = if cfg.height > 0.05f32 { cfg.height } else { 2.0f32 }
@@ -419,8 +615,16 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
 
     let buf_a = [gota.math.ZERO; 8]
     let buf_b = [gota.math.ZERO; 8]
-    for ti in 0u64..tris.len {
+    for ti in 0u64..tris.len() {
         let t = tris[ti]
+        let tag = if ti < tags.len() {
+            tags[ti]
+        } else {
+            let dt = nav_tri_tag_default()
+            dt.cost_weight = terrain_cost
+            dt
+        }
+        if !tag.walkable { continue }
         let t_min_x = gota.math.minf(t.v0.x, gota.math.minf(t.v1.x, t.v2.x))
         let t_max_x = gota.math.maxf(t.v0.x, gota.math.maxf(t.v1.x, t.v2.x))
         let t_min_z = gota.math.minf(t.v0.z, gota.math.minf(t.v1.z, t.v2.z))
@@ -437,6 +641,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
         if gx0 > gx1 || gz0 > gz1 { continue }
 
         let walkable = t.normal.y >= min_ny
+        let tri_area = if walkable { tag.area_id } else { gota.nav.NAV_AREA_DEFAULT }
+        let tri_cost = if walkable { nav_sanitize_cost(tag.cost_weight, terrain_cost) } else { gota.nav.NAV_DEFAULT_COST }
         let is_vertical = gota.math.absf(t.normal.y) < 0.05f32
 
         for gz in gz0..(gz1 + 1) {
@@ -501,6 +707,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
                     sy_surf,
                     walkable,
                     t.normal,
+                    tri_area,
+                    tri_cost,
                     merge_gap,
                 )
             }
@@ -531,6 +739,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
                             layer_id: added.to_u16()
                             active: true
                             nb: [-1i32; 4]
+                            area_id: s.area_id
+                            cost_weight: s.cost_weight
                         })
                         added += 1u32
                     }
@@ -667,11 +877,76 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
                 }
             }
         }
+        let protected = Vec.with_capacity<bool>(open_count)
+        let narrow = Vec.with_capacity<bool>(open_count)
         for i in 0u64..open_count {
-            if dist[i] < erode_thresh {
+            protected.push(false)
+            let s = open_spans[i]
+            let deg: u8 = (if s.nb[0u64] >= 0 { 1u8 } else { 0u8 })
+                + (if s.nb[1u64] >= 0 { 1u8 } else { 0u8 })
+                + (if s.nb[2u64] >= 0 { 1u8 } else { 0u8 })
+                + (if s.nb[3u64] >= 0 { 1u8 } else { 0u8 })
+            narrow.push(deg > 0u8 && deg <= 2u8)
+        }
+        for i in 0u64..open_count {
+            if open_spans[i].area_id == gota.nav.NAV_AREA_BRIDGE {
+                protected[i] = true
+                let s = open_spans[i]
+                for d in 0u64..4u64 {
+                    let nb = s.nb[d]
+                    if nb >= 0 {
+                        protected[nb.to_u64()] = true
+                    }
+                }
+            }
+        }
+        let narrow_seen = Vec.with_capacity<bool>(open_count)
+        for _ in 0u64..open_count {
+            narrow_seen.push(false)
+        }
+        for si in 0u64..open_count {
+            if !narrow[si] || narrow_seen[si] { continue }
+            let comp: Vec<i32> = []
+            let ext: Vec<i32> = []
+            let comp_q: Vec<i32> = []
+            narrow_seen[si] = true
+            comp.push(si.to_i32())
+            comp_q.push(si.to_i32())
+            let cq: u64 = 0u64
+            while cq < comp_q.len() {
+                let cur = comp_q[cq].to_u64()
+                cq += 1u64
+                let s = open_spans[cur]
+                for d in 0u64..4u64 {
+                    let nb = s.nb[d]
+                    if nb < 0 { continue }
+                    let nu = nb.to_u64()
+                    if narrow[nu] {
+                        if !narrow_seen[nu] {
+                            narrow_seen[nu] = true
+                            comp.push(nb)
+                            comp_q.push(nb)
+                        }
+                    } else if !i32_vec_contains(ext.view_of(), nb) {
+                        ext.push(nb)
+                    }
+                }
+            }
+            if ext.len() >= 2u64 {
+                for k in 0u64..comp.len() {
+                    protected[comp[k].to_u64()] = true
+                }
+                for k in 0u64..ext.len() {
+                    protected[ext[k].to_u64()] = true
+                }
+            }
+        }
+        for i in 0u64..open_count {
+            if dist[i] < erode_thresh && !protected[i] {
                 open_spans[i].active = false
             }
         }
+        restore_eroded_connectivity(mut open_spans)
         for i in 0u64..open_count {
             if !open_spans[i].active {
                 open_spans[i].nb = [-1i32; 4]
@@ -760,6 +1035,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
             ref_y: seed.y_surf
             ref_z: min_z + (seed.gz.to_f32() + 0.5f32) * cs
             alive: true
+            area_id: seed.area_id
+            cost_weight: seed.cost_weight
         })
     }
 
@@ -828,6 +1105,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
                     ref_y: r.ref_y
                     ref_z: r.ref_z
                     alive: true
+                    area_id: r.area_id
+                    cost_weight: r.cost_weight
                 })
             } else {
                 let split_z = r.z0 + (r.z1 - r.z0) / 2
@@ -868,6 +1147,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
                     ref_y: r.ref_y
                     ref_z: r.ref_z
                     alive: true
+                    area_id: r.area_id
+                    cost_weight: r.cost_weight
                 })
             }
             changed = true
@@ -916,6 +1197,8 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
         poly.vert_count = vc.to_u8()
         poly.layer_id = r.layer_id
         poly.flags = 1u16
+        poly.area_id = r.area_id
+        poly.cost_weight = r.cost_weight
         for k in 0u64..vc {
             let seg = segs_tmp[k]
             let wx = min_x + seg.gx.to_f32() * cs
@@ -953,8 +1236,315 @@ pub fn bake_nav_from_tris(tris: [gota.physics.Tri], cfg: NavBakeConfig) -> gota.
     gota.nav.NavMesh.build(verts.view_of(), polys.view_of(), grid_cs, cfg.radius, agent_h)
 }
 
-priv fn load_nav_input_tris(cfg: NavBakeConfig, mut ns_out: str) -> Vec<gota.physics.Tri> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
+priv fn name_matches_prefix_csv(name: str, csv: str) -> bool {
+    if name.len() == 0u64 || csv.len() == 0u64 { return false }
+    let lname = std.text.ascii_lower_str(name)
+    let parts = csv.split(",")
+    for i in 0u64..parts.len() {
+        let p = parts[i].trim()
+        if p.len() == 0u64 { continue }
+        let lp = std.text.ascii_lower_str(p)
+        if lname.starts_with(lp) { return true }
+    }
+    false
+}
+
+priv fn nav_classify_names(node_name: str, mesh_name: str, cfg: NavBakeConfig) -> NavTriTag {
+    let terrain_cost = nav_sanitize_cost(cfg.terrain_cost, 1.0f32)
+    let corridor_cost = nav_sanitize_cost(cfg.corridor_cost, terrain_cost)
+    if name_matches_prefix_csv(node_name, cfg.exclude_prefixes) || name_matches_prefix_csv(mesh_name, cfg.exclude_prefixes) {
+        return NavTriTag { area_id: gota.nav.NAV_AREA_DEFAULT, cost_weight: terrain_cost, walkable: false }
+    }
+    let ln = std.text.ascii_lower_str(node_name)
+    let lm = std.text.ascii_lower_str(mesh_name)
+    if name_matches_prefix_csv(node_name, cfg.corridor_prefixes) || name_matches_prefix_csv(mesh_name, cfg.corridor_prefixes) {
+        let area_id = if ln.starts_with("bridge") || lm.starts_with("bridge") {
+            gota.nav.NAV_AREA_BRIDGE
+        } else {
+            gota.nav.NAV_AREA_TRAIL
+        }
+        return NavTriTag { area_id, cost_weight: corridor_cost, walkable: true }
+    }
+    NavTriTag { area_id: gota.nav.NAV_AREA_DEFAULT, cost_weight: terrain_cost, walkable: true }
+}
+
+priv fn nav_apply_tag_override(tag: NavTriTag, override_area: i32, override_cost: f32) -> NavTriTag {
+    let out = tag
+    if override_area >= 0 {
+        out.area_id = override_area.to_u8()
+    }
+    if override_cost > 0.0f32 {
+        out.cost_weight = override_cost
+    }
+    out
+}
+
+priv fn nav_mat4_det3(m: [f32; 16]) -> f32 {
+    let a = m[0u64]
+    let b = m[4u64]
+    let c = m[8u64]
+    let d = m[1u64]
+    let e = m[5u64]
+    let f = m[9u64]
+    let g = m[2u64]
+    let h = m[6u64]
+    let i = m[10u64]
+    a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+}
+
+priv fn push_nav_tagged_tri(
+    pa: [f32; 3],
+    pb: [f32; 3],
+    pc: [f32; 3],
+    flip: bool,
+    surface_id: u32,
+    tag: NavTriTag,
+    mut tris: Vec<gota.physics.Tri>,
+    mut tags: Vec<NavTriTag>,
+) {
+    let p0 = gota.math.vec3(pa[0u64], pa[1u64], pa[2u64])
+    let p1 = gota.math.vec3(pb[0u64], pb[1u64], pb[2u64])
+    let p2 = gota.math.vec3(pc[0u64], pc[1u64], pc[2u64])
+    let v1 = if flip { p2 } else { p1 }
+    let v2 = if flip { p1 } else { p2 }
+    if v1.sub(p0).cross(v2.sub(p0)).len_sq() <= 1.0e-12f32 { return }
+    tris.push(gota.physics.Tri.new(p0, v1, v2, surface_id, -1))
+    tags.push(tag)
+}
+
+priv fn append_nav_mesh_tris(
+    mesh: gota.gltf.Mesh,
+    node_name: str,
+    world: [f32; 16],
+    surface_id: u32,
+    cfg: NavBakeConfig,
+    override_area: i32,
+    override_cost: f32,
+    mut tris: Vec<gota.physics.Tri>,
+    mut tags: Vec<NavTriTag>,
+) {
+    let tag = nav_apply_tag_override(nav_classify_names(node_name, mesh.name, cfg), override_area, override_cost)
+    let flip = nav_mat4_det3(world) < 0.0f32
+    for pi in 0u64..mesh.primitives.len() {
+        let prim = mesh.primitives[pi]
+        if prim.mode != gota.gltf.MODE_TRIANGLES { continue }
+        let pos = prim.positions
+        let vcount = pos.len() / 3u64
+        if vcount < 3u64 { continue }
+        if prim.indices.len() > 0u64 {
+            let idx = prim.indices
+            let i: u64 = 0u64
+            while i + 2u64 < idx.len() {
+                let i0 = idx[i].to_u64()
+                let i1 = idx[i + 1u64].to_u64()
+                let i2 = idx[i + 2u64].to_u64()
+                i += 3u64
+                if i0 >= vcount || i1 >= vcount || i2 >= vcount { continue }
+                let p0 = gota.gltf.transform_point_mat4(world, [pos[i0 * 3u64], pos[i0 * 3u64 + 1u64], pos[i0 * 3u64 + 2u64]])
+                let p1 = gota.gltf.transform_point_mat4(world, [pos[i1 * 3u64], pos[i1 * 3u64 + 1u64], pos[i1 * 3u64 + 2u64]])
+                let p2 = gota.gltf.transform_point_mat4(world, [pos[i2 * 3u64], pos[i2 * 3u64 + 1u64], pos[i2 * 3u64 + 2u64]])
+                push_nav_tagged_tri(p0, p1, p2, flip, surface_id, tag, mut tris, mut tags)
+            }
+        } else {
+            let i: u64 = 0u64
+            while i + 2u64 < vcount {
+                let p0 = gota.gltf.transform_point_mat4(world, [pos[i * 3u64], pos[i * 3u64 + 1u64], pos[i * 3u64 + 2u64]])
+                let p1 = gota.gltf.transform_point_mat4(world, [pos[(i + 1u64) * 3u64], pos[(i + 1u64) * 3u64 + 1u64], pos[(i + 1u64) * 3u64 + 2u64]])
+                let p2 = gota.gltf.transform_point_mat4(world, [pos[(i + 2u64) * 3u64], pos[(i + 2u64) * 3u64 + 1u64], pos[(i + 2u64) * 3u64 + 2u64]])
+                i += 3u64
+                push_nav_tagged_tri(p0, p1, p2, flip, surface_id, tag, mut tris, mut tags)
+            }
+        }
+    }
+}
+
+priv fn append_nav_glb_tagged(
+    glb_path: str,
+    root_xform: [f32; 16],
+    surface_id: u32,
+    cfg: NavBakeConfig,
+    override_area: i32,
+    override_cost: f32,
+    mut tris: Vec<gota.physics.Tri>,
+    mut tags: Vec<NavTriTag>,
+) -> u32 needs { std.sys.Fs } fails { std.sys.IoError, gota.gltf.GltfError } {
+    let before = tris.len()
+    let bytes = std.sys.Fs.read(glb_path)?
+    let doc = gota.gltf.parse_glb(bytes.view_of())?
+    if doc.nodes.len() == 0u64 {
+        for mi in 0u64..doc.meshes.len() {
+            append_nav_mesh_tris(doc.meshes[mi], "", root_xform, surface_id, cfg, override_area, override_cost, mut tris, mut tags)
+        }
+        return (tris.len() - before).to_u32()
+    }
+    if doc.scene_roots.len() > 0u64 {
+        let stack_idx: Vec<u64> = []
+        let stack_mat: Vec<[f32; 16]> = []
+        for ri in 0u64..doc.scene_roots.len() {
+            let r_idx = doc.scene_roots[ri].to_u64()
+            if r_idx < doc.nodes.len() {
+                stack_idx.push(r_idx)
+                stack_mat.push(root_xform)
+            }
+        }
+        let visited = Vec.filled<bool>(doc.nodes.len(), false)
+        while stack_idx.len() > 0u64 {
+            let top = stack_idx.len() - 1u64
+            let ni = stack_idx[top]
+            let pm = stack_mat[top]
+            stack_idx.truncate(top)
+            stack_mat.truncate(top)
+            if visited[ni] { continue }
+            visited[ni] = true
+            let node = doc.nodes[ni]
+            let wm = gota.gltf.mul_mat4(pm, node.local_matrix)
+            if node.mesh >= 0 {
+                let mi = node.mesh.to_u64()
+                if mi < doc.meshes.len() {
+                    append_nav_mesh_tris(doc.meshes[mi], node.name, wm, surface_id, cfg, override_area, override_cost, mut tris, mut tags)
+                }
+            }
+            for ci in 0u64..node.children.len() {
+                let child = node.children[ci].to_u64()
+                if child < doc.nodes.len() {
+                    stack_idx.push(child)
+                    stack_mat.push(wm)
+                }
+            }
+        }
+    } else {
+        for ni in 0u64..doc.nodes.len() {
+            let node = doc.nodes[ni]
+            if node.mesh >= 0 {
+                let mi = node.mesh.to_u64()
+                if mi < doc.meshes.len() {
+                    let wm = gota.gltf.mul_mat4(root_xform, node.world_matrix)
+                    append_nav_mesh_tris(doc.meshes[mi], node.name, wm, surface_id, cfg, override_area, override_cost, mut tris, mut tags)
+                }
+            }
+        }
+    }
+    (tris.len() - before).to_u32()
+}
+
+priv struct NavSceneInstance {
+    pub glb_path: str
+    pub pos: [f32; 3]
+    pub rot_y: f32
+    pub scale: [f32; 3]
+    pub surface: u32
+    pub area_id: i32
+    pub cost_weight: f32
+    pub walkable: bool
+}
+
+priv fn validate_nav_instance_keys(item: std.json.Cursor) fails { std.json.Bad, ToolError } {
+    let cur = item
+    while cur.next_field()? is .Some(f) {
+        if f.key_eq("glb") || f.key_eq("path")
+            || f.key_eq("pos") || f.key_eq("position")
+            || f.key_eq("rot_y") || f.key_eq("yaw") || f.key_eq("rotation")
+            || f.key_eq("scale") || f.key_eq("surface") || f.key_eq("surface_id")
+            || f.key_eq("area") || f.key_eq("area_id")
+            || f.key_eq("cost") || f.key_eq("cost_weight")
+            || f.key_eq("walkable") {
+            continue
+        }
+        let key = f.key_str()?
+        fail ToolError { message: "Unknown nav scene instance key '$key'." }
+    }
+}
+
+priv fn parse_nav_instance(item: std.json.Cursor, default_surface: u32) -> NavSceneInstance fails { std.json.Bad, ToolError } {
+    validate_nav_instance_keys(item)?
+    let glb_path = if item.opt_str("glb")? is .Some(g) {
+        g
+    } else if item.opt_str("path")? is .Some(p) {
+        p
+    } else {
+        fail ToolError { message: "Nav scene instance misses required 'glb' (or 'path') field." }
+    }
+    let pos = if item.opt_field("pos")? is .Some(p) {
+        read_json_vec3(p, [0.0f32, 0.0f32, 0.0f32])?
+    } else if item.opt_field("position")? is .Some(p) {
+        read_json_vec3(p, [0.0f32, 0.0f32, 0.0f32])?
+    } else {
+        [0.0f32, 0.0f32, 0.0f32]
+    }
+    let rot_y = if item.opt_f64("rot_y")? is .Some(v) {
+        v.to_f32()
+    } else if item.opt_f64("yaw")? is .Some(v) {
+        v.to_f32()
+    } else if item.opt_field("rotation")? is .Some(r) {
+        let rv = read_json_vec3(r, [0.0f32, 0.0f32, 0.0f32])?
+        if gota.math.absf(rv[0u64]) > 1.0e-6f32 || gota.math.absf(rv[2u64]) > 1.0e-6f32 {
+            fail ToolError { message: "Nav scene instance 'rotation' supports Y-axis rotation only; use 'rot_y' or 'yaw'." }
+        }
+        rv[1u64]
+    } else {
+        0.0f32
+    }
+    let scale = match item.opt_field("scale")? {
+        .Some(sc) => read_json_scale(sc)?
+        .None => [1.0f32, 1.0f32, 1.0f32]
+    }
+    let surface = match item.opt_u64("surface")? {
+        .Some(v) => v.to_u32()
+        .None => match item.opt_u64("surface_id")? {
+            .Some(v) => v.to_u32()
+            .None => default_surface
+        }
+    }
+    let area_id: i32 = -1i32
+    match item.opt_u64("area")? {
+        .Some(v) => {
+            if v > 255u64 {
+                fail ToolError { message: "Nav scene instance 'area' must be in 0..255." }
+            }
+            area_id = v.to_i32()
+        }
+        .None => match item.opt_u64("area_id")? {
+            .Some(v) => {
+                if v > 255u64 {
+                    fail ToolError { message: "Nav scene instance 'area_id' must be in 0..255." }
+                }
+                area_id = v.to_i32()
+            }
+            .None => {}
+        }
+    }
+    let cost_weight: f32 = 0.0f32
+    let cost_opt: Option<f64> = match item.opt_f64("cost")? {
+        .Some(v) => .Some(v)
+        .None => item.opt_f64("cost_weight")?
+    }
+    match cost_opt {
+        .Some(v) => {
+            let cf = v.to_f32()
+            if !(cf == cf && cf > 0.0f32 && cf < 1.0e6f32) {
+                fail ToolError { message: "Nav scene instance 'cost' must be a positive finite number." }
+            }
+            cost_weight = cf
+        }
+        .None => {}
+    }
+    let walkable = if item.opt_bool("walkable")? is .Some(w) { w } else { true }
+    NavSceneInstance { glb_path: move glb_path, pos, rot_y, scale, surface, area_id, cost_weight, walkable }
+}
+
+priv fn nav_instance_xform(inst: NavSceneInstance, global_scale: f32) -> [f32; 16] {
+    let m = gota.math.mat4_trs(
+        gota.math.vec3(inst.pos[0u64] * global_scale, inst.pos[1u64] * global_scale, inst.pos[2u64] * global_scale),
+        inst.rot_y,
+        gota.math.vec3(inst.scale[0u64] * global_scale, inst.scale[1u64] * global_scale, inst.scale[2u64] * global_scale),
+    )
+    m.m
+}
+
+priv fn load_nav_input_tris(cfg: NavBakeConfig, mut ns_out: str) -> (Vec<gota.physics.Tri>, Vec<NavTriTag>) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
     let tris: Vec<gota.physics.Tri> = []
+    let tags: Vec<NavTriTag> = []
+    let default_cost = nav_sanitize_cost(cfg.terrain_cost, 1.0f32)
     if ends_with(cfg.input_path, ".gcol") {
         let raw = std.sys.Fs.read(cfg.input_path)?
         if gota.physics.load_collision_bin(raw.view_of(), mut tris) is .None {
@@ -972,11 +1562,14 @@ priv fn load_nav_input_tris(cfg: NavBakeConfig, mut ns_out: str) -> Vec<gota.phy
                 )
             }
         }
+        for _ in 0u64..tris.len() {
+            tags.push(NavTriTag { area_id: gota.nav.NAV_AREA_DEFAULT, cost_weight: default_cost, walkable: true })
+        }
     } else if ends_with(cfg.input_path, ".json") {
         let raw = std.sys.Fs.read(cfg.input_path)?
         let base_dir = parent_dir_of(cfg.input_path)
         let root = std.json.Cursor.new(raw)
-        let instances: Vec<SceneInstance> = []
+        let instances: Vec<NavSceneInstance> = []
         let root_kind = root.kind()?
         if root_kind == .Object {
             match root.opt_field("namespace")? {
@@ -995,7 +1588,7 @@ priv fn load_nav_input_tris(cfg: NavBakeConfig, mut ns_out: str) -> Vec<gota.phy
                 .Some(arr) => {
                     let cur = arr
                     while cur.next_elem()? is .Some(item) {
-                        instances.push(parse_instance(item, 0u32)?)
+                        instances.push(parse_nav_instance(item, 0u32)?)
                     }
                 }
                 .None => {
@@ -1005,22 +1598,23 @@ priv fn load_nav_input_tris(cfg: NavBakeConfig, mut ns_out: str) -> Vec<gota.phy
         } else if root_kind == .Array {
             let cur = std.json.Cursor.new(raw)
             while cur.next_elem()? is .Some(item) {
-                instances.push(parse_instance(item, 0u32)?)
+                instances.push(parse_nav_instance(item, 0u32)?)
             }
         } else {
             fail ToolError { message: "Nav scene JSON must be an array or an object with an instances array." }
         }
         for i in 0u64..instances.len() {
             let inst = instances[i]
+            if !inst.walkable { continue }
             let resolved = resolve_glb_path(base_dir, inst.glb_path)?
-            let xf = instance_xform(inst, cfg.scale)
-            let _ = append_glb_tris(resolved, xf, inst.surface, mut tris)?
+            let xf = nav_instance_xform(inst, cfg.scale)
+            let _ = append_nav_glb_tagged(resolved, xf, inst.surface, cfg, inst.area_id, inst.cost_weight, mut tris, mut tags)?
         }
     } else {
         let xf = gota.math.mat4_scale(cfg.scale, cfg.scale, cfg.scale).m
-        let _ = append_glb_tris(cfg.input_path, xf, 0u32, mut tris)?
+        let _ = append_nav_glb_tagged(cfg.input_path, xf, 0u32, cfg, -1i32, 0.0f32, mut tris, mut tags)?
     }
-    move tris
+    (move tris, move tags)
 }
 
 priv fn emit_nav_blood(ns: str, nav: gota.nav.NavMesh, bytes: [u8]) -> str {
@@ -1056,13 +1650,29 @@ priv fn emit_nav_blood(ns: str, nav: gota.nav.NavMesh, bytes: [u8]) -> str {
     out
 }
 
-pub fn run_nav(cfg: NavBakeConfig) -> NavBakeStats needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
+pub fn run_nav(cfg: NavBakeConfig) -> NavBakeStats needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, gota.gltf.GltfError, ToolError } {
     if cfg.out_bin.len() == 0u64 && cfg.out_blood.len() == 0u64 {
         fail ToolError { message: "Specify --out-bin <out.gnav> and/or --out-blood <out.blood>." }
     }
     let ns = if cfg.namespace_name.len() > 0u64 { cfg.namespace_name.clone() } else { "game" }
-    let tris = load_nav_input_tris(cfg, mut ns)?
-    let nav = bake_nav_from_tris(tris.view_of(), cfg)
+    let (tris, tags) = load_nav_input_tris(cfg, mut ns)?
+    let use_tags = for i in 0u64..tags.len() {
+        let tag = tags[i]
+        if !tag.walkable || tag.area_id != gota.nav.NAV_AREA_DEFAULT || gota.math.absf(tag.cost_weight - gota.nav.NAV_DEFAULT_COST) > 1.0e-6f32 {
+            break true
+        }
+    } else {
+        false
+    }
+    let nav = if use_tags {
+        bake_nav_from_tagged_tris(tris.view_of(), tags.view_of(), cfg)
+    } else {
+        bake_nav_from_tris(tris.view_of(), cfg)
+    }
+    let island_count = gota.nav.count_nav_islands(nav)
+    if island_count > 1u32 {
+        std.sys.Stdio.write_err_bytes("warning: navmesh contains ${island_count} disconnected islands\n")?
+    }
     let bin = gota.nav.encode_nav_bin(nav)
 
     if cfg.out_bin.len() > 0u64 {
@@ -1082,5 +1692,6 @@ pub fn run_nav(cfg: NavBakeConfig) -> NavBakeStats needs { std.sys.Fs } fails { 
         vert_count: nav.verts.len()
         layer_count: nav.layer_count
         byte_count: bin.len()
+        island_count
     }
 }

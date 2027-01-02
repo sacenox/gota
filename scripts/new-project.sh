@@ -218,6 +218,13 @@ EOF
   emit_dep "gota.ui" "ui"
   emit_dep "gota.audio" "audio"
   emit_dep "gota.font" "font"
+  if [ "$MODE" = "3d" ]; then
+    emit_dep "gota.camera" "camera"
+    emit_dep "gota.physics" "physics"
+    emit_dep "gota.nav" "nav"
+    emit_dep "gota.rig" "rig"
+    emit_dep "gota.gltf" "gltf"
+  fi
   cat <<'EOF'
     ]
 }

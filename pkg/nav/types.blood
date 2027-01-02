@@ -2,6 +2,7 @@ namespace gota.nav
 
 pub const GNAV_MAGIC: u32 = 0x56414E47
 pub const GNAV_VERSION: u32 = 1
+pub const GNAV_VERSION_V2: u32 = 2
 pub const GNAV_HEADER_BYTES: u64 = 32
 pub const NAV_MAX_POLY_VERTS: u64 = 6
 pub const NAV_NO_NEIGHBOR: i32 = -1
@@ -9,6 +10,10 @@ pub const NAV_MAX_FLOW_GOALS: u64 = 8
 pub const NAV_MAX_GRID_DIM: u32 = 256
 pub const NAV_MIN_CELL_SIZE: f32 = 0.5f32
 pub const NAV_DEFAULT_CELL_SIZE: f32 = 2.0f32
+pub const NAV_AREA_DEFAULT: u8 = 0
+pub const NAV_AREA_TRAIL: u8 = 1
+pub const NAV_AREA_BRIDGE: u8 = 2
+pub const NAV_DEFAULT_COST: f32 = 1.0f32
 
 @derive(Copy, Eq, Show)
 pub enum NavError {
@@ -37,6 +42,8 @@ pub struct NavPoly {
     pub bounds_max: gota.math.Vec3
     pub normal: gota.math.Vec3
     pub area: f32
+    pub cost_weight: f32
+    pub area_id: u8
 }
 
 pub const EMPTY_NAV_POLY: NavPoly = NavPoly {
@@ -50,6 +57,8 @@ pub const EMPTY_NAV_POLY: NavPoly = NavPoly {
     bounds_max: gota.math.ZERO
     normal: gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
     area: 0.0
+    cost_weight: 1.0
+    area_id: 0u8
 }
 
 pub fn empty_nav_poly() -> NavPoly {
@@ -114,6 +123,8 @@ pub fn NavPoly.clone_poly(p: NavPoly) -> NavPoly {
         bounds_max: p.bounds_max
         normal: p.normal
         area: p.area
+        cost_weight: p.cost_weight
+        area_id: p.area_id
     }
 }
 
@@ -256,12 +267,22 @@ pub fn NavMesh.empty() -> NavMesh {
     }
 }
 
+pub fn nav_poly_cost_weight(p: NavPoly) -> f32 {
+    if p.cost_weight == p.cost_weight && p.cost_weight > 1.0e-4f32 && p.cost_weight < 1.0e6f32 {
+        p.cost_weight
+    } else {
+        NAV_DEFAULT_COST
+    }
+}
+
 pub fn NavPoly.new(vert_indices: [u32], neighbor_indices: [i32], layer_id: u16, flags: u16) -> NavPoly {
     let p = empty_nav_poly()
     let vc = std.num.min(vert_indices.len, NAV_MAX_POLY_VERTS)
     p.vert_count = vc.to_u8()
     p.layer_id = layer_id
     p.flags = flags
+    p.cost_weight = NAV_DEFAULT_COST
+    p.area_id = NAV_AREA_DEFAULT
     for i in 0u64..vc {
         p.verts[i] = vert_indices[i]
         p.neighbors[i] = if i < neighbor_indices.len { neighbor_indices[i] } else { NAV_NO_NEIGHBOR }

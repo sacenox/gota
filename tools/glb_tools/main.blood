@@ -49,7 +49,15 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
         return 0
     }
     if sub == "gen-manifest" {
+        for k in 1u64..args.len() {
+            if args[k] == "-h" || args[k] == "--help" {
+                std.sys.Stdio.write_out("Usage: glb_tools gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] <assets.json> <manifest.json> <bindings.blood>\n  --shaders-dir <dir>   explicit shader hooks directory (missing explicit directory fails)\n  --namespace <ns>      Blood namespace; overrides \"namespace\" in assets.json (default: game)\n  --prefix <PREFIX>     prefix generated constant names; also reads \"const_prefix\" in assets.json\n")?
+                return 0
+            }
+        }
         let shaders_dir = ""
+        let namespace_name = ""
+        let const_prefix = ""
         let pos: Vec<str> = []
         let i: u64 = 1u64
         while i < args.len() {
@@ -58,20 +66,32 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
                 shaders_dir = args[i + 1u64].clone()
                 i += 2u64
             } else if a == "--shaders-dir" {
-                fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] <assets.json> <manifest.json> <bindings.blood>" }
+                fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] <assets.json> <manifest.json> <bindings.blood>" }
+            } else if a == "--namespace" && i + 1u64 < args.len() {
+                namespace_name = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--namespace" {
+                fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] <assets.json> <manifest.json> <bindings.blood>" }
+            } else if (a == "--prefix" || a == "--const-prefix") && i + 1u64 < args.len() {
+                const_prefix = args[i + 1u64].clone()
+                i += 2u64
+            } else if a == "--prefix" || a == "--const-prefix" {
+                fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] <assets.json> <manifest.json> <bindings.blood>" }
             } else {
                 pos.push(a.clone())
                 i += 1u64
             }
         }
         if pos.len() != 3u64 {
-            fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] <assets.json> <manifest.json> <bindings.blood>" }
+            fail ToolError { message: "Usage: glb_tools gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] <assets.json> <manifest.json> <bindings.blood>" }
         }
         let (ac, rc) = run_gen_manifest(ManifestConfig {
             spec_path: pos[0].clone()
             out_manifest_path: pos[1].clone()
             out_blood_path: pos[2].clone()
             shaders_dir: move shaders_dir
+            namespace_name: move namespace_name
+            const_prefix: move const_prefix
         })?
         std.sys.Stdio.write_out("Generated ${pos[1]} ($ac assets) and ${pos[2]} ($rc rigs)\n")?
         return 0
@@ -217,6 +237,38 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
                 let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
                 cfg.scale = c.as_f64()?.to_f32()
                 i += 2u64
+            } else if a == "--corridor-cost" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                let v = c.as_f64()?.to_f32()
+                if !(v == v && v > 0.0f32 && v < 1.0e6f32) {
+                    fail ToolError { message: "nav --corridor-cost must be a positive finite number." }
+                }
+                cfg.corridor_cost = v
+                i += 2u64
+            } else if a == "--terrain-cost" && i + 1u64 < args.len() {
+                let c = std.json.Cursor.new(std.bytes.of_str(args[i + 1u64]))
+                let v = c.as_f64()?.to_f32()
+                if !(v == v && v > 0.0f32 && v < 1.0e6f32) {
+                    fail ToolError { message: "nav --terrain-cost must be a positive finite number." }
+                }
+                cfg.terrain_cost = v
+                i += 2u64
+            } else if (a == "--area-mask" || a == "--corridor-prefix") && i + 1u64 < args.len() {
+                let add = args[i + 1u64].clone()
+                if cfg.corridor_prefixes.len() > 0u64 {
+                    cfg.corridor_prefixes = "${cfg.corridor_prefixes},${add}"
+                } else {
+                    cfg.corridor_prefixes = add
+                }
+                i += 2u64
+            } else if (a == "--exclude-mask" || a == "--exclude-prefix") && i + 1u64 < args.len() {
+                let add = args[i + 1u64].clone()
+                if cfg.exclude_prefixes.len() > 0u64 {
+                    cfg.exclude_prefixes = "${cfg.exclude_prefixes},${add}"
+                } else {
+                    cfg.exclude_prefixes = add
+                }
+                i += 2u64
             } else if cfg.input_path.len() == 0u64 {
                 cfg.input_path = a.clone()
                 i += 1u64
@@ -225,7 +277,7 @@ priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.P
             }
         }
         if cfg.input_path.len() == 0u64 || (cfg.out_bin.len() == 0u64 && cfg.out_blood.len() == 0u64) {
-            fail ToolError { message: "Usage: glb_tools nav <input.glb|scene.json|input.gcol> --out-bin <out.gnav> [--out-blood <out.blood>] [--namespace NS] [--radius 0.45] [--height 2.0] [--max-slope 45.0] [--step-height 0.45] [--cell-size 0.35] [--cell-height 0.15] [--scale 1.0]" }
+            fail ToolError { message: "Usage: glb_tools nav <input.glb|scene.json|input.gcol> --out-bin <out.gnav> [--out-blood <out.blood>] [--namespace NS] [--radius 0.45] [--height 2.0] [--max-slope 45.0] [--step-height 0.45] [--cell-size 0.35] [--cell-height 0.15] [--scale 1.0] [--corridor-cost 0.5] [--terrain-cost 1.0] [--area-mask trail_,bridge_] [--exclude-mask water_,creek_]" }
         }
         let stats = run_nav(cfg)?
         std.sys.Stdio.write_out("Exported navmesh (${stats.poly_count} polys, ${stats.vert_count} verts, ${stats.layer_count} layers, ${stats.byte_count} bytes)\n")?

@@ -671,3 +671,116 @@ test "zero-alloc steer_crowd_agent_with_obstacles_slices runs on flat @repr(C) n
     assert gota.math.absf(ru.next_pos.z - 2.0) < 1.0e-4
     assert ru.next_pos.x > positions[1u64].x + 0.15
 }
+
+priv fn build_weighted_detour_mesh() -> NavMesh {
+    let verts: Vec<gota.math.Vec3> = []
+    for gz in 0u64..4u64 {
+        for gx in 0u64..6u64 {
+            verts.push(gota.math.vec3(gx.to_f32() * 2.0, 0.0, gz.to_f32() * 2.0))
+        }
+    }
+    let polys: Vec<NavPoly> = []
+    for cz in 0u64..3u64 {
+        for cx in 0u64..5u64 {
+            let v0 = (cz * 6u64 + cx).to_u32()
+            let v1 = ((cz + 1u64) * 6u64 + cx).to_u32()
+            let v2 = ((cz + 1u64) * 6u64 + cx + 1u64).to_u32()
+            let v3 = (cz * 6u64 + cx + 1u64).to_u32()
+            let nb_l: i32 = if cx > 0u64 { (cz * 5u64 + cx - 1u64).to_i32() } else { -1 }
+            let nb_t: i32 = if cz < 2u64 { ((cz + 1u64) * 5u64 + cx).to_i32() } else { -1 }
+            let nb_r: i32 = if cx < 4u64 { (cz * 5u64 + cx + 1u64).to_i32() } else { -1 }
+            let nb_b: i32 = if cz > 0u64 { ((cz - 1u64) * 5u64 + cx).to_i32() } else { -1 }
+            let p = NavPoly.new([v0, v1, v2, v3], [nb_l, nb_t, nb_r, nb_b], 0u16, 1u16)
+            if cz == 1u64 && cx >= 1u64 && cx <= 3u64 {
+                p.cost_weight = 5.0f32
+                p.area_id = NAV_AREA_DEFAULT
+            } else {
+                p.cost_weight = 1.0f32
+                p.area_id = NAV_AREA_TRAIL
+            }
+            polys.push(move p)
+        }
+    }
+    NavMesh.build(verts.view_of(), polys.view_of(), 2.0, 0.45, 2.0)
+}
+
+test "weighted paths and flow fields prefer low-cost detour corridor over shorter high-cost terrain" {
+    let nav = build_weighted_detour_mesh()
+    assert count_nav_islands(nav) == 1u32
+    let scratch = NavQueryScratch.for_mesh(nav)
+    let out = [gota.math.ZERO; 32]
+    let count = find_path(
+        nav,
+        mut scratch,
+        gota.math.vec3(1.0, 0.0, 3.0),
+        gota.math.vec3(9.0, 0.0, 3.0),
+        mut out,
+    )
+    assert count >= 3
+    assert scratch.corridor_len >= 7u64
+    let max_dev: f32 = 0.0f32
+    for i in 0u64..count.to_u64() {
+        let dev = gota.math.absf(out[i].z - 3.0f32)
+        if dev > max_dev { max_dev = dev }
+    }
+    assert max_dev > 0.5f32
+
+    let count_w = find_path_weighted(
+        nav,
+        mut scratch,
+        gota.math.vec3(1.0, 0.0, 3.0),
+        gota.math.vec3(9.0, 0.0, 3.0),
+        mut out,
+    )
+    assert count_w == count
+    assert scratch.corridor_len >= 7u64
+
+    let field = NavFlowField.for_mesh(nav)
+    let goals = [gota.math.vec3(9.0, 0.0, 3.0)]
+    build_flow_field(nav, goals, mut field)
+    let dir = sample_flow_direction(nav, field, gota.math.vec3(1.0, 0.0, 3.0))
+    assert gota.math.absf(dir.z) > 0.1f32
+    build_flow_field_weighted(nav, goals, mut field)
+    let dir_w = sample_flow_direction(nav, field, gota.math.vec3(1.0, 0.0, 3.0))
+    assert gota.math.absf(dir_w.z) > 0.1f32
+}
+
+test "gnav v2 preserves per-poly area and cost weights while v1 stays loadable with defaults" {
+    let v1_nav = build_two_level_test_mesh()
+    let v1_bin = encode_nav_bin(v1_nav)
+    assert v1_bin[4u64] == GNAV_VERSION.to_u8()
+    let v1_loaded = load_nav_bin(v1_bin.view_of())?
+    assert v1_loaded.polys[0u64].cost_weight == NAV_DEFAULT_COST
+    assert v1_loaded.polys[0u64].area_id == NAV_AREA_DEFAULT
+    assert count_nav_islands(v1_nav) == 2u32
+
+    let weighted = build_weighted_detour_mesh()
+    let v2_bin = encode_nav_bin(weighted)
+    assert v2_bin[4u64] == GNAV_VERSION_V2.to_u8()
+    let v2_loaded = load_nav_bin(v2_bin.view_of())?
+    assert v2_loaded.polys.len() == weighted.polys.len()
+    let saw_heavy = false
+    let saw_trail = false
+    for i in 0u64..v2_loaded.polys.len() {
+        let p = v2_loaded.polys[i]
+        let orig = weighted.polys[i]
+        assert gota.math.absf(p.cost_weight - orig.cost_weight) < 1.0e-5f32
+        assert p.area_id == orig.area_id
+        if p.cost_weight > 4.0f32 { saw_heavy = true }
+        if p.area_id == NAV_AREA_TRAIL { saw_trail = true }
+    }
+    assert saw_heavy
+    assert saw_trail
+
+    let out = [gota.math.ZERO; 32]
+    let loaded_scratch = NavQueryScratch.for_mesh(v2_loaded)
+    let cnt = find_path_weighted(
+        v2_loaded,
+        mut loaded_scratch,
+        gota.math.vec3(1.0, 0.0, 3.0),
+        gota.math.vec3(9.0, 0.0, 3.0),
+        mut out,
+    )
+    assert cnt >= 3
+    assert loaded_scratch.corridor_len >= 7u64
+}

@@ -260,11 +260,19 @@ test "gen-manifest escapes quotes, backslashes, control characters, and non-ASCI
         let mtxt = std.sys.Fs.read_text(out_manifest)?
         let mbytes = std.bytes.of_str(mtxt)
         let root = std.json.Cursor.new(mbytes)
-        let .Some(elem) = root.next_elem()? else { assert false; return }
+        assert root.kind()? == .Object
+        let assets_cur = root.field("assets")?
+        let .Some(elem) = assets_cur.next_elem()? else { assert false; return }
         let name_val = elem.field("name")?.as_str()?
         assert name_val == expected_name
         let path_val = elem.field("path")?.as_str()?
         assert path_val == expected_path
+        let shaders_cur = root.field("shaders")?
+        let sh_count: u64 = 0u64
+        while shaders_cur.next_elem()? is .Some(_) {
+            sh_count += 1u64
+        }
+        assert sh_count == 0u64
     }
 }
 
@@ -442,8 +450,8 @@ test "gen-manifest discovers existing shader hooks under web/shaders, --shaders-
             found2.push(sh.as_str()?)
         }
         assert found2.len() == 2u64
-        assert found2[0u64] == "world_custom.glsl"
-        assert found2[1u64] == "post_pbr.glsl"
+        assert found2[0u64] == "post_pbr.glsl"
+        assert found2[1u64] == "world_custom.glsl"
 
         let spec_with_dir = std.path.join(dir, "assets_with_shaders.json")
         let custom_json = json_path_str(custom_dir)
@@ -458,6 +466,80 @@ test "gen-manifest discovers existing shader hooks under web/shaders, --shaders-
             count3 += 1u64
         }
         assert count3 == 2u64
+    }
+}
+
+test "gen-manifest honors explicit IDs, namespace/prefix overrides, and rejects duplicates and missing explicit shaders" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota-manifest-ids-")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let spec_path = "$dir/assets.json"
+        let out_manifest = "$dir/manifest.json"
+        let out_blood = "$dir/bindings.blood"
+        std.sys.write_text(spec_path, "{\"namespace\":\"from_json\",\"assets\":[{\"const_name\":\"ASSET_A\",\"name\":\"a\",\"path\":\"assets/a.glb\"},{\"const_name\":\"ASSET_B\",\"id\":7,\"name\":\"b\",\"path\":\"assets/b.glb\"},{\"const_name\":\"ASSET_C\",\"name\":\"c\",\"path\":\"assets/c.glb\"}],\"rigs\":[]}")?
+
+        let (ac, rc) = run_gen_manifest(ManifestConfig {
+            spec_path: spec_path.clone()
+            out_manifest_path: out_manifest.clone()
+            out_blood_path: out_blood.clone()
+            shaders_dir: ""
+            namespace_name: "override_ns"
+            const_prefix: "MAP_"
+        })?
+        assert ac == 3u64 && rc == 0u64
+        let btxt = std.sys.Fs.read_text(out_blood)?
+        assert btxt.contains("namespace override_ns")
+        assert btxt.contains("pub const MAP_ASSET_A: u32 = 0")
+        assert btxt.contains("pub const MAP_ASSET_B: u32 = 7")
+        assert btxt.contains("pub const MAP_ASSET_C: u32 = 1")
+        let mtxt = std.sys.Fs.read_text(out_manifest)?
+        assert mtxt.contains("\"shaders\": []")
+        assert mtxt.contains("\"id\": 7")
+
+        let dup_id_spec = "$dir/dup_id.json"
+        std.sys.write_text(dup_id_spec, "{\"assets\":[{\"const_name\":\"A\",\"id\":2,\"name\":\"a\",\"path\":\"a.glb\"},{\"const_name\":\"B\",\"id\":2,\"name\":\"b\",\"path\":\"b.glb\"}],\"rigs\":[]}")?
+        let dup_id_failed = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: dup_id_spec, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert dup_id_failed
+
+        let dup_const_spec = "$dir/dup_const.json"
+        std.sys.write_text(dup_const_spec, "{\"assets\":[{\"const_name\":\"A\",\"name\":\"a\",\"path\":\"a.glb\"},{\"const_name\":\"A\",\"name\":\"b\",\"path\":\"b.glb\"}],\"rigs\":[]}")?
+        let dup_const_failed = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: dup_const_spec, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert dup_const_failed
+
+        let bad_id_spec = "$dir/bad_id.json"
+        std.sys.write_text(bad_id_spec, "{\"assets\":[{\"const_name\":\"A\",\"id\":200,\"name\":\"a\",\"path\":\"a.glb\"}],\"rigs\":[]}")?
+        let bad_id_failed = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: bad_id_spec, out_manifest_path: out_manifest.clone(), out_blood_path: out_blood.clone(), shaders_dir: "" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert bad_id_failed
+
+        let missing_shaders_failed = try {
+            let _ = run_gen_manifest(ManifestConfig { spec_path: spec_path, out_manifest_path: out_manifest, out_blood_path: out_blood, shaders_dir: "$dir/no_such_shaders" })?
+            false
+        } catch {
+            ToolError { .. } => true
+            _ => ?
+        }
+        assert missing_shaders_failed
     }
 }
 

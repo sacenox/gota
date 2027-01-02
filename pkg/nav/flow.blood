@@ -64,7 +64,7 @@ priv fn flow_goal_pos_for_poly(flow_hdr: NavFlowHeader, poly: i32) -> Option<got
     .None
 }
 
-pub fn build_flow_field_slices(
+pub fn build_flow_field_weighted_slices(
     hdr: NavHeader,
     verts: [gota.math.Vec3],
     polys: [NavPoly],
@@ -128,7 +128,7 @@ pub fn build_flow_field_slices(
             let nu = nb.to_u64()
             let (va, vb) = poly_edge_verts_slices(verts, polys, cur, e.to_i32())
             let mid = va.add(vb).scale(0.5)
-            let step = polys[nu].center.dist(mid) + mid.dist(cur_ref)
+            let step = (polys[nu].center.dist(mid) + mid.dist(cur_ref)) * nav_poly_cost_weight(polys[nu])
             let nd = cur_d + step
             if nd < dist[nu] {
                 let nb_edge = find_edge_to_neighbor_slices(polys, nb, cur)
@@ -142,10 +142,24 @@ pub fn build_flow_field_slices(
     flow_hdr
 }
 
+pub fn build_flow_field_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    goals: [gota.math.Vec3],
+    mut dist: [f32],
+    mut next_poly: [i32],
+    mut heap: [i32],
+) -> NavFlowHeader {
+    build_flow_field_weighted_slices(hdr, verts, polys, grid_offsets, grid_polys, goals, mut dist, mut next_poly, mut heap)
+}
+
 pub fn build_flow_field(nav: NavMesh, goals: [gota.math.Vec3], mut field: NavFlowField) {
     let pc = nav.polys.len()
     flow_ensure_capacity(mut field, pc)
-    let flow_hdr = build_flow_field_slices(
+    let flow_hdr = build_flow_field_weighted_slices(
         nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys,
         goals, mut field.dist, mut field.next_poly, mut field.heap_poly,
     )
@@ -174,6 +188,10 @@ pub fn build_flow_field(nav: NavMesh, goals: [gota.math.Vec3], mut field: NavFlo
             field.goal_idx[i] = 0
         }
     }
+}
+
+pub fn build_flow_field_weighted(nav: NavMesh, goals: [gota.math.Vec3], mut field: NavFlowField) {
+    build_flow_field(nav, goals, mut field)
 }
 
 priv fn best_portal_point(

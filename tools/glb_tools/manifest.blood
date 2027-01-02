@@ -8,6 +8,7 @@ priv struct RigSpec {
 }
 
 priv struct AssetDecl {
+    pub id: u32
     pub const_name: str
     pub name: str
     pub path: str
@@ -214,6 +215,35 @@ pub struct ManifestConfig {
     pub out_manifest_path: str
     pub out_blood_path: str
     pub shaders_dir: str
+    pub namespace_name: str = ""
+    pub const_prefix: str = ""
+}
+
+priv fn str_less(a: str, b: str) -> bool {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let n = std.num.min(ab.len(), bb.len())
+    for i in 0u64..n {
+        if ab[i] != bb[i] {
+            return ab[i] < bb[i]
+        }
+    }
+    ab.len() < bb.len()
+}
+
+priv fn prefixed_const_name(prefix: str, name: str) -> str {
+    if prefix.len() == 0u64 {
+        return name.clone()
+    }
+    let pfx = prefix.clone()
+    let pb = std.bytes.of_str(prefix)
+    if pb.len() == 0u64 || pb[pb.len() - 1u64] != 95u8 {
+        pfx.push("_")
+    }
+    if name.starts_with(pfx) {
+        return name.clone()
+    }
+    "${pfx}${name}"
 }
 
 priv fn resolve_shaders_dir(
@@ -282,16 +312,27 @@ priv fn scan_shader_hooks(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std
             found.push(known[i].clone())
         }
     }
+    let si: u64 = 1u64
+    while si < found.len() {
+        let key = found[si].clone()
+        let j = si
+        while j > 0u64 && str_less(key, found[j - 1u64]) {
+            found[j] = found[j - 1u64].clone()
+            j -= 1u64
+        }
+        found[j] = key
+        si += 1u64
+    }
     found
 }
 
 priv fn push_assets_json(mut out: std.bytes.Bytes, assets: [AssetDecl], indent: str) {
     out.push_str("[\n")
-    for i in 0u64..assets.len {
+    for i in 0u64..assets.len() {
         let a = assets[i]
         let ds_str = if a.double_sided { "true" } else { "false" }
         let comma = if i + 1u64 < assets.len { "," } else { "" }
-        out.push_str("${indent}{\"id\": ${i}, \"name\": ")
+        out.push_str("${indent}{\"id\": ${a.id}, \"name\": ")
         std.json.push_str(mut out, a.name)
         out.push_str(", \"path\": ")
         std.json.push_str(mut out, a.path)
@@ -306,10 +347,19 @@ priv fn push_assets_json(mut out: std.bytes.Bytes, assets: [AssetDecl], indent: 
 
 pub fn run_gen_manifest(
     cfg: ManifestConfig,
-) -> (u64, u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, gota.gltf.GltfError } {
+) -> (u64, u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, gota.gltf.GltfError, ToolError } {
     let raw = std.sys.Fs.read(cfg.spec_path)?
     let doc = std.json.Cursor.new(raw)
-    let ns = doc.str_or("namespace", "game")?
+    let spec_ns = doc.str_or("namespace", "game")?
+    let ns = if cfg.namespace_name.len() > 0u64 { cfg.namespace_name.clone() } else { spec_ns }
+    let spec_prefix = if doc.opt_str("const_prefix")? is .Some(cp) {
+        cp
+    } else if doc.opt_str("prefix")? is .Some(p) {
+        p
+    } else {
+        ""
+    }
+    let const_prefix = if cfg.const_prefix.len() > 0u64 { cfg.const_prefix.clone() } else { spec_prefix }
     let spec_shaders_dir = doc.str_or("shaders_dir", "")?
     let explicit_shaders_dir = if cfg.shaders_dir.len() > 0u64 {
         cfg.shaders_dir.clone()
@@ -318,14 +368,65 @@ pub fn run_gen_manifest(
     }
 
     let assets: Vec<AssetDecl> = []
+    let explicit_ids: Vec<i32> = []
+    let seen_consts: Vec<str> = []
     if doc.opt_field("assets")? is .Some(arr) {
         let cur = arr
         while cur.next_elem()? is .Some(item) {
-            let const_name = item.field("const_name")?.as_str()?
+            let raw_const_name = item.field("const_name")?.as_str()?
+            let const_name = prefixed_const_name(const_prefix, raw_const_name)
+            if ident_seen(seen_consts.view_of(), const_name) {
+                fail ToolError { message: "gen-manifest: duplicate generated constant name '${const_name}'" }
+            }
+            seen_consts.push(const_name.clone())
             let name = item.field("name")?.as_str()?
             let path = item.field("path")?.as_str()?
             let double_sided = if item.opt_field("double_sided")? is .Some(ds) { ds.as_bool()? } else { false }
-            assets.push(AssetDecl { const_name: move const_name, name: move name, path: move path, double_sided })
+            let explicit_id: i32 = -1i32
+            match item.opt_field("id")? {
+                .Some(id_cur) => {
+                    let id_u64 = try { id_cur.as_u64()? } catch {
+                        std.json.Bad { .. } => fail ToolError { message: "gen-manifest: asset '${const_name}' has invalid 'id' (expected integer 0..127)" }
+                    }
+                    if id_u64 > 127u64 {
+                        fail ToolError { message: "gen-manifest: asset '${const_name}' id ${id_u64} is out of range (expected 0..127)" }
+                    }
+                    explicit_id = id_u64.to_i32()
+                }
+                .None => {}
+            }
+            explicit_ids.push(explicit_id)
+            assets.push(AssetDecl { id: 0u32, const_name: move const_name, name: move name, path: move path, double_sided })
+        }
+    }
+
+    let used_ids = Vec.with_capacity<bool>(128u64)
+    for _ in 0u64..128u64 {
+        used_ids.push(false)
+    }
+    for i in 0u64..assets.len() {
+        if explicit_ids[i] >= 0 {
+            let idu = explicit_ids[i].to_u64()
+            if used_ids[idu] {
+                fail ToolError { message: "gen-manifest: duplicate asset id ${idu} for '${assets[i].const_name}'" }
+            }
+            used_ids[idu] = true
+        }
+    }
+    let next_auto: u32 = 0u32
+    for i in 0u64..assets.len() {
+        if explicit_ids[i] >= 0 {
+            assets[i].id = explicit_ids[i].to_u32()
+        } else {
+            while next_auto <= 127u32 && used_ids[next_auto.to_u64()] {
+                next_auto += 1u32
+            }
+            if next_auto > 127u32 {
+                fail ToolError { message: "gen-manifest: asset '${assets[i].const_name}' has no free id in range 0..127" }
+            }
+            used_ids[next_auto.to_u64()] = true
+            assets[i].id = next_auto
+            next_auto += 1u32
         }
     }
 
@@ -344,32 +445,25 @@ pub fn run_gen_manifest(
     let sdir = parent_dir_of(cfg.spec_path)
 
     let discovered_shaders: Vec<str> = []
-    let emit_shaders = explicit_shaders_dir.len() > 0u64
     if resolve_shaders_dir(explicit_shaders_dir, mdir, sdir)? is .Some(resolved_sdir) {
-        emit_shaders = true
         discovered_shaders = scan_shader_hooks(resolved_sdir)?
     } else if explicit_shaders_dir.len() > 0u64 {
-        std.sys.Stdio.write_err_bytes("warning: gen-manifest could not locate shaders directory '${explicit_shaders_dir}'; writing empty shaders list\n")?
+        fail ToolError { message: "gen-manifest: shaders directory '${explicit_shaders_dir}' not found" }
     }
 
     let manifest = std.bytes.Bytes.new()
-    if emit_shaders {
-        manifest.push_str("{\n  \"assets\": ")
-        push_assets_json(mut manifest, assets.view_of(), "    ")
-        manifest.push_str(",\n  \"shaders\": [")
-        for i in 0u64..discovered_shaders.len() {
-            if i > 0u64 { manifest.push_str(", ") }
-            std.json.push_str(mut manifest, discovered_shaders[i])
-        }
-        manifest.push_str("]\n}\n")
-    } else {
-        push_assets_json(mut manifest, assets.view_of(), "  ")
-        manifest.push_str("\n")
+    manifest.push_str("{\n  \"assets\": ")
+    push_assets_json(mut manifest, assets.view_of(), "    ")
+    manifest.push_str(",\n  \"shaders\": [")
+    for i in 0u64..discovered_shaders.len() {
+        if i > 0u64 { manifest.push_str(", ") }
+        std.json.push_str(mut manifest, discovered_shaders[i])
     }
+    manifest.push_str("]\n}\n")
 
     let blood = "namespace ${ns}\n\n"
     for i in 0u64..assets.len() {
-        blood.push("pub const ${assets[i].const_name}: u32 = ${i}\n")
+        blood.push("pub const ${assets[i].const_name}: u32 = ${assets[i].id}\n")
         if resolve_asset_glb_path(assets[i].path, mdir, sdir)? is .Some(glb_path) {
             let glb_bytes = std.sys.Fs.read(glb_path)?
             let parts = extract_glb_part_masks(glb_bytes.view_of())?
@@ -381,7 +475,7 @@ pub fn run_gen_manifest(
             std.sys.Stdio.write_err_bytes("warning: gen-manifest could not locate '${assets[i].path}' for ${assets[i].const_name}; skipping PART_* constants\n")?
         }
     }
-    if assets.len() > 0 { blood.push("\n") }
+    if assets.len() > 0u64 { blood.push("\n") }
 
     for i in 0u64..rigs.len() {
         let r = rigs[i]

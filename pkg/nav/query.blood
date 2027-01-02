@@ -510,10 +510,17 @@ priv fn find_path_slices_core(
     }
 
     let heap_len: u64 = 0u64
+    let min_cost = 1.0e9f32
+    for i in 0u64..pc {
+        let cw = nav_poly_cost_weight(polys[i])
+        if cw < min_cost {
+            min_cost = cw
+        }
+    }
     let sp = start_pt.poly.to_u64()
     state_arr[sp] = 1u8
     g_cost[sp] = 0.0
-    let h0 = start_pt.pos.dist(goal_pt.pos)
+    let h0 = start_pt.pos.dist(goal_pt.pos) * min_cost
     f_cost[sp] = h0
     parent[sp] = -1
     astar_heap_push_or_update(mut poly_chain, mut heap_len, f_cost, start_pt.poly, false)
@@ -561,12 +568,13 @@ priv fn find_path_slices_core(
             if state_arr[nu] == 2u8 { continue }
             let (va, vb) = poly_edge_verts_slices(verts, polys, cur, e.to_i32())
             let mid = va.add(vb).scale(0.5)
-            let new_g = cur_g + cur_entry.dist(mid)
+            let step_cost = cur_entry.dist(mid) * nav_poly_cost_weight(poly)
+            let new_g = cur_g + step_cost
             let already_open = state_arr[nu] == 1u8
             if !already_open || new_g < g_cost[nu] {
                 state_arr[nu] = 1u8
                 g_cost[nu] = new_g
-                f_cost[nu] = new_g + mid.dist(goal_pt.pos)
+                f_cost[nu] = new_g + mid.dist(goal_pt.pos) * min_cost
                 parent[nu] = cur
                 astar_heap_push_or_update(mut poly_chain, mut heap_len, f_cost, nb, already_open)
             }
@@ -646,6 +654,50 @@ pub fn find_path_partial_slices(
     cnt
 }
 
+pub fn find_path_weighted_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    mut g_cost: [f32],
+    mut f_cost: [f32],
+    mut parent: [i32],
+    mut state_arr: [u8],
+    mut poly_chain: [i32],
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    let (cnt, _) = find_path_slices_core(
+        hdr, verts, polys, grid_offsets, grid_polys, start, goal, false,
+        mut g_cost, mut f_cost, mut parent, mut state_arr, mut poly_chain, mut out_waypoints,
+    )
+    cnt
+}
+
+pub fn find_path_partial_weighted_slices(
+    hdr: NavHeader,
+    verts: [gota.math.Vec3],
+    polys: [NavPoly],
+    grid_offsets: [u32],
+    grid_polys: [u32],
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    mut g_cost: [f32],
+    mut f_cost: [f32],
+    mut parent: [i32],
+    mut state_arr: [u8],
+    mut poly_chain: [i32],
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    let (cnt, _) = find_path_slices_core(
+        hdr, verts, polys, grid_offsets, grid_polys, start, goal, true,
+        mut g_cost, mut f_cost, mut parent, mut state_arr, mut poly_chain, mut out_waypoints,
+    )
+    cnt
+}
+
 pub fn find_path(
     nav: NavMesh,
     mut scratch: NavQueryScratch,
@@ -678,6 +730,72 @@ pub fn find_path_partial(
     )
     scratch.corridor_len = clen
     cnt
+}
+
+pub fn find_path_weighted(
+    nav: NavMesh,
+    mut scratch: NavQueryScratch,
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    let pc = nav.polys.len()
+    scratch_ensure_capacity(mut scratch, pc)
+    let (cnt, clen) = find_path_slices_core(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys, start, goal, false,
+        mut scratch.g_cost, mut scratch.f_cost, mut scratch.parent, mut scratch.state_arr, mut scratch.corridor, mut out_waypoints,
+    )
+    scratch.corridor_len = clen
+    cnt
+}
+
+pub fn find_path_partial_weighted(
+    nav: NavMesh,
+    mut scratch: NavQueryScratch,
+    start: gota.math.Vec3,
+    goal: gota.math.Vec3,
+    mut out_waypoints: [gota.math.Vec3],
+) -> i32 {
+    let pc = nav.polys.len()
+    scratch_ensure_capacity(mut scratch, pc)
+    let (cnt, clen) = find_path_slices_core(
+        nav.header(), nav.verts, nav.polys, nav.grid.cell_offsets, nav.grid.cell_polys, start, goal, true,
+        mut scratch.g_cost, mut scratch.f_cost, mut scratch.parent, mut scratch.state_arr, mut scratch.corridor, mut out_waypoints,
+    )
+    scratch.corridor_len = clen
+    cnt
+}
+
+pub fn count_nav_islands(nav: NavMesh) -> u32 {
+    let pc = nav.polys.len()
+    if pc == 0u64 { return 0u32 }
+    let visited = Vec.filled<bool>(pc, false)
+    let queue = Vec.with_capacity<i32>(pc)
+    let islands: u32 = 0u32
+    for i in 0u64..pc {
+        if visited[i] { continue }
+        islands += 1u32
+        queue.clear()
+        visited[i] = true
+        queue.push(i.to_i32())
+        let qh: u64 = 0u64
+        while qh < queue.len() {
+            let cur = queue[qh].to_u64()
+            qh += 1u64
+            let p = nav.polys[cur]
+            let vc = p.vert_count.to_u64()
+            for e in 0u64..vc {
+                let nb = p.neighbors[e]
+                if nb < 0 || nb.to_u64() >= pc { continue }
+                let nu = nb.to_u64()
+                if !visited[nu] {
+                    visited[nu] = true
+                    queue.push(nb)
+                }
+            }
+        }
+    }
+    islands
 }
 
 pub fn nav_raycast_slices(
