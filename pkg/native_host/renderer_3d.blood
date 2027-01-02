@@ -238,6 +238,8 @@ pub struct Renderer3D {
     priv last_bone_pal_off: u64
     priv last_bone_pose_count: u32
     priv last_bone_pal_bones: u32
+    priv bone_pal_pad: Vec<f32>
+    priv bone_scratch: [f32; 512]
 
     priv scene_fbo: u32
     priv scene_color_tex: u32
@@ -557,7 +559,7 @@ priv fn invert_mat4(m: [f32; 16]) -> [f32; 16] {
     let b11 = a22 * a33 - a23 * a32
 
     let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06
-    if std.f32.abs(det) < 1.0e-8f32 {
+    if !(std.f32.abs(det) >= 1.0e-8f32) || det - det != 0.0f32 {
         return gota.gltf.identity_mat4()
     }
     let inv = 1.0f32 / det
@@ -899,6 +901,8 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         last_bone_pal_off: 0u64
         last_bone_pose_count: 0u32
         last_bone_pal_bones: 0u32
+        bone_pal_pad: []
+        bone_scratch: [0.0f32; 512]
         scene_fbo
         scene_color_tex
         scene_depth_tex
@@ -1270,6 +1274,52 @@ priv fn apply_draw_flags(gl: gota.gl.Gl, flags: u32, is_blend: bool, double_side
     if dbl { gl.disable(gota.gl.GL_CULL_FACE) } else { gl.enable(gota.gl.GL_CULL_FACE); gl.cull_face(gota.gl.GL_BACK); gl.front_face(gota.gl.GL_CCW) }
 }
 
+priv fn fill_bone_scratch(mut dst: [f32], src: [f32], bc: u64) {
+    let n = std.num.min(bc, gota.render.SKINNED_BONES_PER_POSE)
+    let copy_floats = n * 16u64
+    for i in 0u64..copy_floats {
+        dst[i] = src[i]
+    }
+    for b in n..gota.render.SKINNED_BONES_PER_POSE {
+        let base = b * 16u64
+        for j in 0u64..16u64 {
+            dst[base + j] = 0.0f32
+        }
+        dst[base] = 1.0f32
+        dst[base + 5u64] = 1.0f32
+        dst[base + 10u64] = 1.0f32
+        dst[base + 15u64] = 1.0f32
+    }
+}
+
+priv fn ensure_bone_pal_pad(mut pad: Vec<f32>, rows: u32) {
+    let needed = rows.to_u64() * gota.render.SKINNED_POSE_STRIDE
+    if pad.len() >= needed {
+        return
+    }
+    let old_rows = pad.len() / gota.render.SKINNED_POSE_STRIDE
+    for _ in old_rows..rows.to_u64() {
+        for _ in 0u64..16u64 {
+            pad.push(1.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(1.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(1.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(0.0f32)
+            pad.push(1.0f32)
+        }
+    }
+}
+
 priv fn upload_bone_palette(
     mut r: Renderer3D,
     gl: gota.gl.Gl,
@@ -1291,6 +1341,7 @@ priv fn upload_bone_palette(
     if pose_count > r.bone_tex_cap_rows {
         let new_rows = std.num.max(64u32, std.num.max(pose_count, r.bone_tex_cap_rows * 2u32))
         r.bone_tex_cap_rows = new_rows
+        ensure_bone_pal_pad(mut r.bone_pal_pad, new_rows)
         gl.tex_image_2d_rgba32f(gota.gl.GL_TEXTURE_2D, 0, BONE_TEX_WIDTH, new_rows.to_i32(), .None)
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_NEAREST)
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_NEAREST)
@@ -1312,6 +1363,17 @@ priv fn upload_bone_palette(
         pose_count.to_i32(),
         data[pal_off..(pal_off + pal_floats)],
     )
+    if !wide {
+        gl.tex_sub_image_2d_rgba32f(
+            gota.gl.GL_TEXTURE_2D,
+            0,
+            64,
+            0,
+            64,
+            pose_count.to_i32(),
+            r.bone_pal_pad.view_of()[0u64..(pose_count.to_u64() * gota.render.SKINNED_POSE_STRIDE)],
+        )
+    }
     gl.active_texture(gota.gl.GL_TEXTURE0)
 }
 
@@ -2124,18 +2186,20 @@ priv fn execute_3d_graphics(
                                     let ta = data[off + 19u64]
                                     if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
                                         let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
-                                        draw_glb_shadow_parts(r, gl, r.shadow_skin, r.shadow_mask_skin, asset, part_mask, 0, model_slice, data[skin_off..(skin_off + bc * 16u64)], ta, 0u32, 0)
+                                        fill_bone_scratch(mut r.bone_scratch, data[skin_off..(skin_off + bc * 16u64)], bc)
+                                        draw_glb_shadow_parts(r, gl, r.shadow_skin, r.shadow_mask_skin, asset, part_mask, 0, model_slice, r.bone_scratch, ta, 0u32, 0)
                                     } else {
                                         draw_glb_shadow_parts(r, gl, r.shadow_static, r.shadow_mask_static, asset, part_mask, 0, model_slice, empty_bones, ta, 0u32, 0)
                                     }
                                 } else if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
                                     let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
+                                    fill_bone_scratch(mut r.bone_scratch, data[skin_off..(skin_off + bc * 16u64)], bc)
                                     gl.use_program(r.glb_skin_3d.prog)
                                     sync_lit_uniforms(r, gl, r.glb_skin_3d)
                                     gl.uniform_matrix4fv(r.glb_skin_3d.u_model, 1, false, model_slice)
                                     gl.uniform4f(r.glb_skin_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
                                     gl.uniform4f(r.glb_skin_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
-                                    gl.uniform_matrix4fv(r.glb_skin_3d.u_bones, bc.to_i32(), false, data[skin_off..(skin_off + bc * 16u64)])
+                                    gl.uniform_matrix4fv(r.glb_skin_3d.u_bones, gota.render.SKINNED_BONES_PER_POSE.to_i32(), false, r.bone_scratch)
                                     draw_glb_lit_parts(gl, r.glb_skin_3d, asset, part_mask, flags, 0, 0u32)
                                 } else {
                                     gl.use_program(r.glb_3d.prog)

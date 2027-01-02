@@ -74,6 +74,7 @@ priv struct Post2dLocs {
     pub u_scene_tex: i32
     pub u_inv_res: i32
     pub u_params: i32
+    pub u_custom_params: i32
 }
 
 @derive(Copy)
@@ -256,6 +257,7 @@ pub fn Renderer2D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         u_scene_tex: p2d_tex
         u_inv_res: gl.get_uniform_location(p2d_p, "uInvRes")
         u_params: gl.get_uniform_location(p2d_p, "uPost2DParams")
+        u_custom_params: gl.get_uniform_location(p2d_p, "uCustomParams[0]")
     }
 
     gl.use_program(be_p)
@@ -648,6 +650,9 @@ priv fn run_post_2d(mut r: Renderer2D, gl: gota.gl.Gl) needs { std.Unsafe, gota.
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, r.scene_color_tex)
     gl.uniform2f(r.post_2d.u_inv_res, 1.0f32 / r.width.to_f32(), 1.0f32 / r.height.to_f32())
     gl.uniform4f(r.post_2d.u_params, r.post2d_params[0u64], r.post2d_params[1u64], r.post2d_params[2u64], r.frame_counter.to_f32() * 0.0166667f32)
+    if r.post_2d.u_custom_params >= 0 {
+        gl.uniform4fv(r.post_2d.u_custom_params, 4, r.custom_params)
+    }
     gl.bind_vertex_array(r.empty_vao)
     gl.draw_arrays(gota.gl.GL_TRIANGLES, 0, 3)
 }

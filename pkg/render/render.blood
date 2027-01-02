@@ -1355,7 +1355,7 @@ pub fn CmdWriter.emit_draw_skinned_instanced(
     bones_per_pose: u32 = 0u32,
 ) {
     if instance_count == 0 { return }
-    if pose_count == 0 {
+    if pose_count == 0 || bones_per_pose.to_u64() > SKINNED_BONES_PER_POSE {
         w.overflowed = true
         return
     }
@@ -1388,7 +1388,7 @@ pub fn CmdWriter.emit_draw_skinned_instanced(
     }
 }
 
-pub fn CmdWriter.emit_draw_skinned_instanced_asset(
+pub fn CmdWriter.emit_draw_skinned_instanced_asset_ex(
     mut w: CmdWriter,
     mut cmd: [u32],
     mut data: [f32],
@@ -1399,30 +1399,20 @@ pub fn CmdWriter.emit_draw_skinned_instanced_asset(
     instance_count: u32,
     bone_palettes: [f32],
     pose_count: u32,
-    bones_per_pose: u32 = 0u32,
+    bones_per_pose: u32,
 ) {
     if instance_count == 0 { return }
-    if pose_count == 0 || instance_count.to_u64() > instances.len {
+    if pose_count == 0
+        || instance_count.to_u64() > instances.len
+        || bones_per_pose == 0u32
+        || bones_per_pose.to_u64() > SKINNED_BONES_PER_POSE
+    {
         w.overflowed = true
         return
     }
+    let bp = if bones_per_pose > 16u32 { 32u32 } else { 16u32 }
     let ic = instance_count.to_u64()
     let inst_floats = ic * SKINNED_INSTANCE_STRIDE
-    let explicit_bad = bones_per_pose.to_u64() > SKINNED_BONES_PER_POSE
-    let auto_32 = bone_palettes.len >= pose_count.to_u64() * SKINNED_POSE_STRIDE_32
-    let bp = if explicit_bad {
-        0u32
-    } else if bones_per_pose > 0u32 {
-        if bones_per_pose > 16u32 { 32u32 } else { 16u32 }
-    } else if auto_32 {
-        32u32
-    } else {
-        16u32
-    }
-    if explicit_bad || bp == 0u32 {
-        w.overflowed = true
-        return
-    }
     let stride = pose_stride_floats(bp.to_u64())
     let pal_floats = pose_count.to_u64() * stride
     if pal_floats > bone_palettes.len {
@@ -1453,6 +1443,32 @@ pub fn CmdWriter.emit_draw_skinned_instanced_asset(
         pose_count,
         pal_off,
         bp,
+    )
+}
+
+pub fn CmdWriter.emit_draw_skinned_instanced_asset(
+    mut w: CmdWriter,
+    mut cmd: [u32],
+    mut data: [f32],
+    asset_id: u32,
+    part_mask: u32,
+    flags: u32,
+    instances: [SkinnedInstance],
+    instance_count: u32,
+    bone_palettes: [f32],
+    pose_count: u32,
+) {
+    w.emit_draw_skinned_instanced_asset_ex(
+        mut cmd,
+        mut data,
+        asset_id,
+        part_mask,
+        flags,
+        instances,
+        instance_count,
+        bone_palettes,
+        pose_count,
+        16u32,
     )
 }
 

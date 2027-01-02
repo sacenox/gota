@@ -60,10 +60,6 @@ uniform float uVignette;
 uniform vec4 uPostParams;
 uniform vec4 uPostGrade;
 uniform vec4 uPostAnalog;
-uniform mat4 uInvViewProj;
-uniform vec3 uKeyDirView;
-uniform vec3 uCamForward;
-uniform vec4 uSunScreenPos;
 uniform vec4 uCustomParams[4];
 out vec4 fragColor;
 
@@ -464,6 +460,7 @@ in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform vec2 uInvRes;
 uniform vec4 uPost2DParams;
+uniform vec4 uCustomParams[4];
 
 out vec4 fragColor;
 

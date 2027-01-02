@@ -279,8 +279,8 @@ priv fn particle_tex_id(p: Particle, default_tex_id: u32) -> u32 {
     if p.tex_id > 0u32 { p.tex_id } else { default_tex_id }
 }
 
-priv fn particle_is_soft(p: Particle, default_soft: bool, default_tex_id: u32) -> bool {
-    p.soft_sprite || default_soft || particle_tex_id(p, default_tex_id) > 0u32
+priv fn particle_is_soft(p: Particle, default_soft: bool) -> bool {
+    p.soft_sprite || default_soft
 }
 
 priv fn particle_uvs(p: Particle, soft: bool) -> (f32, f32, f32, f32) {
@@ -297,7 +297,6 @@ priv fn particle_uvs(p: Particle, soft: bool) -> (f32, f32, f32, f32) {
 priv fn emit_particle_quad(
     p: Particle,
     default_soft: bool,
-    default_tex_id: u32,
     mut w: gota.render.CmdWriter,
     mut data: [f32],
     mut idx: [u32],
@@ -313,7 +312,7 @@ priv fn emit_particle_quad(
     let em_scale = sanitize_em(p.emissive_scale)
     let alpha = p.a * (1.0 - t * t) * em_scale
     if alpha <= 0.002 { return false }
-    let soft = particle_is_soft(p, default_soft, default_tex_id)
+    let soft = particle_is_soft(p, default_soft)
     let (u0, v0, u1, v1) = particle_uvs(p, soft)
 
     let world_up = gota.math.vec3(0.0, 1.0, 0.0)
@@ -367,30 +366,34 @@ priv fn emit_particles_with(
 ) -> u32 {
     if items.len == 0u64 { return 0 }
     let tex_ids: [u32; 512] = [0u32; 512]
-    let tex_count: u64 = 0
+    let group_softs: [bool; 512] = [false; 512]
+    let group_count: u64 = 0
     for i in 0u64..items.len {
         let p = items[i]
         if !p.alive { continue }
         let id = particle_tex_id(p, default_tex_id)
+        let soft = particle_is_soft(p, default_soft)
         let seen = false
-        for j in 0u64..tex_count {
-            if tex_ids[j] == id { seen = true }
+        for j in 0u64..group_count {
+            if tex_ids[j] == id && group_softs[j] == soft { seen = true }
         }
-        if !seen && tex_count < MAX_PARTICLES {
-            tex_ids[tex_count] = id
-            tex_count += 1
+        if !seen && group_count < MAX_PARTICLES {
+            tex_ids[group_count] = id
+            group_softs[group_count] = soft
+            group_count += 1
         }
     }
     let emitted: u32 = 0
-    for g in 0u64..tex_count {
+    for g in 0u64..group_count {
         let group_tex = tex_ids[g]
+        let group_soft = group_softs[g]
         let mb = gota.render.MeshBuilder.begin(w)
         let group_emitted: u32 = 0
         for i in 0u64..items.len {
             let p = items[i]
             if !p.alive { continue }
-            if particle_tex_id(p, default_tex_id) != group_tex { continue }
-            if !emit_particle_quad(p, default_soft, default_tex_id, mut w, mut data, mut idx, cam_pos, mut mb) {
+            if particle_tex_id(p, default_tex_id) != group_tex || particle_is_soft(p, default_soft) != group_soft { continue }
+            if !emit_particle_quad(p, default_soft, mut w, mut data, mut idx, cam_pos, mut mb) {
                 if w.data_len + 4 * gota.render.VERT_UV_STRIDE > data.len || w.idx_len + 6 > idx.len {
                     break
                 }
@@ -400,11 +403,10 @@ priv fn emit_particles_with(
         }
         if group_emitted == 0 { continue }
         mb.finish_uv(mut w, mut cmd, mesh_id)
-        if group_tex > 0u32 {
-            w.emit_world_bind_tex(mut cmd, group_tex)
-        }
+        w.emit_world_bind_tex(mut cmd, group_tex)
+        let draw_flags = if group_soft { flags | gota.render.FLAG_SOFT_SPRITE } else { flags }
         w.emit_draw_mesh(
-            mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
+            mut cmd, mut data, mesh_id, draw_flags, gota.math.IDENTITY_MAT4,
             1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
         )
         emitted += group_emitted

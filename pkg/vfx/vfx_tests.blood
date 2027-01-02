@@ -322,6 +322,30 @@ priv fn find_world_bind_tex(cmd: [u32], cmd_len: u64) -> Option<u32> {
     .None
 }
 
+priv fn collect_world_binds_and_draws(
+    cmd: [u32],
+    cmd_len: u64,
+    mut binds: [u32],
+    mut draw_flags: [u32],
+) -> (u64, u64) {
+    let bc: u64 = 0
+    let dc: u64 = 0
+    let i: u64 = 0
+    while i + 1 < cmd_len {
+        let op = cmd[i]
+        let argc = cmd[i + 1].to_u64()
+        if op == gota.render.CMD_WORLD_BIND_TEX && argc >= 1 && i + 3 <= cmd_len && bc < binds.len {
+            binds[bc] = cmd[i + 2]
+            bc += 1
+        } else if op == gota.render.CMD_DRAW_MESH && argc >= 3 && i + 5 <= cmd_len && dc < draw_flags.len {
+            draw_flags[dc] = cmd[i + 3]
+            dc += 1
+        }
+        i += 2 + argc
+    }
+    (bc, dc)
+}
+
 test "particle pool supports 512-particle scratch capacity and emits beyond 256 quads" {
     assert MAX_PARTICLES == 512u64
     assert MAX_PARTICLE_QUADS >= 512u64
@@ -405,7 +429,7 @@ test "per-particle emissive_scale scales emitted vertex alpha and preserves lega
     assert data[ao + 20u64] == 1.0 && data[ao + 21u64] == 2.0 && data[ao + 22u64] == 3.0
 }
 
-test "soft sprites and textured particles emit full quad uvs and world texture binding" {
+test "soft sprites and textured particles emit full quad uvs, FLAG_SOFT_SPRITE, and non-leaking texture binds" {
     let pool = ParticlePool.new()
     pool.set_soft_sprite(true)
     pool.set_tex_id(9u32)
@@ -422,8 +446,8 @@ test "soft sprites and textured particles emit full quad uvs and world texture b
     assert pool.items[0].soft_sprite
     assert pool.items[0].tex_id == 9u32
 
-    let cmd = [0u32; 64]
-    let data = [0.0f32; 256]
+    let cmd = [0u32; 128]
+    let data = [0.0f32; 512]
     let idx = [0u32; 64]
     let w = gota.render.CmdWriter.new()
     assert pool.emit_into(mut w, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 73) == 1u32
@@ -432,6 +456,8 @@ test "soft sprites and textured particles emit full quad uvs and world texture b
     assert data[34] == 1.0 && data[35] == 1.0
     assert data[46] == 0.0 && data[47] == 1.0
     assert find_world_bind_tex(cmd, w.cmd_len) is .Some(9u32)
+    let .Some((sf_pool, _)) = find_draw_mesh(cmd, w.cmd_len, 73) else { assert false; return }
+    assert (sf_pool & gota.render.FLAG_SOFT_SPRITE) != 0u32
 
     let multi = ParticlePool.new()
     let a = DEAD_PARTICLE
@@ -443,16 +469,27 @@ test "soft sprites and textured particles emit full quad uvs and world texture b
     multi.spawn(a)
     let b = a
     b.pos = gota.math.vec3(0.5, 1.0, 0.0)
-    b.tex_id = 4u32
+    b.tex_id = 3u32
+    b.soft_sprite = true
     multi.spawn(b)
+    let c = a
+    c.pos = gota.math.vec3(1.5, 1.0, 0.0)
+    c.tex_id = 0u32
+    c.soft_sprite = false
+    multi.spawn(c)
     let w_multi = gota.render.CmdWriter.new()
     let emitted = multi.emit_mesh(mut w_multi, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 1.0, 4.0), 74)
-    assert emitted == 2u32
-    let .Some(first_tex) = find_world_bind_tex(cmd, w_multi.cmd_len) else { assert false; return }
-    assert first_tex == 3u32
+    assert emitted == 3u32
+    let binds = [99u32; 8]
+    let dflags = [0u32; 8]
+    let (bc, dc) = collect_world_binds_and_draws(cmd, w_multi.cmd_len, mut binds, mut dflags)
+    assert bc == 3u64 && dc == 3u64
+    assert binds[0] == 3u32 && (dflags[0] & gota.render.FLAG_SOFT_SPRITE) == 0u32
+    assert binds[1] == 3u32 && (dflags[1] & gota.render.FLAG_SOFT_SPRITE) != 0u32
+    assert binds[2] == 0u32 && (dflags[2] & gota.render.FLAG_SOFT_SPRITE) == 0u32
 }
 
-test "ribbon trail supports configurable taper, min width, distance fade, and texture binding" {
+test "ribbon trail supports configurable taper, min width, distance fade, soft sprite flag, and texture binding" {
     let trail = RibbonTrail.new(0.05)
     trail.set_tex_id(11u32)
     trail.set_soft_sprite(true)
@@ -484,6 +521,19 @@ test "ribbon trail supports configurable taper, min width, distance fade, and te
     assert mid_alpha > far_alpha
     assert far_alpha < 0.1
     assert find_world_bind_tex(cmd, w.cmd_len) is .Some(11u32)
+    let .Some((tf, _)) = find_draw_mesh(cmd, w.cmd_len, 80) else { assert false; return }
+    assert (tf & gota.render.FLAG_SOFT_SPRITE) != 0u32
+
+    let w_surf_soft = gota.render.CmdWriter.new()
+    let surf_base = gota.render.FLAG_ALPHA_BLEND | gota.render.FLAG_DOUBLE_SIDED | gota.render.FLAG_VERTEX_ALPHA | gota.render.FLAG_NO_DEPTH_WRITE
+    assert trail.emit_surface_mesh(
+        mut w_surf_soft, mut cmd, mut data, mut idx, 82,
+        gota.math.vec3(0.0, 1.0, 0.0), 1.0, 0.0, 1.0,
+        surf_base, gota.render.SHADING_UNLIT,
+    ) == 2u32
+    assert find_world_bind_tex(cmd, w_surf_soft.cmd_len) is .Some(11u32)
+    let .Some((tsf, _)) = find_draw_mesh(cmd, w_surf_soft.cmd_len, 82) else { assert false; return }
+    assert (tsf & gota.render.FLAG_SOFT_SPRITE) != 0u32
 
     let fading = RibbonTrail.new(0.05)
     fading.set_taper(0.0, 0.0)
@@ -494,7 +544,27 @@ test "ribbon trail supports configurable taper, min width, distance fade, and te
     let idx_clear = [0u32; 64]
     let w_clear = gota.render.CmdWriter.new()
     assert fading.emit_mesh(mut w_clear, mut cmd, mut data_clear, mut idx_clear, cam, 81) == 2u32
+    let p0_dx = data_clear[12u64] - data_clear[0u64]
+    let p0_dy = data_clear[13u64] - data_clear[1u64]
+    let p0_dz = data_clear[14u64] - data_clear[2u64]
+    let p0_w = gota.math.sqrtf(p0_dx * p0_dx + p0_dy * p0_dy + p0_dz * p0_dz)
+    assert gota.math.absf(p0_w - 0.2) < 0.001
+    assert gota.math.absf(data_clear[9u64] - 1.0) < 0.001
     assert data_clear[48u64 + 9u64] > 0.9
+    assert find_world_bind_tex(cmd, w_clear.cmd_len) is .Some(0u32)
+    let .Some((ff, _)) = find_draw_mesh(cmd, w_clear.cmd_len, 81) else { assert false; return }
+    assert (ff & gota.render.FLAG_SOFT_SPRITE) == 0u32
+
+    let w_clear_surf = gota.render.CmdWriter.new()
+    assert fading.emit_surface_mesh(
+        mut w_clear_surf, mut cmd, mut data_clear, mut idx_clear, 83,
+        gota.math.vec3(0.0, 1.0, 0.0), 1.0, 0.0, 1.0,
+        surf_base, gota.render.SHADING_UNLIT,
+    ) == 2u32
+    assert find_world_bind_tex(cmd, w_clear_surf.cmd_len) is .Some(0u32)
+    let .Some((fsf, _)) = find_draw_mesh(cmd, w_clear_surf.cmd_len, 83) else { assert false; return }
+    assert (fsf & gota.render.FLAG_SOFT_SPRITE) == 0u32
+
     trail.clear()
     assert trail.count == 0u32
 }
@@ -523,7 +593,12 @@ test "caller-slice emit helpers accept arbitrary particle storage beyond the poo
     let w = gota.render.CmdWriter.new()
     let emitted = emit_into(items, mut w, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 0.0, 4.0), 90)
     assert emitted == 2u32
-    assert find_world_bind_tex(cmd, w.cmd_len) is .Some(5u32)
+    let binds = [99u32; 4]
+    let dflags = [0u32; 4]
+    let (bc, dc) = collect_world_binds_and_draws(cmd, w.cmd_len, mut binds, mut dflags)
+    assert bc == 2u64 && dc == 2u64
+    assert binds[0] == 0u32 && (dflags[0] & gota.render.FLAG_SOFT_SPRITE) == 0u32
+    assert binds[1] == 5u32 && (dflags[1] & gota.render.FLAG_SOFT_SPRITE) != 0u32
 
     let w2 = gota.render.CmdWriter.new()
     let emitted2 = emit_additive_into(items, mut w2, mut cmd, mut data, mut idx, gota.math.vec3(0.0, 0.0, 4.0), 91, 2.0, 3.0, 4.0)

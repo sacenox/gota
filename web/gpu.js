@@ -2439,10 +2439,6 @@ in vec2 vUv;
 uniform sampler2D uSceneTex;
 uniform vec2 uInvRes;
 uniform vec4 uPost2DParams;
-uniform mat4 uInvViewProj;
-uniform vec3 uKeyDirView;
-uniform vec3 uCamForward;
-uniform vec4 uSunScreenPos;
 uniform vec4 uCustomParams[4];
 
 out vec4 fragColor;
@@ -2555,7 +2551,7 @@ function invertMat4(out, m) {
   const b10 = a21 * a33 - a23 * a31;
   const b11 = a22 * a33 - a23 * a32;
   const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-  if (Math.abs(det) < 1e-12) {
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
     out.set(IDENTITY_MAT4);
     return false;
   }
@@ -2857,6 +2853,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     uSceneTex: gl.getUniformLocation(post2dProg, 'uSceneTex'),
     uInvRes: gl.getUniformLocation(post2dProg, 'uInvRes'),
     uPost2DParams: gl.getUniformLocation(post2dProg, 'uPost2DParams'),
+    uCustomParams: gl.getUniformLocation(post2dProg, 'uCustomParams[0]'),
   };
   gl.useProgram(post2dPass.prog);
   gl.uniform1i(post2dPass.uSceneTex, 0);
@@ -3074,6 +3071,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
 
   const boneTex = gl.createTexture();
   let boneTexCapRows = 0;
+  let bonePalPad = null;
   let lastBonePalOff = -1;
   let lastBonePoseCount = 0;
   let lastBonePalBones = 0;
@@ -3671,6 +3669,10 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     if (poseCount > boneTexCapRows) {
       boneTexCapRows = Math.max(64, Math.max(poseCount, boneTexCapRows * 2));
+      bonePalPad = new Float32Array(boneTexCapRows * 256);
+      for (let r = 0; r < boneTexCapRows; r++) {
+        bonePalPad.set(identityBones.subarray(0, 256), r * 256);
+      }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_TEX_WIDTH, boneTexCapRows, 0, gl.RGBA, gl.FLOAT, null);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -3694,6 +3696,19 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       gl.FLOAT,
       data.subarray(palOff, palOff + palFloats),
     );
+    if (!wide) {
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        64,
+        0,
+        64,
+        poseCount,
+        gl.RGBA,
+        gl.FLOAT,
+        bonePalPad.subarray(0, poseCount * 256),
+      );
+    }
     gl.activeTexture(gl.TEXTURE0);
   }
 
@@ -4132,6 +4147,7 @@ export function createGpuShell(gl, canvas, audio = null, shaders = {}, options =
       post2dParams[2],
       frameCounter * 0.0166667,
     );
+    if (post2dPass.uCustomParams) gl.uniform4fv(post2dPass.uCustomParams, customParams);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 

@@ -420,19 +420,23 @@ pub fn state_bytes() -> u32 {
     std.mem.size_of<State>().to_u32()
 }
 
+pub const SANDBOX_CMD_CAPACITY: u32 = gota.render.CMD_CAPACITY
+pub const SANDBOX_DATA_CAPACITY: u32 = gota.render.DATA_CAPACITY
+pub const SANDBOX_IDX_CAPACITY: u32 = gota.render.IDX_CAPACITY
+
 @export("sandbox_cmd_capacity")
 pub fn cmd_capacity() -> u32 {
-    gota.render.CMD_CAPACITY
+    SANDBOX_CMD_CAPACITY
 }
 
 @export("sandbox_data_capacity")
 pub fn data_capacity() -> u32 {
-    gota.render.DATA_CAPACITY
+    SANDBOX_DATA_CAPACITY
 }
 
 @export("sandbox_idx_capacity")
 pub fn idx_capacity() -> u32 {
-    gota.render.IDX_CAPACITY
+    SANDBOX_IDX_CAPACITY
 }
 
 @export("sandbox_init")

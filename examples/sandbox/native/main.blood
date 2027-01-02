@@ -21,6 +21,35 @@ priv fn map_sandbox_button(button: u32) -> u32 {
     else { 0u32 }
 }
 
+priv fn format_frame_png_path(dir: str, frame_idx: u64) -> str {
+    let name = if frame_idx < 10u64 {
+        "frame_00000$frame_idx.png"
+    } else if frame_idx < 100u64 {
+        "frame_0000$frame_idx.png"
+    } else if frame_idx < 1000u64 {
+        "frame_000$frame_idx.png"
+    } else if frame_idx < 10000u64 {
+        "frame_00$frame_idx.png"
+    } else if frame_idx < 100000u64 {
+        "frame_0$frame_idx.png"
+    } else {
+        "frame_$frame_idx.png"
+    }
+    if dir.len() > 0u64 { std.path.join(dir, name) } else { name }
+}
+
+priv fn write_stats_json_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match (try std.path.parent(path)) {
+        .Ok(dir) => {
+            if dir.len() > 0u64 {
+                std.sys.Fs.make_dir_all(dir)?
+            }
+        }
+        .Err(_) => {}
+    }
+    std.sys.write_text(path, text)?
+}
+
 priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
     std.Unsafe,
     std.sys.Env,
@@ -35,6 +64,21 @@ priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
     gota.native_host.HostUtilError,
     std.sys.IoError,
 } {
+    let host_caps = gota.native_host.HostBufferCaps {
+        cmd: gota.render.CMD_CAPACITY.to_u64()
+        data: gota.render.DATA_CAPACITY.to_u64()
+        idx: gota.render.IDX_CAPACITY.to_u64()
+    }
+    let game_caps = gota.native_host.HostBufferCaps {
+        cmd: gota_sandbox.SANDBOX_CMD_CAPACITY.to_u64()
+        data: gota_sandbox.SANDBOX_DATA_CAPACITY.to_u64()
+        idx: gota_sandbox.SANDBOX_IDX_CAPACITY.to_u64()
+    }
+    match gota.native_host.validate_host_buffer_caps(host_caps, game_caps) {
+        .Ok(_) => {}
+        .Err(msg) => fail gota.native_host.HostUtilError { message: move msg }
+    }
+
     let win = try {
         gota.window.Window.open(gota.window.WindowDesc {
             title: "Gota Sandbox (Native)"
@@ -58,11 +102,14 @@ priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
     defer ctx.destroy()
 
     let web_dir = resolve_sandbox_web_dir(cfg.asset_dir)?
-    let hooks = try {
-        gota.native_host.ShaderHooks.load_dir(std.path.join(web_dir, "shaders"))?
-    } catch {
-        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
-        std.Malformed { .. } => fail gota.native_host.HostUtilError { message: "shader hook file contains invalid UTF-8" }
+    let shaders_dir = std.path.join(web_dir, "shaders")
+    let hooks = if std.sys.Fs.exists(shaders_dir)? {
+        match gota.native_host.load_and_validate_shader_hooks_3d(shaders_dir) {
+            .Ok(h) => move h
+            .Err(msg) => fail gota.native_host.HostUtilError { message: move msg }
+        }
+    } else {
+        gota.native_host.default_shader_hooks()
     }
     let r3d = try {
         gota.native_host.Renderer3D.create_with_shaders(ctx.gl, win.fb_width(), win.fb_height(), hooks)?
@@ -102,9 +149,9 @@ priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
     let tx = ch.sink()
     let audio_rep = gota.audio_out.AudioWorkerReport { backend: .Null, frames_mixed: 0u64 }
 
-    let cmd = Vec.filled<u32>(gota.render.CMD_CAPACITY.to_u64(), 0u32)
-    let data = Vec.filled<f32>(gota.render.DATA_CAPACITY.to_u64(), 0.0f32)
-    let idx = Vec.filled<u32>(gota.render.IDX_CAPACITY.to_u64(), 0u32)
+    let cmd = Vec.filled<u32>(host_caps.cmd, 0u32)
+    let data = Vec.filled<f32>(host_caps.data, 0.0f32)
+    let idx = Vec.filled<u32>(host_caps.idx, 0u32)
     let events: Vec<gota.window.Event> = []
     let bridge = gota.native_host.InputBridge.new(win.fb_width(), win.fb_height())
     let state = gota_sandbox.State.new()
@@ -195,6 +242,17 @@ priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
                 r3d.execute_with_audio(ctx.gl, cmd.view_of(), cmd_len, data.view_of(), data.len(), idx.view_of(), offscreen_fbo, tx)
 
                 rendered += 1u64
+                if gota.native_host.should_dump_frame(cfg, rendered) {
+                    ctx.gl.finish()
+                    let frame_path = format_frame_png_path(cfg.frames_dir, rendered)
+                    match (try gota.native_host.dump_framebuffer_png(ctx.gl, offscreen_fbo, r3d.width, r3d.height, frame_path)) {
+                        .Err(e) => {
+                            io_err = .Some(move e)
+                            break
+                        }
+                        .Ok(_) => {}
+                    }
+                }
                 let is_final = cfg.frames > 0u64 && rendered >= cfg.frames
                 if is_final {
                     render_end_ns = std.perf.now_ns()
@@ -248,8 +306,14 @@ priv fn run_app(cfg: gota.native_host.HostCli) -> u8 needs {
     let end_ns = if render_end_ns > start_ns { render_end_ns } else { std.perf.now_ns() }
     let elapsed_ns = end_ns - start_ns
     let secs = if elapsed_ns > 0u64 { elapsed_ns.to_f64() / 1_000_000_000.0 } else { 0.000001 }
-    let ms = std.f64.round(secs * 1000.0).to_u64()
-    let fps = std.f64.round(rendered.to_f64() / secs).to_u64()
+    let elapsed_ms = secs * 1000.0
+    let fps_f64 = rendered.to_f64() / secs
+    let ms = std.f64.round(elapsed_ms).to_u64()
+    let fps = std.f64.round(fps_f64).to_u64()
+    if cfg.stats_json.len() > 0u64 {
+        let stats_line = "${gota.native_host.format_frame_stats_json(rendered, elapsed_ms, fps_f64, r3d.width, r3d.height)}\n"
+        write_stats_json_file(cfg.stats_json, stats_line)?
+    }
     if cfg.dump_png.len() > 0u64 {
         std.sys.Stdio.write_out("Saved PNG: ${cfg.dump_png} (${r3d.width}x${r3d.height})\n")?
     }

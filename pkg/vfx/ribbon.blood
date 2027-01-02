@@ -214,8 +214,8 @@ priv fn ribbon_tangent(trail: RibbonTrail, i: u64, n: u64) -> gota.math.Vec3 {
 }
 
 priv fn ribbon_taper(base: f32, power: f32) -> f32 {
-    if base <= 0.0 { return 0.0 }
     if power <= 0.0 { return 1.0 }
+    if base <= 0.0 { return 0.0 }
     gota.math.powf(gota.math.minf(base, 1.0), power)
 }
 
@@ -284,11 +284,10 @@ priv fn RibbonTrail.emit_mesh_with(
     }
     if emitted_segs == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
-    if trail.tex_id > 0u32 {
-        w.emit_world_bind_tex(mut cmd, trail.tex_id)
-    }
+    w.emit_world_bind_tex(mut cmd, trail.tex_id)
+    let draw_flags = if trail.soft_sprite { flags | gota.render.FLAG_SOFT_SPRITE } else { flags }
     w.emit_draw_mesh(
-        mut cmd, mut data, mesh_id, flags, gota.math.IDENTITY_MAT4,
+        mut cmd, mut data, mesh_id, draw_flags, gota.math.IDENTITY_MAT4,
         1.0, 1.0, 1.0, 1.0, sanitize_em(em_r), sanitize_em(em_g), sanitize_em(em_b), gota.render.SHADING_UNLIT,
     )
     emitted_segs
@@ -387,14 +386,13 @@ pub fn RibbonTrail.emit_surface_mesh(
     }
     if emitted_segs == 0 { return 0 }
     mb.finish_uv(mut w, mut cmd, mesh_id)
-    if trail.tex_id > 0u32 {
-        w.emit_world_bind_tex(mut cmd, trail.tex_id)
-    }
-    let draw_flags = if trail.additive {
+    w.emit_world_bind_tex(mut cmd, trail.tex_id)
+    let base_flags = if trail.additive {
         (flags & ~gota.render.FLAG_ALPHA_BLEND) | gota.render.FLAG_ADDITIVE
     } else {
         flags
     }
+    let draw_flags = if trail.soft_sprite { base_flags | gota.render.FLAG_SOFT_SPRITE } else { base_flags }
     w.emit_draw_mesh(
         mut cmd, mut data, mesh_id, draw_flags, gota.math.IDENTITY_MAT4,
         1.0, 1.0, 1.0, 1.0, sanitize_em(trail.em_r), sanitize_em(trail.em_g), sanitize_em(trail.em_b), shading,
