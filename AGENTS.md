@@ -9,16 +9,16 @@ Gota provides a code-first, agent-native 2D and 3D game engine framework written
 - `tools/`: three native Blood CLI tools (`caps: [.Fs, .Env, .Process, .Stdio]`): `gota.font_gen`, `gota.glb_tools`, `gota.sfx_qa`.
 - `web/`: thin, zero-dependency WebGL2 + Web Audio + networking shell (`shell.js`, `gpu.js`, `glb.js`, `audio.js`, `net.js`).
 - `scripts/`: workspace tests (`test-all.sh`), WASM builds (`build.sh`), Windows native build (`build-windows.ps1`), web and native vendor sync (`sync-web.sh`, `sync-native.sh`), benchmark (`bench.sh`), and screenshot (`shots.sh`) scripts.
-- `examples/`: runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `native_triangle`, `native_2d`, `native_3d`).
+- `examples/`: runnable WebGL2 and native examples (`sandbox`, `fps_starter`, `coop_lobby`, `path_a_showcase`, `native_triangle`, `native_2d`, `native_3d`).
 - `.agents/skills/gota/`: built-in Agent Skill (`SKILL.md` + five self-contained cookbooks under `references/`).
 
 ## Commands
 
 - `./scripts/test-all.sh`: run `blood test` across all packages, tools, and examples.
-- `./scripts/build.sh`: build all release WebAssembly examples (`sandbox`, `fps_starter`, `coop_lobby`).
+- `./scripts/build.sh`: build all release WebAssembly examples (`sandbox`, `fps_starter`, `coop_lobby`, `path_a_showcase`).
 - `./scripts/sync-web.sh <dest> [--tag vX.Y.Z]`: copy `web/{audio,glb,gpu,net,shell}.js` with `gota-web.json`.
 - `./scripts/sync-native.sh <dest> [--tag vX.Y.Z]`: vendor `pkg/{window,gl,audio_out,native_host}` into `<dest>/native/vendor/gota/` without repo test files.
-- `pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build`: build all five native Windows `.exe` examples.
+- `pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build`: build all six native Windows `.exe` examples.
 - `./scripts/shots.sh`: serve and capture headless Chromium WebGL2 screenshots into `build/`.
 - `./scripts/bench.sh`: profile WebGL2 GPU/CPU pass timings in Chromium and Firefox (`--help` for options).
 

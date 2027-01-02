@@ -12,7 +12,7 @@ Gota provides 2D and 3D game engine packages written in [Blood](https://github.c
 - Pre-alpha (`v0.13.0`) targeting Blood `0.0.30`; APIs still shift between minor releases.
 - Ships a browser WebGL2 shell (`web/`) and native Linux and Windows 11 hosts (`pkg/native_host` + `pkg/{window,gl,audio_out}`) with zero third-party link-time dependencies; macOS remains unplanned for now.
 - Ships no visual scene editor by design; games define scenes, UI layout, and asset manifests in Blood code.
-- Current renderer ceilings: 32 dynamic 3D point lights, 32 2D point lights, 32-bone GPU skinning per pose (single or instanced crowd draws), 32 persistent GPU instance slots with wind/LOD, and up to two 2048px directional shadow cascades.
+- Current renderer ceilings: 32 dynamic 3D point lights, 8 spot lights (4 shadowed with 512px atlas tiles and volumetric cones), 128 projected world decals, 32 2D point lights, 32-bone GPU skinning per pose (single or instanced crowd draws), 32 persistent GPU instance slots with wind/LOD, 4-layer triplanar terrain splatting, depth-buffer SSR, camera-velocity motion blur, contact shadows, and up to two 2048px directional shadow cascades.
 
 ## Games Built with Gota
 
@@ -26,7 +26,7 @@ All five games below ship across Web (WebGL2), Linux, and Windows 11 desktop.
 
 ## Quick Start
 
-Requires Blood `0.0.30` ([releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30)), `wasm-ld` (`lld`), and a static HTTP server (`python3 -m http.server` or `caddy`). `scripts/bench.sh` also uses Node.js 22+ and Chromium or Firefox. Open `examples/sandbox/web/`, `examples/fps_starter/web/`, or `examples/coop_lobby/web/` after starting the server:
+Requires Blood `0.0.30` ([releases](https://github.com/anomalyco/blood/releases/tag/v0.0.30)), `wasm-ld` (`lld`), and a static HTTP server (`python3 -m http.server` or `caddy`). `scripts/bench.sh` also uses Node.js 22+ and Chromium or Firefox. Open `examples/sandbox/web/`, `examples/fps_starter/web/`, `examples/coop_lobby/web/`, or `examples/path_a_showcase/web/` after starting the server:
 
 ```bash
 git clone https://github.com/sacenox/gota.git && cd gota
@@ -41,7 +41,7 @@ Scaffold a new external dual-target (WebAssembly + native Linux/Windows 11) proj
 cd /path/to/my_game && blood pkg lock && blood check && blood test && ./scripts/build.sh
 ```
 
-Run the pure `caps: []` 3D and co-op examples natively on Linux (Wayland, X11, or Headless) without a browser, or build all five Windows 11 `.exe` examples with `pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build`:
+Run the pure `caps: []` 3D and co-op examples natively on Linux (Wayland, X11, or Headless) without a browser, or build all six Windows 11 `.exe` examples with `pwsh -NoProfile -File scripts\build-windows.ps1 -OutDir build`:
 
 ```bash
 blood build gota_native_sandbox.main --release -o build/native_sandbox
@@ -49,6 +49,9 @@ blood build gota_native_sandbox.main --release -o build/native_sandbox
 
 blood build gota_native_3d.main --release -o build/native_3d
 ./build/native_3d --display auto --audio auto
+
+blood build gota_native_path_a_showcase.main --release -o build/native_path_a_showcase
+./build/native_path_a_showcase --display auto
 
 blood build gota_native_coop_lobby.main --release -o build/coop_lobby
 ./build/coop_lobby --host --display auto

@@ -72,7 +72,7 @@ Linux binaries link only `libc.so.6`, `libm`, and `ld-linux`, loading Wayland, X
 4. Convert `WindowError`, `GlError`, `AudioError`, `HostError`, and `GltfError` with `format_window_error`, `format_gl_error`, `format_audio_error`, `format_host_error`, `format_gltf_error`, and `wrap_manifest_error` into `HostUtilError`, leaving only two `catch` arms in `main()`.
 5. Inside the frame loop, call `bridge.begin_frame()`, `bridge.apply_events(events.view_of())`, and `bridge.sync_into(mut state.input)` (automatically drains one-frame look deltas, queued edges, generic ASCII presses, and `UiPointer` left/right/middle buttons; call `bridge.commit_from(state.input)` if syncing timers back). Wrap `ctx.resize_surface`, `dump_framebuffer_png`, and `ctx.swap_buffers` with `match (try ...)` inside the channel closure and re-fail stored errors after `Channel.release(move ch)`.
 6. Execute commands via `r3d.execute_with_audio(ctx.gl, cmd.view_of(), written.to_u64(), data.view_of(), data.len(), idx.view_of(), target_fbo, tx)` (or `r2d.execute_with_audio` without `idx`); `data_len` accepts the full backing buffer length `data.len()`.
-7. Native texture uploads (`upload_texture_png` / `upload_texture_pixels`): `TextureOptions { format: .Rgba8, nearest: false, clamp: true, srgb: false, normal: false, premultiply_alpha: true, fix_alpha_edges: false, flip_y: false }`. `clamp` defaults to `true` (`CLAMP_TO_EDGE`); set `clamp: false` explicitly for tiling terrain, road, or ocean textures. Setting `normal: true` disables alpha premultiplication and enables `fix_alpha_edges` automatically; SDF fonts use `format: .SdfR8, premultiply_alpha: false`.
+7. Native texture uploads (`upload_texture_png` / `upload_texture_pixels`): `TextureOptions { format: .Rgba8, nearest: false, clamp: true, srgb: false, normal: false, premultiply_alpha: true, fix_alpha_edges: false, flip_y: false, mipmaps: false }`. `clamp` defaults to `true` (`CLAMP_TO_EDGE`); set `clamp: false` explicitly for tiling terrain, road, or ocean textures (repeat non-nearest uploads enable mipmaps + anisotropic filtering automatically). Setting `normal: true` disables alpha premultiplication and enables `fix_alpha_edges` automatically; SDF fonts use `format: .SdfR8, premultiply_alpha: false`.
 8. Display modes (`win.set_display_mode`), `resolve_asset_dir`, `dump_framebuffer_png`, and `xdg_state_path` (`$XDG_STATE_HOME` on Linux, `%LOCALAPPDATA%` on Windows) work identically across Wayland, X11, Win32, and Headless.
 
 ## Windows 11 (`Win32` / `WGL` / `WASAPI`)
@@ -91,7 +91,7 @@ blood pkg lock && blood check && blood build my_game_native.main --release -o bu
 blood build my_game_native.main --target windows-x64 --emit ir -o build/win-ir
 ```
 
-On Windows PowerShell (with LLVM and MSVC Build Tools configured; run `scripts\build-windows.ps1` inside a `gota` checkout to build all five built-in Windows demos):
+On Windows PowerShell (with LLVM and MSVC Build Tools configured; run `scripts\build-windows.ps1` inside a `gota` checkout to build all six built-in Windows demos):
 
 ```powershell
 blood pkg lock
