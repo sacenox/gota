@@ -51,6 +51,16 @@ pub fn validate_shader_hooks_3d_current_ctx(gl: gota.gl.Gl, hooks: ShaderHooks) 
     gl.delete_program(p_skin_inst)
     let p_post = gl.link_program(FULLSCREEN_VS, post_fs)?
     gl.delete_program(p_post)
+    let p_terrain = gl.link_program(FULLSCREEN_VS, TERRAIN_BAKE_FS)?
+    gl.delete_program(p_terrain)
+    let p_cone = gl.link_program(FULLSCREEN_VS, VOLUMETRIC_CONE_FS)?
+    gl.delete_program(p_cone)
+    let p_contact = gl.link_program(FULLSCREEN_VS, CONTACT_SHADOW_FS)?
+    gl.delete_program(p_contact)
+    let p_ssr = gl.link_program(FULLSCREEN_VS, SSR_FS)?
+    gl.delete_program(p_ssr)
+    let p_decal = gl.link_program(DECAL_VS, DECAL_FS)?
+    gl.delete_program(p_decal)
 }
 
 pub fn validate_shader_hooks_2d_current_ctx(gl: gota.gl.Gl, hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
@@ -218,6 +228,7 @@ priv fn resolve_sprite2d_hook(snippet: str) -> str {
 pub fn build_world3d_fs(world_custom_fs: str, post_pbr_hook: str = "") -> str {
     let out = ""
     out.push(WORLD3D_FS_HEAD)
+    out.push(PATH_A_FS_COMMON)
     out.push(if has_non_space(world_custom_fs) { world_custom_fs } else { DEFAULT_WORLD_CUSTOM_HOOK })
     out.push("\n")
     out.push(if has_non_space(post_pbr_hook) { post_pbr_hook } else { DEFAULT_POST_PBR_HOOK })
@@ -228,6 +239,7 @@ pub fn build_world3d_fs(world_custom_fs: str, post_pbr_hook: str = "") -> str {
 pub fn build_glb3d_fs(glb_pre_sample_fs: str, glb_custom_fs: str, post_pbr_hook: str) -> str {
     let out = ""
     out.push(GLB3D_FS_HEAD)
+    out.push(PATH_A_FS_COMMON)
     out.push(if has_non_space(glb_pre_sample_fs) { glb_pre_sample_fs } else { DEFAULT_GLB_PRE_SAMPLE_HOOK })
     out.push("\n")
     out.push(if has_non_space(glb_custom_fs) { glb_custom_fs } else { DEFAULT_GLB_CUSTOM_HOOK })

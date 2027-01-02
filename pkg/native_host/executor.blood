@@ -20,6 +20,7 @@ pub struct TextureOptions {
     pub clamp: bool = true
     pub flip_y: bool = false
     pub fix_alpha_edges: bool = true
+    pub mipmaps: bool = false
 }
 
 @derive(Copy)
