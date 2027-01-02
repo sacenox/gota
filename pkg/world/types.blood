@@ -1,0 +1,177 @@
+namespace gota.world
+
+pub const WORLD_UP: gota.math.Vec3 = gota.math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+pub const KNOT_FLAG_NONE: u32 = 0u32
+pub const KNOT_FLAG_BANK_OVERRIDE: u32 = 1u32
+
+pub const DEFAULT_SPLINE_SUBSTEPS: u32 = 16u32
+pub const DEFAULT_MAX_BANK_RAD: f32 = 0.22f32
+pub const DEFAULT_BANK_CURVATURE_GAIN: f32 = 4.5f32
+pub const DEFAULT_MIN_RADIUS_RATIO: f32 = 0.25f32
+
+@derive(Copy, Eq, Show)
+pub enum WorldError {
+    TooFewKnots
+    BufferTooSmall
+    InvalidParam
+    NonFiniteInput
+    InvalidHeightfield
+    EmptyProfile
+    InvalidRange
+}
+
+@derive(Copy, Eq, Show)
+pub enum HeightOp {
+    Set
+    RaiseOnly
+    LowerOnly
+}
+
+@derive(Copy, Eq, Show)
+pub enum StampKind {
+    SplineCorridor
+    BridgeCutout
+    TunnelEnvelope
+    Plateau
+    Basin
+    NoiseMask
+}
+
+@derive(Copy)
+pub struct TerrainStamp {
+    pub kind: StampKind
+    pub height_op: HeightOp
+    pub spline_index: u32
+    pub s_start: f32
+    pub s_end: f32
+    pub center_x: f32
+    pub center_z: f32
+    pub radius_x: f32
+    pub radius_z: f32
+    pub extra_half_width: f32
+    pub blend_width: f32
+    pub target_y: f32
+    pub depth_or_height: f32
+    pub deck_offset: f32
+    pub chord_safety_margin: f32
+    pub max_cut_slope: f32
+    pub max_fill_slope: f32
+    pub feather_s: f32
+    pub noise_seed: u32
+    pub noise_freq: f32
+    pub noise_octaves: u32
+    pub min_road_clearance: f32
+    pub surface_id: u32
+    pub zone_id: u32
+}
+
+pub const EMPTY_TERRAIN_STAMP: TerrainStamp = TerrainStamp {
+    kind: .SplineCorridor
+    height_op: .Set
+    spline_index: 0u32
+    s_start: 0.0
+    s_end: 0.0
+    center_x: 0.0
+    center_z: 0.0
+    radius_x: 0.0
+    radius_z: 0.0
+    extra_half_width: 0.0
+    blend_width: 4.0
+    target_y: 0.0
+    depth_or_height: 0.0
+    deck_offset: 0.0
+    chord_safety_margin: 0.04
+    max_cut_slope: 1.5
+    max_fill_slope: 1.0
+    feather_s: 3.0
+    noise_seed: 1u32
+    noise_freq: 0.02
+    noise_octaves: 3u32
+    min_road_clearance: 2.0
+    surface_id: 0u32
+    zone_id: 0u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TerrainMask {
+    pub road: f32
+    pub shoulder: f32
+    pub cliff: f32
+    pub grass: f32
+    pub tunnel: f32
+    pub bridge: f32
+    pub surface_id: u32
+    pub zone_id: u32
+}
+
+pub const EMPTY_TERRAIN_MASK: TerrainMask = TerrainMask {
+    road: 0.0
+    shoulder: 0.0
+    cliff: 0.0
+    grass: 1.0
+    tunnel: 0.0
+    bridge: 0.0
+    surface_id: 0u32
+    zone_id: 0u32
+}
+
+pub fn world_finite(x: f32) -> bool {
+    x == x && gota.math.absf(x) < 1.0e30
+}
+
+pub fn world_finite_vec3(v: gota.math.Vec3) -> bool {
+    world_finite(v.x) && world_finite(v.y) && world_finite(v.z)
+}
+
+priv fn stamp_kind_weight(
+    stamps: [TerrainStamp],
+    kind: StampKind,
+    spline_index: u32,
+    s: f32,
+    abs_d: f32,
+    half_width: f32,
+) -> f32 {
+    if !world_finite(s) || !world_finite(abs_d) || !world_finite(half_width) {
+        return 0.0
+    }
+    let best: f32 = 0.0
+    for i in 0u64..stamps.len {
+        let st = stamps[i]
+        if st.kind != kind || st.spline_index != spline_index { continue }
+        if s < st.s_start || s > st.s_end { continue }
+        let span = gota.math.maxf(st.s_end - st.s_start, 1.0e-4)
+        let feather = gota.math.minf(gota.math.maxf(st.feather_s, 0.0), span * 0.5)
+        let taper_s = if feather > 1.0e-5 {
+            gota.math.smoothstepf(gota.math.minf(s - st.s_start, st.s_end - s) / feather)
+        } else {
+            1.0
+        }
+        let hw = gota.math.maxf(half_width + st.extra_half_width, 0.0)
+        let blend = gota.math.maxf(st.blend_width, 1.0e-4)
+        let taper_d = 1.0 - gota.math.smoothstepf((abs_d - hw) / blend)
+        let w = taper_s * gota.math.clampf(taper_d, 0.0, 1.0)
+        if w > best { best = w }
+    }
+    best
+}
+
+pub fn stamp_tunnel_weight(
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    s: f32,
+    abs_d: f32,
+    half_width: f32,
+) -> f32 {
+    stamp_kind_weight(stamps, .TunnelEnvelope, spline_index, s, abs_d, half_width)
+}
+
+pub fn stamp_bridge_weight(
+    stamps: [TerrainStamp],
+    spline_index: u32,
+    s: f32,
+    abs_d: f32,
+    half_width: f32,
+) -> f32 {
+    stamp_kind_weight(stamps, .BridgeCutout, spline_index, s, abs_d, half_width)
+}

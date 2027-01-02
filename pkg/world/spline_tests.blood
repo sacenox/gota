@@ -1,0 +1,342 @@
+namespace gota.world
+
+priv fn sk(x: f32, y: f32, z: f32) -> SplineKnot {
+    let k = EMPTY_SPLINE_KNOT
+    k.pos = gota.math.vec3(x, y, z)
+    k
+}
+
+priv fn sk_circle_knots(
+    radius: f32,
+    sweep: f32,
+    segments: u32,
+    center_x: f32,
+    center_z: f32,
+    closed: bool,
+) -> Vec<SplineKnot> {
+    let out = Vec.with_capacity<SplineKnot>(segments.to_u64() + 1u64)
+    let count = if closed { segments } else { segments + 1u32 }
+    let step = sweep / segments.to_f32()
+    for i in 0u32..count {
+        let th = step * i.to_f32()
+        let k = sk(
+            center_x + radius * gota.math.cosf(th),
+            0.0,
+            center_z - radius * gota.math.sinf(th),
+        )
+        out.push(k)
+    }
+    move out
+}
+
+test "spline straight line arc length tangent and zero curvature" {
+    let ks = Vec.with_capacity<SplineKnot>(3u64)
+    ks.push(sk(0.0, 0.0, 0.0))
+    ks.push(sk(0.0, 0.0, 10.0))
+    ks.push(sk(0.0, 0.0, 20.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    assert gota.math.absf(sp.length() - 20.0) < 1.0e-4
+    assert sp.header.lut_count == 33u32
+    let s0 = sp.sample(0.0)
+    let sm = sp.sample(10.0)
+    let se = sp.sample(20.0)
+    assert s0.pos.dist(gota.math.vec3(0.0, 0.0, 0.0)) < 1.0e-4
+    assert sm.pos.dist(gota.math.vec3(0.0, 0.0, 10.0)) < 1.0e-3
+    assert se.pos.dist(gota.math.vec3(0.0, 0.0, 20.0)) < 1.0e-4
+    assert s0.tangent.dot(gota.math.vec3(0.0, 0.0, 1.0)) > 0.999
+    assert sm.tangent.dot(gota.math.vec3(0.0, 0.0, 1.0)) > 0.999
+    assert gota.math.absf(sm.curvature) < 1.0e-4
+}
+
+test "spline 90-degree circular arc curvature sign and banked right edge" {
+    let ks = sk_circle_knots(10.0, gota.math.PI * 0.5, 12u32, -10.0, 0.0, false)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let mid = sp.sample(sp.length() * 0.5)
+    let expected = 1.0 / 10.0
+    assert gota.math.absf(mid.curvature - expected) < expected * 0.02
+    assert mid.curvature > 0.0
+    assert mid.roll > 0.0
+    assert mid.right.y > 0.0
+}
+
+test "spline 180-degree circular arc curvature magnitude" {
+    let ks = sk_circle_knots(12.0, gota.math.PI, 32u32, -12.0, 0.0, false)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let mid = sp.sample(sp.length() * 0.5)
+    let expected = 1.0 / 12.0
+    assert gota.math.absf(gota.math.absf(mid.curvature) - expected) < expected * 0.02
+    let length_expected = gota.math.PI * 12.0
+    assert gota.math.absf(sp.length() - length_expected) < 0.2
+}
+
+test "spline closed loop wraps and stays C1 continuous across seam" {
+    let ks = sk_circle_knots(20.0, gota.math.TAU, 24u32, 0.0, 0.0, true)
+    let sp = Spline3D.build(ks.view_of(), true, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let total = sp.length()
+    let a = sp.sample(0.0)
+    let b = sp.sample(total - 1.0e-3)
+    let c = sp.sample(total)
+    let d = sp.sample(-1.0e-3)
+    let f = sp.sample(1.0e-3)
+    assert a.pos.dist(c.pos) < 1.0e-5
+    assert b.pos.dist(d.pos) < 1.0e-5
+    assert f.tangent.dot(b.tangent) > 0.999
+    assert a.tangent.dot(b.tangent) > 0.999
+    assert a.right.dist(b.right) < 0.05
+}
+
+test "spline analytical forward tangent at exact open endpoints" {
+    let ks = Vec.with_capacity<SplineKnot>(3u64)
+    ks.push(sk(0.0, 0.0, 0.0))
+    ks.push(sk(10.0, 0.0, 0.0))
+    ks.push(sk(10.0, 0.0, 10.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let s0 = sp.sample(0.0)
+    let se = sp.sample(sp.length())
+    assert s0.tangent.x > 0.99
+    assert gota.math.absf(s0.tangent.z) < 0.1
+    assert se.tangent.z > 0.99
+    assert se.tangent.dot(gota.math.vec3(0.0, 0.0, 1.0)) > 0.99
+    let near_end = sp.sample(sp.length() - 0.01)
+    assert near_end.tangent.z > 0.9
+}
+
+test "spline nearest recovers position and lateral offset on uneven knots" {
+    let ks = Vec.with_capacity<SplineKnot>(5u64)
+    ks.push(sk(0.0, 0.0, 0.0))
+    ks.push(sk(2.0, 0.0, 4.0))
+    ks.push(sk(7.0, 0.0, 7.0))
+    ks.push(sk(10.0, 0.0, 16.0))
+    ks.push(sk(3.0, 0.0, 22.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let s_ref = sp.length() * 0.63
+    let smp = sp.sample(s_ref)
+    let n = sp.nearest(smp.pos.x, smp.pos.z)
+    assert gota.math.sqrtf(n.dist_sq) < 1.0e-3
+    assert gota.math.absf(n.s - s_ref) < 1.0e-2
+    let right_xz = gota.math.vec3(smp.right.x, 0.0, smp.right.z)
+        .normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let qx = smp.pos.x + right_xz.x * 2.0
+    let qz = smp.pos.z + right_xz.z * 2.0
+    let n2 = sp.nearest(qx, qz)
+    assert gota.math.absf(n2.d - 2.0) < 0.05
+    assert gota.math.absf(gota.math.sqrtf(n2.dist_sq) - 2.0) < 0.05
+}
+
+test "spline nearest resolves multi-branch hairpin switchback branch" {
+    let ks = Vec.with_capacity<SplineKnot>(8u64)
+    ks.push(sk(0.0, 0.0, 0.0))
+    ks.push(sk(0.0, 0.0, 12.0))
+    ks.push(sk(0.0, 0.0, 24.0))
+    ks.push(sk(2.0, 0.0, 28.0))
+    ks.push(sk(4.0, 0.0, 28.0))
+    ks.push(sk(6.0, 0.0, 24.0))
+    ks.push(sk(6.0, 0.0, 12.0))
+    ks.push(sk(6.0, 0.0, 0.0))
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let half = sp.length() * 0.5
+    let n_out = sp.nearest(0.0, 12.0)
+    let n_ret = sp.nearest(6.0, 12.0)
+    assert n_out.s < half
+    assert n_ret.s > half
+    assert gota.math.sqrtf(n_out.dist_sq) < 1.0e-3
+    assert gota.math.sqrtf(n_ret.dist_sq) < 1.0e-3
+    let n_off = sp.nearest(5.6, 12.0)
+    assert n_off.s > half
+    assert gota.math.sqrtf(n_off.dist_sq) < 0.5
+}
+
+test "spline offset frame clamps tight hairpin without tangent cusp" {
+    let sample = SplineSample {
+        pos: gota.math.ZERO
+        tangent: gota.math.vec3(0.0, 0.0, -1.0)
+        right: gota.math.vec3(1.0, 0.0, 0.0)
+        up: gota.math.vec3(0.0, 1.0, 0.0)
+        roll: 0.0
+        curvature: 0.25
+        width: 8.0
+        surface_id: 0u32
+        zone_id: 0u32
+        s: 0.0
+    }
+    let f = spline_offset_frame_safe(sample, 6.0, 0.0)
+    assert f.inside_clamped
+    assert gota.math.absf(f.effective_lateral - 3.0) < 1.0e-4
+    assert f.tangent.dist(sample.tangent) < 1.0e-6
+    assert f.pos.dist(sample.pos.add(sample.right.scale(3.0))) < 1.0e-4
+    let fneg = spline_offset_frame_safe(sample, -6.0, 0.0)
+    assert fneg.inside_clamped
+    assert gota.math.absf(fneg.effective_lateral + 3.0) < 1.0e-4
+    let f_ok = spline_offset_frame_safe(sample, 2.0, 0.5)
+    assert !f_ok.inside_clamped
+    assert gota.math.absf(f_ok.effective_lateral - 2.0) < 1.0e-5
+    let expected = sample.pos.add(sample.right.scale(2.0)).add(sample.up.scale(0.5))
+    assert f_ok.pos.dist(expected) < 1.0e-5
+
+    let ks = sk_circle_knots(4.0, gota.math.PI * 0.5, 12u32, -4.0, 0.0, false)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let mid_s = sp.length() * 0.5
+    let mid = sp.sample(mid_s)
+    assert mid.curvature > 0.2
+    let inside = spline_offset_frame_safe(mid, -6.0, 0.0)
+    assert inside.inside_clamped
+    assert gota.math.absf(inside.effective_lateral * mid.curvature) < 0.76
+    assert inside.tangent.dist(mid.tangent) < 1.0e-6
+    let fa = spline_offset_frame_safe(sp.sample(mid_s - 0.5), -6.0, 0.0)
+    let fb = spline_offset_frame_safe(sp.sample(mid_s + 0.5), -6.0, 0.0)
+    assert fa.tangent.dot(fb.tangent) > 0.9
+}
+
+test "spline build rejects too few knots, small LUT, and non-finite inputs" {
+    let one_v = Vec.with_capacity<SplineKnot>(1u64)
+    one_v.push(sk(0.0, 0.0, 0.0))
+    let lut_small = [EMPTY_SPLINE_LUT_ENTRY; 8]
+    match try build_arc_lut_into(
+        one_v.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN, mut lut_small,
+    ) {
+        .Err(e) => assert e == WorldError.TooFewKnots
+        .Ok(_) => assert false
+    }
+    let two_v = Vec.with_capacity<SplineKnot>(2u64)
+    two_v.push(sk(0.0, 0.0, 0.0))
+    two_v.push(sk(0.0, 0.0, 10.0))
+    let lut_closed = [EMPTY_SPLINE_LUT_ENTRY; 64]
+    match try build_arc_lut_into(
+        two_v.view_of(), true, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN, mut lut_closed,
+    ) {
+        .Err(e) => assert e == WorldError.TooFewKnots
+        .Ok(_) => assert false
+    }
+    let lut_tiny = [EMPTY_SPLINE_LUT_ENTRY; 4]
+    match try build_arc_lut_into(
+        two_v.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN, mut lut_tiny,
+    ) {
+        .Err(e) => assert e == WorldError.BufferTooSmall
+        .Ok(_) => assert false
+    }
+    let lut_bad_sub = [EMPTY_SPLINE_LUT_ENTRY; 64]
+    match try build_arc_lut_into(
+        two_v.view_of(), false, 2u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN, mut lut_bad_sub,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    let nan = 0.0f32 / 0.0f32
+    let nan_v = Vec.with_capacity<SplineKnot>(2u64)
+    nan_v.push(sk(nan, 0.0, 0.0))
+    nan_v.push(sk(0.0, 0.0, 10.0))
+    let lut_nan = [EMPTY_SPLINE_LUT_ENTRY; 64]
+    match try build_arc_lut_into(
+        nan_v.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN, mut lut_nan,
+    ) {
+        .Err(e) => assert e == WorldError.NonFiniteInput
+        .Ok(_) => assert false
+    }
+    match try Spline3D.build(one_v.view_of()) {
+        .Err(e) => assert e == WorldError.TooFewKnots
+        .Ok(_) => assert false
+    }
+}
+
+test "spline LUT required length and entry bookkeeping" {
+    assert spline_lut_required_len(3u32, false, 16u32) == 33u64
+    assert spline_lut_required_len(3u32, true, 16u32) == 49u64
+    assert spline_lut_required_len(1u32, false, 16u32) == 0u64
+    assert spline_lut_required_len(2u32, true, 16u32) == 0u64
+    let ks = Vec.with_capacity<SplineKnot>(3u64)
+    ks.push(sk(0.0, 0.0, 0.0))
+    ks.push(sk(0.0, 4.0, 10.0))
+    ks.push(sk(0.0, 0.0, 20.0))
+    let lut = [EMPTY_SPLINE_LUT_ENTRY; 17]
+    let hdr = build_arc_lut_into(
+        ks.view_of(), false, 8u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN, mut lut,
+    )?
+    assert hdr.lut_count == 17u32
+    assert hdr.knot_count == 3u32
+    assert hdr.substeps_per_seg == 8u32
+    assert gota.math.absf(hdr.total_length - lut[16u64].s) < 1.0e-6
+    assert lut[0u64].s == 0.0
+    for i in 1u64..17u64 {
+        assert lut[i].s >= lut[i - 1u64].s
+    }
+    assert gota.math.absf(lut[0u64].pos_x) < 1.0e-5
+    assert gota.math.absf(lut[0u64].pos_z) < 1.0e-5
+    assert gota.math.absf(lut[16u64].pos_z - 20.0) < 1.0e-4
+    assert gota.math.absf(lut[16u64].u - 1.0) < 1.0e-6
+}
+
+test "spline width smoothstep, discrete ids, and bank override blend" {
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    let k0 = sk(0.0, 0.0, 0.0)
+    k0.width = 4.0
+    k0.surface_id = 1u32
+    k0.zone_id = 10u32
+    k0.bank_override = 0.1
+    k0.flags = KNOT_FLAG_BANK_OVERRIDE
+    let k1 = sk(0.0, 0.0, 20.0)
+    k1.width = 12.0
+    k1.surface_id = 2u32
+    k1.zone_id = 20u32
+    ks.push(k0)
+    ks.push(k1)
+    let sp = Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+    let q0 = sp.sample(sp.length() * 0.25)
+    let q1 = sp.sample(sp.length() * 0.5)
+    let q2 = sp.sample(sp.length() * 0.75)
+    assert gota.math.absf(q0.width - (4.0 + 8.0 * gota.math.smoothstepf(0.25))) < 1.0e-2
+    assert gota.math.absf(q1.width - 8.0) < 1.0e-2
+    assert gota.math.absf(q2.width - (4.0 + 8.0 * gota.math.smoothstepf(0.75))) < 1.0e-2
+    assert q0.surface_id == 1u32 && q0.zone_id == 10u32
+    assert q2.surface_id == 2u32 && q2.zone_id == 20u32
+    assert gota.math.absf(sp.sample(0.0).roll - 0.1) < 1.0e-3
+    assert gota.math.absf(q1.roll - 0.05) < 1.0e-2
+    assert gota.math.absf(sp.sample(sp.length()).roll) < 1.0e-3
+}
+
+test "spline deck height follows signed lateral offset and right bank" {
+    let sample = SplineSample {
+        pos: gota.math.vec3(1.0, 2.0, 3.0)
+        tangent: gota.math.vec3(0.0, 0.0, 1.0)
+        right: gota.math.vec3(0.8, 0.6, 0.0)
+        up: gota.math.vec3(-0.6, 0.8, 0.0)
+        roll: 0.2
+        curvature: 0.0
+        width: 8.0
+        surface_id: 0u32
+        zone_id: 0u32
+        s: 0.0
+    }
+    assert gota.math.absf(spline_deck_height(sample, 0.0) - 2.0) < 1.0e-6
+    assert gota.math.absf(spline_deck_height(sample, 5.0) - 5.0) < 1.0e-5
+    assert gota.math.absf(spline_deck_height(sample, -5.0) + 1.0) < 1.0e-5
+}
+
+test "terrain stamp interval weights taper tunnel portals and bridge spans" {
+    let stamps = Vec.with_capacity<TerrainStamp>(2u64)
+    let tun = EMPTY_TERRAIN_STAMP
+    tun.kind = .TunnelEnvelope
+    tun.spline_index = 0u32
+    tun.s_start = 10.0
+    tun.s_end = 70.0
+    tun.extra_half_width = 1.0
+    tun.blend_width = 4.0
+    tun.feather_s = 3.0
+    let br = EMPTY_TERRAIN_STAMP
+    br.kind = .BridgeCutout
+    br.spline_index = 0u32
+    br.s_start = 100.0
+    br.s_end = 140.0
+    br.extra_half_width = 0.5
+    br.blend_width = 3.0
+    br.feather_s = 4.0
+    stamps.push(tun)
+    stamps.push(br)
+    assert stamp_tunnel_weight(stamps.view_of(), 0u32, 10.0, 0.0, 3.0) < 1.0e-4
+    assert stamp_tunnel_weight(stamps.view_of(), 0u32, 40.0, 0.0, 3.0) > 0.999
+    assert stamp_tunnel_weight(stamps.view_of(), 0u32, 40.0, 4.0, 3.0) > 0.999
+    assert stamp_tunnel_weight(stamps.view_of(), 0u32, 40.0, 9.0, 3.0) < 1.0e-4
+    assert stamp_tunnel_weight(stamps.view_of(), 1u32, 40.0, 0.0, 3.0) < 1.0e-4
+    assert stamp_bridge_weight(stamps.view_of(), 0u32, 120.0, 0.0, 3.0) > 0.999
+    assert stamp_bridge_weight(stamps.view_of(), 0u32, 100.0, 0.0, 3.0) < 1.0e-4
+    assert stamp_bridge_weight(stamps.view_of(), 0u32, 60.0, 0.0, 3.0) < 1.0e-4
+}

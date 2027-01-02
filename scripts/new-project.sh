@@ -191,6 +191,7 @@ EOF
     emit_dep "gota.nav" "nav"
     emit_dep "gota.rig" "rig"
     emit_dep "gota.gltf" "gltf"
+    emit_dep "gota.world" "world"
   fi
   cat <<'EOF'
     ]
@@ -224,6 +225,7 @@ EOF
     emit_dep "gota.nav" "nav"
     emit_dep "gota.rig" "rig"
     emit_dep "gota.gltf" "gltf"
+    emit_dep "gota.world" "world"
   fi
   cat <<'EOF'
     ]

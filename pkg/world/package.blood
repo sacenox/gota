@@ -1,0 +1,12 @@
+Package {
+    name: "gota.world"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "gota.math", caps: [] }
+        Dep { name: "gota.physics", caps: [] }
+        Dep { name: "gota.render", caps: [] }
+        Dep { name: "gota.gltf", caps: [] }
+    ]
+}
