@@ -409,53 +409,58 @@ priv fn find_node_index(doc: std.json.Cursor, name: str) -> Option<u64> fails { 
     .None
 }
 
-pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigError, std.json.Bad } {
+pub fn Skeleton.read_glb(bytes: [u8], skin_index: u64) -> Skeleton fails { RigError } {
     let glb = Glb.open(bytes)?
-    let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
-    let skin = doc.field("skins")?.index(skin_index)?
-    let unbind = glb.accessor(doc, skin.field("inverseBindMatrices")?.as_u64()?)?
-    if unbind.kind != COMP_F32 {
-        fail RigError { message: "Skin $skin_index inverseBindMatrices must use F32 components." }
-    }
-    let jcount = unbind.count
-    if jcount == 0 || jcount > MAX_SKIN_JOINTS {
-        fail RigError { message: "Skin $skin_index holds $jcount joints; supported range spans 1..$MAX_SKIN_JOINTS." }
-    }
-    let node_to_joint = [NO_PARENT; 128]
-    for j in 0u64..jcount {
-        let nid = skin.field("joints")?.index(j)?.as_u64()?
-        if nid >= MAX_NODES {
-            fail RigError { message: "Skin joint node index $nid exceeds MAX_NODES ($MAX_NODES)." }
+    try {
+        let doc = std.json.Cursor.new(bytes[glb.json_start..glb.json_end])
+        let skin = doc.field("skins")?.index(skin_index)?
+        let unbind = glb.accessor(doc, skin.field("inverseBindMatrices")?.as_u64()?)?
+        if unbind.kind != COMP_F32 {
+            fail RigError { message: "Skin $skin_index inverseBindMatrices must use F32 components." }
         }
-        node_to_joint[nid] = j
-    }
-    let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 32]
-    let rest = [STILL_KEY; 32]
-    for j in 0u64..jcount {
-        joints[j].unbind = gota.math.Affine {
-            x: gota.math.vec3(unbind.real(bytes, j, 0), unbind.real(bytes, j, 1), unbind.real(bytes, j, 2))
-            y: gota.math.vec3(unbind.real(bytes, j, 4), unbind.real(bytes, j, 5), unbind.real(bytes, j, 6))
-            z: gota.math.vec3(unbind.real(bytes, j, 8), unbind.real(bytes, j, 9), unbind.real(bytes, j, 10))
-            origin: gota.math.vec3(unbind.real(bytes, j, 12), unbind.real(bytes, j, 13), unbind.real(bytes, j, 14))
+        let jcount = unbind.count
+        if jcount == 0 || jcount > MAX_SKIN_JOINTS {
+            fail RigError { message: "Skin $skin_index holds $jcount joints; supported range spans 1..$MAX_SKIN_JOINTS." }
         }
-        let nid = skin.field("joints")?.index(j)?.as_u64()?
-        let node = doc.field("nodes")?.index(nid)?
-        rest[j] = node_rest_trs(node)?
-        if node.opt_field("children")? is .Some(found) {
-            let children = found
-            while children.next_elem()? is .Some(child) {
-                let cn = child.as_u64()?
-                if cn >= MAX_NODES { continue }
-                let c = node_to_joint[cn]
-                if c >= jcount { continue }
-                if c < j {
-                    fail RigError { message: "Skin lists child joint $c before parent joint $j." }
+        let node_to_joint = [NO_PARENT; 128]
+        for j in 0u64..jcount {
+            let nid = skin.field("joints")?.index(j)?.as_u64()?
+            if nid >= MAX_NODES {
+                fail RigError { message: "Skin joint node index $nid exceeds MAX_NODES ($MAX_NODES)." }
+            }
+            node_to_joint[nid] = j
+        }
+        let joints = [SkinJoint { parent: NO_PARENT, unbind: gota.math.IDENTITY_AFFINE }; 32]
+        let rest = [STILL_KEY; 32]
+        for j in 0u64..jcount {
+            joints[j].unbind = gota.math.Affine {
+                x: gota.math.vec3(unbind.real(bytes, j, 0), unbind.real(bytes, j, 1), unbind.real(bytes, j, 2))
+                y: gota.math.vec3(unbind.real(bytes, j, 4), unbind.real(bytes, j, 5), unbind.real(bytes, j, 6))
+                z: gota.math.vec3(unbind.real(bytes, j, 8), unbind.real(bytes, j, 9), unbind.real(bytes, j, 10))
+                origin: gota.math.vec3(unbind.real(bytes, j, 12), unbind.real(bytes, j, 13), unbind.real(bytes, j, 14))
+            }
+            let nid = skin.field("joints")?.index(j)?.as_u64()?
+            let node = doc.field("nodes")?.index(nid)?
+            rest[j] = node_rest_trs(node)?
+            if node.opt_field("children")? is .Some(found) {
+                let children = found
+                while children.next_elem()? is .Some(child) {
+                    let cn = child.as_u64()?
+                    if cn >= MAX_NODES { continue }
+                    let c = node_to_joint[cn]
+                    if c >= jcount { continue }
+                    if c < j {
+                        fail RigError { message: "Skin lists child joint $c before parent joint $j." }
+                    }
+                    joints[c].parent = j
                 }
-                joints[c].parent = j
             }
         }
+        Skeleton { joints, rest, joint_count: jcount, node_to_joint }
+    } catch {
+        std.json.Bad { .. } => fail RigError { message: "GLB JSON chunk holds malformed skeleton data." }
+        _ => ?
     }
-    Skeleton { joints, rest, joint_count: jcount, node_to_joint }
 }
 
 priv fn inspect_animation(

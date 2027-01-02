@@ -1,0 +1,132 @@
+namespace gota.native_host
+
+test "parse_asset_manifest_full supports rigs arrays and per-asset rig paths" {
+    let raw = "{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/hero.grig\"},{\"id\":1,\"path\":\"assets/rock.glb\"},{\"path\":\"assets/bad.glb\"}],\"rigs\":[{\"id\":2,\"path\":\"assets/npc.grig\"},{\"id\":3,\"path\":\"\"}]}"
+    let manifest = parse_asset_manifest_full(std.bytes.of_str(raw))?
+    assert manifest.assets.len() == 2u64
+    assert manifest.skipped == 1u32
+    assert manifest.assets[0u64].id == 0u32 && manifest.assets[0u64].rig_path == "assets/hero.grig"
+    assert manifest.assets[1u64].id == 1u32 && manifest.assets[1u64].rig_path.len() == 0u64
+    assert manifest.rigs.len() == 2u64
+    assert manifest.rigs[0u64].id == 2u32 && manifest.rigs[0u64].path == "assets/npc.grig"
+    assert manifest.rigs[1u64].id == 0u32 && manifest.rigs[1u64].path == "assets/hero.grig"
+
+    let legacy = parse_asset_manifest(std.bytes.of_str("[{\"id\":4,\"path\":\"assets/legacy.glb\"}]"))?
+    assert legacy.len() == 1u64
+    assert legacy[0u64].id == 4u32 && legacy[0u64].rig_path.len() == 0u64
+
+    let object_legacy = parse_asset_manifest_full(std.bytes.of_str("{\"version\":1,\"assets\":[{\"id\":6,\"path\":\"assets/rock.glb\",\"doubleSided\":true}]}"))?
+    assert object_legacy.assets.len() == 1u64
+    assert object_legacy.rigs.len() == 0u64
+    assert object_legacy.skipped == 0u32
+}
+
+test "validate_manifest_expected_ids and summarize_manifest_load report missing ids and skipped entries" {
+    let manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[{\"id\":0,\"path\":\"assets/a.glb\"},{\"id\":2,\"path\":\"assets/b.glb\"},{\"path\":\"assets/skip.glb\"}]}"))?
+    let missing = validate_manifest_expected_ids(manifest, [2u32, 7u32, 9u32, 7u32])
+    assert missing.len() == 2u64
+    assert missing[0u64] == 7u32 && missing[1u64] == 9u32
+
+    let summary = summarize_manifest_load(manifest, 2u32, 1u32, [0u32, 3u32])
+    assert summary.loaded == 2u32
+    assert summary.skipped == 1u32
+    assert summary.failed == 1u32
+    assert summary.missing_ids.len() == 1u64 && summary.missing_ids[0u64] == 3u32
+}
+
+test "format_gltf_error, wrap_manifest_error, and format_frame_stats_json_ext emit diagnostics" {
+    assert format_gltf_error(.MalformedGlb { detail: "bad chunk" }).contains("bad chunk")
+    assert format_gltf_error(.MalformedJson { detail: "bad json" }).contains("glTF JSON")
+    assert format_gltf_error(.UnsupportedFeature { detail: "draco" }).contains("draco")
+
+    let e_io = wrap_manifest_error(.Io { path: "assets/manifest.json", kind: "not found" })
+    assert e_io.message.contains("manifest IO") && e_io.message.contains("not found")
+    let e_gltf = wrap_manifest_error(.Gltf { err: .MalformedGlb { detail: "truncated" } })
+    assert e_gltf.message.contains("malformed GLB: truncated")
+    let e_host = wrap_manifest_error(.Host { err: .MalformedPng { detail: "bad pixels" } })
+    assert e_host.message.contains("PNG error: bad pixels")
+
+    let base = format_frame_stats_json(7u64, 16.6667, 60.0, 1280u32, 720u32)
+    assert base == "{\"frame\":7,\"elapsed_ms\":16.667,\"fps\":60.000,\"width\":1280,\"height\":720}"
+    let ext = format_frame_stats_json_ext(7u64, 16.6667, 60.0, 1280u32, 720u32, 5u32, 3u32, 10240u64)
+    assert ext.contains("\"frame\":7")
+    assert ext.contains("\"elapsed_ms\":16.667")
+    assert ext.contains("\"fps\":60.000")
+    assert ext.contains("\"width\":1280")
+    assert ext.contains("\"height\":720")
+    assert ext.contains("\"assets_loaded\":5")
+    assert ext.contains("\"audio_clips\":3")
+    assert ext.contains("\"audio_frames_mixed\":10240")
+}
+
+test "load_manifest_rigs loads .grig files and reports IO and payload errors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gota_manifest_rigs_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        std.sys.Fs.make_dir_all(std.path.join(dir, "assets"))?
+        let skel = gota.rig.Skeleton {
+            joints: [gota.rig.EMPTY_SKIN_JOINT; 32]
+            rest: [gota.rig.STILL_KEY; 32]
+            joint_count: 1u64
+            node_to_joint: [gota.rig.NO_PARENT; 128]
+        }
+        let empty_clips: Vec<gota.rig.AnimClip> = []
+        let empty_names: Vec<str> = []
+        let grig = gota.rig.encode_rig_bin(skel, empty_clips.view_of(), empty_names.view_of())
+        std.sys.Fs.write(std.path.join(dir, "assets/hero.grig"), grig)?
+
+        let ok_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[{\"id\":0,\"path\":\"assets/hero.glb\",\"rig\":\"assets/hero.grig\"}]}"))?
+        let loaded = load_manifest_rigs(dir, ok_manifest)?
+        assert loaded.len() == 1u64
+        assert loaded[0u64].skeleton.joint_count == 1u64
+        assert loaded[0u64].clip_count() == 0u64
+
+        let missing_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[],\"rigs\":[{\"id\":1,\"path\":\"assets/missing.grig\"}]}"))?
+        let missing_failed = match (try load_manifest_rigs(dir, missing_manifest)) {
+            .Err(HostUtilError { message }) => message.contains("rig IO") && message.contains("missing.grig")
+            .Ok(_) => false
+        }
+        assert missing_failed
+
+        std.sys.Fs.write(std.path.join(dir, "assets/bad.grig"), [1u8, 2u8, 3u8, 4u8])?
+        let bad_manifest = parse_asset_manifest_full(std.bytes.of_str("{\"assets\":[],\"rigs\":[{\"id\":2,\"path\":\"assets/bad.grig\"}]}"))?
+        let bad_failed = match (try load_manifest_rigs(dir, bad_manifest)) {
+            .Err(HostUtilError { message }) => message.contains("rig 'assets/bad.grig'")
+            .Ok(_) => false
+        }
+        assert bad_failed
+    }
+}
+
+test "parse_shader_validate_cli and run_shader_validate_cli validate shader directories" {
+    let cli = parse_shader_validate_cli(["shaders", "--3d"])?
+    assert cli.dir == "shaders" && cli.check_3d && !cli.check_2d && !cli.show_help
+    let all = parse_shader_validate_cli(["--shaders-dir", "shaders"])?
+    assert all.dir == "shaders" && all.check_2d && all.check_3d
+    let help = parse_shader_validate_cli(["--help"])?
+    assert help.show_help
+    assert shader_validate_cli_usage("validate-shaders").contains("--2d")
+    let missing = match (try parse_shader_validate_cli([])) {
+        .Err(HostUtilError { message }) => message.contains("Missing shaders directory")
+        .Ok(_) => false
+    }
+    assert missing
+    let unknown = match (try parse_shader_validate_cli(["shaders", "--bogus"])) {
+        .Err(HostUtilError { .. }) => true
+        .Ok(_) => false
+    }
+    assert unknown
+
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let tmp = std.r#test.TempDir.with_prefix("gota_shader_cli_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        let message = run_shader_validate_cli(["--dir", dir.clone(), "--all"])?
+        assert message.contains("shader hooks valid")
+    }
+}

@@ -438,68 +438,201 @@ pub struct ManifestAssetSpec {
     pub id: u32
     pub path: str
     pub double_sided: DoubleSidedMode
+    pub rig_path: str
 }
 
-pub fn parse_asset_manifest(json_bytes: [u8]) -> Vec<ManifestAssetSpec> fails { HostError } {
-    let out: Vec<ManifestAssetSpec> = []
+pub struct ManifestRigSpec {
+    pub id: u32
+    pub path: str
+}
+
+pub struct AssetManifest {
+    pub assets: Vec<ManifestAssetSpec>
+    pub rigs: Vec<ManifestRigSpec>
+    pub skipped: u32
+}
+
+pub struct ManifestLoadSummary {
+    pub loaded: u32
+    pub skipped: u32
+    pub failed: u32
+    pub missing_ids: Vec<u32>
+}
+
+priv fn manifest_parse_id(el: std.json.Cursor) -> Option<u32> fails { std.json.Bad } {
+    match el.opt_field("id")? {
+        .Some(idf) => {
+            if idf.kind()? == std.json.Kind.Number {
+                let v = idf.as_u64()?
+                if v <= std.u32.MAX.to_u64() {
+                    return .Some(v.to_u32())
+                }
+            }
+            .None
+        }
+        .None => .None
+    }
+}
+
+priv fn parse_manifest_rig_array(
+    arr: std.json.Cursor,
+    mut out: Vec<ManifestRigSpec>,
+) -> () fails { std.json.Bad } {
+    let cur = arr
+    while true {
+        match cur.next_elem()? {
+            .Some(el) => {
+                let id_opt = manifest_parse_id(el)?
+                let path = el.str_or("path", "")?
+                if id_opt is .Some(id) && path.len() > 0u64 {
+                    out.push(ManifestRigSpec { id: id, path: move path })
+                }
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn parse_manifest_asset_array(
+    arr: std.json.Cursor,
+    mut out_assets: Vec<ManifestAssetSpec>,
+    mut out_rigs: Vec<ManifestRigSpec>,
+    mut skipped: u32,
+) -> () fails { std.json.Bad } {
+    let cur = arr
+    while true {
+        match cur.next_elem()? {
+            .Some(el) => {
+                let id_opt = manifest_parse_id(el)?
+                let path = el.str_or("path", "")?
+                let ds = DoubleSidedMode.Off
+                match el.opt_field("doubleSided")? {
+                    .Some(df) => {
+                        let k = df.kind()?
+                        if k == std.json.Kind.Bool {
+                            ds = if df.as_bool()? { .Always } else { .Off }
+                        } else if k == std.json.Kind.Str {
+                            if df.as_str()? == "gltf" { ds = .Gltf }
+                        }
+                    }
+                    .None => {}
+                }
+                let rig_path = el.str_or("rig", "")?
+                if id_opt is .Some(id) && path.len() > 0u64 {
+                    out_assets.push(ManifestAssetSpec {
+                        id: id
+                        path: move path
+                        double_sided: ds
+                        rig_path: rig_path.clone()
+                    })
+                    if rig_path.len() > 0u64 {
+                        out_rigs.push(ManifestRigSpec { id: id, path: move rig_path })
+                    }
+                } else {
+                    skipped += 1u32
+                }
+            }
+            .None => break
+        }
+    }
+}
+
+pub fn parse_asset_manifest_full(json_bytes: [u8]) -> AssetManifest fails { HostError } {
+    let assets: Vec<ManifestAssetSpec> = []
+    let rigs: Vec<ManifestRigSpec> = []
+    let skipped: u32 = 0u32
     let valid_root = true
     let parsed: Result<(), std.json.Bad> = try {
         let root = std.json.Cursor.new(json_bytes)
         let root_kind = root.kind()?
-        let arr_opt: Option<std.json.Cursor> = if root_kind == .Array {
-            .Some(root)
+        if root_kind == .Array {
+            parse_manifest_asset_array(root, mut assets, mut rigs, mut skipped)?
         } else if root_kind == .Object {
-            root.opt_field("assets")?
+            let rig_root = std.json.Cursor.new(json_bytes)
+            if rig_root.opt_field("rigs")? is .Some(rig_arr) {
+                parse_manifest_rig_array(rig_arr, mut rigs)?
+            }
+            if root.opt_field("assets")? is .Some(asset_arr) {
+                parse_manifest_asset_array(asset_arr, mut assets, mut rigs, mut skipped)?
+            }
         } else {
             valid_root = false
-            .None
-        }
-        if arr_opt is .Some(arr) {
-            let cur = arr
-            while true {
-                match cur.next_elem()? {
-                    .Some(el) => {
-                        let has_id = false
-                        let id: u32 = 0u32
-                        match el.opt_field("id")? {
-                            .Some(idf) => {
-                                if idf.kind()? == std.json.Kind.Number {
-                                    let v = idf.as_u64()?
-                                    if v <= std.u32.MAX.to_u64() {
-                                        id = v.to_u32()
-                                        has_id = true
-                                    }
-                                }
-                            }
-                            .None => {}
-                        }
-                        let path = el.str_or("path", "")?
-                        let ds = DoubleSidedMode.Off
-                        match el.opt_field("doubleSided")? {
-                            .Some(df) => {
-                                let k = df.kind()?
-                                if k == std.json.Kind.Bool {
-                                    ds = if df.as_bool()? { .Always } else { .Off }
-                                } else if k == std.json.Kind.Str {
-                                    if df.as_str()? == "gltf" { ds = .Gltf }
-                                }
-                            }
-                            .None => {}
-                        }
-                        if has_id && path.len() > 0u64 {
-                            out.push(ManifestAssetSpec { id, path: move path, double_sided: ds })
-                        }
-                    }
-                    .None => break
-                }
-            }
         }
     }
     if !valid_root {
         fail HostError.MalformedPng { detail: "invalid asset manifest.json" }
     }
     match parsed {
-        .Ok(_) => out
+        .Ok(_) => AssetManifest { assets: move assets, rigs: move rigs, skipped }
         .Err(_) => fail HostError.MalformedPng { detail: "invalid asset manifest.json" }
     }
+}
+
+pub fn parse_asset_manifest(json_bytes: [u8]) -> Vec<ManifestAssetSpec> fails { HostError } {
+    let manifest = parse_asset_manifest_full(json_bytes)?
+    move manifest.assets
+}
+
+pub fn validate_manifest_expected_ids(manifest: AssetManifest, expected_ids: [u32]) -> Vec<u32> {
+    let missing: Vec<u32> = []
+    for i in 0u64..expected_ids.len {
+        let id = expected_ids[i]
+        let found = for j in 0u64..manifest.assets.len() {
+            if manifest.assets[j].id == id {
+                break true
+            }
+        } else {
+            false
+        }
+        if found { continue }
+        let seen = for k in 0u64..missing.len() {
+            if missing[k] == id {
+                break true
+            }
+        } else {
+            false
+        }
+        if !seen {
+            missing.push(id)
+        }
+    }
+    missing
+}
+
+pub fn summarize_manifest_load(
+    manifest: AssetManifest,
+    loaded: u32,
+    failed: u32,
+    expected_ids: [u32],
+) -> ManifestLoadSummary {
+    ManifestLoadSummary {
+        loaded
+        skipped: manifest.skipped
+        failed
+        missing_ids: validate_manifest_expected_ids(manifest, expected_ids)
+    }
+}
+
+pub fn load_manifest_rigs(
+    base_dir: str,
+    manifest: AssetManifest,
+) -> Vec<gota.rig.LoadedRig> needs { std.sys.Fs } fails { HostUtilError } {
+    let out: Vec<gota.rig.LoadedRig> = []
+    for i in 0u64..manifest.rigs.len() {
+        let rel = manifest.rigs[i].path
+        if rel.len() == 0u64 { continue }
+        let full = if base_dir.len() > 0u64 { std.path.join(base_dir, rel) } else { rel.clone() }
+        let bytes = try {
+            std.sys.Fs.read(full)?
+        } catch {
+            std.sys.IoError { path, kind } => fail HostUtilError { message: "rig IO '$path': $kind" }
+        }
+        let rig = try {
+            gota.rig.load_rig_bin(bytes.view_of())?
+        } catch {
+            gota.rig.RigError { message } => fail HostUtilError { message: "rig '$rel': $message" }
+        }
+        out.push(move rig)
+    }
+    out
 }
