@@ -851,28 +851,16 @@ export async function loadGrig(url, options = false) {
   return bytes;
 }
 
-function clampFiniteNumber(value, min, max, fallback = 0) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+function readClampedFiniteNumber(value, min, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   return Math.min(max, Math.max(min, value));
 }
 
 function readSubsurface(extras) {
-  const raw = extras.gotaSubsurface ?? extras.gota_subsurface;
-  if (raw && typeof raw === 'object') {
-    const tint = Array.isArray(raw.tint) ? raw.tint : [];
-    return {
-      strength: clampFiniteNumber(raw.strength, 0, 2, 0),
-      tint: [
-        clampFiniteNumber(tint[0], 0, 1, 1),
-        clampFiniteNumber(tint[1], 0, 1, 1),
-        clampFiniteNumber(tint[2], 0, 1, 1),
-      ],
-    };
-  }
-  return {
-    strength: clampFiniteNumber(raw, 0, 2, 0),
-    tint: [1, 1, 1],
-  };
+  const canon = readClampedFiniteNumber(extras.gotaSubsurface, 0, 2);
+  if (canon !== null) return canon;
+  const legacy = readClampedFiniteNumber(extras.gota_subsurface, 0, 2);
+  return legacy !== null ? legacy : 0;
 }
 
 export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) {
@@ -964,15 +952,19 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
 
   const materials = (gltf.materials ?? []).map((mat, materialId) => {
     const pbr = mat.pbrMetallicRoughness ?? {};
-    const extras = mat.extras && typeof mat.extras === 'object' ? mat.extras : {};
+    const extras = mat.extras && typeof mat.extras === 'object' && !Array.isArray(mat.extras) ? mat.extras : {};
+    const extensions = mat.extensions && typeof mat.extensions === 'object' && !Array.isArray(mat.extensions) ? mat.extensions : {};
     const rawFlags = Number(extras.gotaMaterialFlags ?? extras.gota_material_flags ?? 0);
     const materialFlags = Number.isFinite(rawFlags) ? (rawFlags >>> 0) : 0;
-    const emissiveStrength = mat.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0;
+    const emissiveExt = extensions.KHR_materials_emissive_strength;
+    const emissiveStrength = (emissiveExt && typeof emissiveExt === 'object' && !Array.isArray(emissiveExt) ? emissiveExt.emissiveStrength : undefined) ?? 1.0;
     const emissiveFactor = mat.emissiveFactor ?? [0, 0, 0];
-    const transmission = mat.extensions?.KHR_materials_transmission?.transmissionFactor ?? 0.0;
-    const clearcoatExt = mat.extensions?.KHR_materials_clearcoat;
-    const clearcoat = clampFiniteNumber(clearcoatExt?.clearcoatFactor, 0, 1, 0);
-    const clearcoatRoughness = clampFiniteNumber(clearcoatExt?.clearcoatRoughnessFactor, 0, 1, 0);
+    const transmissionExt = extensions.KHR_materials_transmission;
+    const transmission = (transmissionExt && typeof transmissionExt === 'object' && !Array.isArray(transmissionExt) ? transmissionExt.transmissionFactor : undefined) ?? 0.0;
+    const clearcoatRaw = extensions.KHR_materials_clearcoat;
+    const clearcoatExt = clearcoatRaw && typeof clearcoatRaw === 'object' && !Array.isArray(clearcoatRaw) ? clearcoatRaw : null;
+    const clearcoat = readClampedFiniteNumber(clearcoatExt?.clearcoatFactor, 0, 1) ?? 0;
+    const clearcoatRoughness = readClampedFiniteNumber(clearcoatExt?.clearcoatRoughnessFactor, 0, 1) ?? 0;
     const subsurface = readSubsurface(extras);
     const normalTex = texAt(mat.normalTexture);
     const mrTex = texAt(pbr.metallicRoughnessTexture) ?? fallbacks.whiteLinear;
@@ -996,8 +988,7 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
       transmission,
       clearcoat,
       clearcoat_roughness: clearcoatRoughness,
-      subsurface: subsurface.strength,
-      subsurfaceTint: subsurface.tint,
+      subsurface,
       doubleSided,
       normalScale: mat.normalTexture?.scale ?? 1.0,
       hasNormalMap: normalTex !== null,
@@ -1024,7 +1015,6 @@ export async function loadGlb(gl, url, fallbacks, instanceVbo, options = false) 
     clearcoat: 0.0,
     clearcoat_roughness: 0.0,
     subsurface: 0.0,
-    subsurfaceTint: [1, 1, 1],
     doubleSided: doubleSidedMode === true,
     normalScale: 1.0,
     hasNormalMap: false,

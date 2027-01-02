@@ -1085,8 +1085,19 @@ test "emit_terrain_splat packs texture ids and clamps terrain parameters" {
     low.height_blend_contrast = 9.0
     let off2 = w.data_len
     w.emit_terrain_splat(mut cmd, mut data, low)
-    assert data[off2 + 12] == 0.0 && data[off2 + 13] == 0.0
+    assert data[off2 + 12] == 0.01 && data[off2 + 13] == 0.0
+    assert data[off2 + 13] < data[off2 + 12]
     assert data[off2 + 14] == 16.0 && data[off2 + 15] == 1.0
+
+    let neg_nan = DEFAULT_TERRAIN_SPLAT
+    neg_nan.triplanar_ny_start = nan
+    neg_nan.triplanar_ny_full = -2.0
+    let big_cmd = [0u32; 32]
+    let big_data = [0.0f32; 64]
+    let w2 = CmdWriter.new()
+    w2.emit_terrain_splat(mut big_cmd, mut big_data, neg_nan)
+    assert big_data[12] == 0.01 && big_data[13] == 0.0
+    assert big_data[13] < big_data[12]
 
     let tiny_data = [0.0f32; 15]
     let wd = CmdWriter.new()

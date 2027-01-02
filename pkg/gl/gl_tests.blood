@@ -268,7 +268,9 @@ test "headless EGL renders and reads all layers of a 2D texture array with frame
         defer ctx.destroy()
 
         let fbo = ctx.gl.create_framebuffer()
+        defer ctx.gl.delete_framebuffer(fbo)
         let tex = ctx.gl.create_texture()
+        defer ctx.gl.delete_texture(tex)
         ctx.gl.active_texture(GL_TEXTURE0)
         ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, tex)
         ctx.gl.tex_storage_3d(GL_TEXTURE_2D_ARRAY, 7, GL_RGBA8, 64, 64, 4)
@@ -316,13 +318,73 @@ test "headless EGL renders and reads all layers of a 2D texture array with frame
             assert pixel[1u64] == colors[base + 1u64]
             assert pixel[2u64] == colors[base + 2u64]
             assert pixel[3u64] == colors[base + 3u64]
+
+            ctx.gl.framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, 1, layer)
+            assert ctx.gl.check_framebuffer_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            let mip1 = ctx.gl.read_pixels_rgba(16, 16, 1u32, 1u32)
+            assert mip1[0u64] == colors[base]
+            assert mip1[1u64] == colors[base + 1u64]
+            assert mip1[2u64] == colors[base + 2u64]
+            assert mip1[3u64] == colors[base + 3u64]
         }
         assert ctx.gl.get_error() == GL_NO_ERROR
 
+        let tex_fallback = ctx.gl.create_texture()
+        defer ctx.gl.delete_texture(tex_fallback)
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, 0)
+        ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, tex_fallback)
+        let saved_fp = ctx.gl.tex_storage_3d_fp
+        ctx.gl.tex_storage_3d_fp = 0u64
+        ctx.gl.tex_storage_3d(GL_TEXTURE_2D_ARRAY, 7, GL_RGBA8, 64, 64, 4)
+        ctx.gl.tex_storage_3d_fp = saved_fp
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        ctx.gl.check_error("texture_2d_array_tex_storage_3d_fallback")?
+
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, fbo)
+        for layer in 0i32..4i32 {
+            let base = layer.to_u64() * 4u64
+            ctx.gl.framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex_fallback, 0, layer)
+            assert ctx.gl.check_framebuffer_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            ctx.gl.clear_color(
+                colors[base].to_f32() / 255.0f32,
+                colors[base + 1u64].to_f32() / 255.0f32,
+                colors[base + 2u64].to_f32() / 255.0f32,
+                colors[base + 3u64].to_f32() / 255.0f32,
+            )
+            ctx.gl.clear(GL_COLOR_BUFFER_BIT)
+        }
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, 0)
+        ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, tex_fallback)
+        ctx.gl.generate_mipmap(GL_TEXTURE_2D_ARRAY)
+        ctx.gl.check_error("generate_texture_2d_array_fallback_mipmaps")?
+
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, fbo)
+        for layer in 0i32..4i32 {
+            let base = layer.to_u64() * 4u64
+            ctx.gl.framebuffer_texture_layer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex_fallback, 1, layer)
+            assert ctx.gl.check_framebuffer_status(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            let mip1 = ctx.gl.read_pixels_rgba(16, 16, 1u32, 1u32)
+            assert mip1[0u64] == colors[base]
+            assert mip1[1u64] == colors[base + 1u64]
+            assert mip1[2u64] == colors[base + 2u64]
+            assert mip1[3u64] == colors[base + 3u64]
+        }
+
+        let tex_direct = ctx.gl.create_texture()
+        defer ctx.gl.delete_texture(tex_direct)
+        ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, 0)
+        ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, tex_direct)
+        ctx.gl.tex_image_3d(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8.to_i32(), 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, .None)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        ctx.gl.tex_parameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        ctx.gl.check_error("tex_image_3d_direct")?
+
         ctx.gl.bind_texture(GL_TEXTURE_2D_ARRAY, 0u32)
         ctx.gl.bind_framebuffer(GL_FRAMEBUFFER, 0u32)
-        ctx.gl.delete_framebuffer(fbo)
-        ctx.gl.delete_texture(tex)
+        assert ctx.gl.get_error() == GL_NO_ERROR
     }
 }
 

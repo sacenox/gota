@@ -96,6 +96,7 @@ pub struct Gl {
     priv compressed_tex_image_2d_fp: u64
     priv tex_sub_image_2d_fp: u64
     priv tex_storage_2d_fp: u64
+    priv tex_image_3d_fp: u64
     priv tex_storage_3d_fp: u64
     priv tex_sub_image_3d_fp: u64
     priv copy_tex_sub_image_2d_fp: u64
@@ -274,6 +275,7 @@ priv fn load_gl_table(gpa: u64, lib: u64, is_wgl: bool, lib_name: str) -> Gl nee
         compressed_tex_image_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glCompressedTexImage2D")?
         tex_sub_image_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexSubImage2D")?
         tex_storage_2d_fp
+        tex_image_3d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexImage3D")?
         tex_storage_3d_fp
         tex_sub_image_3d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glTexSubImage3D")?
         copy_tex_sub_image_2d_fp: load_proc_with(gpa, lib, is_wgl, lib_name, "glCopyTexSubImage2D")?
@@ -556,9 +558,42 @@ pub fn Gl.tex_storage_2d(gl: Gl, target: u32, levels: i32, internal_fmt: u32, w:
         }
     }
 }
+pub fn Gl.tex_image_3d(gl: Gl, target: u32, level: i32, internal_fmt: i32, w: i32, h: i32, d: i32, border: i32, fmt: u32, gl_type: u32, pixels: Option<[u8]>) needs { std.Unsafe, GlSys } {
+    GlSys.gl_tex_image_3d(gl.tex_image_3d_fp, target, level, internal_fmt, w, h, d, border, fmt, gl_type, pixels)
+}
 pub fn Gl.tex_storage_3d(gl: Gl, target: u32, levels: i32, internal_fmt: u32, w: i32, h: i32, d: i32) needs { std.Unsafe, GlSys } {
     if gl.tex_storage_3d_fp != 0u64 {
         GlSys.gl_tex_storage_3d(gl.tex_storage_3d_fp, target, levels, internal_fmt, w, h, d)
+    } else {
+        let fmt: u32 = if internal_fmt == GL_DEPTH_COMPONENT24 || internal_fmt == GL_DEPTH_COMPONENT16 {
+            GL_DEPTH_COMPONENT
+        } else if internal_fmt == GL_R8 || internal_fmt == GL_R32F {
+            GL_RED
+        } else if internal_fmt == GL_RGB8 {
+            GL_RGB
+        } else {
+            GL_RGBA
+        }
+        let gl_type: u32 = if internal_fmt == GL_DEPTH_COMPONENT24 || internal_fmt == GL_DEPTH_COMPONENT16 {
+            GL_UNSIGNED_INT
+        } else if internal_fmt == GL_RGBA16F || internal_fmt == GL_RGBA32F || internal_fmt == GL_R32F {
+            GL_FLOAT
+        } else {
+            GL_UNSIGNED_BYTE
+        }
+        let lw = w
+        let lh = h
+        let ld = d
+        let lv: i32 = 0
+        while lv < levels {
+            GlSys.gl_tex_image_3d(gl.tex_image_3d_fp, target, lv, internal_fmt.to_i32(), lw, lh, ld, 0, fmt, gl_type, .None)
+            lw = if lw > 1 { lw / 2 } else { 1 }
+            lh = if lh > 1 { lh / 2 } else { 1 }
+            if target == GL_TEXTURE_3D && ld > 1 {
+                ld = ld / 2
+            }
+            lv += 1
+        }
     }
 }
 pub fn Gl.tex_sub_image_3d(gl: Gl, target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, w: i32, h: i32, d: i32, fmt: u32, gl_type: u32, pixels: [u8]) needs { std.Unsafe, GlSys } {

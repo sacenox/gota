@@ -974,6 +974,14 @@ test "GlbWriter clearcoat and subsurface binary GLB round-trip clamps high value
     assert glb.len() >= 28u64
     assert (glb.len() % 4u64) == 0u64
     assert read_u32_le_test(glb.view_of(), 0u64) == GLB_MAGIC
+    let json_len = read_u32_le_test(glb.view_of(), 12u64).to_u64()
+    let json_slice = glb.view_of()[20u64..(20u64 + json_len)]
+    let root = std.json.Cursor.new(json_slice)
+    let raw_m0 = root.field("materials")?.index(0u64)?
+    let raw_cc = raw_m0.field("extensions")?.field("KHR_materials_clearcoat")?
+    assert std.f64.abs(raw_cc.field("clearcoatFactor")?.as_f64()? - 1.0) < 1.0e-5
+    assert std.f64.abs(raw_cc.field("clearcoatRoughnessFactor")?.as_f64()? - 1.0) < 1.0e-5
+    assert std.f64.abs(raw_m0.field("extras")?.field("gotaSubsurface")?.as_f64()? - 2.0) < 1.0e-5
     let doc = parse_glb(glb.view_of())?
     assert doc.materials.len() == 1u64
     let m = doc.materials[0u64]
@@ -987,4 +995,34 @@ test "GlbWriter clearcoat and subsurface binary GLB round-trip clamps high value
     assert rp.vertex_count == 3u32
     assert rp.indices.len() == 3u64
     assert rp.material_index == 0
+}
+
+test "GlbWriter clamps negative clearcoat and subsurface values in emitted JSON" {
+    let w_neg = GlbWriter.new()
+    let _id = w_neg.add_material(MaterialSpec {
+        name: "neg_all"
+        clearcoat_factor: -0.5f32
+        clearcoat_roughness: -0.2f32
+        subsurface_strength: -1.0f32
+    })?
+    let glb_neg = w_neg.finish_glb()
+    let json_len = read_u32_le_test(glb_neg.view_of(), 12u64).to_u64()
+    let root = std.json.Cursor.new(glb_neg.view_of()[20u64..(20u64 + json_len)])
+    assert root.opt_field("extensionsUsed")? is .None
+    let m0 = root.field("materials")?.index(0u64)?
+    assert m0.opt_field("extensions")? is .None
+    assert m0.opt_field("extras")? is .None
+
+    let w_mix = GlbWriter.new()
+    let _id2 = w_mix.add_material(MaterialSpec {
+        name: "neg_rough"
+        clearcoat_factor: 0.5f32
+        clearcoat_roughness: -0.25f32
+    })?
+    let glb_mix = w_mix.finish_glb()
+    let json_len2 = read_u32_le_test(glb_mix.view_of(), 12u64).to_u64()
+    let root2 = std.json.Cursor.new(glb_mix.view_of()[20u64..(20u64 + json_len2)])
+    let cc = root2.field("materials")?.index(0u64)?.field("extensions")?.field("KHR_materials_clearcoat")?
+    assert std.f64.abs(cc.field("clearcoatFactor")?.as_f64()? - 0.5) < 1.0e-5
+    assert cc.field("clearcoatRoughnessFactor")?.as_f64()? == 0.0
 }
