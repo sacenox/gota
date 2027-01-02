@@ -1,0 +1,694 @@
+namespace gota.world
+
+@repr(C)
+@derive(Copy)
+pub struct ProfilePoint {
+    pub lateral: f32
+    pub height: f32
+    pub u: f32
+    pub nx: f32
+    pub ny: f32
+}
+
+pub const EMPTY_PROFILE_POINT: ProfilePoint = ProfilePoint {
+    lateral: 0.0
+    height: 0.0
+    u: 0.0
+    nx: 0.0
+    ny: 1.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum BankMode {
+    FollowSpline
+    Level
+    Clamped
+}
+
+@derive(Copy, Eq, Show)
+pub enum WidthScaleMode {
+    Fixed
+    ProportionalToSpline
+}
+
+@derive(Copy)
+pub struct ExtrudeOptions {
+    pub bank_mode: BankMode
+    pub max_bank_rad: f32
+    pub width_mode: WidthScaleMode
+    pub ref_width: f32
+    pub min_radius_ratio: f32
+    pub flip_winding: bool
+    pub cap_ends: bool
+    pub compute_tangents: bool
+}
+
+pub const DEFAULT_EXTRUDE_OPTIONS: ExtrudeOptions = ExtrudeOptions {
+    bank_mode: .FollowSpline
+    max_bank_rad: DEFAULT_MAX_BANK_RAD
+    width_mode: .Fixed
+    ref_width: 6.0
+    min_radius_ratio: DEFAULT_MIN_RADIUS_RATIO
+    flip_winding: false
+    cap_ends: false
+    compute_tangents: true
+}
+
+@derive(Copy)
+priv struct ExtrudePlan {
+    pub ring_count: u32
+    pub auto_flip: bool
+}
+
+pub fn profile_compute_arc_uvs(mut pts: [ProfilePoint], u_scale: f32) -> f32 {
+    if pts.len == 0u64 {
+        return 0.0
+    }
+    let inv = 1.0 / gota.math.maxf(u_scale, 1.0e-4)
+    pts[0u64].u = 0.0
+    let arc: f32 = 0.0
+    for i in 1u64..pts.len {
+        let dl = pts[i].lateral - pts[i - 1u64].lateral
+        let dh = pts[i].height - pts[i - 1u64].height
+        arc += gota.math.sqrtf(dl * dl + dh * dh)
+        pts[i].u = arc * inv
+    }
+    arc
+}
+
+pub fn profile_compute_normals(mut pts: [ProfilePoint], flip: bool) {
+    let n = pts.len
+    if n == 0u64 {
+        return
+    }
+    let sign = if flip { -1.0 } else { 1.0 }
+    for i in 0u64..n {
+        let sx: f32 = 0.0
+        let sy: f32 = 0.0
+        if i > 0u64 {
+            let dx = pts[i].lateral - pts[i - 1u64].lateral
+            let dy = pts[i].height - pts[i - 1u64].height
+            let len = gota.math.sqrtf(dx * dx + dy * dy)
+            if len > 1.0e-8 {
+                sx += -dy / len
+                sy += dx / len
+            }
+        }
+        if i + 1u64 < n {
+            let dx = pts[i + 1u64].lateral - pts[i].lateral
+            let dy = pts[i + 1u64].height - pts[i].height
+            let len = gota.math.sqrtf(dx * dx + dy * dy)
+            if len > 1.0e-8 {
+                sx += -dy / len
+                sy += dx / len
+            }
+        }
+        let len = gota.math.sqrtf(sx * sx + sy * sy)
+        if len > 1.0e-8 {
+            pts[i].nx = sign * sx / len
+            pts[i].ny = sign * sy / len
+        } else {
+            pts[i].nx = 0.0
+            pts[i].ny = if flip { -1.0 } else { 1.0 }
+        }
+    }
+}
+
+priv fn profile_push(mut out: Vec<ProfilePoint>, lateral: f32, height: f32) {
+    out.push(ProfilePoint {
+        lateral
+        height
+        u: 0.0
+        nx: 0.0
+        ny: 1.0
+    })
+}
+
+priv fn profile_push_face(
+    mut out: Vec<ProfilePoint>,
+    l0: f32,
+    h0: f32,
+    l1: f32,
+    h1: f32,
+) {
+    let dx = l1 - l0
+    let dy = h1 - h0
+    let len = gota.math.sqrtf(dx * dx + dy * dy)
+    let nx = if len > 1.0e-8 { -dy / len } else { 0.0 }
+    let ny = if len > 1.0e-8 { dx / len } else { 1.0 }
+    out.push(ProfilePoint { lateral: l0, height: h0, u: 0.0, nx, ny })
+    out.push(ProfilePoint { lateral: l1, height: h1, u: 0.0, nx, ny })
+}
+
+pub fn profile_road_ribbon(
+    half_width: f32,
+    crown_height: f32,
+    shoulder_width: f32,
+    shoulder_drop: f32,
+    u_scale: f32 = 4.0,
+) -> Vec<ProfilePoint> {
+    let out = Vec.with_capacity<ProfilePoint>(5u64)
+    let outer = half_width + gota.math.maxf(shoulder_width, 0.0)
+    profile_push(mut out, -outer, -shoulder_drop)
+    profile_push(mut out, -half_width, 0.0)
+    profile_push(mut out, 0.0, crown_height)
+    profile_push(mut out, half_width, 0.0)
+    profile_push(mut out, outer, -shoulder_drop)
+    let n = out.len()
+    profile_compute_normals(mut out.slice_mut(0u64, n), false)
+    let _ = profile_compute_arc_uvs(mut out.slice_mut(0u64, n), u_scale)
+    move out
+}
+
+pub fn profile_curb_skirt(
+    half_width: f32,
+    side: f32,
+    curb_width: f32,
+    curb_height: f32,
+    skirt_depth: f32,
+    u_scale: f32 = 2.0,
+) -> Vec<ProfilePoint> {
+    let out = Vec.with_capacity<ProfilePoint>(6u64)
+    let w = gota.math.maxf(curb_width, 0.0)
+    if side >= 0.0 {
+        let inner = half_width
+        let outer = half_width + w
+        profile_push_face(mut out, inner, 0.0, inner, curb_height)
+        profile_push_face(mut out, inner, curb_height, outer, curb_height)
+        profile_push_face(mut out, outer, curb_height, outer, -skirt_depth)
+    } else {
+        let inner = -half_width
+        let outer = -(half_width + w)
+        profile_push_face(mut out, outer, -skirt_depth, outer, curb_height)
+        profile_push_face(mut out, outer, curb_height, inner, curb_height)
+        profile_push_face(mut out, inner, curb_height, inner, 0.0)
+    }
+    let n = out.len()
+    let _ = profile_compute_arc_uvs(mut out.slice_mut(0u64, n), u_scale)
+    move out
+}
+
+pub fn profile_tunnel_arch(
+    half_width: f32,
+    wall_height: f32,
+    arch_height: f32,
+    arch_segments: u32 = 12u32,
+    u_scale: f32 = 4.0,
+) -> Vec<ProfilePoint> {
+    let segs = gota.math.maxf(arch_segments.to_f32(), 2.0)
+    let seg_count = segs.to_u32()
+    let out = Vec.with_capacity<ProfilePoint>((seg_count.to_u64() + 3u64))
+    profile_push(mut out, -half_width, 0.0)
+    profile_push(mut out, -half_width, wall_height)
+    for i in 1u32..=seg_count {
+        let t = i.to_f32() / seg_count.to_f32()
+        let theta = gota.math.PI * (1.0 - t)
+        let lateral = half_width * gota.math.cosf(theta)
+        let height = wall_height + arch_height * gota.math.sinf(theta)
+        profile_push(mut out, lateral, height)
+    }
+    profile_push(mut out, half_width, 0.0)
+    let n = out.len()
+    profile_compute_normals(mut out.slice_mut(0u64, n), true)
+    let _ = profile_compute_arc_uvs(mut out.slice_mut(0u64, n), u_scale)
+    move out
+}
+
+pub fn profile_bridge_deck_and_parapets(
+    half_width: f32,
+    deck_thickness: f32,
+    parapet_width: f32,
+    parapet_height: f32,
+    u_scale: f32 = 4.0,
+) -> Vec<ProfilePoint> {
+    let pw = gota.math.maxf(parapet_width, 0.0)
+    let outer = half_width + pw
+    let bottom = -gota.math.maxf(deck_thickness, 0.0)
+    let out = Vec.with_capacity<ProfilePoint>(16u64)
+    profile_push_face(mut out, -outer, bottom, -outer, parapet_height)
+    profile_push_face(mut out, -outer, parapet_height, -half_width, parapet_height)
+    profile_push_face(mut out, -half_width, parapet_height, -half_width, 0.0)
+    profile_push_face(mut out, -half_width, 0.0, half_width, 0.0)
+    profile_push_face(mut out, half_width, 0.0, half_width, parapet_height)
+    profile_push_face(mut out, half_width, parapet_height, outer, parapet_height)
+    profile_push_face(mut out, outer, parapet_height, outer, bottom)
+    profile_push_face(mut out, outer, bottom, -outer, bottom)
+    let n = out.len()
+    let _ = profile_compute_arc_uvs(mut out.slice_mut(0u64, n), u_scale)
+    move out
+}
+
+pub fn profile_guardrail_beam(
+    lateral_offset: f32,
+    rail_height: f32,
+    beam_half_height: f32 = 0.16,
+    beam_depth: f32 = 0.08,
+    u_scale: f32 = 2.0,
+) -> Vec<ProfilePoint> {
+    let hd = gota.math.maxf(beam_depth, 0.0) * 0.5
+    let hh = gota.math.maxf(beam_half_height, 0.0)
+    let l = lateral_offset - hd
+    let r = lateral_offset + hd
+    let b = rail_height - hh
+    let t = rail_height + hh
+    let out = Vec.with_capacity<ProfilePoint>(8u64)
+    profile_push_face(mut out, l, b, l, t)
+    profile_push_face(mut out, l, t, r, t)
+    profile_push_face(mut out, r, t, r, b)
+    profile_push_face(mut out, r, b, l, b)
+    let n = out.len()
+    let _ = profile_compute_arc_uvs(mut out.slice_mut(0u64, n), u_scale)
+    move out
+}
+
+priv fn extrude_profile_auto_flip(profile: [ProfilePoint]) -> bool {
+    let n = profile.len
+    if n < 2u64 {
+        return false
+    }
+    for j in 0u64..(n - 1u64) {
+        let dx = profile[j + 1u64].lateral - profile[j].lateral
+        let dy = profile[j + 1u64].height - profile[j].height
+        let len = gota.math.sqrtf(dx * dx + dy * dy)
+        if len > 1.0e-8 {
+            let lnx = -dy / len
+            let lny = dx / len
+            let sx = profile[j].nx + profile[j + 1u64].nx
+            let sy = profile[j].ny + profile[j + 1u64].ny
+            let sl = gota.math.sqrtf(sx * sx + sy * sy)
+            if sl > 1.0e-8 {
+                return (lnx * sx + lny * sy) < 0.0
+            }
+            return false
+        }
+    }
+    false
+}
+
+priv fn extrude_plan(
+    hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    profile: [ProfilePoint],
+    s_start: f32,
+    s_end: f32,
+    step: f32,
+    v_scale: f32,
+    opts: ExtrudeOptions,
+) -> ExtrudePlan fails { WorldError } {
+    if profile.len == 0u64 {
+        fail WorldError.EmptyProfile
+    }
+    for i in 0u64..profile.len {
+        let pt = profile[i]
+        if !world_finite(pt.lateral) || !world_finite(pt.height) || !world_finite(pt.u)
+            || !world_finite(pt.nx) || !world_finite(pt.ny) {
+            fail WorldError.NonFiniteInput
+        }
+    }
+    if !world_finite(s_start) || !world_finite(s_end) || !world_finite(step)
+        || !world_finite(v_scale) || !world_finite(opts.max_bank_rad)
+        || !world_finite(opts.ref_width) || !world_finite(opts.min_radius_ratio) {
+        fail WorldError.NonFiniteInput
+    }
+    if !(step > 0.0) || !(s_end > s_start) || !(v_scale > 0.0) {
+        fail WorldError.InvalidParam
+    }
+    if opts.max_bank_rad < 0.0 || opts.min_radius_ratio < 0.0 {
+        fail WorldError.InvalidParam
+    }
+    if opts.width_mode == .ProportionalToSpline && !(opts.ref_width > 0.0) {
+        fail WorldError.InvalidParam
+    }
+    if hdr.knot_count < 2u32 {
+        fail WorldError.TooFewKnots
+    }
+    if knots.len < hdr.knot_count.to_u64() || lut.len < hdr.lut_count.to_u64()
+        || hdr.lut_count < 2u32 {
+        fail WorldError.BufferTooSmall
+    }
+    if !(hdr.total_length > 0.0) || !world_finite(hdr.total_length) {
+        fail WorldError.InvalidParam
+    }
+    let span = s_end - s_start
+    let segs_f = std.f32.ceil(span / step)
+    if !world_finite(segs_f) || segs_f > 4294967294.0 {
+        fail WorldError.InvalidParam
+    }
+    let segs = segs_f.to_u32()
+    let ring_count = if segs < 1u32 { 2u32 } else { segs + 1u32 }
+    if ring_count.to_u64() * profile.len > 4294967295u64 {
+        fail WorldError.InvalidParam
+    }
+    ExtrudePlan {
+        ring_count
+        auto_flip: extrude_profile_auto_flip(profile)
+    }
+}
+
+priv fn extrude_frame(
+    sample: SplineSample,
+    bank_mode: BankMode,
+    max_bank_rad: f32,
+) -> (gota.math.Vec3, gota.math.Vec3) {
+    if bank_mode == .FollowSpline {
+        return (sample.right, sample.up)
+    }
+    let right_flat = sample.tangent.cross(WORLD_UP).normalize_or(gota.math.vec3(1.0, 0.0, 0.0))
+    let up_flat = right_flat.cross(sample.tangent).normalize_or(WORLD_UP)
+    if bank_mode == .Level {
+        return (right_flat, up_flat)
+    }
+    let roll = gota.math.clampf(sample.roll, -max_bank_rad, max_bank_rad)
+    let cr = gota.math.cosf(roll)
+    let sr = gota.math.sinf(roll)
+    let right = right_flat.scale(cr).add(up_flat.scale(sr))
+    let up = up_flat.scale(cr).sub(right_flat.scale(sr))
+    (right, up)
+}
+
+priv fn extrude_width_scale(sample: SplineSample, opts: ExtrudeOptions) -> f32 {
+    if opts.width_mode == .ProportionalToSpline && opts.ref_width > 0.0 {
+        return sample.width / opts.ref_width
+    }
+    1.0
+}
+
+priv fn extrude_vertex_eval(
+    sample: SplineSample,
+    frame_right: gota.math.Vec3,
+    frame_up: gota.math.Vec3,
+    pt: ProfilePoint,
+    width_scale: f32,
+    min_radius_ratio: f32,
+) -> (gota.math.Vec3, gota.math.Vec3) {
+    let scaled_lateral = pt.lateral * width_scale
+    let of = spline_offset_frame_safe(sample, scaled_lateral, pt.height, min_radius_ratio)
+    let pos = sample.pos
+        .add(frame_right.scale(of.effective_lateral))
+        .add(frame_up.scale(pt.height))
+    let nrm = frame_right.scale(pt.nx).add(frame_up.scale(pt.ny)).normalize_or(frame_up)
+    (pos, nrm)
+}
+
+priv fn extrude_is_duplicate_step(a: ProfilePoint, b: ProfilePoint) -> bool {
+    gota.math.absf(a.lateral - b.lateral) <= 1.0e-9
+        && gota.math.absf(a.height - b.height) <= 1.0e-9
+}
+
+pub fn extrude_spline_slice_to_primitive(
+    hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    profile: [ProfilePoint],
+    s_start: f32,
+    s_end: f32,
+    step: f32,
+    bank_mode: BankMode,
+    v_scale: f32,
+    material: i32,
+    opts: ExtrudeOptions = DEFAULT_EXTRUDE_OPTIONS,
+) -> gota.gltf.PrimitiveData fails { WorldError } {
+    let plan = extrude_plan(hdr, knots, lut, profile, s_start, s_end, step, v_scale, opts)?
+    let prim = gota.gltf.PrimitiveData.new(material)
+    let n = profile.len
+    let ring_count = plan.ring_count.to_u64()
+    let ring_denom = gota.math.maxf((ring_count - 1u64).to_f32(), 1.0)
+    let v_inv = 1.0 / gota.math.maxf(v_scale, 1.0e-4)
+    for r in 0u64..ring_count {
+        let s = gota.math.lerpf(s_start, s_end, r.to_f32() / ring_denom)
+        let sample = spline_sample_slice(hdr, knots, lut, s)
+        let (frame_right, frame_up) = extrude_frame(sample, bank_mode, opts.max_bank_rad)
+        let width_scale = extrude_width_scale(sample, opts)
+        let v = (s - s_start) * v_inv
+        for j in 0u64..n {
+            let pt = profile[j]
+            let (pos, nrm) = extrude_vertex_eval(
+                sample, frame_right, frame_up, pt, width_scale, opts.min_radius_ratio,
+            )
+            prim.positions.push(pos.x)
+            prim.positions.push(pos.y)
+            prim.positions.push(pos.z)
+            prim.normals.push(nrm.x)
+            prim.normals.push(nrm.y)
+            prim.normals.push(nrm.z)
+            prim.uvs.push(pt.u)
+            prim.uvs.push(v)
+        }
+    }
+    let flip_indices = opts.flip_winding || plan.auto_flip
+    for r in 0u64..(ring_count - 1u64) {
+        let base0 = r * n
+        let base1 = (r + 1u64) * n
+        for j in 0u64..(n - 1u64) {
+            if extrude_is_duplicate_step(profile[j], profile[j + 1u64]) {
+                continue
+            }
+            let a = (base0 + j).to_u32()
+            let b = (base0 + j + 1u64).to_u32()
+            let c = (base1 + j).to_u32()
+            let d = (base1 + j + 1u64).to_u32()
+            if flip_indices {
+                prim.indices_u32.push(a)
+                prim.indices_u32.push(d)
+                prim.indices_u32.push(b)
+                prim.indices_u32.push(a)
+                prim.indices_u32.push(c)
+                prim.indices_u32.push(d)
+            } else {
+                prim.indices_u32.push(a)
+                prim.indices_u32.push(b)
+                prim.indices_u32.push(d)
+                prim.indices_u32.push(a)
+                prim.indices_u32.push(d)
+                prim.indices_u32.push(c)
+            }
+        }
+    }
+    if opts.cap_ends && n >= 3u64 {
+        for end in 0u64..2u64 {
+            let is_end = end == 1u64
+            let s_cap = if is_end { s_end } else { s_start }
+            let sample = spline_sample_slice(hdr, knots, lut, s_cap)
+            let (frame_right, frame_up) = extrude_frame(sample, bank_mode, opts.max_bank_rad)
+            let width_scale = extrude_width_scale(sample, opts)
+            let cap_n = if is_end {
+                sample.tangent.normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+            } else {
+                sample.tangent.normalize_or(gota.math.vec3(0.0, 0.0, 1.0)).scale(-1.0)
+            }
+            let cap_base = prim.positions.len() / 3u64
+            for j in 0u64..n {
+                let pt = profile[j]
+                let (pos, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, pt, width_scale, opts.min_radius_ratio,
+                )
+                prim.positions.push(pos.x)
+                prim.positions.push(pos.y)
+                prim.positions.push(pos.z)
+                prim.normals.push(cap_n.x)
+                prim.normals.push(cap_n.y)
+                prim.normals.push(cap_n.z)
+                prim.uvs.push(pt.lateral)
+                prim.uvs.push(pt.height)
+            }
+            for j in 1u64..(n - 1u64) {
+                let p0 = profile[0u64]
+                let p1 = profile[j]
+                let p2 = profile[j + 1u64]
+                let (q0, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, p0, width_scale, opts.min_radius_ratio,
+                )
+                let (q1, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, p1, width_scale, opts.min_radius_ratio,
+                )
+                let (q2, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, p2, width_scale, opts.min_radius_ratio,
+                )
+                let e1 = q1.sub(q0)
+                let e2 = q2.sub(q0)
+                let cross = e1.cross(e2)
+                if cross.len() <= 1.0e-10 {
+                    continue
+                }
+                let i0 = cap_base.to_u32()
+                let i1 = (cap_base + j).to_u32()
+                let i2 = (cap_base + j + 1u64).to_u32()
+                if cross.dot(cap_n) >= 0.0 {
+                    prim.indices_u32.push(i0)
+                    prim.indices_u32.push(i1)
+                    prim.indices_u32.push(i2)
+                } else {
+                    prim.indices_u32.push(i0)
+                    prim.indices_u32.push(i2)
+                    prim.indices_u32.push(i1)
+                }
+            }
+        }
+    }
+    if opts.compute_tangents {
+        prim.tangents = gota.gltf.compute_tangents(
+            prim.positions.view_of(),
+            prim.normals.view_of(),
+            prim.uvs.view_of(),
+            prim.indices_u32.view_of(),
+        )
+    }
+    prim
+}
+
+pub fn extrude_spline_to_primitive(
+    spline: Spline3D,
+    profile: [ProfilePoint],
+    s_start: f32,
+    s_end: f32,
+    step: f32,
+    bank_mode: BankMode,
+    v_scale: f32,
+    material: i32 = 0,
+    opts: ExtrudeOptions = DEFAULT_EXTRUDE_OPTIONS,
+) -> gota.gltf.PrimitiveData fails { WorldError } {
+    extrude_spline_slice_to_primitive(
+        spline.header, spline.knots, spline.lut, profile,
+        s_start, s_end, step, bank_mode, v_scale, material, opts,
+    )?
+}
+
+pub fn extrude_spline_to_mesh(
+    hdr: SplineHeader,
+    knots: [SplineKnot],
+    lut: [SplineLutEntry],
+    profile: [ProfilePoint],
+    s_start: f32,
+    s_end: f32,
+    step: f32,
+    bank_mode: BankMode,
+    v_scale: f32,
+    color: gota.math.Vec3,
+    shading: f32,
+    mut mb: gota.render.MeshBuilder,
+    mut w: gota.render.CmdWriter,
+    mut data: [f32],
+    mut idx: [u32],
+    opts: ExtrudeOptions = DEFAULT_EXTRUDE_OPTIONS,
+) -> bool {
+    let plan = match (try extrude_plan(hdr, knots, lut, profile, s_start, s_end, step, v_scale, opts)) {
+        .Ok(p) => p
+        .Err(_) => return false
+    }
+    let n = profile.len
+    let ring_count = plan.ring_count.to_u64()
+    let ring_denom = gota.math.maxf((ring_count - 1u64).to_f32(), 1.0)
+    let v_inv = 1.0 / gota.math.maxf(v_scale, 1.0e-4)
+    let edge_count: u64 = 0u64
+    for j in 0u64..(n - 1u64) {
+        if !extrude_is_duplicate_step(profile[j], profile[j + 1u64]) {
+            edge_count += 1u64
+        }
+    }
+    let has_caps = opts.cap_ends && n >= 3u64
+    let cap_verts = if has_caps { 2u64 * n } else { 0u64 }
+    let cap_tris_max = if has_caps { 2u64 * (n - 2u64) } else { 0u64 }
+    let vert_need = ring_count * n + cap_verts
+    let tri_max = (ring_count - 1u64) * edge_count * 2u64 + cap_tris_max
+    let stride = gota.render.VERT_UV_STRIDE
+    if w.data_len + vert_need * stride > data.len || w.idx_len + tri_max * 3u64 > idx.len {
+        w.overflowed = true
+        mb.overflowed = true
+        return false
+    }
+    let flip_indices = opts.flip_winding || plan.auto_flip
+    let vbase = mb.verts.to_u64()
+    for r in 0u64..ring_count {
+        let s = gota.math.lerpf(s_start, s_end, r.to_f32() / ring_denom)
+        let sample = spline_sample_slice(hdr, knots, lut, s)
+        let (frame_right, frame_up) = extrude_frame(sample, bank_mode, opts.max_bank_rad)
+        let width_scale = extrude_width_scale(sample, opts)
+        let v = (s - s_start) * v_inv
+        for j in 0u64..n {
+            let pt = profile[j]
+            let (pos, nrm) = extrude_vertex_eval(
+                sample, frame_right, frame_up, pt, width_scale, opts.min_radius_ratio,
+            )
+            let _ = mb.vert_uv(
+                mut w, mut data, pos, nrm,
+                color.x, color.y, color.z, shading, pt.u, v,
+            )
+        }
+    }
+    for r in 0u64..(ring_count - 1u64) {
+        let base0 = vbase + r * n
+        let base1 = vbase + (r + 1u64) * n
+        for j in 0u64..(n - 1u64) {
+            if extrude_is_duplicate_step(profile[j], profile[j + 1u64]) {
+                continue
+            }
+            let a = (base0 + j).to_u32()
+            let b = (base0 + j + 1u64).to_u32()
+            let c = (base1 + j).to_u32()
+            let d = (base1 + j + 1u64).to_u32()
+            if flip_indices {
+                mb.tri(mut w, mut idx, a, d, b)
+                mb.tri(mut w, mut idx, a, c, d)
+            } else {
+                mb.tri(mut w, mut idx, a, b, d)
+                mb.tri(mut w, mut idx, a, d, c)
+            }
+        }
+    }
+    if has_caps {
+        for end in 0u64..2u64 {
+            let is_end = end == 1u64
+            let s_cap = if is_end { s_end } else { s_start }
+            let sample = spline_sample_slice(hdr, knots, lut, s_cap)
+            let (frame_right, frame_up) = extrude_frame(sample, bank_mode, opts.max_bank_rad)
+            let width_scale = extrude_width_scale(sample, opts)
+            let cap_n = if is_end {
+                sample.tangent.normalize_or(gota.math.vec3(0.0, 0.0, 1.0))
+            } else {
+                sample.tangent.normalize_or(gota.math.vec3(0.0, 0.0, 1.0)).scale(-1.0)
+            }
+            let cap_base = mb.verts.to_u64()
+            for j in 0u64..n {
+                let pt = profile[j]
+                let (pos, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, pt, width_scale, opts.min_radius_ratio,
+                )
+                let _ = mb.vert_uv(
+                    mut w, mut data, pos, cap_n,
+                    color.x, color.y, color.z, shading, pt.lateral, pt.height,
+                )
+            }
+            for j in 1u64..(n - 1u64) {
+                let p0 = profile[0u64]
+                let p1 = profile[j]
+                let p2 = profile[j + 1u64]
+                let (q0, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, p0, width_scale, opts.min_radius_ratio,
+                )
+                let (q1, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, p1, width_scale, opts.min_radius_ratio,
+                )
+                let (q2, _) = extrude_vertex_eval(
+                    sample, frame_right, frame_up, p2, width_scale, opts.min_radius_ratio,
+                )
+                let cross = q1.sub(q0).cross(q2.sub(q0))
+                if cross.len() <= 1.0e-10 {
+                    continue
+                }
+                let i0 = cap_base.to_u32()
+                let i1 = (cap_base + j).to_u32()
+                let i2 = (cap_base + j + 1u64).to_u32()
+                if cross.dot(cap_n) >= 0.0 {
+                    mb.tri(mut w, mut idx, i0, i1, i2)
+                } else {
+                    mb.tri(mut w, mut idx, i0, i2, i1)
+                }
+            }
+        }
+    }
+    if w.overflowed || mb.overflowed {
+        return false
+    }
+    true
+}

@@ -1,0 +1,588 @@
+namespace gota.world
+
+priv fn ex_knot(x: f32, y: f32, z: f32) -> SplineKnot {
+    let k = EMPTY_SPLINE_KNOT
+    k.pos = gota.math.vec3(x, y, z)
+    k
+}
+
+priv fn ex_straight_spline(
+    length: f32,
+    width: f32,
+    roll: f32,
+) -> Spline3D fails { WorldError } {
+    let ks = Vec.with_capacity<SplineKnot>(2u64)
+    let k0 = ex_knot(0.0, 0.0, 0.0)
+    k0.width = width
+    k0.bank_override = roll
+    if roll != 0.0 {
+        k0.flags = KNOT_FLAG_BANK_OVERRIDE
+    }
+    let k1 = ex_knot(0.0, 0.0, length)
+    k1.width = width
+    k1.bank_override = roll
+    if roll != 0.0 {
+        k1.flags = KNOT_FLAG_BANK_OVERRIDE
+    }
+    ks.push(k0)
+    ks.push(k1)
+    Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+}
+
+priv fn ex_arc_spline(
+    radius: f32,
+    sweep: f32,
+    segments: u32,
+    width: f32,
+) -> Spline3D fails { WorldError } {
+    let ks = Vec.with_capacity<SplineKnot>((segments + 1u32).to_u64())
+    let cx = -radius
+    let step = sweep / segments.to_f32()
+    for i in 0u32..=segments {
+        let th = step * i.to_f32()
+        let k = ex_knot(
+            cx + radius * gota.math.cosf(th),
+            0.0,
+            -radius * gota.math.sinf(th),
+        )
+        k.width = width
+        ks.push(k)
+    }
+    Spline3D.build(ks.view_of(), false, 16u32, DEFAULT_MAX_BANK_RAD, DEFAULT_BANK_CURVATURE_GAIN)?
+}
+
+priv fn ex_check_winding(prim: gota.gltf.PrimitiveData, min_dot: f32) -> u64 {
+    let tri_count = prim.indices_u32.len() / 3u64
+    let checked: u64 = 0u64
+    for t in 0u64..tri_count {
+        let i0 = prim.indices_u32[t * 3u64].to_u64()
+        let i1 = prim.indices_u32[t * 3u64 + 1u64].to_u64()
+        let i2 = prim.indices_u32[t * 3u64 + 2u64].to_u64()
+        let p0 = gota.math.vec3(
+            prim.positions[i0 * 3u64],
+            prim.positions[i0 * 3u64 + 1u64],
+            prim.positions[i0 * 3u64 + 2u64],
+        )
+        let p1 = gota.math.vec3(
+            prim.positions[i1 * 3u64],
+            prim.positions[i1 * 3u64 + 1u64],
+            prim.positions[i1 * 3u64 + 2u64],
+        )
+        let p2 = gota.math.vec3(
+            prim.positions[i2 * 3u64],
+            prim.positions[i2 * 3u64 + 1u64],
+            prim.positions[i2 * 3u64 + 2u64],
+        )
+        let cross = p1.sub(p0).cross(p2.sub(p0))
+        if cross.len() <= 1.0e-10 {
+            continue
+        }
+        let geo = cross.normalize()
+        let n0 = gota.math.vec3(
+            prim.normals[i0 * 3u64],
+            prim.normals[i0 * 3u64 + 1u64],
+            prim.normals[i0 * 3u64 + 2u64],
+        )
+        let n1 = gota.math.vec3(
+            prim.normals[i1 * 3u64],
+            prim.normals[i1 * 3u64 + 1u64],
+            prim.normals[i1 * 3u64 + 2u64],
+        )
+        let n2 = gota.math.vec3(
+            prim.normals[i2 * 3u64],
+            prim.normals[i2 * 3u64 + 1u64],
+            prim.normals[i2 * 3u64 + 2u64],
+        )
+        let avg = n0.add(n1).add(n2).normalize_or(gota.math.ZERO)
+        assert geo.dot(avg) > min_dot
+        checked += 1u64
+    }
+    checked
+}
+
+priv fn ex_all_finite(prim: gota.gltf.PrimitiveData) -> bool {
+    for i in 0u64..prim.positions.len() {
+        if !world_finite(prim.positions[i]) { return false }
+    }
+    for i in 0u64..prim.normals.len() {
+        if !world_finite(prim.normals[i]) { return false }
+    }
+    for i in 0u64..prim.tangents.len() {
+        if !world_finite(prim.tangents[i]) { return false }
+    }
+    true
+}
+
+test "extrude tunnel arc UVs keep vertical wall and curved roof texel density uniform" {
+    let pts = profile_tunnel_arch(4.0, 3.0, 2.5, 12u32, 4.0)
+    assert pts.len() == 15u64
+    assert pts[0u64].u == 0.0
+    let wall_world = gota.math.absf(pts[1u64].height - pts[0u64].height)
+    let wall_du = pts[1u64].u - pts[0u64].u
+    assert wall_world > 2.99 && wall_du > 0.0
+    let wall_ratio = wall_world / wall_du
+    assert gota.math.absf(wall_ratio - 4.0) < 1.0e-3
+    let min_ratio: f32 = 1.0e30
+    let max_ratio: f32 = 0.0
+    for i in 0u64..(pts.len() - 1u64) {
+        let dl = pts[i + 1u64].lateral - pts[i].lateral
+        let dh = pts[i + 1u64].height - pts[i].height
+        let dw = gota.math.sqrtf(dl * dl + dh * dh)
+        let du = pts[i + 1u64].u - pts[i].u
+        assert du > 0.0
+        let r = dw / du
+        if r < min_ratio { min_ratio = r }
+        if r > max_ratio { max_ratio = r }
+    }
+    assert (max_ratio - min_ratio) / wall_ratio < 0.01
+    let total_world = profile_compute_arc_uvs(mut pts.slice_mut(0u64, pts.len()), 4.0)
+    assert gota.math.absf(total_world - pts[14u64].u * 4.0) < 1.0e-4
+}
+
+test "extrude hard edge duplicates share exact u and smooth arch normals face inward" {
+    let bridge = profile_bridge_deck_and_parapets(5.0, 0.8, 0.4, 1.1, 4.0)
+    let dup_count: u64 = 0u64
+    for i in 1u64..bridge.len() {
+        let dl = gota.math.absf(bridge[i].lateral - bridge[i - 1u64].lateral)
+        let dh = gota.math.absf(bridge[i].height - bridge[i - 1u64].height)
+        if dl <= 1.0e-9 && dh <= 1.0e-9 {
+            assert bridge[i].u == bridge[i - 1u64].u
+            dup_count += 1u64
+        }
+    }
+    assert dup_count >= 7u64
+    let guard = profile_guardrail_beam(5.0, 0.6, 0.16, 0.08, 2.0)
+    assert guard.len() == 8u64
+    assert guard[0u64].nx < -0.99 && gota.math.absf(guard[0u64].ny) < 1.0e-5
+    assert guard[2u64].ny > 0.99
+    assert guard[2u64].u == guard[1u64].u
+    let tun = profile_tunnel_arch(4.0, 3.0, 2.5, 12u32, 4.0)
+    assert tun[1u64].nx > 0.9
+    assert tun[7u64].ny < -0.95
+    assert gota.math.absf(tun[7u64].nx) < 0.1
+    assert tun[13u64].nx < -0.9
+}
+
+test "extrude built-in profiles place lane edges and bridge deck on zero datum" {
+    let road = profile_road_ribbon(4.0, 0.15, 1.0, 0.2, 4.0)
+    assert road.len() == 5u64
+    assert gota.math.absf(road[0u64].lateral + 5.0) < 1.0e-5
+    assert gota.math.absf(road[0u64].height + 0.2) < 1.0e-5
+    assert gota.math.absf(road[1u64].lateral + 4.0) < 1.0e-5 && road[1u64].height == 0.0
+    assert gota.math.absf(road[2u64].height - 0.15) < 1.0e-5
+    assert gota.math.absf(road[3u64].lateral - 4.0) < 1.0e-5 && road[3u64].height == 0.0
+    assert gota.math.absf(road[4u64].lateral - 5.0) < 1.0e-5
+    assert road[0u64].nx < 0.0 && road[0u64].ny > 0.0
+
+    let curb_r = profile_curb_skirt(4.0, 1.0, 0.25, 0.15, 0.6, 2.0)
+    assert curb_r.len() == 6u64
+    assert curb_r[0u64].nx < -0.99 && curb_r[0u64].lateral == 4.0
+    assert curb_r[2u64].ny > 0.99
+    assert curb_r[4u64].nx > 0.99 && curb_r[5u64].height == -0.6
+
+    let curb_l = profile_curb_skirt(4.0, -1.0, 0.25, 0.15, 0.6, 2.0)
+    assert curb_l.len() == 6u64
+    assert curb_l[0u64].nx < -0.99 && curb_l[0u64].lateral == -4.25
+    assert curb_l[0u64].height == -0.6
+    assert curb_l[2u64].ny > 0.99
+    assert curb_l[4u64].nx > 0.99 && curb_l[5u64].height == 0.0
+
+    let bridge = profile_bridge_deck_and_parapets(5.0, 0.8, 0.4, 1.1, 4.0)
+    assert bridge.len() == 16u64
+    assert bridge[6u64].lateral == -5.0 && bridge[6u64].height == 0.0
+    assert bridge[7u64].lateral == 5.0 && bridge[7u64].height == 0.0
+    assert bridge[6u64].ny > 0.99
+    assert bridge[14u64].ny < -0.99
+
+    let guard = profile_guardrail_beam(5.0, 0.6, 0.16, 0.08, 2.0)
+    assert gota.math.absf(guard[0u64].lateral - 4.96) < 1.0e-5
+    assert gota.math.absf(guard[0u64].height - 0.44) < 1.0e-5
+    assert gota.math.absf(guard[2u64].height - 0.76) < 1.0e-5
+    assert gota.math.absf(guard[4u64].lateral - 5.04) < 1.0e-5
+}
+
+test "extrude road ribbon and bridge deck match spline deck height on banked spline" {
+    let sp = ex_straight_spline(40.0, 8.0, 0.2)?
+    let step = 4.0
+    let road_prof = profile_road_ribbon(4.0, 0.0, 1.0, 0.0, 4.0)
+    let road = extrude_spline_to_primitive(
+        sp, road_prof.view_of(), 0.0, sp.length(), step, .FollowSpline, 4.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let rn = road_prof.len()
+    let rv = road.positions.len() / 3u64
+    assert rv % rn == 0u64
+    let road_rings = rv / rn
+    for r in 0u64..road_rings {
+        let s = gota.math.lerpf(0.0, sp.length(), r.to_f32() / (road_rings - 1u64).to_f32())
+        let sample = sp.sample(s)
+        assert sample.roll > 0.19
+        assert sample.right.y > 0.19
+        for j in 0u64..rn {
+            let vid = r * rn + j
+            let pos = gota.math.vec3(
+                road.positions[vid * 3u64],
+                road.positions[vid * 3u64 + 1u64],
+                road.positions[vid * 3u64 + 2u64],
+            )
+            let d = pos.sub(sample.pos).dot(sample.right)
+            let deck = spline_deck_height(sample, d)
+            assert gota.math.absf(pos.y - deck) < 1.0e-4
+        }
+    }
+
+    let bridge_prof = profile_bridge_deck_and_parapets(4.0, 0.8, 0.4, 1.0, 4.0)
+    let bridge = extrude_spline_to_primitive(
+        sp, bridge_prof.view_of(), 0.0, sp.length(), step, .FollowSpline, 4.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let bn = bridge_prof.len()
+    let bv = bridge.positions.len() / 3u64
+    assert bv % bn == 0u64
+    let bridge_rings = bv / bn
+    let checked: u64 = 0u64
+    for r in 0u64..bridge_rings {
+        let s = gota.math.lerpf(0.0, sp.length(), r.to_f32() / (bridge_rings - 1u64).to_f32())
+        let sample = sp.sample(s)
+        for j in 0u64..bn {
+            let pt = bridge_prof[j]
+            if gota.math.absf(pt.height) > 1.0e-6 || gota.math.absf(pt.lateral) > 4.0 + 1.0e-6 {
+                continue
+            }
+            let vid = r * bn + j
+            let pos = gota.math.vec3(
+                bridge.positions[vid * 3u64],
+                bridge.positions[vid * 3u64 + 1u64],
+                bridge.positions[vid * 3u64 + 2u64],
+            )
+            let d = pos.sub(sample.pos).dot(sample.right)
+            let deck = spline_deck_height(sample, d)
+            assert gota.math.absf(pos.y - deck) < 1.0e-4
+            checked += 1u64
+        }
+    }
+    assert checked >= 4u64
+}
+
+test "extrude winding agrees with vertex normals for road bridge and tunnel" {
+    let sp = ex_straight_spline(24.0, 8.0, 0.0)?
+    let road_prof = profile_road_ribbon(4.0, 0.15, 0.5, 0.1, 4.0)
+    let road = extrude_spline_to_primitive(
+        sp, road_prof.view_of(), 0.0, 24.0, 4.0, .FollowSpline, 4.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let road_tris = ex_check_winding(road, 0.5)
+    assert road_tris > 0u64
+
+    let bridge_prof = profile_bridge_deck_and_parapets(4.0, 0.8, 0.4, 1.0, 4.0)
+    let bridge = extrude_spline_to_primitive(
+        sp, bridge_prof.view_of(), 0.0, 24.0, 4.0, .FollowSpline, 4.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let bridge_tris = ex_check_winding(bridge, 0.5)
+    assert bridge_tris > 0u64
+
+    let tunnel_prof = profile_tunnel_arch(4.0, 3.0, 2.5, 12u32, 4.0)
+    let tunnel = extrude_spline_to_primitive(
+        sp, tunnel_prof.view_of(), 0.0, 24.0, 4.0, .FollowSpline, 4.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let tunnel_tris = ex_check_winding(tunnel, 0.5)
+    assert tunnel_tris > 0u64
+    let inward_roof: u64 = 0u64
+    for v in 0u64..(tunnel.normals.len() / 3u64) {
+        if tunnel.normals[v * 3u64 + 1u64] < -0.8 {
+            inward_roof += 1u64
+        }
+    }
+    assert inward_roof > 0u64
+
+    let opts_flip = DEFAULT_EXTRUDE_OPTIONS
+    opts_flip.flip_winding = true
+    let road_flip = extrude_spline_to_primitive(
+        sp, road_prof.view_of(), 0.0, 24.0, 4.0, .FollowSpline, 4.0, 0, opts_flip,
+    )?
+    assert road_flip.indices_u32.len() == road.indices_u32.len()
+    let unflipped_geo = gota.math.vec3(
+        road.positions[road.indices_u32[1u64].to_u64() * 3u64]
+            - road.positions[road.indices_u32[0u64].to_u64() * 3u64],
+        road.positions[road.indices_u32[1u64].to_u64() * 3u64 + 1u64]
+            - road.positions[road.indices_u32[0u64].to_u64() * 3u64 + 1u64],
+        road.positions[road.indices_u32[1u64].to_u64() * 3u64 + 2u64]
+            - road.positions[road.indices_u32[0u64].to_u64() * 3u64 + 2u64],
+    ).cross(gota.math.vec3(
+        road.positions[road.indices_u32[2u64].to_u64() * 3u64]
+            - road.positions[road.indices_u32[0u64].to_u64() * 3u64],
+        road.positions[road.indices_u32[2u64].to_u64() * 3u64 + 1u64]
+            - road.positions[road.indices_u32[0u64].to_u64() * 3u64 + 1u64],
+        road.positions[road.indices_u32[2u64].to_u64() * 3u64 + 2u64]
+            - road.positions[road.indices_u32[0u64].to_u64() * 3u64 + 2u64],
+    ))
+    let flipped_geo = gota.math.vec3(
+        road_flip.positions[road_flip.indices_u32[1u64].to_u64() * 3u64]
+            - road_flip.positions[road_flip.indices_u32[0u64].to_u64() * 3u64],
+        road_flip.positions[road_flip.indices_u32[1u64].to_u64() * 3u64 + 1u64]
+            - road_flip.positions[road_flip.indices_u32[0u64].to_u64() * 3u64 + 1u64],
+        road_flip.positions[road_flip.indices_u32[1u64].to_u64() * 3u64 + 2u64]
+            - road_flip.positions[road_flip.indices_u32[0u64].to_u64() * 3u64 + 2u64],
+    ).cross(gota.math.vec3(
+        road_flip.positions[road_flip.indices_u32[2u64].to_u64() * 3u64]
+            - road_flip.positions[road_flip.indices_u32[0u64].to_u64() * 3u64],
+        road_flip.positions[road_flip.indices_u32[2u64].to_u64() * 3u64 + 1u64]
+            - road_flip.positions[road_flip.indices_u32[0u64].to_u64() * 3u64 + 1u64],
+        road_flip.positions[road_flip.indices_u32[2u64].to_u64() * 3u64 + 2u64]
+            - road_flip.positions[road_flip.indices_u32[0u64].to_u64() * 3u64 + 2u64],
+    ))
+    assert unflipped_geo.dot(flipped_geo) < 0.0
+}
+
+test "extrude tight hairpin clamps foldover with zero inverted triangles and finite tangents" {
+    let sp = ex_arc_spline(4.0, gota.math.PI, 16u32, 8.0)?
+    let prof = profile_road_ribbon(4.0, 0.0, 0.5, 0.0, 4.0)
+    let prim = extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, sp.length(), 1.0, .FollowSpline, 4.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    assert ex_all_finite(prim)
+    let vcount = prim.positions.len() / 3u64
+    assert prim.tangents.len() == vcount * 4u64
+    let checked = ex_check_winding(prim, 0.0)
+    assert checked > 0u64
+    for t in 0u64..prim.indices_u32.len() {
+        assert prim.indices_u32[t].to_u64() < vcount
+    }
+}
+
+test "extrude primitives round-trip through GlbWriter and parse_glb" {
+    let sp = ex_straight_spline(30.0, 8.0, 0.05)?
+    let road_p = profile_road_ribbon(4.0, 0.15, 1.0, 0.2, 4.0)
+    let tunnel_p = profile_tunnel_arch(4.0, 3.0, 2.5, 12u32, 4.0)
+    let bridge_p = profile_bridge_deck_and_parapets(4.0, 0.8, 0.4, 1.0, 4.0)
+    let guard_p = profile_guardrail_beam(4.6, 0.6, 0.16, 0.08, 2.0)
+    let road = extrude_spline_to_primitive(
+        sp, road_p.view_of(), 0.0, 30.0, 5.0, .FollowSpline, 4.0, 0, DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let tunnel = extrude_spline_to_primitive(
+        sp, tunnel_p.view_of(), 0.0, 30.0, 5.0, .FollowSpline, 4.0, 0, DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let bridge = extrude_spline_to_primitive(
+        sp, bridge_p.view_of(), 0.0, 30.0, 5.0, .FollowSpline, 4.0, 0, DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    let guard = extrude_spline_to_primitive(
+        sp, guard_p.view_of(), 0.0, 30.0, 5.0, .FollowSpline, 2.0, 0, DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    assert road.tangents.len() == (road.positions.len() / 3u64) * 4u64
+    assert tunnel.tangents.len() == (tunnel.positions.len() / 3u64) * 4u64
+    assert bridge.tangents.len() == (bridge.positions.len() / 3u64) * 4u64
+    assert guard.tangents.len() == (guard.positions.len() / 3u64) * 4u64
+    let w = gota.gltf.GlbWriter.new()
+    let mat = w.add_material(gota.gltf.MaterialSpec { name: "world" })?
+    let mesh = w.add_mesh("extruded")
+    w.add_primitive(mesh, road)?
+    w.add_primitive(mesh, tunnel)?
+    w.add_primitive(mesh, bridge)?
+    w.add_primitive(mesh, guard)?
+    let glb = w.finish_glb_checked()?
+    let doc = gota.gltf.parse_glb(glb.view_of())?
+    assert doc.meshes.len() == 1u64
+    assert doc.meshes[0u64].primitives.len() == 4u64
+    assert mat == 0u32
+    let rp0 = doc.meshes[0u64].primitives[0u64]
+    assert rp0.vertex_count.to_u64() * 3u64 == road.positions.len()
+    assert rp0.has_normals && rp0.has_tangents && rp0.has_uvs
+    assert rp0.tangents.len() == road.tangents.len()
+    assert rp0.uvs.len() == road.uvs.len()
+    assert rp0.indices.len() == road.indices_u32.len()
+    let rp1 = doc.meshes[0u64].primitives[1u64]
+    assert rp1.vertex_count.to_u64() == tunnel.positions.len() / 3u64
+    assert rp1.has_tangents && rp1.has_normals && rp1.has_uvs
+    let rp2 = doc.meshes[0u64].primitives[2u64]
+    assert rp2.vertex_count.to_u64() == bridge.positions.len() / 3u64
+    assert rp2.indices.len() == bridge.indices_u32.len()
+    let rp3 = doc.meshes[0u64].primitives[3u64]
+    assert rp3.vertex_count.to_u64() == guard.positions.len() / 3u64
+    assert rp3.has_tangents && rp3.has_uvs
+}
+
+test "extrude spline to mesh matches primitive vertices and reports overflow" {
+    let sp = ex_straight_spline(20.0, 8.0, 0.0)?
+    let prof = profile_road_ribbon(4.0, 0.1, 0.5, 0.1, 4.0)
+    let opts = DEFAULT_EXTRUDE_OPTIONS
+    let prim = extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 4.0, 0, opts,
+    )?
+    let cmd = [0u32; 64]
+    let data = [0.0f32; 4096]
+    let idx = [0u32; 2048]
+    let w = gota.render.CmdWriter.new()
+    let mb = gota.render.MeshBuilder.begin(w)
+    let ok = extrude_spline_to_mesh(
+        sp.header, sp.knots, sp.lut, prof.view_of(),
+        0.0, 20.0, 5.0, .FollowSpline, 4.0,
+        gota.math.vec3(0.4, 0.5, 0.6), 0.25,
+        mut mb, mut w, mut data, mut idx, opts,
+    )
+    assert ok
+    let vcount = prim.positions.len() / 3u64
+    assert mb.verts.to_u64() == vcount
+    assert mb.indices.to_u64() == prim.indices_u32.len()
+    let stride = gota.render.VERT_UV_STRIDE
+    for v in 0u64..vcount {
+        let off = mb.base_data + v * stride
+        assert gota.math.absf(data[off] - prim.positions[v * 3u64]) < 1.0e-4
+        assert gota.math.absf(data[off + 1u64] - prim.positions[v * 3u64 + 1u64]) < 1.0e-4
+        assert gota.math.absf(data[off + 2u64] - prim.positions[v * 3u64 + 2u64]) < 1.0e-4
+        assert gota.math.absf(data[off + 3u64] - prim.normals[v * 3u64]) < 1.0e-4
+        assert gota.math.absf(data[off + 4u64] - prim.normals[v * 3u64 + 1u64]) < 1.0e-4
+        assert gota.math.absf(data[off + 5u64] - prim.normals[v * 3u64 + 2u64]) < 1.0e-4
+        assert gota.math.absf(data[off + 10u64] - prim.uvs[v * 2u64]) < 1.0e-5
+        assert gota.math.absf(data[off + 11u64] - prim.uvs[v * 2u64 + 1u64]) < 1.0e-5
+    }
+    for i in 0u64..prim.indices_u32.len() {
+        assert idx[i] == prim.indices_u32[i]
+    }
+    assert cmd[0u64] == 0u32
+
+    let tiny_data = [0.0f32; 24]
+    let tiny_idx = [0u32; 12]
+    let w2 = gota.render.CmdWriter.new()
+    let mb2 = gota.render.MeshBuilder.begin(w2)
+    let ok2 = extrude_spline_to_mesh(
+        sp.header, sp.knots, sp.lut, prof.view_of(),
+        0.0, 20.0, 5.0, .FollowSpline, 4.0,
+        gota.math.vec3(0.4, 0.5, 0.6), 0.25,
+        mut mb2, mut w2, mut tiny_data, mut tiny_idx, opts,
+    )
+    assert !ok2
+    assert w2.overflowed && mb2.overflowed
+
+    let data3 = [0.0f32; 4096]
+    let tiny_idx3 = [0u32; 6]
+    let w3 = gota.render.CmdWriter.new()
+    let mb3 = gota.render.MeshBuilder.begin(w3)
+    let ok3 = extrude_spline_to_mesh(
+        sp.header, sp.knots, sp.lut, prof.view_of(),
+        0.0, 20.0, 5.0, .FollowSpline, 4.0,
+        gota.math.vec3(0.4, 0.5, 0.6), 0.25,
+        mut mb3, mut w3, mut data3, mut tiny_idx3, opts,
+    )
+    assert !ok3
+    assert w3.overflowed && mb3.overflowed
+}
+
+test "extrude proportional width scales profile and bank modes control roll" {
+    let sp = ex_straight_spline(20.0, 12.0, 0.2)?
+    let prof = Vec.with_capacity<ProfilePoint>(2u64)
+    prof.push(ProfilePoint { lateral: -4.0, height: 0.0, u: 0.0, nx: 0.0, ny: 1.0 })
+    prof.push(ProfilePoint { lateral: 4.0, height: 0.0, u: 1.0, nx: 0.0, ny: 1.0 })
+    let opts = DEFAULT_EXTRUDE_OPTIONS
+    opts.width_mode = .ProportionalToSpline
+    opts.ref_width = 6.0
+    let prim = extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 4.0, 0, opts,
+    )?
+    let sample0 = sp.sample(0.0)
+    let p0 = gota.math.vec3(prim.positions[0u64], prim.positions[1u64], prim.positions[2u64])
+    let p1 = gota.math.vec3(prim.positions[3u64], prim.positions[4u64], prim.positions[5u64])
+    let d0 = p0.sub(sample0.pos).dot(sample0.right)
+    let d1 = p1.sub(sample0.pos).dot(sample0.right)
+    assert gota.math.absf(d0 + 8.0) < 1.0e-3
+    assert gota.math.absf(d1 - 8.0) < 1.0e-3
+
+    let opts_level = DEFAULT_EXTRUDE_OPTIONS
+    opts_level.bank_mode = .Level
+    let level = extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 20.0, 5.0, .Level, 4.0, 0, opts_level,
+    )?
+    assert level.normals[0u64 + 1u64] > 0.999
+    assert gota.math.absf(level.normals[0u64]) < 1.0e-3
+    assert gota.math.absf(level.positions[1u64]) < 1.0e-3
+
+    let follow = extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 4.0, 0, DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    assert follow.normals[0u64] > 0.1
+
+    let opts_clamped = DEFAULT_EXTRUDE_OPTIONS
+    opts_clamped.bank_mode = .Clamped
+    opts_clamped.max_bank_rad = 0.05
+    let clamped = extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 20.0, 5.0, .Clamped, 4.0, 0, opts_clamped,
+    )?
+    assert clamped.normals[0u64] > 0.04 && clamped.normals[0u64] < 0.06
+}
+
+test "extrude cap ends closes profile ends with valid winding and tangents" {
+    let sp = ex_straight_spline(20.0, 8.0, 0.0)?
+    let guard = profile_guardrail_beam(4.5, 0.6, 0.16, 0.08, 2.0)
+    let opts_open = DEFAULT_EXTRUDE_OPTIONS
+    let open_prim = extrude_spline_to_primitive(
+        sp, guard.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 2.0, 0, opts_open,
+    )?
+    let opts_cap = DEFAULT_EXTRUDE_OPTIONS
+    opts_cap.cap_ends = true
+    let cap_prim = extrude_spline_to_primitive(
+        sp, guard.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 2.0, 0, opts_cap,
+    )?
+    let open_v = open_prim.positions.len() / 3u64
+    let cap_v = cap_prim.positions.len() / 3u64
+    assert cap_v == open_v + 2u64 * guard.len()
+    assert cap_prim.indices_u32.len() > open_prim.indices_u32.len()
+    assert cap_prim.tangents.len() == cap_v * 4u64
+    assert ex_all_finite(cap_prim)
+    let checked = ex_check_winding(cap_prim, 0.5)
+    assert checked > 0u64
+    let open_check = extrude_spline_to_primitive(
+        sp, guard.view_of(), 0.0, 20.0, 5.0, .FollowSpline, 2.0, 0,
+        DEFAULT_EXTRUDE_OPTIONS,
+    )?
+    assert ex_check_winding(open_check, 0.5) > 0u64
+}
+
+test "extrude rejects empty profile invalid ranges and non-finite inputs" {
+    let sp = ex_straight_spline(20.0, 8.0, 0.0)?
+    let empty = Vec.with_capacity<ProfilePoint>(0u64)
+    match try extrude_spline_to_primitive(
+        sp, empty.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 4.0,
+    ) {
+        .Err(e) => assert e == WorldError.EmptyProfile
+        .Ok(_) => assert false
+    }
+    let prof = profile_road_ribbon(4.0, 0.0, 0.0, 0.0, 4.0)
+    match try extrude_spline_to_primitive(
+        sp, prof.view_of(), 10.0, 10.0, 1.0, .FollowSpline, 4.0,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    match try extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 10.0, 0.0, .FollowSpline, 4.0,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    match try extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 0.0,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+    let nan = 0.0f32 / 0.0f32
+    let bad = Vec.with_capacity<ProfilePoint>(1u64)
+    bad.push(ProfilePoint { lateral: nan, height: 0.0, u: 0.0, nx: 0.0, ny: 1.0 })
+    match try extrude_spline_to_primitive(
+        sp, bad.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 4.0,
+    ) {
+        .Err(e) => assert e == WorldError.NonFiniteInput
+        .Ok(_) => assert false
+    }
+    let opts_bad = DEFAULT_EXTRUDE_OPTIONS
+    opts_bad.width_mode = .ProportionalToSpline
+    opts_bad.ref_width = 0.0
+    match try extrude_spline_to_primitive(
+        sp, prof.view_of(), 0.0, 10.0, 1.0, .FollowSpline, 4.0, 0, opts_bad,
+    ) {
+        .Err(e) => assert e == WorldError.InvalidParam
+        .Ok(_) => assert false
+    }
+}
