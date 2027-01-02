@@ -5,7 +5,7 @@
   <a href="https://github.com/sacenox/gota/releases"><img src="https://img.shields.io/github/v/release/sacenox/gota?style=flat-square&color=c9121e" alt="Release"></a>
 </p>
 
-Gota provides 2D and 3D game engine packages written in [Blood](https://github.com/anomalyco/blood) (`0.0.30`) that run on WebAssembly (`wasm32-unknown-unknown`) with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell (`web/`) and natively on Linux (Wayland, X11, and Headless via runtime-loaded EGL 1.5, GLES 3.0, PipeWire/PulseAudio/ALSA) and Windows 11 (`x86_64-pc-windows-msvc` via runtime-loaded Win32, WGL OpenGL 3.3 Core, WASAPI, and Winsock2 TCP/UDP networking). All 14 core runtime packages under `pkg/` declare `caps: []` and run under `blood test` without a GPU.
+Gota provides 2D and 3D game engine packages written in [Blood](https://github.com/anomalyco/blood) (`0.0.30`) that run on WebAssembly (`wasm32-unknown-unknown`) with a zero-dependency WebGL2 + Web Audio + WebRTC/WebSocket browser shell (`web/`) and natively on Linux (Wayland, X11, and Headless via runtime-loaded EGL 1.5, GLES 3.0, PipeWire/PulseAudio/ALSA) and Windows 11 (`x86_64-pc-windows-msvc` via runtime-loaded Win32, WGL OpenGL 3.3 Core, WASAPI, and Winsock2 TCP/UDP networking). All 15 core runtime packages under `pkg/` declare `caps: []` and run under `blood test` without a GPU.
 
 ## Status & Limitations
 
@@ -85,6 +85,7 @@ Pair this skill with the Blood `0.0.30` compiler skill (shipped with the Blood t
 | [`pkg/gltf`](pkg/gltf) | `gota.gltf` | Standalone pure `caps: []` binary glTF 2.0 (`.glb`) parser, writer, and world-triangle extractor ([docs/api-gltf-tools.md](docs/api-gltf-tools.md)) |
 | [`pkg/net`](pkg/net) | `gota.net` | Pure `caps: []` transport-agnostic `NetInbox`/`NetOutbox` bus, bit/byte/quantized codecs, `SnapshotRing`, and `LoopbackNet` simulator ([docs/api-net.md](docs/api-net.md)) |
 | [`pkg/nav`](pkg/nav) | `gota.nav` | Pure `caps: []` multi-level 3D convex-polygon NavMesh, funnel pathfinding, raycasting, flow fields, `.gnav` loader, and crowd steering ([docs/api-nav.md](docs/api-nav.md)) |
+| [`pkg/world`](pkg/world) | `gota.world` | Pure `caps: []` 3D Catmull-Rom splines, heightfield stamping with chord clearance, cross-section extrusion, and geotropic terrain/roadside scatter ([docs/api-world.md](docs/api-world.md)) |
 | [`pkg/window`](pkg/window) | `gota.window` | Standalone runtime-loaded Linux (Wayland HiDPI, X11) and Windows 11 (Win32) windowing with `DisplayMode`, pointer capture, cursor shapes, and clipboard |
 | [`pkg/gl`](pkg/gl) | `gota.gl` | Standalone runtime-loaded Linux EGL 1.5 + GLES 3.0 and Windows 11 WGL OpenGL 3.3 Core loader with automatic GLSL ES 3.00 to 330 Core translation |
 | [`pkg/audio_out`](pkg/audio_out) | `gota.audio_out` | Standalone runtime-loaded Linux (PipeWire/PulseAudio, ALSA), Windows 11 (WASAPI), and Null mixer with pure-Blood PCM/float32/IMA-ADPCM WAV decoder |

@@ -116,7 +116,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 
 ## Package Map, Tools & Ceilings
 
-### 14 Pure Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
+### 15 Pure Runtime Packages (`pkg/*`, `caps: []`, WASM32 + Native)
 
 | Package | Role |
 | :--- | :--- |
@@ -134,6 +134,7 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (`finish_glb_checked`, full PBR textures, `TANGENT`/`compute_tangents`, `SamplerSpec`, skins, TRS clips), pure `caps: []` PNG codec & image helpers (`encode_rgba_png`, `decode_rgba_png`, `fix_alpha_edges_rgba_ex`, `derive_normal_map_sobel`, `pack_orm_map`, `resize_rgba_bilinear`), world-triangle extractor |
 | `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, unified `1400 B` unreliable MTU (`413`), `DeltaMask256`, `NetChunkAssembler` / `send_chunked`, `SnapshotRing`, `LoopbackNet` |
 | `gota.nav` | Multi-level 3D convex-polygon NavMesh (`0.5 m` min cell), `.gnav` v1/v2 weighted areas (`NAV_AREA_TRAIL`/`BRIDGE`), funnel pathfinding, raycast, weighted flow fields, `NavObstacle` crowd steering |
+| `gota.world` | 3D centripetal Catmull-Rom splines (`Spline3D`, arc-length LUT, banking, inside-only hairpin clamp), heightfield stamping (`SplineCorridor`, `BridgeCutout`, `TunnelEnvelope`, `Plateau`, `Basin`, `NoiseMask`) with barycentric chord clearance, cross-section extrusion (`profile_*`, concave ear-clipped caps), and geotropic `AssetInstanceExt` placement/scatter |
 
 ### 4 Vendored Native Host Packages & 3 CLI Tools
 
@@ -210,7 +211,7 @@ Run every gate before tagging or publishing a Gota game:
 
 | Task | Cookbook |
 | :--- | :--- |
-| 3D GLB assets, `glb_tools`, materials, instanced skinning, `gota.rig`, `gota.nav`, optional `baku` | [references/3d-assets.md](references/3d-assets.md) |
+| 3D GLB assets, `glb_tools`, materials, instanced skinning, `gota.rig`, `gota.nav`, `gota.world`, optional `baku` | [references/3d-assets.md](references/3d-assets.md) |
 | 2D `#FFFFFF` smooth-AA sprites, `fix_alpha_edges`, `gota.sprite`, `font_gen --strict`, `gota.ui` | [references/2d-sprites-ui.md](references/2d-sprites-ui.md) |
 | Native Linux/Windows 11 vendoring, `HostCli`, `DisplayMode`, WGL 330 Core, shared `shaders/*.glsl` | [references/native-desktop.md](references/native-desktop.md) |
 | Multiplayer `gota.net` bus, codecs, `LoopbackNet` tests, `web/net.js`, LAN codes, Steam seam | [references/multiplayer-net.md](references/multiplayer-net.md) |

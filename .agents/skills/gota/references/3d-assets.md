@@ -1,4 +1,4 @@
-# 3D GLB Assets, `gota.glb_tools`, Materials, `gota.rig`, Instanced Skinning, and `gota.nav`
+# 3D GLB Assets, `gota.glb_tools`, Materials, `gota.rig`, Instanced Skinning, `gota.nav`, and `gota.world`
 
 Gota loads standard binary glTF 2.0 (`.glb`) assets exported from any 3D tool, including Blender, Blockbench, Baku (`ba`), pure-Blood `gota.gltf.GlbWriter` generators, or existing `.glb` libraries. Process manifests, collision meshes, pivots, and embedded textures with `gota.glb_tools` so browser WebGL2 and native hosts consume identical assets.
 
@@ -120,6 +120,15 @@ Author `COLOR_0` vertex colors in linear space (both backends multiply `COLOR_0`
 - Spatial grid resolution: `NAV_MIN_CELL_SIZE = 0.5` m (`NAV_DEFAULT_CELL_SIZE = 2.0` m, `NAV_MAX_GRID_DIM = 256` per XZ axis) keeps dense village and town lookups fast without leaking across nearby rooms or ledges.
 - Flat `@repr(C)` WASM pattern: size fixed arrays in `State` with literal bounds >= `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, and `NAV_BIN_GRID_REFS`, decode `.gnav` once in `State.init()` with `load_nav_bin_into(NAV_BIN_BYTES, mut s.verts, mut s.polys, mut s.grid_offsets, mut s.grid_polys) -> NavHeader`, and run zero-alloc `find_nearest_point_slices`, `find_path_slices`, `find_path_partial_slices`, `nav_raycast_slices`, `random_reachable_point_slices`, `build_flow_field_slices` (writing `dist`, `next_poly`, `heap` and returning `NavFlowHeader`), `sample_flow_direction_slices`, `constrain_to_nav_slices`, `steer_crowd_agent_slices`, and `steer_crowd_agent_with_obstacles_slices` (passing `[NavObstacle]` cylindrical obstacles `{ x, y, z, radius, half_height }` to steer crowds around dynamic props, doors, or carts with 3D vertical filtering).
 - Native `Vec` convenience: load `.gnav` with `gota.nav.load_nav_bin(bytes)` (or generated `load_nav()`), allocate `NavQueryScratch.for_mesh(nav)` and `NavFlowField.for_mesh(nav)` once, and call `find_nearest_point`, `find_path`, `find_path_partial`, `nav_raycast`, `random_reachable_point`, `build_flow_field`, `sample_flow_direction`, `steer_crowd_agent`, `steer_crowd_agent_with_obstacles`, and `constrain_to_nav`.
+
+## Procedural Worlds, Splines & Scatter (`gota.world`, `caps: []`)
+
+Use `gota.world` for road/track corridors, carved terrain chunks, extruded bridges/tunnels/guardrails, and geotropic foliage or prop placement (see `docs/api-world.md`):
+
+- Splines (`pkg/world/spline.blood`): build open or closed centripetal Catmull-Rom splines with `Spline3D.build` (or zero-alloc `build_arc_lut_into`), query frames via `sample`/`spline_sample_slice`, resolve multi-branch switchbacks via `nearest`/`spline_nearest_slice`, and compute safe inside-only clamped offsets via `spline_offset_frame_safe`.
+- Terrain stamping (`pkg/world/terrain_stamp.blood`): compose `stamp_spline_corridor`, `stamp_bridge_cutout`, `stamp_tunnel_envelope`, `stamp_plateau`, `stamp_basin`, and `stamp_noise_mask`, apply with `apply_stamps_to_heightfield[_single]` (barycentric triangle-chord clearance keeps coarse cells clear of banked roads while skipping bridge and tunnel spans), query normalized `TerrainMask` via `terrain_mask_at[_single]`, and mesh chunks with optional border skirts via `build_terrain_chunk_primitive` or `build_terrain_chunk_mesh`.
+- Cross-section extrusion (`pkg/world/extrude.blood`): sweep built-in (`profile_road_ribbon`, `profile_curb_skirt`, `profile_tunnel_arch`, `profile_bridge_deck_and_parapets`, `profile_guardrail_beam`) or custom profiles with `extrude_spline_to_primitive` (into `GlbWriter`) or `extrude_spline_to_mesh` (`MeshBuilder`), with concave 2D ear-clipped end caps (`cap_ends: true`) and tangent generation.
+- Placement and scatter (`pkg/world/scatter.blood`): generate `AssetInstanceExt` arrays for `CmdWriter.emit_upload_asset_instances` with `place_along_spline[_into]` (guardrail posts, tunnel lamps, barriers) and `scatter_on_heightfield[_into]` (spatial-hash `min_spacing`, `heightfield_ring_min` slope grounding, `geotropic_euler` / `basis_to_instance_euler` matching `instRotate`, and road/tunnel/bridge/zone-bitmask exclusion).
 
 ## Optional Procedural 3D Authoring: `anomalyco/baku` (`ba`)
 
