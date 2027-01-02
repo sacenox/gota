@@ -30,14 +30,35 @@ Every `gota.glb_tools` command writes atomically with `0644` permissions so stat
 
 ### 0. Asset Inspection (`info`)
 
-Inspect any `.glb` or `.grig` file for node/mesh/primitive/triangle counts, `TANGENT`/`SKIN` flags, world-space bounds, embedded clips, materials (`alphaMode`, `doubleSided`, `gotaMaterialFlags`), embedded images, and warnings (empty meshes, empty-mesh nodes, non-finite bounds):
+Inspect any `.glb` or `.grig` file for node/mesh/primitive/triangle counts, `TANGENT`/`SKIN` flags, world-space bounds, embedded clips, materials (`alphaMode`, `doubleSided`, `gotaMaterialFlags`), embedded images (including KTX2 BC1/BC3/BC5 format, dimensions, mip count, and GPU VRAM bytes), and warnings (empty meshes, empty-mesh nodes, non-finite bounds):
 
 ```bash
 blood run gota.glb_tools.main -- info web/assets/hero.glb
 blood run gota.glb_tools.main -- info web/assets/hero.grig
 ```
 
-### 1. Collision Extraction (`collision` + `.gcol`)
+### 1. External GLB Conditioning (`normalize`)
+
+Condition sculpted, photogrammetry, or AI-3D `.glb` assets into canonical meters, `-Z` forward, grounded pivot, rebuilt crease normals and `TANGENT` attributes, downscaled/alpha-bled textures, and optional derived Sobel normal + ORM maps in one pure-Blood pass:
+
+```bash
+blood run gota.glb_tools.main -- normalize raw.glb -o web/assets/hero.glb \
+  --target-height 2.5 --ground bottom-center --forward +x --derive-pbr --max-tex 1024
+```
+
+- Static meshes bake node transforms into vertex buffers (flipping winding on negative determinants, including non-indexed primitives); skinned meshes fold non-joint Armature parent transforms into root joints and update `inverseBindMatrices`.
+- Fails safely when input carries `animations` unless `--drop-animations` is passed (run `glb_tools rig` first to keep animation clips).
+
+### 2. Automatic QEM LOD Generation (`lod`)
+
+Generate Garland-Heckbert QEM LOD tiers (`_lod1.glb`, `_lod2.glb`, ...) while preserving exact node order, primitive order, material indices, and `PART_*` bitmasks across all tiers, and optionally patch `"lods"` in `assets.json` (up to `4` tiers):
+
+```bash
+blood run gota.glb_tools.main -- lod web/assets/hero.glb \
+  --ratios 0.4,0.15 --dists 40,110 --manifest-spec assets.json --asset HERO
+```
+
+### 3. Collision Extraction (`collision` + `.gcol`)
 
 Extract world-space triangles from a single `.glb` or a JSON scene instance list (`[{"glb": "prop.glb", "pos": [x,y,z], "rot_y": rad, "scale": [sx,sy,sz], "surface": 0}]`):
 
@@ -47,17 +68,17 @@ blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood 
 
 The generated `.blood` file contains zero comments (`caps: []`) and exports `COLLISION_TRI_COUNT: u32`, `COLLISION_BVH_NODE_COUNT: u32`, `COL_BIN_TRIS: u64`, `COL_BIN_NODES: u64`, and `push_collision_tris(mut tris: Vec<gota.physics.Tri>)` for direct compilation into both WASM and native `game/` (stderr also logs `collision: COL_BIN_TRIS=..., COL_BIN_NODES=...`). For runtime binary loading, read `.gcol` (`GCOL_MAGIC`, 16-byte header + 40 bytes/triangle) via `std.sys.Fs.read` on native (or fetch inside `bootGame({ onInit })` into a WASM export on web), size fixed `@repr(C)` arrays using `COL_BIN_TRIS` and `COL_BIN_NODES`, and load directly with fail-loud `gota.physics.load_col_bin_into(bytes, mut nodes, mut tris)` (or decode with `load_collision_bin`, build with `Bvh.build`, and export via `Bvh.export_into_exact`). Undersized slices fail with `ColError.BufferTooSmall { needed_tris, needed_nodes }` instead of silently truncating collision geometry.
 
-### 2. Asset Manifest & Blood Bindings (`gen-manifest`)
+### 4. Asset Manifest & Multi-LOD Bindings (`gen-manifest`)
 
-Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` using web-root-relative paths (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
+Generate 0-indexed `manifest.json` (GLB asset IDs `0..127`, independent of texture slot `0`) and typed Blood constants from declarative `assets.json` using web-root-relative paths (`{"assets": [{"const_name": "ASSET_CRATE", "name": "crate", "path": "assets/crate.glb", "double_sided": false, "lods": [{"path": "assets/crate_lod1.glb", "minDist": 45.0}]}], "rigs": [{"prefix": "HERO", "fn_prefix": "hero", "path": "hero_rig.json"}]}`):
 
 ```bash
 blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] [--namespace <ns>] [--prefix <PREFIX>] assets.json web/assets/manifest.json game/assets_gen.blood
 ```
 
-`gen-manifest` honors explicit `"id"` (`0..127`) entries and tri-state `"double_sided"` (`false` default, `true`, or `"gltf"` for per-material glTF `doubleSided`), rejects duplicate IDs or duplicate generated constants, resolves each `.glb` directly, under the web root (`parent(parent(manifest.json))`), under `parent(manifest.json)`, or under `parent(assets.json)`, warns on stderr if missing, and emits `pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>` bitmask constants in exact GLB node order. It also scans the web root `shaders/` directory (or `--shaders-dir` / `"shaders_dir"` in `assets.json`) for the 6 shader hook filenames and records found hooks under `"shaders"` in `manifest.json` so `bootGame({ manifestUrl, shadersDir: 'shaders' })` loads only active shaders with zero `404` requests.
+`gen-manifest` honors explicit `"id"` (`0..127`) entries, tri-state `"double_sided"` (`false` default, `true`, or `"gltf"`), and optional `"lods"` chains (up to `4` entries with finite `minDist > 0`, strictly ascending). Both `web/gpu.js` and `pkg/native_host` switch manifest LODs automatically by horizontal XZ camera distance across `CMD_DRAW_ASSET`, `CMD_DRAW_ASSET_INSTANCED`, `CMD_DRAW_ASSET_INSTANCED_EXT`, and `CMD_DRAW_CACHED_INSTANCES` (explicit `lod_asset_id` in `emit_draw_cached_instances` keeps override precedence). `gen-manifest` rejects duplicate IDs or duplicate generated constants, resolves each base `.glb` for `PART_*` bitmask constants (`pub const <ASSET_CONST>_PART_<NODE>: u32 = 1u32 << <idx>`), and records active `web/shaders/*.glsl` hooks under `"shaders"` for zero-404 browser loading.
 
-### 3. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
+### 5. Pivot Re-Centering & Buffer Packing (`pivots` / `pivots-pack`)
 
 Re-center mesh pivots from inspect JSON files; prefer `pivots-pack` to also deduplicate buffer views:
 
@@ -65,15 +86,19 @@ Re-center mesh pivots from inspect JSON files; prefer `pivots-pack` to also dedu
 blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
 ```
 
-### 4. Texture Resizing & Compression (`optimize-textures`)
+### 6. Pure-Blood Texture Compression (`optimize-textures`)
 
-Clamp embedded GLB base/normal and metallic-roughness textures to power-of-two bounds to reduce download size and VRAM:
+Compress embedded GLB textures in pure Blood (zero ImageMagick or BasisU dependencies) in either portable glTF 2.0 mode (`--format jpeg-png`) or shipping GPU block-compressed mode (`--format ktx2-bcn`):
 
 ```bash
-blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
+blood run gota.glb_tools.main -- optimize-textures --format ktx2-bcn --max-dim 1024 --max-mr 512 web/assets/*.glb
+blood run gota.glb_tools.main -- optimize-textures --format jpeg-png --max-dim 1024 --max-mr 512 --quality 85 web/assets/*.glb
 ```
 
-### 5. Rig Baking (`rig` -> `.grig` + `.blood`)
+- `--format ktx2-bcn` embeds ZLIB-supercompressed KTX 2.0 (`image/ktx2`) mip chains (`BC1_SRGB` opaque albedo 8:1 VRAM, `BC3_SRGB` `MASK`/`BLEND` with coverage-preserving alpha mips 4:1 VRAM, `BC5_UNORM` tangent-space normals 4:1 VRAM, `BC1_UNORM` or `--orm-format png` for ORM). Both `web/glb.js` and `pkg/native_host` upload directly via `compressedTexImage2D` / `glCompressedTexImage2D`, fall back to pure-JS / pure-Blood BCn decode when extensions lack support, and reconstruct BC5 normal Z in `perturbNormal`.
+- `--format jpeg-png` encodes opaque albedo/emissive as pure-Blood baseline JPEG and keeps `MASK`/`BLEND`, normal, and ORM maps lossless PNG.
+
+### 7. Rig Baking (`rig` -> `.grig` + `.blood`)
 
 Bake a GLB skin (`--skin 0`) and all embedded clips (auto-computed glTF durations) into a `.grig` binary (`GRIG_MAGIC`) and/or a zero-comment `caps: []` `.blood` module exporting `<NAME>_JOINT_COUNT`, `<NAME>_CLIP_COUNT`, `<NAME>_KEY_COUNT`, clip index/duration constants, and embedded `RIG_GRIG` / `<NAME>` bytes:
 
@@ -81,7 +106,7 @@ Bake a GLB skin (`--skin 0`) and all embedded clips (auto-computed glTF duration
 blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG --fps 30 --key-tol 0.001
 ```
 
-### 6. NavMesh Baking (`nav` -> `.gnav` + `.blood`)
+### 8. NavMesh Baking (`nav` -> `.gnav` + `.blood`)
 
 Voxelize a `.glb`, scene `.json`, or `.gcol` file into a multi-level convex-polygon `.gnav` v1/v2 binary and/or `caps: []` `.blood` module (`NAV_POLY_COUNT`, `NAV_BIN_VERTS`, `NAV_BIN_POLYS`, `NAV_BIN_GRID_OFFSETS`, `NAV_BIN_GRID_REFS`, `NAV_BIN_BYTES`, `load_nav()`). Pass `--area-mask trail_,bridge_`, `--exclude-mask water_,creek_`, `--corridor-cost 0.5`, and `--terrain-cost 1.0` to tag preferred trails, preserve narrow bridges across radius erosion, and exclude unwalkable geometry:
 
@@ -128,6 +153,7 @@ Use `gota.world` for road/track corridors, carved terrain chunks, extruded bridg
 - Splines (`pkg/world/spline.blood`): build open or closed centripetal Catmull-Rom splines with `Spline3D.build` (or zero-alloc `build_arc_lut_into`), query frames via `sample`/`spline_sample_slice`, resolve multi-branch switchbacks via `nearest`/`spline_nearest_slice`, and compute safe inside-only clamped offsets via `spline_offset_frame_safe`.
 - Terrain stamping (`pkg/world/terrain_stamp.blood`): compose `stamp_spline_corridor`, `stamp_bridge_cutout`, `stamp_tunnel_envelope`, `stamp_plateau`, `stamp_basin`, and `stamp_noise_mask`, apply with `apply_stamps_to_heightfield[_single]` (barycentric triangle-chord clearance keeps coarse cells clear of banked roads while skipping bridge and tunnel spans), query normalized `TerrainMask` via `terrain_mask_at[_single]`, and mesh chunks with optional border skirts via `build_terrain_chunk_primitive` or `build_terrain_chunk_mesh`.
 - Cross-section extrusion (`pkg/world/extrude.blood`): sweep built-in (`profile_road_ribbon`, `profile_curb_skirt`, `profile_tunnel_arch`, `profile_bridge_deck_and_parapets`, `profile_guardrail_beam`) or custom profiles with `extrude_spline_to_primitive` (into `GlbWriter`) or `extrude_spline_to_mesh` (`MeshBuilder`), with concave 2D ear-clipped end caps (`cap_ends: true`) and tangent generation.
+- Organic SDF sculpting (`pkg/world/sdf_mesh.blood`): compose smooth-CSG shapes (`SdfBuilder` with `sphere`, `ellipsoid`, `round_box`, `capsule`, `capped_cone`, `torus`, `plane`, `smooth_union`, `smooth_subtract`, `displace_fbm`, `stratify_y`, `transform`) and mesh to watertight closed 2-manifold `PrimitiveData` or `.glb` via `sdf_mesh_to_primitive` / `sdf_mesh_to_glb` (Surface Nets with baked linear `COLOR_0` SDF crevice AO, triplanar UVs, optional `simplify_ratio` QEM decimation, and tangents). Follow with `glb_tools normalize --derive-pbr`, `glb_tools lod`, and `glb_tools optimize-textures --format ktx2-bcn`.
 - Placement and scatter (`pkg/world/scatter.blood`): generate `AssetInstanceExt` arrays for `CmdWriter.emit_upload_asset_instances` with `place_along_spline[_into]` (guardrail posts, tunnel lamps, barriers) and `scatter_on_heightfield[_into]` (spatial-hash `min_spacing`, `heightfield_ring_min` slope grounding, `geotropic_euler` / `basis_to_instance_euler` matching `instRotate`, and road/tunnel/bridge/zone-bitmask exclusion).
 
 ## Optional Procedural 3D Authoring: `anomalyco/baku` (`ba`)

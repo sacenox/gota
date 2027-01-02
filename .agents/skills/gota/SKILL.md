@@ -18,9 +18,9 @@ Code-first 2D and 3D game engine in Blood `0.0.30` targeting WebAssembly (`wasm3
 | Node, npm, Vite, Three.js, Pixi, React | Zero-dependency `web/{shell,gpu,glb,audio,net}.js` via `scripts/sync-web.sh` |
 | HTML/CSS DOM gameplay HUD or JS game simulation | `gota.ui` and `gota.font` inside pure `caps: []` Blood `game/` |
 | Editing `web/gpu.js` for custom materials or post-FX | Shared `shaders/*.glsl` via `bootGame({ shaders })`, `shaderFiles`, or `gen-manifest` + `shadersDir`, and native `ShaderHooks.load_dir` |
-| Python or Node scripts for glTF manifests/collision/pivots/textures, fonts, or WAV QA | `gota.glb_tools`, `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
-| Hand-rolling binary GLB 2.0 JSON/chunk serialization or PNG codecs in Blood | Pure `caps: []` `gota.gltf.GlbWriter` (full PBR textures, `TANGENT`, `SamplerSpec`, skins + TRS clips) and `gota.gltf.{encode_rgba_png, decode_rgba_png}` |
-| Python (`bpy`, `scipy`, `numpy`) scripts for procedural 3D or audio pipelines | Optional `anomalyco/baku` (`ba`, [references/3d-assets.md](references/3d-assets.md)) or `anomalyco/blood-sound` ([references/audio-and-qa.md](references/audio-and-qa.md)) |
+| Python or Node scripts for glTF conditioning, LODs, manifests, collision, pivots, textures, fonts, or WAV QA | `gota.glb_tools` (`normalize`, `lod`, pure-Blood `optimize-textures`), `gota.font_gen --strict`, `gota.sfx_qa`, `gota.audio.encode_wav_ima_adpcm` |
+| Hand-rolling binary GLB 2.0 JSON/chunk serialization, PNG/JPEG/KTX2 codecs, or organic rock meshes in Blood | Pure `caps: []` `gota.gltf.GlbWriter`, `gota.gltf.{png,jpeg,bcn,ktx2,simplify}`, and `gota.world.SdfBuilder` (`sdf_mesh_to_glb`) |
+| External ImageMagick (`magick`), BasisU, or Python (`bpy`, `scipy`, `numpy`) scripts for asset compression or procedural audio | Pure-Blood `glb_tools optimize-textures --format ktx2-bcn` (or `jpeg-png`), `gota.world.sdf_mesh`, optional `anomalyco/baku` (`ba`, [references/3d-assets.md](references/3d-assets.md)), or `anomalyco/blood-sound` ([references/audio-and-qa.md](references/audio-and-qa.md)) |
 | `#00FF00` chroma-green sprite backgrounds or binary alpha erosion | Pure `#FFFFFF` white background, smooth analytical AA, `2048x2048` atlases, and `fix_alpha_edges` |
 | `//` or `/* */` comments in `.blood`, `.js`, or `.sh` | Zero comments in code and scripts (required shebangs only) |
 | Mocking graphics or networking to claim completion | Live high-res screenshot inspection, `LoopbackNet` `blood test`, and `scripts/bench.sh` |
@@ -131,21 +131,21 @@ Create a fresh `gota.render.CmdWriter.new()` every frame and return `w.cmd_len.t
 | `gota.physics` | 120 Hz `FixedClock`, 2D tile/spatial-hash/CCD, 3D BVH, `.gcol` I/O, shared `HeightfieldHeader` terrain sampler/collider, sphere and FPS capsule |
 | `gota.vfx` | Fixed-capacity `ParticlePool` (`512`), `RibbonTrail` (`64`, taper/distance-fade), `DecalPool` (`64`) with per-particle alpha/emissive, `FLAG_SOFT_SPRITE`, `emit_into`, and unified `SRC_ALPHA, ONE` additive HDR emissive |
 | `gota.input` | Physical scancode bitmask (`KEY_W..KEY_0`, `KEY_CTRL`), generic ASCII bitset (`on_ascii_key`, `is_char_down`, `is_char_pressed`, `end_frame`), `ctrl_down`/`ctrl_pressed`, `consume_pressed(KEY_1)` tap latch, gamepad deadzone, Pointer Lock, coyote/jump timers |
-| `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (`finish_glb_checked`, full PBR textures, `TANGENT`/`compute_tangents`, `SamplerSpec`, skins, TRS clips), pure `caps: []` PNG codec & image helpers (`encode_rgba_png`, `decode_rgba_png`, `fix_alpha_edges_rgba_ex`, `derive_normal_map_sobel`, `pack_orm_map`, `resize_rgba_bilinear`), world-triangle extractor |
+| `gota.gltf` | Pure `.glb` parser (meshes, tangents, morphs, PBR materials), `GlbWriter` (`finish_glb_checked`, full PBR textures, `TANGENT`/`compute_tangents`, `SamplerSpec`, skins, TRS clips), pure `caps: []` PNG/JPEG/BCn/KTX2 codecs (`encode_rgba_png`, `decode_rgba_png`, `encode_rgb_jpeg`, `decode_jpeg`, `encode_rgba_to_ktx2`, `decode_ktx2`, `decode_bcn_level_rgba`, `fix_alpha_edges_rgba_ex`, `derive_normal_map_sobel`, `pack_orm_map`, `resize_rgba_bilinear`), QEM mesh simplifier (`simplify_primitive`, `recompute_normals`), world-triangle extractor |
 | `gota.net` | Transport-agnostic `NetInbox`/`NetOutbox`, unified `1400 B` unreliable MTU (`413`), `DeltaMask256`, `NetChunkAssembler` / `send_chunked`, `SnapshotRing`, `LoopbackNet` |
 | `gota.nav` | Multi-level 3D convex-polygon NavMesh (`0.5 m` min cell), `.gnav` v1/v2 weighted areas (`NAV_AREA_TRAIL`/`BRIDGE`), funnel pathfinding, raycast, weighted flow fields, `NavObstacle` crowd steering |
-| `gota.world` | 3D centripetal Catmull-Rom splines (`Spline3D`, arc-length LUT, banking, inside-only hairpin clamp), heightfield stamping (`SplineCorridor`, `BridgeCutout`, `TunnelEnvelope`, `Plateau`, `Basin`, `NoiseMask`) with barycentric chord clearance, cross-section extrusion (`profile_*`, concave ear-clipped caps), and geotropic `AssetInstanceExt` placement/scatter |
+| `gota.world` | 3D centripetal Catmull-Rom splines (`Spline3D`, arc-length LUT, banking, inside-only hairpin clamp), heightfield stamping (`SplineCorridor`, `BridgeCutout`, `TunnelEnvelope`, `Plateau`, `Basin`, `NoiseMask`) with barycentric chord clearance, cross-section extrusion (`profile_*`, concave ear-clipped caps), organic Surface Nets SDF sculpting (`SdfBuilder`, `sdf_mesh_to_primitive`, `sdf_mesh_to_glb`), and geotropic `AssetInstanceExt` placement/scatter |
 
 ### 4 Vendored Native Host Packages & 3 CLI Tools
 
 | Package / Tool | Caps / Role |
 | :--- | :--- |
 | `gota.window` | `[.Env]` runtime-loaded Linux Wayland/X11/Headless and Windows 11 Win32 windowing, HiDPI, clipboard |
-| `gota.gl` | `[.Env]` runtime-loaded EGL 1.5 / GLES 3.0 and Windows WGL OpenGL 3.3 Core with ES 3.00 translator |
+| `gota.gl` | `[.Env]` runtime-loaded EGL 1.5 / GLES 3.0 and Windows WGL OpenGL 3.3 Core with S3TC/RGTC compressed texture upload and ES 3.00 translator |
 | `gota.audio_out` | `[.Fs, .Scheduler]` runtime-loaded PipeWire/PulseAudio, ALSA, WASAPI, Null mixer, PCM/IMA-ADPCM WAV codec |
-| `gota.native_host` | `[.Env, .Fs, .Net, .Scheduler]` native `Renderer2D`/`Renderer3D` (`load_manifest_dir_host`, `load_manifest_rigs`), `StateBox<T>`, `ShaderHooks` (`validate_shader_hooks_*_current_ctx`), `InputBridge`, `HostCli` (`--dump-every`, `--frames-dir`, `--stats-json`, `format_frame_stats_json_ext`), `validate_buffer_caps`, `NetTransport` |
+| `gota.native_host` | `[.Env, .Fs, .Net, .Scheduler]` native `Renderer2D`/`Renderer3D` (`load_manifest_dir_host`, `set_asset_lods`, `upload_ktx2_texture`, `load_manifest_rigs`), `StateBox<T>`, `ShaderHooks` (`validate_shader_hooks_*_current_ctx`), `InputBridge`, `HostCli` (`--dump-every`, `--frames-dir`, `--stats-json`, `format_frame_stats_json_ext`), `validate_buffer_caps`, `NetTransport` |
 | `gota.font_gen` | CLI generating R8 SDF `.png` + `.blood` `FontAtlas` from `.ttf` (`--strict` hairline guard) |
-| `gota.glb_tools` | CLI for `info`, `collision`, `gen-manifest` (`--namespace`, `--prefix`, tri-state `double_sided`, explicit IDs), `pivots`, `pivots-pack`, `optimize-textures`, `rig` (`--fps`, `--key-tol`), `nav` (`--area-mask`, `--exclude-mask`, `--corridor-cost`) |
+| `gota.glb_tools` | CLI for `info` (including KTX2/VRAM), `normalize`, `lod` (QEM + `"lods"` patching), pure-Blood `optimize-textures` (`jpeg-png` & `ktx2-bcn`), `collision`, `gen-manifest` (`--namespace`, `--prefix`, tri-state `double_sided`, explicit IDs, `"lods"`), `pivots`, `pivots-pack`, `rig` (`--fps`, `--key-tol`), `nav` (`--area-mask`, `--exclude-mask`, `--corridor-cost`) |
 | `gota.sfx_qa` | CLI for WAV mastering/QA (`check [--loop] [--loop-prefix <p>] [--dir <d>] [--cues <manifest.json>]` with sparse `null`/explicit-id cues across PCM16/PCM24/f32/IMA-ADPCM, `synth-click`) |
 
 ### Verified Engine Ceilings
@@ -184,10 +184,12 @@ Gota repo scripts and CLI tools (run from a `gota` checkout; pass paths to your 
 ./scripts/sync-web.sh /path/to/my_game/web --tag v0.13.0
 ./scripts/sync-native.sh /path/to/my_game --tag v0.13.0
 blood run gota.glb_tools.main -- info web/assets/hero.glb
+blood run gota.glb_tools.main -- normalize raw.glb -o web/assets/hero.glb --target-height 2.5 --ground bottom-center --forward +x --derive-pbr --max-tex 1024
+blood run gota.glb_tools.main -- lod web/assets/hero.glb --ratios 0.4,0.15 --dists 40,110 --manifest-spec assets.json --asset HERO
+blood run gota.glb_tools.main -- optimize-textures --format ktx2-bcn --max-dim 1024 --max-mr 512 web/assets/*.glb
 blood run gota.glb_tools.main -- collision level.glb --out game/level_col.blood --out-bin web/assets/level.gcol --namespace my_game
 blood run gota.glb_tools.main -- gen-manifest assets.json web/assets/manifest.json game/assets_gen.blood
 blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
-blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
 blood run gota.glb_tools.main -- rig hero.glb --out-bin web/assets/hero.grig --out-blood game/hero_rig.blood --namespace my_game --const HERO_RIG
 blood run gota.glb_tools.main -- nav level.glb --out-bin web/assets/level.gnav --out-blood game/level_nav.blood --namespace my_game
 blood run gota.font_gen.main -- --ttf font.ttf --out-png web/textures/font-sdf.png --out-blood game/font_data.blood --namespace my_game --strict

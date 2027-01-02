@@ -37,16 +37,36 @@
 | `w.add_animation(name: str) -> u32` / `w.add_anim_channel(anim_idx, target_node, path: AnimPath, times, values, interpolation: AnimInterpolation)` | Writes TRS animation clips (`AnimPath.Translation` / `.Rotation` / `.Scale`, `AnimInterpolation.Linear` / `.Step`) with keyframe min/max time bounds |
 | `w.finish_glb_checked() -> Vec<u8> fails { GltfError }` / `w.finish_glb() -> Vec<u8>` | `finish_glb_checked` rejects meshes or mesh-bearing nodes with zero primitives (`GltfError.MalformedGlb`), then emits a spec-compliant 12-byte GLB header + padded JSON and BIN chunks that round-trip through `gota.gltf.parse_glb`, `gota.rig`, `web/glb.js`, and `Renderer3D`. `finish_glb` wraps `finish_glb_checked` and returns an empty `Vec` on error |
 
-## Pure `caps: []` PNG Codec & Image Helpers (`pkg/gltf/png.blood`)
+## Pure `caps: []` Image, Block Compression & QEM Modules (`pkg/gltf`)
 
-`gota.gltf` exports a zero-capability PNG encoder/decoder and image-processing helpers for procedural Blood texture generators and runtime decoders:
+`gota.gltf` exports zero-capability codecs and mesh processing routines shared by procedural Blood generators, `tools/glb_tools`, and `pkg/native_host`:
+
+### PNG Codec & PBR Helpers (`pkg/gltf/png.blood`)
 
 - `encode_rgba_png(width, height, rgba_top_down) -> Vec<u8>` / `encode_rgba_png_flipped(width, height, rgba_bottom_up) -> Vec<u8>` / `encode_gray_png(width, height, gray_top_down) -> Vec<u8>`
 - `decode_rgba_png(bytes: [u8]) -> DecodedPng fails { PngError }` (`DecodedPng { width, height, pixels: Vec<u8> }`)
-- `premultiply_rgba(mut rgba)`, `fix_alpha_edges_rgba(mut rgba, width, height)` (1-pass bleed), `fix_alpha_edges_rgba_ex(mut rgba, width, height, passes: u32)` (multi-pass bleed with optional premultiplied mipmap fringe cleanup), `flip_rows_y(width, height, bpp, src)`, `crc32_bytes(data)`
-- `derive_normal_map_sobel(height: [f32], width: u32, height_px: u32, strength: f32, wrap: bool) -> Vec<u8>`: converts a heightmap into a tangent-space RGBA8 normal map (wrapping edges when `wrap == true`)
-- `pack_orm_map(ao: [u8], roughness: [u8], metallic: [u8], width: u32, height: u32) -> Vec<u8>`: packs R=occlusion, G=roughness, B=metallic, A=255 into RGBA8
-- `resize_rgba_bilinear(src: [u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8>`: bilinearly resizes RGBA8 buffers without host dependencies
+- `premultiply_rgba(mut rgba)`, `fix_alpha_edges_rgba(mut rgba, width, height)`, `fix_alpha_edges_rgba_ex(mut rgba, width, height, passes: u32, premul_clean: bool)`, `flip_rows_y(width, height, bpp, src)`, `crc32_bytes(data)`
+- `derive_normal_map_sobel(rgba: [u8], width: u32, height: u32, strength: f32, wrap: bool) -> Vec<u8>`: derives a tangent-space RGBA8 normal map from albedo luminance
+- `pack_orm_map(rgba: [u8], width: u32, height: u32, rough_min: f32, rough_max: f32, metallic: f32, ao_strength: f32) -> Vec<u8>`: packs R=occlusion, G=roughness, B=metallic, A=255 into RGBA8
+- `downsample_rgba_half(rgba, width, height) -> (Vec<u8>, u32, u32)` and `resize_rgba_bilinear(src, src_w, src_h, dst_w, dst_h) -> Vec<u8>`
+
+### Baseline JPEG, BCn & KTX 2.0 Codecs (`pkg/gltf/{jpeg,bcn,ktx2}.blood`)
+
+| Symbol | Role |
+| :--- | :--- |
+| `decode_jpeg(bytes: [u8]) -> DecodedJpeg fails { JpegError }` | Pure-Blood baseline JPEG decoder returning RGBA8 pixels |
+| `encode_rgb_jpeg(width, height, rgba_top_down, quality: u8, subsample_420: bool = true) -> Vec<u8>` | Pure-Blood baseline RGB JPEG encoder (BT.601 YCbCr, 8x8 forward DCT, Annex K quantization and Huffman tables) |
+| `BcnFormat` | Block compression enum: `Bc1Unorm`, `Bc1Srgb`, `Bc3Unorm`, `Bc3Srgb`, `Bc5Unorm` |
+| `encode_bcn_level` / `decode_bcn_level_rgba` / `bcn_level_byte_size` / `build_rgba_mip_chain` | Encodes and software-decodes BC1/BC3/BC5 mip levels (BC5 reconstructs unit-hemisphere Z on software decode) and builds coverage-preserving alpha mip chains for `MASK` textures |
+| `is_ktx2_bytes` / `encode_ktx2` / `decode_ktx2` / `encode_rgba_to_ktx2` | Khronos KTX 2.0 container reader/writer (`vkFormat` 131/132/137/138/141) with optional RFC 1950 ZLIB supercompression (`supercompressionScheme = 3`) via `std.compress.deflate` |
+
+### QEM Simplifier & Crease Normals (`pkg/gltf/simplify.blood`)
+
+| Symbol | Role |
+| :--- | :--- |
+| `recompute_normals(mut prim: PrimitiveData, crease_deg: f32)` | Rebuilds smooth area-weighted normals (`>= 180`), flat face normals (`<= 0`), or crease-split normals (`0 < deg < 180`) while preserving UVs, colors, and skin weights |
+| `SimplifyConfig` / `SimplifyResult` | Controls `target_ratio`, `target_tris`, `max_error`, `boundary_weight`, `uv_seam_weight`, `lock_borders`, `crease_deg`, `recompute_normals`, and `compute_tangents` |
+| `simplify_primitive(src: PrimitiveData, cfg: SimplifyConfig) -> (PrimitiveData, SimplifyResult) fails { GltfError }` | Position-welded Garland-Heckbert QEM mesh decimator with boundary and UV-seam preservation, link-condition 2-manifold guard, normal-flip rejection, lazy binary heap, attribute interpolation, and tangent regeneration |
 
 ## `.gcol` Binary Collision Format (`pkg/physics`)
 
@@ -70,12 +90,38 @@ For standalone procedural generator packages (such as `tools/gen_car/` or `tools
 
 ### `info`
 
-Inspects a `.glb` or `.grig` file and prints node, mesh, primitive, vertex, and triangle counts, `TANGENT`/`SKIN` presence, world-space bounds, embedded animation clips, materials (including `alphaMode`, `doubleSided`, and `gotaMaterialFlags`), embedded image sizes, and warnings (empty meshes, empty-mesh nodes, non-finite bounds):
+Inspects a `.glb` or `.grig` file and prints node, mesh, primitive, vertex, and triangle counts, `TANGENT`/`SKIN` presence, world-space bounds, embedded animation clips, materials (including `alphaMode`, `doubleSided`, and `gotaMaterialFlags`), embedded image sizes (including KTX2 BC1/BC3/BC5 format, dimensions, mip count, and estimated GPU VRAM bytes), and warnings (empty meshes, empty-mesh nodes, non-finite bounds):
 
 ```bash
 blood run gota.glb_tools.main -- info web/assets/hero.glb
 blood run gota.glb_tools.main -- info web/assets/hero.grig
 ```
+
+### `normalize`
+
+Conditions external, sculpted, or AI-generated `.glb` models into Gota-ready assets in one deterministic pure-Blood pass: bakes static node transforms (or folds non-joint Armature parent transforms into skinned root joints while updating `inverseBindMatrices`), aligns `--forward` (`-z`, `+z`, `+x`, `-x`) to canonical `-Z`, scales uniformly (`--target-height`, `--target-length`, or `--target-width`), grounds the pivot (`--ground bottom-center|origin|none`, `--sink <m>`), rebuilds crease normals and `TANGENT` attributes, downscales textures (`--max-tex <px>`), applies `--alpha-bleed` to `MASK` materials, optionally derives Sobel normal and packed ORM textures (`--derive-pbr`), and strips unreferenced buffers and materials:
+
+```bash
+blood run gota.glb_tools.main -- normalize raw.glb -o web/assets/hero.glb \
+  --target-height 2.5 --ground bottom-center --forward +x --derive-pbr --max-tex 1024
+```
+
+Files carrying glTF `animations` fail unless `--drop-animations` is passed, preventing accidental clip loss (run `glb_tools rig` first for animated characters).
+
+### `lod`
+
+Generates QEM-decimated LOD tiers (`<prefix>_lod1.glb`, `<prefix>_lod2.glb`, ...) in pure Blood while keeping node count, primitive ordering, material indices, and `PART_*` bitmasks identical across every tier:
+
+```bash
+blood run gota.glb_tools.main -- lod web/assets/hero.glb \
+  --ratios 0.4,0.15 --dists 40,110 \
+  --manifest-spec assets.json --asset HERO
+```
+
+- `--ratios <r1,r2,...>`: per-tier target triangle ratios in `(0, 1]`.
+- `--dists <d1,d2,...>`: strictly ascending positive camera-switch distances (count must match `--ratios`; validated before any files write).
+- `--manifest-spec <assets.json> --asset <name|const_name>`: verifies the asset exists before writing LOD GLBs and patches its `"lods"` array (up to `MAX_ASSET_LODS = 4` tiers).
+- `--max-error`, `--boundary-weight`, `--uv-seam-weight`, `--crease-deg`, `--lock-borders`: forwarded to `gota.gltf.simplify_primitive`.
 
 ### `collision`
 
@@ -101,6 +147,7 @@ blood run gota.glb_tools.main -- gen-manifest [--shaders-dir <dir>] [--namespace
 - `--prefix <PREFIX>` (alias `--const-prefix <PREFIX>`): prefixes generated asset constant names (also reads `"const_prefix"` or `"prefix"` from `assets.json`), normalizing a trailing underscore without double-prefixing.
 - Tri-state `"double_sided"`: each asset entry accepts `false` (default), `true`, or `"gltf"` (respect per-material glTF `doubleSided` flags), emitted into `manifest.json` as `"doubleSided": false | true | "gltf"`. Any other value fails with an error.
 - Explicit `"id"` (`0..127`): any asset entry in `assets.json` may specify an explicit integer `"id"`; omitted IDs auto-fill the lowest free slot in `0..127`. Duplicate IDs, out-of-range IDs, and duplicate generated constant names (across asset, `_PART_*`, and rig constants) fail with an error.
+- Optional `"lods"`: up to `4` reduced LOD tiers (`[{"path": "assets/pine_lod1.glb", "minDist": 45.0}, ...]`; accepts `"minDist"` or `"min_dist"`). `gen-manifest` validates non-empty paths, finite `minDist > 0`, strictly ascending distances, and `<= 4` entries, omitting `"lods"` in `manifest.json` when empty. `PART_*` constants generate from the base LOD0 GLB.
 
 To locate each `.glb` for `PART_*` extraction, `gen-manifest` checks in order: `path` directly (absolute or cwd-relative), `parent(parent(manifest.json)) / path` (web root, e.g. `web/` + `assets/crate.glb`), `parent(manifest.json) / path`, and `parent(assets.json) / path`. Missing `.glb` files print a stderr warning instead of silently omitting `PART_*` constants. Pass `ASSET_<NAME>_PART_<NODE>` bitmasks (or combine them with `|`) as `part_mask` in `CmdWriter.emit_draw_asset`, `emit_draw_skinned_asset`, and `emit_draw_skinned_instanced_asset` to toggle sub-meshes without hardcoding bit indices.
 
@@ -116,11 +163,17 @@ blood run gota.glb_tools.main -- pivots-pack model.glb inspect.json
 
 ### `optimize-textures`
 
-Resizes and re-encodes embedded GLB textures to power-of-two bounds to shrink download size and GPU memory:
+Resizes and re-encodes embedded GLB textures in pure Blood with zero external CLI dependencies (`--format jpeg-png` for portable glTF 2.0 authoring or `--format ktx2-bcn` for GPU block-compressed shipping builds), reporting before/after disk bytes and GPU VRAM bytes:
 
 ```bash
-blood run gota.glb_tools.main -- optimize-textures --max-dim 1024 --max-mr 512 --quality 88 web/assets/*.glb
+blood run gota.glb_tools.main -- optimize-textures --format ktx2-bcn --max-dim 1024 --max-mr 512 web/assets/*.glb
+blood run gota.glb_tools.main -- optimize-textures --format jpeg-png --max-dim 1024 --max-mr 512 --quality 85 web/assets/*.glb
 ```
+
+- `--format jpeg-png` (default): encodes opaque `baseColor`/`emissive` as pure-Blood baseline JPEG, `MASK`/`BLEND` albedo as alpha-bled PNG32, and `normal`/ORM maps as lossless PNG.
+- `--format ktx2-bcn`: encodes ZLIB-supercompressed KTX 2.0 (`image/ktx2`) textures with pre-baked mip chains (`BC1_SRGB` 8:1 VRAM for opaque albedo/emissive, `BC3_SRGB` 4:1 VRAM with coverage-preserving alpha mips for `MASK`/`BLEND`, `BC5_UNORM` 4:1 VRAM for tangent-space normal maps, and `BC1_UNORM` 8:1 VRAM or `--orm-format png` for ORM).
+- `--supercompress zlib|none`: controls KTX2 ZLIB supercompression (defaults to `zlib`).
+- Rejects images shared across incompatible color-space or channel roles (such as `baseColor` + `normal` or `baseColor` + `metallicRoughness`).
 
 ### `rig` (`.grig` + `.blood`)
 

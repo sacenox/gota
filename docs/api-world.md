@@ -1,6 +1,6 @@
 # `gota.world` API Reference
 
-`pkg/world` (`caps: []`, `test_caps: []`) provides pure-Blood 3D spline corridors, heightfield stamping with triangle-chord road clearance, cross-section mesh extrusion (`.glb` `PrimitiveData` and runtime `MeshBuilder`), and geotropic roadside/terrain `AssetInstanceExt` scatter across WebAssembly and native targets.
+`pkg/world` (`caps: []`, `test_caps: []`) provides pure-Blood 3D spline corridors, heightfield stamping with triangle-chord road clearance, cross-section mesh extrusion (`.glb` `PrimitiveData` and runtime `MeshBuilder`), organic SDF-to-mesh sculpting (Surface Nets + smooth CSG + triplanar UVs + baked vertex AO), and geotropic roadside/terrain `AssetInstanceExt` scatter across WebAssembly and native targets.
 
 ## Architecture: Zero-Heap Runtime vs `Vec` Authoring
 
@@ -72,6 +72,18 @@ Generates `gota.render.AssetInstanceExt` arrays ready for `CmdWriter.emit_upload
 | `basis_to_instance_euler(forward, bank_rad, axis)` | Converts forward direction plus bank angle and asset `ForwardAxis` (`.PosZ`, `.NegZ`, `.PosX`, `.NegX`) to `(yaw, pitch, roll)`, including vertical gimbal-lock handling |
 | `place_along_spline` / `place_along_spline_into` | Places posts, signs, lamps, or barriers along `[s_start, s_end]` using `AlongSplineConfig` (`LateralAnchor`, `GroundMode`, `chord_span`, `skip_inside_fold`, `exclude_tunnels`, `exclude_bridges`, bitmask `exclude_zone_mask` testing `1u32 << zone_id`) |
 | `scatter_on_heightfield` / `scatter_on_heightfield_into` | Deterministic jittered-grid scatter (`ScatterRule`) with spatial-hash `min_spacing` (`scatter_on_heightfield`), `heightfield_ring_min` slope grounding, road/tunnel/bridge/zone exclusion, geotropic tilt clamp, and color/scale/wind jitter |
+
+## Organic SDF Sculptor (`pkg/world/sdf_mesh.blood`)
+
+Builds watertight organic rock arches, boulders, cliffs, and trunks from a flat `Vec<SdfNode>` arena using Surface Nets with a 1-voxel positive outer padding shell, ambiguous checkerboard-face resolution, zero-gradient-guarded Newton projection, analytical gradients, 5-tap SDF crevice AO baked into linear `COLOR_0`, triplanar box-projected UVs, optional `gota.gltf.simplify_primitive` decimation, and tangent generation.
+
+| Symbol | Role |
+| :--- | :--- |
+| `SdfBuilder` / `SdfGraph` / `SdfNode` | Arena builder supporting `sphere`, `ellipsoid`, `round_box`, `capsule`, `capped_cone`, `torus`, `plane`, hard/smooth CSG (`union`, `smooth_union`, `subtract`, `smooth_subtract`, `intersect`, `smooth_intersect`), 3D domain-warped fBM (`displace_fbm`), `stratify_y`, and `transform` (`into_graph` finalizes) |
+| `SdfMeshOptions` | Grid bounds (`bounds_min`, `bounds_max`), `voxel_size`, `max_voxels` (`262_144` default), `uv_scale`, `bake_vertex_ao`, `ao_floor`, `simplify_ratio`, `target_tris`, `compute_tangents`, and `material_index` |
+| `sdf_eval(graph, root, p)` / `sdf_gradient(graph, root, p, h)` | Bounds-checked, cycle-safe SDF evaluation and central-difference gradient |
+| `sdf_mesh_to_primitive(graph, root, opts) -> PrimitiveData fails { WorldError }` | Extracts a closed 2-manifold `PrimitiveData` ready for `GlbWriter` or custom material binding |
+| `sdf_mesh_to_glb(graph, root, opts, mesh_name, mat) -> Vec<u8> fails { WorldError, GltfError }` | Meshes directly into a validated binary `.glb` |
 
 ## Minimal End-to-End Example
 

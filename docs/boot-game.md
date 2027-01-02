@@ -47,7 +47,7 @@ const api = await bootGame({
 | :--- | :--- | :--- |
 | `wasmUrl` | *(required)* | URL of the compiled Blood `.wasm` module |
 | `ffiPrefix` | `'game'` | Prefix for exported WASM symbols (`${ffiPrefix}_init`, `${ffiPrefix}_step`, etc.) |
-| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided?, rig? }` GLB entries, or an object `{ assets: [...], rigs?: [{ id, path }], shaders?: [...] }` produced by `glb_tools gen-manifest`, loaded via `web/glb.js` (`loadGlb` and `loadGrig`) |
+| `manifestUrl` | `null` | JSON array of `{ id, path, doubleSided?, rig?, lods? }` GLB entries, or an object `{ assets: [...], rigs?: [{ id, path }], shaders?: [...] }` produced by `glb_tools gen-manifest`, loaded via `web/glb.js` (`loadGlb` and `loadGrig`) |
 | `fontUrl` | `null` | R8 SDF font atlas PNG bound to `texId = 0` |
 | `textures` | `null` | Array of `{ id, url, filter?, wrap?, srgb?, premultiplyAlpha?, normal?, fixAlphaEdges? }` or `{ [id]: url \| config }` for `texId = 1..31`. `wrap` defaults to `'clamp'` (`CLAMP_TO_EDGE`); set `wrap: 'repeat'` explicitly for tiling terrain, road, or ocean textures |
 | `audioCues` | `[]` | 1-indexed array of WAV/audio URLs (`audioCues[0] = null`; cue ID `1` maps to `audioCues[1]`) |
@@ -127,6 +127,12 @@ let extra = ext.extra_args.view_of()
 let view = gota.native_host.extra_flag_value(extra, "--view")
 let debug = gota.native_host.has_extra_flag(extra, "--debug")
 ```
+
+## KTX2-BCn Textures & Automatic Multi-LOD (`web/glb.js`, `web/gpu.js`, `web/shell.js`)
+
+- Manifest `"lods"`: any asset entry in `manifest.json` may declare up to `4` reduced LOD tiers (`"lods": [{ "path": "assets/pine_lod1.glb", "minDist": 45.0 }, ...]`). `bootGame` includes every LOD file in `onProgress`, fetches base and LOD GLBs in parallel via `Promise.allSettled` (disposing sibling GL resources on any partial failure), and installs them via `gpu.setAssetLods(id, lods)`.
+- Automatic distance LOD selection: `web/gpu.js` selects LOD tiers by horizontal XZ camera distance across `CMD_DRAW_ASSET` (requiring both `JOINTS_0` and `WEIGHTS_0` on skinned LODs), `CMD_DRAW_ASSET_INSTANCED`, `CMD_DRAW_ASSET_INSTANCED_EXT`, and `CMD_DRAW_CACHED_INSTANCES` (with zero per-frame allocations in instanced band dispatch). Explicit `lod_asset_id` overrides in `CMD_DRAW_CACHED_INSTANCES` take precedence over manifest `"lods"`.
+- KTX2-BCn GPU textures: `web/glb.js` detects embedded `image/ktx2` payloads (`BC1_UNORM`, `BC1_SRGB`, `BC3_UNORM`, `BC3_SRGB`, `BC5_UNORM`), inflates ZLIB-supercompressed mip levels with a bounded `ReadableStream` reader (`DecompressionStream('deflate')`), uploads directly through `gl.compressedTexImage2D` when `WEBGL_compressed_texture_s3tc`, `WEBGL_compressed_texture_s3tc_srgb`, or `EXT_texture_compression_rgtc` exist, and falls back to a pure-JS BC1/BC3/BC5 decoder otherwise. `web/gpu.js` reconstructs tangent-space normal Z automatically for two-channel BC5 normal maps in `perturbNormal`.
 
 ## Loading Progress (`onProgress`)
 
