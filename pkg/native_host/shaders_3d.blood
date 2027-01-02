@@ -1220,8 +1220,10 @@ vec3 shadeGgx(vec3 l, vec3 radiance, vec3 n, vec3 v, vec3 diffBase, vec3 f0, flo
 }
 
 vec3 perturbNormal(vec3 N, vec4 tangent, vec3 wp, vec2 uv, float scale) {
-  vec3 mapN = texture(uNormalMap, uv).xyz * 2.0 - 1.0;
-  mapN.xy *= scale;
+  vec3 rawN = texture(uNormalMap, uv).xyz;
+  vec2 nxy = rawN.xy * 2.0 - 1.0;
+  float nz = rawN.z > 0.001 ? (rawN.z * 2.0 - 1.0) : sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+  vec3 mapN = vec3(nxy * scale, nz);
   if (length(tangent.xyz) > 0.5) {
     vec3 T = tangent.xyz - N * dot(N, tangent.xyz);
     float tLen = length(T);

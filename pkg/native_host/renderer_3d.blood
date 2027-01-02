@@ -318,6 +318,7 @@ pub struct Renderer3D {
     priv textures: [TextureSlot; 32]
     priv meshes: [MeshSlot; 64]
     priv assets: Vec<Option<GlbAssetGpu>>
+    priv asset_lods: Vec<Vec<AssetLodGpu>>
 
     priv cam_vp: [f32; 16]
     priv cam_inv_vp: [f32; 16]
@@ -1047,8 +1048,10 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
     let fallbacks = create_fallback_textures(gl)
 
     let assets: Vec<Option<GlbAssetGpu>> = Vec.with_capacity(MAX_ASSETS)
+    let asset_lods: Vec<Vec<AssetLodGpu>> = Vec.with_capacity(MAX_ASSETS)
     for _ in 0u64..MAX_ASSETS {
         assets.push(.None)
+        asset_lods.push(Vec.new<AssetLodGpu>())
     }
 
     let id4 = gota.gltf.identity_mat4()
@@ -1153,6 +1156,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         textures: [EMPTY_TEX_SLOT; 32]
         meshes: [EMPTY_MESH_SLOT; 64]
         assets: move assets
+        asset_lods: move asset_lods
         cam_vp: id4
         cam_inv_vp: id4
         world_cam_vp: id4
@@ -1260,6 +1264,103 @@ pub fn Renderer3D.set_asset(mut r: Renderer3D, gl: gota.gl.Gl, asset_id: u32, mo
     }
 }
 
+priv fn destroy_asset_lod_entry(gl: gota.gl.Gl, mut entry: AssetLodGpu) needs { std.Unsafe, gota.gl.GlSys } {
+    destroy_glb_asset(gl, mut entry.asset)
+}
+
+priv fn destroy_asset_lod_list(gl: gota.gl.Gl, move lods: Vec<AssetLodGpu>) needs { std.Unsafe, gota.gl.GlSys } {
+    let list = lods
+    while list.len() > 0u64 {
+        match (try list.pop()) {
+            .Ok(entry) => destroy_asset_lod_entry(gl, mut entry)
+            .Err(_) => break
+        }
+    }
+}
+
+pub fn Renderer3D.set_asset_lods(
+    mut r: Renderer3D,
+    gl: gota.gl.Gl,
+    asset_id: u32,
+    move lods: Vec<AssetLodGpu>,
+) needs { std.Unsafe, gota.gl.GlSys } {
+    let idx = asset_id.to_u64()
+    if idx >= MAX_ASSETS {
+        destroy_asset_lod_list(gl, move lods)
+        return
+    }
+    let prev = std.Vec.replace<Vec<AssetLodGpu>>(mut r.asset_lods, idx, Vec.new<AssetLodGpu>()) ?? []
+    destroy_asset_lod_list(gl, move prev)
+    lods.sort_by { a, b =>
+        if a.min_dist < b.min_dist {
+            .Less
+        } else if a.min_dist > b.min_dist {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    while lods.len() > MAX_ASSET_LODS {
+        match (try lods.pop()) {
+            .Ok(extra) => destroy_asset_lod_entry(gl, mut extra)
+            .Err(_) => break
+        }
+    }
+    let _ = std.Vec.replace<Vec<AssetLodGpu>>(mut r.asset_lods, idx, move lods) ?? []
+}
+
+priv fn asset_all_parts_skinned(asset: GlbAssetGpu) -> bool {
+    if asset.parts.len() == 0u64 {
+        return false
+    }
+    for i in 0u64..asset.parts.len() {
+        if !asset.parts[i].has_skin {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pick_asset_lod_tier(r: Renderer3D, aid: u64, dist: f32, require_skinned: bool) -> u64 {
+    if aid >= MAX_ASSETS {
+        return 0u64
+    }
+    match r.asset_lods.get_view(aid) {
+        .Some(lods) => {
+            if lods.len() == 0u64 {
+                return 0u64
+            }
+            let tier: u64 = 0u64
+            for k in 0u64..lods.len() {
+                if dist >= lods[k].min_dist {
+                    tier = k + 1u64
+                }
+            }
+            if tier == 0u64 {
+                return 0u64
+            }
+            if require_skinned {
+                let cand = lods[tier - 1u64].asset
+                if !asset_all_parts_skinned(cand) {
+                    return 0u64
+                }
+            }
+            tier
+        }
+        .None => 0u64
+    }
+}
+
+priv fn asset_lod_count(r: Renderer3D, aid: u64) -> u64 {
+    if aid >= MAX_ASSETS {
+        return 0u64
+    }
+    match r.asset_lods.get_view(aid) {
+        .Some(lods) => lods.len()
+        .None => 0u64
+    }
+}
+
 pub fn Renderer3D.load_glb_asset_file(
     mut r: Renderer3D,
     gl: gota.gl.Gl,
@@ -1288,6 +1389,14 @@ pub fn Renderer3D.load_manifest_dir_with(
         let ds = if sp.double_sided is .Off { default_ds } else { sp.double_sided }
         let full = std.path.join(base_dir, sp.path)
         r.load_glb_asset_file(gl, sp.id, full, ds)?
+        let lod_gpus: Vec<AssetLodGpu> = []
+        for k in 0u64..sp.lods.len() {
+            let lfull = std.path.join(base_dir, sp.lods[k].path)
+            let lbytes = std.sys.Fs.read(lfull)?
+            let lasset = upload_glb_bytes(gl, lbytes.view_of(), r.fallbacks, r.instance_vbo, ds)?
+            lod_gpus.push(AssetLodGpu { min_dist: sp.lods[k].min_dist, asset: move lasset })
+        }
+        r.set_asset_lods(gl, sp.id, move lod_gpus)
         loaded += 1u32
     }
     loaded
@@ -1816,6 +1925,154 @@ priv fn draw_glb_lit_parts(
     }
     gl.disable(gota.gl.GL_SAMPLE_ALPHA_TO_COVERAGE)
     gl.active_texture(gota.gl.GL_TEXTURE0)
+}
+
+priv fn draw_glb_asset_single(
+    mut r: Renderer3D,
+    gl: gota.gl.Gl,
+    asset: GlbAssetGpu,
+    part_mask: u32,
+    flags: u32,
+    off: u64,
+    skin_off: u64,
+    bone_count: u64,
+    data: [f32],
+    n_data: u64,
+) needs { std.Unsafe, gota.gl.GlSys } {
+    if !r.in_shadow_pass {
+        ensure_env_cubemap(mut r, gl)
+    }
+    let model_slice = data[off..(off + 16u64)]
+    let empty_bones: [f32; 0] = []
+    if r.in_shadow_pass {
+        let ta = data[off + 19u64]
+        if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
+            let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
+            fill_bone_scratch(mut r.bone_scratch, data[skin_off..(skin_off + bc * 16u64)], bc)
+            draw_glb_shadow_parts(r, gl, r.shadow_skin, r.shadow_mask_skin, asset, part_mask, 0, model_slice, r.bone_scratch, ta, 0u32, 0, 0u32, false, 0.0f32, 0.0f32)
+        } else {
+            draw_glb_shadow_parts(r, gl, r.shadow_static, r.shadow_mask_static, asset, part_mask, 0, model_slice, empty_bones, ta, 0u32, 0, 0u32, false, 0.0f32, 0.0f32)
+        }
+    } else if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
+        let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
+        fill_bone_scratch(mut r.bone_scratch, data[skin_off..(skin_off + bc * 16u64)], bc)
+        gl.use_program(r.glb_skin_3d.prog)
+        sync_lit_uniforms(r, gl, r.glb_skin_3d)
+        gl.uniform_matrix4fv(r.glb_skin_3d.u_model, 1, false, model_slice)
+        gl.uniform4f(r.glb_skin_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
+        gl.uniform4f(r.glb_skin_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
+        gl.uniform_matrix4fv(r.glb_skin_3d.u_bones, gota.render.SKINNED_BONES_PER_POSE.to_i32(), false, r.bone_scratch)
+        draw_glb_lit_parts(gl, r.glb_skin_3d, asset, part_mask, flags, 0, 0u32, 0u32, false, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
+    } else {
+        gl.use_program(r.glb_3d.prog)
+        sync_lit_uniforms(r, gl, r.glb_3d)
+        gl.uniform_matrix4fv(r.glb_3d.u_model, 1, false, model_slice)
+        gl.uniform4f(r.glb_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
+        gl.uniform4f(r.glb_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
+        draw_glb_lit_parts(gl, r.glb_3d, asset, part_mask, flags, 0, 0u32, 0u32, false, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
+    }
+}
+
+priv fn draw_glb_instanced_asset_band(
+    r: Renderer3D,
+    gl: gota.gl.Gl,
+    asset: GlbAssetGpu,
+    part_mask: u32,
+    flags: u32,
+    count: i32,
+    vbo: u32,
+    ext_layout: bool,
+    cull_min: f32,
+    cull_max: f32,
+) needs { std.Unsafe, gota.gl.GlSys } {
+    let empty_m: [f32; 0] = []
+    if r.in_shadow_pass {
+        draw_glb_shadow_parts(r, gl, r.shadow_inst, r.shadow_mask_inst, asset, part_mask, count, empty_m, empty_m, 1.0f32, 0u32, 0, vbo, ext_layout, cull_min, cull_max)
+    } else {
+        draw_glb_lit_parts(gl, r.glb_inst_3d, asset, part_mask, flags, count, 0u32, vbo, ext_layout, cull_min, cull_max, r.msaa_samples > 1u32)
+    }
+}
+
+priv fn draw_glb_instanced_asset_bands(
+    mut r: Renderer3D,
+    gl: gota.gl.Gl,
+    aid: u64,
+    part_mask: u32,
+    flags: u32,
+    count: i32,
+    vbo: u32,
+    ext_layout: bool,
+    max_dist: f32,
+) needs { std.Unsafe, gota.gl.GlSys } {
+    let base_present = match r.assets.get_view(aid) {
+        .Some(opt) => match opt {
+            .Some(_) => true
+            .None => false
+        }
+        .None => false
+    }
+    if !base_present {
+        return
+    }
+    if !r.in_shadow_pass {
+        ensure_env_cubemap(mut r, gl)
+        gl.use_program(r.glb_inst_3d.prog)
+        sync_lit_uniforms(r, gl, r.glb_inst_3d)
+    }
+    let lod_count = asset_lod_count(r, aid)
+    if lod_count == 0u64 {
+        match r.assets.get_view(aid) {
+            .Some(opt_asset) => match opt_asset {
+                .Some(asset) => draw_glb_instanced_asset_band(r, gl, asset, part_mask, flags, count, vbo, ext_layout, 0.0f32, max_dist)
+                .None => {}
+            }
+            .None => {}
+        }
+        return
+    }
+    for tier_idx in 0u64..(lod_count + 1u64) {
+        let band_min = if tier_idx == 0u64 {
+            0.0f32
+        } else {
+            match r.asset_lods.get_view(aid) {
+                .Some(lods) => lods[tier_idx - 1u64].min_dist
+                .None => 0.0f32
+            }
+        }
+        let raw_max = if tier_idx == lod_count {
+            0.0f32
+        } else {
+            match r.asset_lods.get_view(aid) {
+                .Some(lods) => lods[tier_idx].min_dist
+                .None => 0.0f32
+            }
+        }
+        if max_dist > 0.0f32 && band_min >= max_dist {
+            continue
+        }
+        let band_max = if max_dist > 0.0f32 && (raw_max <= 0.0f32 || raw_max > max_dist) {
+            max_dist
+        } else {
+            raw_max
+        }
+        if tier_idx == 0u64 {
+            match r.assets.get_view(aid) {
+                .Some(opt_asset) => match opt_asset {
+                    .Some(asset) => draw_glb_instanced_asset_band(r, gl, asset, part_mask, flags, count, vbo, ext_layout, band_min, band_max)
+                    .None => {}
+                }
+                .None => {}
+            }
+        } else {
+            match r.asset_lods.get_view(aid) {
+                .Some(lods) => {
+                    let lod_asset = lods[tier_idx - 1u64].asset
+                    draw_glb_instanced_asset_band(r, gl, lod_asset, part_mask, flags, count, vbo, ext_layout, band_min, band_max)
+                }
+                .None => {}
+            }
+        }
+    }
 }
 
 priv fn ensure_env_cubemap(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe, gota.gl.GlSys } {
@@ -2677,47 +2934,57 @@ priv fn execute_3d_graphics(
             let skin_off = cmd[args + 4u64].to_u64()
             let bone_count = cmd[args + 5u64].to_u64()
             if aid < MAX_ASSETS && part_mask != 0u32 && off + 24u64 <= n_data {
-                if !r.in_shadow_pass {
-                    ensure_env_cubemap(mut r, gl)
+                let base_present = match r.assets.get_view(aid) {
+                    .Some(opt_asset) => match opt_asset {
+                        .Some(_) => true
+                        .None => false
+                    }
+                    .None => false
                 }
-                match r.assets.get_view(aid) {
-                    .Some(opt_asset) => {
-                        match opt_asset {
-                            .Some(asset) => {
-                                let model_slice = data[off..(off + 16u64)]
-                                let empty_bones: [f32; 0] = []
-                                if r.in_shadow_pass {
-                                    let ta = data[off + 19u64]
-                                    if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
-                                        let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
-                                        fill_bone_scratch(mut r.bone_scratch, data[skin_off..(skin_off + bc * 16u64)], bc)
-                                        draw_glb_shadow_parts(r, gl, r.shadow_skin, r.shadow_mask_skin, asset, part_mask, 0, model_slice, r.bone_scratch, ta, 0u32, 0, 0u32, false, 0.0f32, 0.0f32)
-                                    } else {
-                                        draw_glb_shadow_parts(r, gl, r.shadow_static, r.shadow_mask_static, asset, part_mask, 0, model_slice, empty_bones, ta, 0u32, 0, 0u32, false, 0.0f32, 0.0f32)
-                                    }
-                                } else if bone_count > 0u64 && skin_off + bone_count * 16u64 <= n_data {
-                                    let bc = std.num.min(gota.render.SKINNED_BONES_PER_POSE, bone_count)
-                                    fill_bone_scratch(mut r.bone_scratch, data[skin_off..(skin_off + bc * 16u64)], bc)
-                                    gl.use_program(r.glb_skin_3d.prog)
-                                    sync_lit_uniforms(r, gl, r.glb_skin_3d)
-                                    gl.uniform_matrix4fv(r.glb_skin_3d.u_model, 1, false, model_slice)
-                                    gl.uniform4f(r.glb_skin_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
-                                    gl.uniform4f(r.glb_skin_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
-                                    gl.uniform_matrix4fv(r.glb_skin_3d.u_bones, gota.render.SKINNED_BONES_PER_POSE.to_i32(), false, r.bone_scratch)
-                                    draw_glb_lit_parts(gl, r.glb_skin_3d, asset, part_mask, flags, 0, 0u32, 0u32, false, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
-                                } else {
-                                    gl.use_program(r.glb_3d.prog)
-                                    sync_lit_uniforms(r, gl, r.glb_3d)
-                                    gl.uniform_matrix4fv(r.glb_3d.u_model, 1, false, model_slice)
-                                    gl.uniform4f(r.glb_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
-                                    gl.uniform4f(r.glb_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
-                                    draw_glb_lit_parts(gl, r.glb_3d, asset, part_mask, flags, 0, 0u32, 0u32, false, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
-                                }
+                if base_present {
+                    let dx = data[off + 12u64] - r.cam_pos_time[0u64]
+                    let dz = data[off + 14u64] - r.cam_pos_time[2u64]
+                    let dist = std.f32.sqrt(dx * dx + dz * dz)
+                    let tier = pick_asset_lod_tier(r, aid, dist, bone_count > 0u64)
+                    if tier > 0u64 {
+                        match r.asset_lods.get_view(aid) {
+                            .Some(lods) => {
+                                let lod_asset = lods[tier - 1u64].asset
+                                draw_glb_asset_single(
+                                    mut r,
+                                    gl,
+                                    lod_asset,
+                                    part_mask,
+                                    flags,
+                                    off,
+                                    skin_off,
+                                    bone_count,
+                                    data,
+                                    n_data,
+                                )
+                            }
+                            .None => {}
+                        }
+                    } else {
+                        match r.assets.get_view(aid) {
+                            .Some(opt_asset) => match opt_asset {
+                                .Some(asset) => draw_glb_asset_single(
+                                    mut r,
+                                    gl,
+                                    asset,
+                                    part_mask,
+                                    flags,
+                                    off,
+                                    skin_off,
+                                    bone_count,
+                                    data,
+                                    n_data,
+                                )
+                                .None => {}
                             }
                             .None => {}
                         }
                     }
-                    .None => {}
                 }
             }
         } else if op == gota.render.CMD_UPLOAD_ASSET_INSTANCES && arg_count >= 3u64 {
@@ -2744,33 +3011,23 @@ priv fn execute_3d_graphics(
             let off = cmd[args + 3u64].to_u64()
             let needed = count * 12u64
             if aid < MAX_ASSETS && count > 0u64 && off + needed <= n_data {
-                if !r.in_shadow_pass {
-                    ensure_env_cubemap(mut r, gl)
-                }
                 gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, r.instance_vbo)
                 if needed > r.instance_cap_floats {
                     r.instance_cap_floats = std.num.max(needed, r.instance_cap_floats * 2u64)
                     gl.buffer_data_empty(gota.gl.GL_ARRAY_BUFFER, (r.instance_cap_floats * 4u64).to_i64(), gota.gl.GL_DYNAMIC_DRAW)
                 }
                 gl.buffer_sub_data_f32(gota.gl.GL_ARRAY_BUFFER, 0i64, data[off..(off + needed)])
-                match r.assets.get_view(aid) {
-                    .Some(opt_asset) => {
-                        match opt_asset {
-                            .Some(asset) => {
-                                let empty_m: [f32; 0] = []
-                                if r.in_shadow_pass {
-                                    draw_glb_shadow_parts(r, gl, r.shadow_inst, r.shadow_mask_inst, asset, 0xFFFFFFFFu32, count.to_i32(), empty_m, empty_m, 1.0f32, 0u32, 0, 0u32, false, 0.0f32, 0.0f32)
-                                } else {
-                                    gl.use_program(r.glb_inst_3d.prog)
-                                    sync_lit_uniforms(r, gl, r.glb_inst_3d)
-                                    draw_glb_lit_parts(gl, r.glb_inst_3d, asset, 0xFFFFFFFFu32, flags, count.to_i32(), 0u32, 0u32, false, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                    .None => {}
-                }
+                draw_glb_instanced_asset_bands(
+                    mut r,
+                    gl,
+                    aid,
+                    0xFFFFFFFFu32,
+                    flags,
+                    count.to_i32(),
+                    r.instance_vbo,
+                    false,
+                    0.0f32,
+                )
             }
         } else if op == gota.render.CMD_DRAW_ASSET_INSTANCED_EXT && arg_count >= 4u64 {
             let aid = cmd[args].to_u64()
@@ -2780,33 +3037,23 @@ priv fn execute_3d_graphics(
             let part_mask = if arg_count >= 5u64 { cmd[args + 4u64] } else { 0xFFFFFFFFu32 }
             let needed = count * gota.render.ASSET_INSTANCE_EXT_STRIDE
             if aid < MAX_ASSETS && count > 0u64 && off + needed <= n_data {
-                if !r.in_shadow_pass {
-                    ensure_env_cubemap(mut r, gl)
-                }
                 gl.bind_buffer(gota.gl.GL_ARRAY_BUFFER, r.instance_ext_vbo)
                 if needed > r.instance_ext_cap_floats {
                     r.instance_ext_cap_floats = std.num.max(needed, r.instance_ext_cap_floats * 2u64)
                     gl.buffer_data_empty(gota.gl.GL_ARRAY_BUFFER, (r.instance_ext_cap_floats * 4u64).to_i64(), gota.gl.GL_DYNAMIC_DRAW)
                 }
                 gl.buffer_sub_data_f32(gota.gl.GL_ARRAY_BUFFER, 0i64, data[off..(off + needed)])
-                match r.assets.get_view(aid) {
-                    .Some(opt_asset) => {
-                        match opt_asset {
-                            .Some(asset) => {
-                                let empty_m: [f32; 0] = []
-                                if r.in_shadow_pass {
-                                    draw_glb_shadow_parts(r, gl, r.shadow_inst, r.shadow_mask_inst, asset, part_mask, count.to_i32(), empty_m, empty_m, 1.0f32, 0u32, 0, r.instance_ext_vbo, true, 0.0f32, 0.0f32)
-                                } else {
-                                    gl.use_program(r.glb_inst_3d.prog)
-                                    sync_lit_uniforms(r, gl, r.glb_inst_3d)
-                                    draw_glb_lit_parts(gl, r.glb_inst_3d, asset, part_mask, flags, count.to_i32(), 0u32, r.instance_ext_vbo, true, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                    .None => {}
-                }
+                draw_glb_instanced_asset_bands(
+                    mut r,
+                    gl,
+                    aid,
+                    part_mask,
+                    flags,
+                    count.to_i32(),
+                    r.instance_ext_vbo,
+                    true,
+                    0.0f32,
+                )
             }
         } else if op == gota.render.CMD_DRAW_CACHED_INSTANCES && arg_count >= 6u64 {
             let slot = cmd[args].to_u64()
@@ -2832,35 +3079,75 @@ priv fn execute_3d_graphics(
                     false
                 }
                 let use_lod = has_lod_asset && lod_dist > 0.0f32 && (max_dist <= 0.0f32 || lod_dist < max_dist)
-                if !r.in_shadow_pass {
-                    ensure_env_cubemap(mut r, gl)
-                }
-                let empty_m: [f32; 0] = []
-                let pass_i: u32 = 0u32
-                while pass_i < (if use_lod { 2u32 } else { 1u32 }) {
-                    let cur_aid = if pass_i == 0u32 { aid } else { lod_aid }
-                    let cull_min = if pass_i == 0u32 { 0.0f32 } else { lod_dist }
-                    let cull_max = if pass_i == 0u32 { if use_lod { lod_dist } else { max_dist } } else { max_dist }
-                    if cur_aid < MAX_ASSETS {
-                        match r.assets.get_view(cur_aid) {
-                            .Some(opt_asset) => {
-                                match opt_asset {
-                                    .Some(asset) => {
-                                        if r.in_shadow_pass {
-                                            draw_glb_shadow_parts(r, gl, r.shadow_inst, r.shadow_mask_inst, asset, part_mask, count.to_i32(), empty_m, empty_m, 1.0f32, 0u32, 0, vbo, true, cull_min, cull_max)
-                                        } else {
-                                            gl.use_program(r.glb_inst_3d.prog)
-                                            sync_lit_uniforms(r, gl, r.glb_inst_3d)
-                                            draw_glb_lit_parts(gl, r.glb_inst_3d, asset, part_mask, flags, count.to_i32(), 0u32, vbo, true, cull_min, cull_max, r.msaa_samples > 1u32)
-                                        }
-                                    }
+                if use_lod {
+                    if !r.in_shadow_pass {
+                        ensure_env_cubemap(mut r, gl)
+                        gl.use_program(r.glb_inst_3d.prog)
+                        sync_lit_uniforms(r, gl, r.glb_inst_3d)
+                    }
+                    let pass_i: u32 = 0u32
+                    while pass_i < 2u32 {
+                        let cur_aid = if pass_i == 0u32 { aid } else { lod_aid }
+                        let cull_min = if pass_i == 0u32 { 0.0f32 } else { lod_dist }
+                        let cull_max = if pass_i == 0u32 { lod_dist } else { max_dist }
+                        if cur_aid < MAX_ASSETS {
+                            match r.assets.get_view(cur_aid) {
+                                .Some(opt_asset) => match opt_asset {
+                                    .Some(asset) => draw_glb_instanced_asset_band(
+                                        r,
+                                        gl,
+                                        asset,
+                                        part_mask,
+                                        flags,
+                                        count.to_i32(),
+                                        vbo,
+                                        true,
+                                        cull_min,
+                                        cull_max,
+                                    )
                                     .None => {}
                                 }
+                                .None => {}
                             }
+                        }
+                        pass_i += 1u32
+                    }
+                } else if aid < MAX_ASSETS && asset_lod_count(r, aid) > 0u64 {
+                    draw_glb_instanced_asset_bands(
+                        mut r,
+                        gl,
+                        aid,
+                        part_mask,
+                        flags,
+                        count.to_i32(),
+                        vbo,
+                        true,
+                        max_dist,
+                    )
+                } else if aid < MAX_ASSETS {
+                    if !r.in_shadow_pass {
+                        ensure_env_cubemap(mut r, gl)
+                        gl.use_program(r.glb_inst_3d.prog)
+                        sync_lit_uniforms(r, gl, r.glb_inst_3d)
+                    }
+                    match r.assets.get_view(aid) {
+                        .Some(opt_asset) => match opt_asset {
+                            .Some(asset) => draw_glb_instanced_asset_band(
+                                r,
+                                gl,
+                                asset,
+                                part_mask,
+                                flags,
+                                count.to_i32(),
+                                vbo,
+                                true,
+                                0.0f32,
+                                max_dist,
+                            )
                             .None => {}
                         }
+                        .None => {}
                     }
-                    pass_i += 1u32
                 }
             }
         } else if op == gota.render.CMD_DRAW_SKINNED_INSTANCED && arg_count >= 7u64 {
@@ -3132,5 +3419,9 @@ pub fn Renderer3D.destroy(mut r: Renderer3D, gl: gota.gl.Gl) needs { std.Unsafe,
             }
             .None => {}
         }
+    }
+    for i in 0u64..r.asset_lods.len() {
+        let old_lods = std.Vec.replace<Vec<AssetLodGpu>>(mut r.asset_lods, i, Vec.new<AssetLodGpu>()) ?? []
+        destroy_asset_lod_list(gl, move old_lods)
     }
 }
