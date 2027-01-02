@@ -91,6 +91,8 @@ priv struct LitProgLocs {
     pub u_soft_sprite: i32
     pub u_material_id: i32
     pub u_material_flags: i32
+    pub u_world_roughness: i32
+    pub u_world_metallic: i32
     pub u_inv_view_proj: i32
     pub u_key_dir_view: i32
     pub u_cam_forward: i32
@@ -363,6 +365,7 @@ pub struct Renderer3D {
     priv ssao_captured_before_clear: bool
     priv tonemap_mode: i32
     priv world_tex_id: u32
+    priv world_material: [f32; 4]
     priv in_shadow_pass: bool
     priv using_scene_fbo: bool
     priv target_fbo: u32
@@ -455,6 +458,8 @@ priv fn query_lit_locs(gl: gota.gl.Gl, prog: u32) -> LitProgLocs needs { std.Uns
         u_soft_sprite: gl.get_uniform_location(prog, "uSoftSprite")
         u_material_id: gl.get_uniform_location(prog, "uMaterialId")
         u_material_flags: gl.get_uniform_location(prog, "uMaterialFlags")
+        u_world_roughness: gl.get_uniform_location(prog, "uWorldRoughness")
+        u_world_metallic: gl.get_uniform_location(prog, "uWorldMetallic")
         u_inv_view_proj: gl.get_uniform_location(prog, "uInvViewProj")
         u_key_dir_view: gl.get_uniform_location(prog, "uKeyDirView")
         u_cam_forward: gl.get_uniform_location(prog, "uCamForward")
@@ -825,7 +830,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
     let shadow_mask_skin = query_shadow_locs(gl, gl.link_program(SHADOW_MASK_SKIN_VS, SHADOW_MASK_FS)?)
     let shadow_mask_skin_inst = query_shadow_locs(gl, gl.link_program(SHADOW_MASK_SKIN_INST_VS, SHADOW_MASK_FS)?)
 
-    let world_fs = build_world3d_fs(shaders.world_custom_fs)
+    let world_fs = build_world3d_fs(shaders.world_custom_fs, shaders.post_pbr_hook)
     let glb_fs = build_glb3d_fs(shaders.glb_pre_sample_fs, shaders.glb_custom_fs, shaders.post_pbr_hook)
     let post_fs = build_post3d_fs(shaders.post_process_fs)
 
@@ -1194,6 +1199,7 @@ pub fn Renderer3D.create_with_shaders(gl: gota.gl.Gl, width: u32, height: u32, s
         ssao_captured_before_clear: false
         tonemap_mode: gota.render.TONEMAP_ACES
         world_tex_id: 0u32
+        world_material: [0.34f32, 0.0f32, 0.0f32, 0.0f32]
         in_shadow_pass: false
         using_scene_fbo: false
         target_fbo: 0u32
@@ -1316,6 +1322,7 @@ pub fn Renderer3D.upload_texture_png(
     gl.active_texture(gota.gl.GL_TEXTURE0)
     gl.bind_texture(gota.gl.GL_TEXTURE_2D, gl_tex)
     gl.pixel_storei(gota.gl.GL_UNPACK_ALIGNMENT, 1)
+    let wrap = if opts.clamp { gota.gl.GL_CLAMP_TO_EDGE } else { gota.gl.GL_REPEAT }
 
     if (opts.format is .SdfR8) || (opts.format is .MaskR8) {
         let r8: Vec<u8> = if img.channels == 1u8 {
@@ -1329,8 +1336,8 @@ pub fn Renderer3D.upload_texture_png(
         gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_R8.to_i32(), img.width.to_i32(), img.height.to_i32(), 0, gota.gl.GL_RED, gota.gl.GL_UNSIGNED_BYTE, .Some(r8.view_of()))
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_LINEAR)
         gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_LINEAR)
-        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_CLAMP_TO_EDGE)
-        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_CLAMP_TO_EDGE)
+        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, wrap)
+        gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, wrap)
         return
     }
     let rgba = if img.channels == 1u8 { expand_r8_to_rgba(img.pixels.view_of()) } else { move img.pixels }
@@ -1345,8 +1352,8 @@ pub fn Renderer3D.upload_texture_png(
     gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, fmt, img.width.to_i32(), img.height.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .Some(rgba.view_of()))
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MIN_FILTER, gota.gl.GL_LINEAR)
     gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_MAG_FILTER, gota.gl.GL_LINEAR)
-    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, gota.gl.GL_CLAMP_TO_EDGE)
-    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, gota.gl.GL_CLAMP_TO_EDGE)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_S, wrap)
+    gl.tex_parameteri(gota.gl.GL_TEXTURE_2D, gota.gl.GL_TEXTURE_WRAP_T, wrap)
 }
 
 priv fn configure_mesh_vao(gl: gota.gl.Gl, mesh: MeshSlot, instance_vbo: u32, has_uv: bool) needs { std.Unsafe, gota.gl.GlSys } {
@@ -1475,6 +1482,13 @@ priv fn sync_lit_uniforms(r: Renderer3D, gl: gota.gl.Gl, p: LitProgLocs) needs {
     if p.u_sun_screen_pos >= 0 { gl.uniform4fv(p.u_sun_screen_pos, 1, r.sun_screen_pos) }
     if p.u_custom_params >= 0 { gl.uniform4fv(p.u_custom_params, 4, r.custom_params) }
     if p.u_wind_params >= 0 { gl.uniform4fv(p.u_wind_params, 1, r.wind_params) }
+}
+
+priv fn sync_world_material_uniforms(r: Renderer3D, gl: gota.gl.Gl, p: LitProgLocs) needs { std.Unsafe, gota.gl.GlSys } {
+    if p.u_world_roughness >= 0 { gl.uniform1f(p.u_world_roughness, r.world_material[0u64]) }
+    if p.u_world_metallic >= 0 { gl.uniform1f(p.u_world_metallic, r.world_material[1u64]) }
+    if p.u_material_id >= 0 { gl.uniform1i(p.u_material_id, r.world_material[2u64].to_i32()) }
+    if p.u_material_flags >= 0 { gl.uniform1i(p.u_material_flags, r.world_material[3u64].to_i32()) }
 }
 
 priv fn apply_draw_flags(gl: gota.gl.Gl, flags: u32, is_blend: bool, double_sided: bool) needs { std.Unsafe, gota.gl.GlSys } {
@@ -2066,6 +2080,7 @@ priv fn execute_3d_graphics(
     r.has_bone_pal = false
     r.last_bone_pal_bones = 0u32
     r.world_tex_id = 0u32
+    r.world_material = [0.34f32, 0.0f32, 0.0f32, 0.0f32]
     r.shadow_params[1u64] = 0.0f32
     r.shadow_cascade = [20.0f32, 4.0f32, 0.0f32, 0.0f32]
     r.active_shadow_vp = r.light_vp
@@ -2538,6 +2553,11 @@ priv fn execute_3d_graphics(
             upload_mesh_3d(mut r, gl, cmd[args], cmd[args + 1u64], cmd[args + 2u64], data, cmd[args + 3u64].to_u64(), idx, cmd[args + 4u64].to_u64(), stride)
         } else if op == gota.render.CMD_WORLD_BIND_TEX && arg_count >= 1u64 {
             r.world_tex_id = cmd[args]
+        } else if op == gota.render.CMD_WORLD_MATERIAL && arg_count >= 1u64 {
+            let off = cmd[args].to_u64()
+            if off + 4u64 <= n_data {
+                r.world_material = [data[off], data[off + 1u64], data[off + 2u64], data[off + 3u64]]
+            }
         } else if op == gota.render.CMD_DRAW_MESH && arg_count >= 3u64 {
             let mid = cmd[args].to_u64()
             let flags = cmd[args + 1u64]
@@ -2558,9 +2578,11 @@ priv fn execute_3d_graphics(
                         gl.draw_elements(gota.gl.GL_TRIANGLES, mesh.idx_count, gota.gl.GL_UNSIGNED_INT, 0u64)
                     }
                 } else {
+                    ensure_env_cubemap(mut r, gl)
                     apply_draw_flags(gl, flags, false, false)
                     gl.use_program(r.world_3d.prog)
                     sync_lit_uniforms(r, gl, r.world_3d)
+                    sync_world_material_uniforms(r, gl, r.world_3d)
                     gl.uniform_matrix4fv(r.world_3d.u_model, 1, false, data[off..(off + 16u64)])
                     gl.uniform4f(r.world_3d.u_tint, data[off + 16u64], data[off + 17u64], data[off + 18u64], data[off + 19u64])
                     gl.uniform4f(r.world_3d.u_emissive_mat, data[off + 20u64], data[off + 21u64], data[off + 22u64], data[off + 23u64])
@@ -2608,9 +2630,11 @@ priv fn execute_3d_graphics(
                         gl.draw_elements_instanced(gota.gl.GL_TRIANGLES, mesh.idx_count, gota.gl.GL_UNSIGNED_INT, 0u64, count.to_i32())
                     }
                 } else {
+                    ensure_env_cubemap(mut r, gl)
                     apply_draw_flags(gl, flags, false, false)
                     gl.use_program(r.world_inst_3d.prog)
                     sync_lit_uniforms(r, gl, r.world_inst_3d)
+                    sync_world_material_uniforms(r, gl, r.world_inst_3d)
                     gl.uniform1f(r.world_inst_3d.u_use_vert_alpha, if (flags & gota.render.FLAG_VERTEX_ALPHA) != 0u32 { 1.0f32 } else { 0.0f32 })
                     if r.world_inst_3d.u_soft_sprite >= 0 {
                         gl.uniform1f(r.world_inst_3d.u_soft_sprite, if (flags & gota.render.FLAG_SOFT_SPRITE) != 0u32 { 1.0f32 } else { 0.0f32 })
@@ -2732,6 +2756,7 @@ priv fn execute_3d_graphics(
             let count = cmd[args + 1u64].to_u64()
             let flags = cmd[args + 2u64]
             let off = cmd[args + 3u64].to_u64()
+            let part_mask = if arg_count >= 5u64 { cmd[args + 4u64] } else { 0xFFFFFFFFu32 }
             let needed = count * gota.render.ASSET_INSTANCE_EXT_STRIDE
             if aid < MAX_ASSETS && count > 0u64 && off + needed <= n_data {
                 if !r.in_shadow_pass {
@@ -2749,11 +2774,11 @@ priv fn execute_3d_graphics(
                             .Some(asset) => {
                                 let empty_m: [f32; 0] = []
                                 if r.in_shadow_pass {
-                                    draw_glb_shadow_parts(r, gl, r.shadow_inst, r.shadow_mask_inst, asset, 0xFFFFFFFFu32, count.to_i32(), empty_m, empty_m, 1.0f32, 0u32, 0, r.instance_ext_vbo, true, 0.0f32, 0.0f32)
+                                    draw_glb_shadow_parts(r, gl, r.shadow_inst, r.shadow_mask_inst, asset, part_mask, count.to_i32(), empty_m, empty_m, 1.0f32, 0u32, 0, r.instance_ext_vbo, true, 0.0f32, 0.0f32)
                                 } else {
                                     gl.use_program(r.glb_inst_3d.prog)
                                     sync_lit_uniforms(r, gl, r.glb_inst_3d)
-                                    draw_glb_lit_parts(gl, r.glb_inst_3d, asset, 0xFFFFFFFFu32, flags, count.to_i32(), 0u32, r.instance_ext_vbo, true, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
+                                    draw_glb_lit_parts(gl, r.glb_inst_3d, asset, part_mask, flags, count.to_i32(), 0u32, r.instance_ext_vbo, true, 0.0f32, 0.0f32, r.msaa_samples > 1u32)
                                 }
                             }
                             .None => {}

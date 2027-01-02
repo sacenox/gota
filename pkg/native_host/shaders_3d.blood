@@ -528,6 +528,10 @@ uniform vec3 uGroundAmbientColor;
 uniform vec4 uFogColorDensity;
 uniform vec4 uFogHeightParams;
 uniform vec3 uFogHorizonColor;
+uniform vec3 uEnvZenith;
+uniform vec3 uEnvHorizon;
+uniform vec3 uEnvNadir;
+uniform float uEnvSpecStrength;
 uniform vec4 uShadowParams;
 uniform mat4 uFarLightViewProj;
 uniform vec4 uShadowCascade;
@@ -542,14 +546,21 @@ uniform float uHasWorldTex;
 uniform float uWorldTexPremul;
 uniform sampler2D uShadowMap;
 uniform sampler2D uShadowMapFar;
+uniform samplerCube uEnvMap;
 uniform float uSoftSprite;
 uniform mat4 uInvViewProj;
 uniform vec3 uKeyDirView;
 uniform vec3 uCamForward;
 uniform vec4 uSunScreenPos;
 uniform vec4 uCustomParams[4];
+uniform int uMaterialId;
+uniform int uMaterialFlags;
+uniform float uWorldRoughness;
+uniform float uWorldMetallic;
 out vec4 fragColor;
 
+const int MAT_FLAG_MATTE = 1;
+const int MAT_FLAG_FOLIAGE = 2;
 const float INV_PI = 0.31830988618;
 
 float pow5(float x) {
@@ -559,6 +570,27 @@ float pow5(float x) {
 
 vec3 fresnelSchlick(float cosTheta, vec3 f0) {
   return f0 + (1.0 - f0) * pow5(clamp(1.0 - cosTheta, 0.0, 1.0));
+}
+
+vec3 fresnelRough(float cosTheta, vec3 f0, float rough) {
+  return f0 + (max(vec3(1.0 - rough), f0) - f0) * pow5(clamp(1.0 - cosTheta, 0.0, 1.0));
+}
+
+vec2 envBrdfApprox(float roughness, float ndv) {
+  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+  const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+  vec4 r = roughness * c0 + c1;
+  float a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+  return vec2(-1.04, 1.04) * a004 + r.zw;
+}
+
+vec3 envRadiance(vec3 d, float rough, vec3 keyDir, vec3 keyTint) {
+  vec3 col = mix(uEnvNadir, uEnvHorizon, smoothstep(-0.35, 0.15, d.y));
+  col = mix(col, uEnvZenith, smoothstep(0.20, 0.85, d.y));
+  float r2 = rough * rough;
+  float dk = max(dot(d, keyDir), 0.0);
+  col += keyTint * 0.45 * pow(dk, mix(36.0, 3.0, r2));
+  return col;
 }
 
 vec3 shadeGgx(vec3 l, vec3 radiance, vec3 n, vec3 v, vec3 diffBase, vec3 f0, float a2, float k, float gvDenom) {
@@ -735,14 +767,15 @@ void main() {
     ? normalize(uKeyDirAmbient.xyz)
     : normalize(vec3(-0.48, 0.78, -0.38));
   float amb = uKeyDirAmbient.w > 0.001 ? uKeyDirAmbient.w : 0.08;
-  float roughness = 0.34;
+  float roughness = clamp(uWorldRoughness, 0.02, 1.0);
+  float metallic = clamp(uWorldMetallic, 0.0, 1.0);
   float a = roughness * roughness;
   float a2 = a * a;
   float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
   float ndv = max(dot(N, V), 0.0);
   float gvDenom = ndv * (1.0 - k) + k;
-  vec3 f0 = vec3(0.045);
-  vec3 diffBase = albedo * INV_PI;
+  vec3 f0 = mix(vec3(0.045), albedo, metallic);
+  vec3 diffBase = (1.0 - metallic) * albedo * INV_PI;
   float shadow = sampleShadowPcf(vShadowPos, vWorldPos, N, keyDir);
 
   vec3 keyCol = uKeyColor * 1.115;
@@ -767,12 +800,13 @@ void main() {
       total += shadeGgx(L, colInt.rgb * (colInt.w * atten * 1.85), N, V, diffBase, f0, a2, k, gvDenom);
     }
   }
-  total += evalDynamicLights(vWorldPos, N, V, albedo, roughness, 0.0);
+  total += evalDynamicLights(vWorldPos, N, V, albedo, roughness, metallic);
 
   vec3 hemi = mix(uGroundAmbientColor, uSkyAmbientColor, N.y * 0.5 + 0.5);
   float rim = pow(1.0 - ndv, 3.2) * smoothstep(-0.2, 0.85, N.y) * 0.22;
   vec3 rimTint = uSkyAmbientColor * 8.0;
   vec3 lit = albedo * hemi * (amb * 6.0) + total + rimTint * rim * mix(0.35, 1.0, shadow) + vEmissive;
+  lit = evalPostPbr(shadingId, lit, vWorldPos, vLocalPos, N, V, albedo, 1.0, metallic, roughness, shadow, uCamPosTime.w, 0.0);
   lit = applyFog(max(lit, vec3(0.0)), vWorldPos);
   fragColor = vec4(lit, alpha);
 }

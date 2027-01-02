@@ -32,28 +32,41 @@ pub fn ShaderHooks.load_dir(dir: str) -> ShaderHooks needs { std.sys.Fs } fails 
     }
 }
 
+pub fn validate_shader_hooks_3d_current_ctx(gl: gota.gl.Gl, hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
+    let world_fs = build_world3d_fs(hooks.world_custom_fs, hooks.post_pbr_hook)
+    let glb_fs = build_glb3d_fs(hooks.glb_pre_sample_fs, hooks.glb_custom_fs, hooks.post_pbr_hook)
+    let post_fs = build_post3d_fs(hooks.post_process_fs)
+
+    let p_world = gl.link_program(WORLD3D_VS, world_fs)?
+    gl.delete_program(p_world)
+    let p_glb = gl.link_program(GLB3D_VS, glb_fs)?
+    gl.delete_program(p_glb)
+    let p_inst = gl.link_program(GLB_INST3D_VS, glb_fs)?
+    gl.delete_program(p_inst)
+    let p_skin = gl.link_program(GLB_SKIN3D_VS, glb_fs)?
+    gl.delete_program(p_skin)
+    let p_skin_inst = gl.link_program(GLB_SKIN_INST3D_VS, glb_fs)?
+    gl.delete_program(p_skin_inst)
+    let p_post = gl.link_program(FULLSCREEN_VS, post_fs)?
+    gl.delete_program(p_post)
+}
+
+pub fn validate_shader_hooks_2d_current_ctx(gl: gota.gl.Gl, hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
+    let sp_fs = build_sprite2d_fs(hooks.sprite2d_custom_fs)
+    let pc_fs = build_post_comp_fs(hooks.post_process_fs)
+
+    let p_sp = gl.link_program(SPRITE2D_VS, sp_fs)?
+    gl.delete_program(p_sp)
+    let p_pc = gl.link_program(FULLSCREEN_VS, pc_fs)?
+    gl.delete_program(p_pc)
+}
+
 pub fn validate_shader_hooks_3d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
     let saved = gota.gl.GlContext.save_current()
     defer gota.gl.SavedGlContext.restore(move saved)
     let ctx = gota.gl.GlContext.create(.Headless, 16u32, 16u32, false)?
     defer ctx.destroy()
-
-    let world_fs = build_world3d_fs(hooks.world_custom_fs)
-    let glb_fs = build_glb3d_fs(hooks.glb_pre_sample_fs, hooks.glb_custom_fs, hooks.post_pbr_hook)
-    let post_fs = build_post3d_fs(hooks.post_process_fs)
-
-    let p_world = ctx.gl.link_program(WORLD3D_VS, world_fs)?
-    ctx.gl.delete_program(p_world)
-    let p_glb = ctx.gl.link_program(GLB3D_VS, glb_fs)?
-    ctx.gl.delete_program(p_glb)
-    let p_inst = ctx.gl.link_program(GLB_INST3D_VS, glb_fs)?
-    ctx.gl.delete_program(p_inst)
-    let p_skin = ctx.gl.link_program(GLB_SKIN3D_VS, glb_fs)?
-    ctx.gl.delete_program(p_skin)
-    let p_skin_inst = ctx.gl.link_program(GLB_SKIN_INST3D_VS, glb_fs)?
-    ctx.gl.delete_program(p_skin_inst)
-    let p_post = ctx.gl.link_program(FULLSCREEN_VS, post_fs)?
-    ctx.gl.delete_program(p_post)
+    validate_shader_hooks_3d_current_ctx(ctx.gl, hooks)?
 }
 
 pub fn validate_shader_hooks_2d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.GlSys } fails { gota.gl.GlError } {
@@ -61,15 +74,39 @@ pub fn validate_shader_hooks_2d(hooks: ShaderHooks) needs { std.Unsafe, gota.gl.
     defer gota.gl.SavedGlContext.restore(move saved)
     let ctx = gota.gl.GlContext.create(.Headless, 16u32, 16u32, false)?
     defer ctx.destroy()
-
-    let sp_fs = build_sprite2d_fs(hooks.sprite2d_custom_fs)
-    let pc_fs = build_post_comp_fs(hooks.post_process_fs)
-
-    let p_sp = ctx.gl.link_program(SPRITE2D_VS, sp_fs)?
-    ctx.gl.delete_program(p_sp)
-    let p_pc = ctx.gl.link_program(FULLSCREEN_VS, pc_fs)?
-    ctx.gl.delete_program(p_pc)
+    validate_shader_hooks_2d_current_ctx(ctx.gl, hooks)?
 }
+
+pub fn load_and_validate_shader_hooks_3d_current_ctx(dir: str, gl: gota.gl.Gl) -> Result<ShaderHooks, str> needs { std.sys.Fs, std.Unsafe, gota.gl.GlSys } {
+    let hooks = try {
+        ShaderHooks.load_dir(dir)?
+    } catch {
+        std.sys.IoError { path, kind } => return .Err("shader hook IO '$path': $kind")
+        std.Malformed { .. } => return .Err("shader hook file in '$dir' holds invalid UTF-8")
+    }
+    try {
+        validate_shader_hooks_3d_current_ctx(gl, hooks)?
+    } catch {
+        e => return .Err("shader hook validation failed for '$dir': ${format_gl_error(e)}")
+    }
+    .Ok(hooks)
+}
+
+pub fn load_and_validate_shader_hooks_2d_current_ctx(dir: str, gl: gota.gl.Gl) -> Result<ShaderHooks, str> needs { std.sys.Fs, std.Unsafe, gota.gl.GlSys } {
+    let hooks = try {
+        ShaderHooks.load_dir(dir)?
+    } catch {
+        std.sys.IoError { path, kind } => return .Err("shader hook IO '$path': $kind")
+        std.Malformed { .. } => return .Err("shader hook file in '$dir' holds invalid UTF-8")
+    }
+    try {
+        validate_shader_hooks_2d_current_ctx(gl, hooks)?
+    } catch {
+        e => return .Err("shader hook validation failed for '$dir': ${format_gl_error(e)}")
+    }
+    .Ok(hooks)
+}
+
 pub fn load_and_validate_shader_hooks_3d(dir: str) -> Result<ShaderHooks, str> needs { std.sys.Fs, std.Unsafe, gota.gl.GlSys } {
     let hooks = try {
         ShaderHooks.load_dir(dir)?
@@ -176,10 +213,12 @@ priv fn resolve_sprite2d_hook(snippet: str) -> str {
     out
 }
 
-pub fn build_world3d_fs(world_custom_fs: str) -> str {
+pub fn build_world3d_fs(world_custom_fs: str, post_pbr_hook: str = "") -> str {
     let out = ""
     out.push(WORLD3D_FS_HEAD)
     out.push(if has_non_space(world_custom_fs) { world_custom_fs } else { DEFAULT_WORLD_CUSTOM_HOOK })
+    out.push("\n")
+    out.push(if has_non_space(post_pbr_hook) { post_pbr_hook } else { DEFAULT_POST_PBR_HOOK })
     out.push(WORLD3D_FS_TAIL)
     out
 }

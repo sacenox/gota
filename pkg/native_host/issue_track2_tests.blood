@@ -1,0 +1,567 @@
+namespace gota.native_host
+
+priv fn t2_target(gl: gota.gl.Gl, w: u32, h: u32) -> (u32, u32) needs { std.Unsafe, gota.gl.GlSys } {
+    let fbo = gl.create_framebuffer()
+    let tex = gl.create_texture()
+    gl.bind_texture(gota.gl.GL_TEXTURE_2D, tex)
+    gl.tex_image_2d(gota.gl.GL_TEXTURE_2D, 0, gota.gl.GL_RGBA8.to_i32(), w.to_i32(), h.to_i32(), 0, gota.gl.GL_RGBA, gota.gl.GL_UNSIGNED_BYTE, .None)
+    gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, fbo)
+    gl.framebuffer_texture_2d(gota.gl.GL_FRAMEBUFFER, gota.gl.GL_COLOR_ATTACHMENT0, gota.gl.GL_TEXTURE_2D, tex, 0)
+    (fbo, tex)
+}
+
+priv fn t2_row_png(top_r: u8, top_g: u8, top_b: u8, bot_r: u8, bot_g: u8, bot_b: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(16u64)
+    for _ in 0u64..2u64 {
+        px.push(top_r)
+        px.push(top_g)
+        px.push(top_b)
+        px.push(255u8)
+    }
+    for _ in 0u64..2u64 {
+        px.push(bot_r)
+        px.push(bot_g)
+        px.push(bot_b)
+        px.push(255u8)
+    }
+    encode_rgba_png(2u32, 2u32, px.view_of())
+}
+
+priv fn t2_count_color(px: [u8], w: u32, h: u32, red_side: bool) -> u32 {
+    let count: u32 = 0u32
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let o = (y * w.to_u64() + x) * 4u64
+            let r = px[o].to_i32()
+            let b = px[o + 2u64].to_i32()
+            if red_side {
+                if r > 100 && r > b + 40 { count += 1u32 }
+            } else {
+                if b > 100 && b > r + 40 { count += 1u32 }
+            }
+        }
+    }
+    count
+}
+
+priv fn t2_add_quad_prim(
+    mut gw: gota.gltf.GlbWriter,
+    mesh_id: u32,
+    material: u32,
+    x0: f32, x1: f32, y0: f32, y1: f32, z: f32,
+) fails { gota.gltf.GltfError } {
+    let prim = gota.gltf.PrimitiveData.new(material.to_i32())
+    let pos: [f32; 12] = [
+        x0, y0, z,
+        x1, y0, z,
+        x1, y1, z,
+        x0, y1, z,
+    ]
+    for i in 0u64..12u64 { prim.positions.push(pos[i]) }
+    let nrm: [f32; 12] = [
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 0.0f32, 1.0f32,
+    ]
+    for i in 0u64..12u64 { prim.normals.push(nrm[i]) }
+    let uvs: [f32; 8] = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32]
+    for i in 0u64..8u64 { prim.uvs.push(uvs[i]) }
+    let idx: [u16; 6] = [0u16, 1u16, 2u16, 0u16, 2u16, 3u16]
+    for i in 0u64..6u64 { prim.indices_u16.push(idx[i]) }
+    gw.add_primitive(mesh_id, prim)?
+}
+
+priv fn t2_build_two_part_glb(
+    x0: f32, x1: f32, y0: f32, y1: f32,
+    double_sided: bool,
+) -> Vec<u8> fails { gota.gltf.GltfError } {
+    let gw = gota.gltf.GlbWriter.new()
+    let mat_r = gw.add_material(gota.gltf.MaterialSpec {
+        name: "red"
+        base_color_factor: [1.0f32, 0.0f32, 0.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.9f32
+        double_sided
+    })?
+    let mat_b = gw.add_material(gota.gltf.MaterialSpec {
+        name: "blue"
+        base_color_factor: [0.0f32, 0.0f32, 1.0f32, 1.0f32]
+        metallic_factor: 0.0f32
+        roughness_factor: 0.9f32
+        double_sided
+    })?
+    let mesh_id = gw.add_mesh("two_part")
+    t2_add_quad_prim(mut gw, mesh_id, mat_r, x0, x1, y0, y1, 0.0f32)?
+    t2_add_quad_prim(mut gw, mesh_id, mat_b, -x1, -x0, y0, y1, 0.0f32)?
+    let _ = gw.add_node(gota.gltf.NodeSpec { name: "two_part", mesh: mesh_id.to_i32() })?
+    gw.finish_glb()
+}
+
+test "Renderer3D upload_texture_png honors TextureOptions.clamp on repeat and clamp wrap" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 64u32
+        let h_px: u32 = 64u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = t2_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let png = t2_row_png(240u8, 20u8, 20u8, 20u8, 20u8, 240u8)
+        r3d.upload_texture_png(ctx.gl, 3u32, png.view_of(), TextureOptions {
+            clamp: false
+            premultiply_alpha: false
+            fix_alpha_edges: false
+        })?
+
+        let cmd = Vec.filled<u32>(512u64, 0u32)
+        let data = Vec.filled<f32>(4096u64, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+        let w = gota.render.CmdWriter.new()
+        let mb = gota.render.MeshBuilder.begin(w)
+        mb.quad_uv(
+            mut w, mut data.slice_mut(0u64, 4096u64), mut idx.slice_mut(0u64, 64u64),
+            gota.math.vec3(-1.0f32, -1.0f32, 0.0f32),
+            gota.math.vec3(1.0f32, -1.0f32, 0.0f32),
+            gota.math.vec3(1.0f32, 1.0f32, 0.0f32),
+            gota.math.vec3(-1.0f32, 1.0f32, 0.0f32),
+            gota.math.vec3(0.0f32, 0.0f32, 1.0f32),
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.25f32, 1.2f32, 0.75f32, 1.3f32,
+        )
+        mb.finish_uv(mut w, mut cmd.slice_mut(0u64, 512u64), 1u32)
+        let eye = gota.math.vec3(0.0f32, 0.0f32, 2.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(1.0f32, 1.0f32, 0.1f32, 20.0f32),
+            gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        w.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        w.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, gota.math.vec3(0.0f32, 1.0f32, 0.0f32), 0.2f32, 0.0f32, 1.0f32)
+        w.emit_world_bind_tex(mut cmd.slice_mut(0u64, 512u64), 3u32)
+        w.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1u32,
+            gota.render.FLAG_DOUBLE_SIDED, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_UNLIT,
+        )
+        w.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+
+        r3d.execute(ctx.gl, cmd.view_of(), w.cmd_len, data.view_of(), w.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_clamp_repeat")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let repeat_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+        let center = (32u64 * 64u64 + 32u64) * 4u64
+        assert repeat_px[center].to_i32() > repeat_px[center + 2u64].to_i32() + 40i32
+
+        r3d.upload_texture_png(ctx.gl, 3u32, png.view_of(), TextureOptions {
+            clamp: true
+            premultiply_alpha: false
+            fix_alpha_edges: false
+        })?
+        r3d.execute(ctx.gl, cmd.view_of(), w.cmd_len, data.view_of(), w.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_clamp_clamp")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let clamp_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+        assert clamp_px[center + 2u64].to_i32() > clamp_px[center].to_i32() + 40i32
+    }
+}
+
+test "Renderer3D world3d post_pbr hook and CMD_WORLD_MATERIAL expose material and env uniforms" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 64u32
+        let h_px: u32 = 64u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = t2_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let hook = "
+vec3 evalPostPbr(int shadingId, vec3 lit, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec3 albedo, float ao, float metallic, float roughness, float shadow, float time, float isSkinned) {
+  vec3 probe = uKeyColor + uSkyAmbientColor + uGroundAmbientColor + uKeyDirView +
+    vec3(uEnvSpecStrength, uCustomParams[0].x, uSunScreenPos.x) +
+    uEnvZenith + uEnvHorizon + uEnvNadir +
+    vec3(uInvViewProj[0][0], uCamForward.z, textureLod(uEnvMap, N, 0.0).r);
+  if (shadingId == 0 && isSkinned < 0.01 && ao > 0.99 && ao < 1.01 &&
+      uMaterialId == 0 && uMaterialFlags == 0 &&
+      abs(roughness - 0.34) < 0.01 && abs(metallic) < 0.01 &&
+      uCustomParams[0].x > 0.49 && uEnvSpecStrength > 0.99 &&
+      probe.x > -1000.0) {
+    return vec3(0.0, 0.0, 2.0);
+  }
+  if (shadingId == 0 && isSkinned < 0.01 && ao > 0.99 && ao < 1.01 &&
+      uMaterialId == 7 && uMaterialFlags == 3 &&
+      abs(roughness - 0.8) < 0.01 && abs(metallic - 0.5) < 0.01) {
+    return vec3(2.0, 0.0, 0.0);
+  }
+  return vec3(0.0, 2.0, 0.0);
+}
+"
+        let hooks = ShaderHooks { post_pbr_hook: hook }
+        let r3d = Renderer3D.create_with_shaders(ctx.gl, w_px, h_px, hooks)?
+        defer r3d.destroy(ctx.gl)
+
+        let cmd = Vec.filled<u32>(512u64, 0u32)
+        let data = Vec.filled<f32>(4096u64, 0.0f32)
+        let idx = Vec.filled<u32>(64u64, 0u32)
+        let sun = gota.math.vec3(0.3f32, 0.8f32, 0.5f32).normalize()
+        let w0 = gota.render.CmdWriter.new()
+        let mb = gota.render.MeshBuilder.begin(w0)
+        mb.quad(
+            mut w0, mut data.slice_mut(0u64, 4096u64), mut idx.slice_mut(0u64, 64u64),
+            gota.math.vec3(-1.0f32, -1.0f32, 0.0f32),
+            gota.math.vec3(1.0f32, -1.0f32, 0.0f32),
+            gota.math.vec3(1.0f32, 1.0f32, 0.0f32),
+            gota.math.vec3(-1.0f32, 1.0f32, 0.0f32),
+            gota.math.vec3(0.0f32, 0.0f32, 1.0f32),
+            1.0f32, 1.0f32, 1.0f32, gota.render.SHADING_PBR,
+        )
+        mb.finish(mut w0, mut cmd.slice_mut(0u64, 512u64), 1u32)
+        let eye = gota.math.vec3(0.0f32, 0.0f32, 2.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(1.0f32, 1.0f32, 0.1f32, 20.0f32),
+            gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        w0.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        w0.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, sun, 0.2f32, 0.0f32, 1.0f32)
+        w0.emit_environment(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            gota.math.vec3(1.1f32, 1.0f32, 0.9f32),
+            gota.math.vec3(0.3f32, 0.35f32, 0.4f32),
+            gota.math.vec3(0.18f32, 0.16f32, 0.14f32),
+            gota.math.vec3(0.4f32, 0.45f32, 0.5f32),
+            1.0f32,
+        )
+        w0.emit_custom_uniforms(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0u32, 0.5f32, 0.0f32, 0.0f32, 0.0f32)
+        w0.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1u32,
+            gota.render.FLAG_DOUBLE_SIDED, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        w0.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        assert !w0.overflowed
+        r3d.execute(ctx.gl, cmd.view_of(), w0.cmd_len, data.view_of(), w0.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_world_post_pbr_default")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px0 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+        let center = (32u64 * 64u64 + 32u64) * 4u64
+        assert px0[center + 2u64].to_i32() > px0[center].to_i32() + 80i32
+
+        let w1 = gota.render.CmdWriter.new()
+        w1.emit_clear(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        w1.emit_camera(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), vp, eye, 0.0f32, sun, 0.2f32, 0.0f32, 1.0f32)
+        w1.emit_environment(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64),
+            gota.math.vec3(1.1f32, 1.0f32, 0.9f32),
+            gota.math.vec3(0.3f32, 0.35f32, 0.4f32),
+            gota.math.vec3(0.18f32, 0.16f32, 0.14f32),
+            gota.math.vec3(0.4f32, 0.45f32, 0.5f32),
+            1.0f32,
+        )
+        w1.emit_custom_uniforms(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0u32, 0.5f32, 0.0f32, 0.0f32, 0.0f32)
+        w1.emit_world_material(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 0.8f32, 0.5f32, 7u32, 3u32)
+        w1.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 1u32,
+            gota.render.FLAG_DOUBLE_SIDED, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        w1.emit_post_process(mut cmd.slice_mut(0u64, 512u64), mut data.slice_mut(0u64, 4096u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w1.cmd_len, data.view_of(), w1.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_world_post_pbr_material")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px1 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+        assert px1[center].to_i32() > px1[center + 2u64].to_i32() + 80i32
+    }
+}
+
+test "Renderer3D emit_draw_asset_instanced_ext_masked honors part_mask in main and shadow passes" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let w_px: u32 = 192u32
+        let h_px: u32 = 144u32
+        let ctx = gota.gl.GlContext.create(.Headless, w_px, h_px, false)?
+        defer ctx.destroy()
+        let (out_fbo, out_tex) = t2_target(ctx.gl, w_px, h_px)
+        defer {
+            ctx.gl.delete_framebuffer(out_fbo)
+            ctx.gl.delete_texture(out_tex)
+        }
+        let r3d = Renderer3D.create(ctx.gl, w_px, h_px)?
+        defer r3d.destroy(ctx.gl)
+
+        let flat_glb = t2_build_two_part_glb(-1.5f32, -0.5f32, -0.5f32, 0.5f32, false)?
+        let fb = create_fallback_textures(ctx.gl)
+        defer destroy_fallback_textures(ctx.gl, fb)
+        let inst_vbo = ctx.gl.create_buffer()
+        defer ctx.gl.delete_buffer(inst_vbo)
+        let flat_asset = upload_glb_bytes(ctx.gl, flat_glb.view_of(), fb, inst_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 1u32, move flat_asset)
+
+        let cmd = Vec.filled<u32>(1024u64, 0u32)
+        let data = Vec.filled<f32>(8192u64, 0.0f32)
+        let idx = Vec.filled<u32>(256u64, 0u32)
+        let eye = gota.math.vec3(0.0f32, 0.0f32, 4.0f32)
+        let vp = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.9f32, w_px.to_f32() / h_px.to_f32(), 0.1f32, 30.0f32),
+            gota.math.mat4_look_at(eye, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let inst = gota.render.AssetInstanceExt.new(gota.math.ZERO, 0.0f32, gota.math.vec3(1.0f32, 1.0f32, 1.0f32))
+        inst.shading = gota.render.SHADING_UNLIT
+
+        let w1 = gota.render.CmdWriter.new()
+        w1.emit_clear(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        w1.emit_camera(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), vp, eye, 0.0f32, gota.math.vec3(0.0f32, 1.0f32, 0.0f32), 0.2f32, 0.0f32, 1.0f32)
+        let off1 = w1.data_len.to_u32()
+        assert w1.push_asset_instance_ext(mut data.slice_mut(0u64, 8192u64), inst)
+        w1.emit_draw_asset_instanced_ext_masked(mut cmd.slice_mut(0u64, 1024u64), 1u32, 1u32, 0u32, off1, 1u32)
+        w1.emit_post_process(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w1.cmd_len, data.view_of(), w1.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_part_mask_1")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px1 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+        let red1 = t2_count_color(px1.view_of(), w_px, h_px, true)
+        let blue1 = t2_count_color(px1.view_of(), w_px, h_px, false)
+        assert red1 > 500u32
+        assert blue1 < 50u32
+
+        let w2 = gota.render.CmdWriter.new()
+        w2.emit_clear(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        w2.emit_camera(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), vp, eye, 0.0f32, gota.math.vec3(0.0f32, 1.0f32, 0.0f32), 0.2f32, 0.0f32, 1.0f32)
+        let off2 = w2.data_len.to_u32()
+        assert w2.push_asset_instance_ext(mut data.slice_mut(0u64, 8192u64), inst)
+        w2.emit_draw_asset_instanced_ext_masked(mut cmd.slice_mut(0u64, 1024u64), 1u32, 1u32, 0u32, off2, 2u32)
+        w2.emit_post_process(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), w2.cmd_len, data.view_of(), w2.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_part_mask_2")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let px2 = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+        let red2 = t2_count_color(px2.view_of(), w_px, h_px, true)
+        let blue2 = t2_count_color(px2.view_of(), w_px, h_px, false)
+        assert blue2 > 500u32
+        assert red2 < 50u32
+
+        let occ_glb = t2_build_two_part_glb(-2.0f32, -1.0f32, 0.0f32, 2.0f32, true)?
+        let occ_asset = upload_glb_bytes(ctx.gl, occ_glb.view_of(), fb, inst_vbo, .Off)?
+        r3d.set_asset(ctx.gl, 2u32, move occ_asset)
+
+        let sun = gota.math.vec3(0.0f32, 1.0f32, 0.35f32).normalize()
+        let light_vp = gota.math.mat4_mul(
+            gota.math.mat4_ortho(-6.0f32, 6.0f32, -6.0f32, 6.0f32, 1.0f32, 30.0f32),
+            gota.math.mat4_look_at(sun.scale(18.0f32), gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+        let eye_g = gota.math.vec3(0.0f32, 6.0f32, 9.0f32)
+        let vp_g = gota.math.mat4_mul(
+            gota.math.mat4_perspective(0.9f32, w_px.to_f32() / h_px.to_f32(), 0.1f32, 60.0f32),
+            gota.math.mat4_look_at(eye_g, gota.math.ZERO, gota.math.vec3(0.0f32, 1.0f32, 0.0f32)),
+        )
+
+        let wb = gota.render.CmdWriter.new()
+        let mb0 = gota.render.MeshBuilder.begin(wb)
+        mb0.quad(
+            mut wb, mut data.slice_mut(0u64, 8192u64), mut idx.slice_mut(0u64, 256u64),
+            gota.math.vec3(-6.0f32, 0.0f32, 6.0f32),
+            gota.math.vec3(6.0f32, 0.0f32, 6.0f32),
+            gota.math.vec3(6.0f32, 0.0f32, -6.0f32),
+            gota.math.vec3(-6.0f32, 0.0f32, -6.0f32),
+            gota.math.vec3(0.0f32, 1.0f32, 0.0f32),
+            0.75f32, 0.75f32, 0.75f32, gota.render.SHADING_PBR,
+        )
+        mb0.finish(mut wb, mut cmd.slice_mut(0u64, 1024u64), 1u32)
+        wb.emit_clear(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        wb.emit_camera(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), vp_g, eye_g, 0.0f32, sun, 0.25f32, 0.0f32, 1.0f32)
+        wb.emit_environment(
+            mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64),
+            gota.math.vec3(1.2f32, 1.15f32, 1.05f32),
+            gota.math.vec3(0.35f32, 0.4f32, 0.45f32),
+            gota.math.vec3(0.2f32, 0.18f32, 0.16f32),
+            gota.math.vec3(0.5f32, 0.55f32, 0.6f32),
+            1.0f32,
+        )
+        wb.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 1u32,
+            0u32, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        wb.emit_post_process(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), wb.cmd_len, data.view_of(), wb.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_shadow_base")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let base_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let occ_inst = gota.render.AssetInstanceExt.new(gota.math.ZERO, 0.0f32, gota.math.vec3(1.0f32, 1.0f32, 1.0f32))
+        let ws1 = gota.render.CmdWriter.new()
+        ws1.emit_shadow_pass(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), light_vp, 0.0015f32, 0.85f32)
+        let soff1 = ws1.data_len.to_u32()
+        assert ws1.push_asset_instance_ext(mut data.slice_mut(0u64, 8192u64), occ_inst)
+        ws1.emit_draw_asset_instanced_ext_masked(mut cmd.slice_mut(0u64, 1024u64), 2u32, 1u32, 0u32, soff1, 1u32)
+        ws1.emit_clear(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        ws1.emit_camera(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), vp_g, eye_g, 0.0f32, sun, 0.25f32, 0.0f32, 1.0f32)
+        ws1.emit_environment(
+            mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64),
+            gota.math.vec3(1.2f32, 1.15f32, 1.05f32),
+            gota.math.vec3(0.35f32, 0.4f32, 0.45f32),
+            gota.math.vec3(0.2f32, 0.18f32, 0.16f32),
+            gota.math.vec3(0.5f32, 0.55f32, 0.6f32),
+            1.0f32,
+        )
+        ws1.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 1u32,
+            0u32, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        ws1.emit_post_process(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), ws1.cmd_len, data.view_of(), ws1.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_shadow_mask_1")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let sh1_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let ws2 = gota.render.CmdWriter.new()
+        ws2.emit_shadow_pass(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), light_vp, 0.0015f32, 0.85f32)
+        let soff2 = ws2.data_len.to_u32()
+        assert ws2.push_asset_instance_ext(mut data.slice_mut(0u64, 8192u64), occ_inst)
+        ws2.emit_draw_asset_instanced_ext_masked(mut cmd.slice_mut(0u64, 1024u64), 2u32, 1u32, 0u32, soff2, 2u32)
+        ws2.emit_clear(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 0.0f32, 0.0f32, 0.0f32, 1.0f32)
+        ws2.emit_camera(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), vp_g, eye_g, 0.0f32, sun, 0.25f32, 0.0f32, 1.0f32)
+        ws2.emit_environment(
+            mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64),
+            gota.math.vec3(1.2f32, 1.15f32, 1.05f32),
+            gota.math.vec3(0.35f32, 0.4f32, 0.45f32),
+            gota.math.vec3(0.2f32, 0.18f32, 0.16f32),
+            gota.math.vec3(0.5f32, 0.55f32, 0.6f32),
+            1.0f32,
+        )
+        ws2.emit_draw_mesh(
+            mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 1u32,
+            0u32, gota.math.IDENTITY_MAT4,
+            1.0f32, 1.0f32, 1.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, gota.render.SHADING_PBR,
+        )
+        ws2.emit_post_process(mut cmd.slice_mut(0u64, 1024u64), mut data.slice_mut(0u64, 8192u64), 10.0f32, 0.0f32, 0.0f32, 1.0f32)
+        r3d.execute(ctx.gl, cmd.view_of(), ws2.cmd_len, data.view_of(), ws2.data_len, idx.view_of(), out_fbo)
+        ctx.gl.check_error("track2_shadow_mask_2")?
+        ctx.gl.bind_framebuffer(gota.gl.GL_FRAMEBUFFER, out_fbo)
+        let sh2_px = ctx.gl.read_pixels_rgba(0, 0, w_px, h_px)
+
+        let cnt_centroid = t2_shadow_centroid(base_px.view_of(), sh1_px.view_of(), w_px, h_px)
+        let cnt1 = cnt_centroid[0u64]
+        let cx1 = cnt_centroid[1u64]
+        let cnt_centroid2 = t2_shadow_centroid(base_px.view_of(), sh2_px.view_of(), w_px, h_px)
+        let cnt2 = cnt_centroid2[0u64]
+        let cx2 = cnt_centroid2[1u64]
+        assert cnt1 > 40u32 && cnt2 > 40u32
+        assert cx1 + 8u32 < cx2
+    }
+}
+
+priv fn t2_shadow_centroid(base: [u8], shot: [u8], w: u32, h: u32) -> [u32; 3] {
+    let count: u32 = 0u32
+    let sum_x: u64 = 0u64
+    let sum_y: u64 = 0u64
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let o = (y * w.to_u64() + x) * 4u64
+            let bl = base[o].to_i32() + base[o + 1u64].to_i32() + base[o + 2u64].to_i32()
+            let sl = shot[o].to_i32() + shot[o + 1u64].to_i32() + shot[o + 2u64].to_i32()
+            if bl - sl > 60i32 {
+                count += 1u32
+                sum_x += x
+                sum_y += y
+            }
+        }
+    }
+    if count == 0u32 { return [0u32, 0u32, 0u32] }
+    [(count), (sum_x / count.to_u64()).to_u32(), (sum_y / count.to_u64()).to_u32()]
+}
+
+test "validate_shader_hooks_current_ctx validates 2D and 3D hooks on active context" {
+    provide { std.sys.Host, std.Unsafe, gota.gl.GlSys } {
+        let ctx = gota.gl.GlContext.create(.Headless, 32u32, 32u32, false)?
+        defer ctx.destroy()
+        let post_hook = "
+vec3 evalPostProcess(vec3 color, vec2 uv, float time, vec2 resolution) {
+  vec4 cp = uCustomParams[0];
+  vec3 bloom = texture(uBloomTex, uv).rgb;
+  vec4 params = uPostParams + uPostGrade + uPostAnalog;
+  color += (bloom + params.xyz + cp.xyz) * 0.0;
+#ifdef GOTA_POST_2D
+  color += vec3(time, resolution.x, uExposure) * 0.0;
+  color += vec3(uVignette, uInvRes.x, 0.0) * 0.0;
+#endif
+#ifdef GOTA_POST_3D
+  color += vec3(texture(uDepthTex, uv).r, texture(uSsaoTex, uv).r, uSunScreenPos.z) * 0.0;
+  color += vec3(uKeyDirView.x, uCamForward.x, uInvViewProj[0][0]) * 0.0;
+#endif
+  return color;
+}
+"
+        let pbr_hook = "
+vec3 evalPostPbr(int shadingId, vec3 lit, vec3 worldPos, vec3 localPos, vec3 N, vec3 V, vec3 albedo, float ao, float metallic, float roughness, float shadow, float time, float isSkinned) {
+  vec3 probe = uKeyColor + uSkyAmbientColor + uGroundAmbientColor + uKeyDirView +
+    uEnvZenith + uEnvHorizon + uEnvNadir + vec3(uEnvSpecStrength, uCustomParams[0].x, textureLod(uEnvMap, N, 0.0).r) +
+    vec3(float(uMaterialId), float(uMaterialFlags), roughness + metallic);
+  return lit + probe * 0.0;
+}
+"
+        let hooks = ShaderHooks {
+            post_pbr_hook: pbr_hook.clone()
+            post_process_fs: post_hook.clone()
+        }
+        validate_shader_hooks_2d_current_ctx(ctx.gl, hooks)?
+        validate_shader_hooks_3d_current_ctx(ctx.gl, hooks)?
+        validate_shader_hooks_2d(hooks)?
+        validate_shader_hooks_3d(hooks)?
+        let r3d = Renderer3D.create_with_shaders(ctx.gl, 32u32, 32u32, hooks)?
+        defer r3d.destroy(ctx.gl)
+        ctx.gl.check_error("track2_current_ctx_validate")?
+
+        let tmp = std.r#test.TempDir.with_prefix("gota_hook_current_")?
+        let dir = tmp.keep()
+        defer {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
+        std.sys.write_text(std.path.join(dir, "post_pbr.glsl"), pbr_hook)?
+        std.sys.write_text(std.path.join(dir, "post_process.glsl"), post_hook)?
+        let loaded3d = match load_and_validate_shader_hooks_3d_current_ctx(dir, ctx.gl) {
+            .Ok(h) => h.post_pbr_hook.contains("evalPostPbr")
+            .Err(_) => false
+        }
+        assert loaded3d
+        let loaded2d = match load_and_validate_shader_hooks_2d_current_ctx(dir, ctx.gl) {
+            .Ok(h) => h.post_process_fs.contains("evalPostProcess")
+            .Err(_) => false
+        }
+        assert loaded2d
+    }
+}
+
+test "web gpu shell wires 2D post hook, world material command, and instanced ext part mask parity" {
+    provide { std.sys.Host } {
+        let path = if std.sys.Fs.exists("web/gpu.js")? { "web/gpu.js" } else { "../../web/gpu.js" }
+        let src = std.sys.Fs.read_text(path)?
+        assert src.contains("function buildPost2dFs(postProcessHook)")
+        assert src.contains("#define GOTA_POST_2D 1")
+        assert src.contains("uniform sampler2D uBloomTex;")
+        assert src.contains("uniform vec2 uResolution;")
+        assert src.contains("uniform float uExposure;")
+        assert src.contains("uniform vec4 uPostParams;")
+        assert src.contains("uniform vec4 uPostGrade;")
+        assert src.contains("uniform vec4 uPostAnalog;")
+        assert src.contains("finalCol = evalPostProcess(finalCol, vUv, uTime, uResolution);")
+        assert src.contains("buildPost2dFs(shaders.postProcessFs)")
+        assert src.contains("CMD_WORLD_MATERIAL = 40")
+        assert src.contains("syncWorldMaterialUniforms(world3d")
+        assert src.contains("syncWorldMaterialUniforms(worldInst3d")
+        assert src.contains("const partMask = argCount >= 5 ? cmd[args + 4] >>> 0 : 0xffffffff;")
+        assert src.contains("drawShadowParts(shadowInst, shadowMaskInst, asset, partMask, count")
+        assert src.contains("drawGlbParts(glbInst3d, asset, partMask, flags, count, false, true, instanceExtVbo")
+    }
+}

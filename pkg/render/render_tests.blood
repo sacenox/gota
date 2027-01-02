@@ -171,6 +171,15 @@ test "cmd writer encodes ui sprites, rotation, nine-slice, and world tex bind" {
     w.emit_world_bind_tex(mut cmd, 5)
     assert cmd[bind_at] == CMD_WORLD_BIND_TEX
     assert cmd[bind_at + 2] == 5
+
+    let mat_at = w.cmd_len
+    let mat_data = w.data_len
+    w.emit_world_material(mut cmd, mut data, 0.72, 0.35, 7, 3)
+    assert cmd[mat_at] == CMD_WORLD_MATERIAL
+    assert cmd[mat_at + 1] == 1
+    assert cmd[mat_at + 2] == mat_data.to_u32()
+    assert data[mat_data] == 0.72 && data[mat_data + 1] == 0.35
+    assert data[mat_data + 2] == 7.0 && data[mat_data + 3] == 3.0
 }
 
 @repr(C)
@@ -822,8 +831,14 @@ test "cmd writer encodes wave 2b wind, extended instances, cached instances, msa
     assert data[ext_off.to_u64() + 14u64] == 0.6 && data[ext_off.to_u64() + 15u64] == 1.25
     let ext_cmd = w.cmd_len
     w.emit_draw_asset_instanced_ext(mut cmd, 7, 1, 0, ext_off)
-    assert cmd[ext_cmd] == CMD_DRAW_ASSET_INSTANCED_EXT && cmd[ext_cmd + 1] == 4
+    assert cmd[ext_cmd] == CMD_DRAW_ASSET_INSTANCED_EXT && cmd[ext_cmd + 1] == 5
     assert cmd[ext_cmd + 2] == 7 && cmd[ext_cmd + 3] == 1 && cmd[ext_cmd + 5] == ext_off
+    assert cmd[ext_cmd + 6] == 0xFFFFFFFFu32
+
+    let masked_cmd = w.cmd_len
+    w.emit_draw_asset_instanced_ext_masked(mut cmd, 7, 1, 0, ext_off, 2)
+    assert cmd[masked_cmd] == CMD_DRAW_ASSET_INSTANCED_EXT && cmd[masked_cmd + 1] == 5
+    assert cmd[masked_cmd + 6] == 2
 
     let insts = [base, base]
     let conv_cmd = w.cmd_len
